@@ -1,0 +1,2469 @@
+//! Code-defined solo Challenges and their scoring (DEV-2117).
+//!
+//! Challenges are a parallel code-defined family, not [`Achievement`]
+//! variants: they award the same cosmetics through the same
+//! `customization_grants` machinery (with grant source `'challenge'`), but
+//! they are scored per tier from solo game frames rather than win flags.
+//! The production registry is empty until DEV-2742 adds Season 1 — the
+//! no-leak rule holds by construction: with no definitions, no challenge
+//! name, slug, or rule can reach any surface.
+//!
+//! Scoring is idempotent: one attempt row per `(game, challenge, tier)`
+//! with `UNIQUE` + `ON CONFLICT DO NOTHING`, one clear row per
+//! `(user, challenge, tier)`, notifications only on newly-inserted grants,
+//! and Eyes events only on newly-inserted cleanly-scored attempt rows.
+//! A check that errors is recorded on the attempt (never re-run except by
+//! errored-only admin retry) and awards nothing.
+
+use std::collections::HashSet;
+use std::str::FromStr as _;
+
+use arena::design_kit::AssetKind;
+use color_eyre::eyre::{Context as _, eyre};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::{Head, Tail};
+use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
+use crate::models::game::{GameBoardSize, GameType};
+use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
+
+/// Every challenge definition shipped in production. EMPTY until DEV-2742
+/// adds Season 1 (no-leak rule): an empty registry means no challenge
+/// name, slug, or rule can reach any surface.
+pub const PRODUCTION: &[ChallengeDef] = &[];
+
+pub fn production_registry() -> &'static [ChallengeDef] {
+    PRODUCTION
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChallengeDef {
+    /// Stable machine identifier: `challenge_attempts.challenge`,
+    /// `challenge_clears.challenge`, and the `challenge_attempt` event's
+    /// `slug`. Never rename — analytics contract.
+    pub slug: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    /// None for set-ladder members whose reward comes from the set.
+    pub reward: Option<ChallengeReward>,
+    /// Set membership (e.g. "starter_ladder") for DEV-2742/DEV-2126.
+    pub set: Option<&'static str>,
+    pub base: ChallengeTierDef,
+    pub hard: Option<ChallengeTierDef>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChallengeReward {
+    /// Granted when the base tier clears (and when hard clears if missing).
+    pub head: Head,
+    /// Granted when the hard tier clears.
+    pub tail: Option<Tail>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChallengeTierDef {
+    pub name: &'static str,
+    pub setup: SoloSetup,
+    pub check: ChallengeCheck,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SoloSetup {
+    /// games.board_size this tier scores: '7x7' | '11x11' | '19x19'.
+    /// Arena solo games all use the fixed solo ruleset, so board size is
+    /// the whole setup.
+    pub board: &'static str,
+}
+
+/// A tier of a challenge, as stored in challenge_attempts/clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChallengeTier {
+    Base,
+    Hard,
+}
+
+impl ChallengeTier {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Hard => "hard",
+        }
+    }
+    pub const ALL: [Self; 2] = [Self::Base, Self::Hard];
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ChallengeCheck {
+    /// First frame whose turn number >= turns (a death at turn 600
+    /// survived 600 — Play's solo_survival scored game.turn; the death
+    /// frame itself counts, so dying ON turn 500 clears {turns: 500}).
+    SurviveTurns { turns: i32 },
+    /// First frame whose RAW Body entry count >= length — stacked and
+    /// off-board segments count; deduping caps 7x7 at 49 and makes 50
+    /// unreachable.
+    BodyLength { length: usize },
+    /// First frame whose distinct body cells cover all four corners.
+    OccupyCorners,
+    /// First frame whose distinct body cell SET equals exactly the
+    /// board's edge cells (11x11: 40 cells; length 41 can qualify via
+    /// head/tail overlap — compare sets, never lengths).
+    PerfectFrame,
+}
+
+/// Structural invariants: unique non-empty slugs matching [a-z0-9_]+,
+/// non-empty names, boards parse to the three standard sizes, a hard
+/// tier implies a tail reward, set members have no own reward.
+pub fn validate_registry(registry: &[ChallengeDef]) -> Result<(), String> {
+    let mut slugs = HashSet::new();
+    for def in registry {
+        if def.slug.is_empty()
+            || !def
+                .slug
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(format!("challenge slug {:?} must be [a-z0-9_]+", def.slug));
+        }
+        if !slugs.insert(def.slug) {
+            return Err(format!("duplicate challenge slug {}", def.slug));
+        }
+        if def.name.is_empty() {
+            return Err(format!("challenge {} has an empty name", def.slug));
+        }
+        if def.set.is_some() && def.reward.is_some() {
+            return Err(format!(
+                "challenge {} is a set member with its own reward",
+                def.slug
+            ));
+        }
+        if def.hard.is_some() && def.reward.is_none_or(|reward| reward.tail.is_none()) {
+            return Err(format!(
+                "challenge {} has a hard tier without a tail reward",
+                def.slug
+            ));
+        }
+        for tier in tier_defs(def) {
+            if tier.name.is_empty() {
+                return Err(format!(
+                    "challenge {} has a tier with an empty name",
+                    def.slug
+                ));
+            }
+            match GameBoardSize::from_str(tier.setup.board) {
+                Ok(
+                    GameBoardSize::Small | GameBoardSize::Medium | GameBoardSize::Large,
+                ) => {}
+                _ => {
+                    return Err(format!(
+                        "challenge {} tier {} has non-standard board {}",
+                        def.slug, tier.name, tier.setup.board
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tier_defs(def: &ChallengeDef) -> impl Iterator<Item = &ChallengeTierDef> {
+    std::iter::once(&def.base).chain(def.hard.as_ref())
+}
+
+fn tier_def_of<'a>(def: &'a ChallengeDef, tier: ChallengeTier) -> Option<&'a ChallengeTierDef> {
+    match tier {
+        ChallengeTier::Base => Some(&def.base),
+        ChallengeTier::Hard => def.hard.as_ref(),
+    }
+}
+
+/// One frame's body as raw (X, Y) cells, duplicates and off-board
+/// entries preserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SoloFrame {
+    pub turn: i32,
+    pub body: Vec<(i32, i32)>,
+}
+
+/// The frames a check reads: board dimensions (parsed from the game's
+/// board_size, converted to i32 — off-board body coords can be negative)
+/// plus every renderable frame ascending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SoloGameFrames {
+    pub board: (i32, i32),
+    pub frames: Vec<SoloFrame>,
+}
+
+impl ChallengeCheck {
+    /// The first frame (ascending) where the condition holds — the
+    /// earning turn — or None. Errors on malformed data only.
+    pub(crate) fn first_clear(&self, game: &SoloGameFrames) -> cja::Result<Option<i32>> {
+        match self {
+            Self::SurviveTurns { turns } => Ok(game
+                .frames
+                .iter()
+                .find(|frame| frame.turn >= *turns)
+                .map(|frame| frame.turn)),
+            Self::BodyLength { length } => Ok(game
+                .frames
+                .iter()
+                .find(|frame| frame.body.len() >= *length)
+                .map(|frame| frame.turn)),
+            Self::OccupyCorners => {
+                let (width, height) = game.board;
+                let corners = [
+                    (0, 0),
+                    (width - 1, 0),
+                    (0, height - 1),
+                    (width - 1, height - 1),
+                ];
+                Ok(game
+                    .frames
+                    .iter()
+                    .find(|frame| {
+                        let cells: HashSet<_> = frame.body.iter().copied().collect();
+                        corners.iter().all(|corner| cells.contains(corner))
+                    })
+                    .map(|frame| frame.turn))
+            }
+            Self::PerfectFrame => {
+                let (width, height) = game.board;
+                let mut edges = HashSet::new();
+                for x in 0..width {
+                    edges.insert((x, 0));
+                    edges.insert((x, height - 1));
+                }
+                for y in 0..height {
+                    edges.insert((0, y));
+                    edges.insert((width - 1, y));
+                }
+                Ok(game
+                    .frames
+                    .iter()
+                    .find(|frame| {
+                        let cells: HashSet<_> = frame.body.iter().copied().collect();
+                        cells == edges
+                    })
+                    .map(|frame| frame.turn))
+            }
+        }
+    }
+}
+
+/// A strict-parse failure on one frame's body: the recorded check error
+/// for the attempt. A data condition, not a transport failure —
+/// `score_game` downcasts for it so a corrupted frame records errored
+/// attempts (never retried) while a DB error still fails the job.
+#[derive(Debug)]
+struct FrameParseError(String);
+
+impl std::fmt::Display for FrameParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FrameParseError {}
+
+/// Parse one frame's Body JSON (NULL/absent/malformed -> Err, carrying
+/// the frame's turn for the recorded error).
+fn parse_body(body: Option<&serde_json::Value>, turn: i32) -> cja::Result<Vec<(i32, i32)>> {
+    let body =
+        body.ok_or_else(|| FrameParseError(format!("frame {turn} has no Snakes[0].Body")))?;
+    let elements = body
+        .as_array()
+        .ok_or_else(|| FrameParseError(format!("frame {turn} Snakes[0].Body is not an array")))?;
+    let mut cells = Vec::with_capacity(elements.len());
+    for element in elements {
+        let object = element.as_object().ok_or_else(|| {
+            FrameParseError(format!("frame {turn} body element is not an object"))
+        })?;
+        cells.push((body_coord(object.get("X"), turn)?, body_coord(object.get("Y"), turn)?));
+    }
+    Ok(cells)
+}
+
+fn body_coord(value: Option<&serde_json::Value>, turn: i32) -> cja::Result<i32> {
+    let number = value.and_then(serde_json::Value::as_i64).ok_or_else(|| {
+        FrameParseError(format!("frame {turn} body coordinate is not an integer"))
+    })?;
+    Ok(i32::try_from(number)
+        .map_err(|_| FrameParseError(format!("frame {turn} body coordinate is out of range")))?)
+}
+
+/// Load every frame's turn + body for a game (body-only projection).
+/// Board dimensions convert (u32, u32) -> (i32, i32) via i32::try_from
+/// (GameBoardSize::dimensions returns u32; body cells can be negative).
+/// A DB transport error propagates as Err (no attempt rows; the job
+/// retries). A NULL or malformed body is a data condition: it also
+/// returns Err, but as a [`FrameParseError`] score_game can distinguish,
+/// recording per tier as an errored attempt instead of retrying.
+/// Zero frame rows is NOT an error from this loader — it returns an
+/// empty `frames` vec, and `score_game` records each matching tier as an
+/// errored attempt with error "no frames".
+async fn load_solo_frames(
+    pool: &PgPool,
+    game_id: Uuid,
+    board: (i32, i32),
+) -> cja::Result<SoloGameFrames> {
+    let rows = sqlx::query!(
+        r#"SELECT turn_number,
+                  frame_data -> 'Snakes' -> 0 -> 'Body' AS "body?: serde_json::Value"
+           FROM turns
+           WHERE game_id = $1 AND frame_data IS NOT NULL
+           ORDER BY turn_number ASC"#,
+        game_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to load solo challenge frames")?;
+    let mut frames = Vec::with_capacity(rows.len());
+    for row in rows {
+        // Unwrapped: the FrameParseError type must stay reachable to
+        // score_game's downcast.
+        let body = parse_body(row.body.as_ref(), row.turn_number)?;
+        frames.push(SoloFrame {
+            turn: row.turn_number,
+            body,
+        });
+    }
+    Ok(SoloGameFrames { board, frames })
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ChallengeScoreStats {
+    /// Attempt rows inserted.
+    pub attempts: u64,
+    /// Cleanly passed attempts.
+    pub passed: u64,
+    /// Errored attempts.
+    pub errors: u64,
+    /// Clear rows inserted.
+    pub clears: u64,
+    /// Customization grants inserted.
+    pub grants: u64,
+}
+
+impl std::ops::AddAssign for ChallengeScoreStats {
+    fn add_assign(&mut self, rhs: Self) {
+        self.attempts += rhs.attempts;
+        self.passed += rhs.passed;
+        self.errors += rhs.errors;
+        self.clears += rhs.clears;
+        self.grants += rhs.grants;
+    }
+}
+
+/// A cleanly-scored attempt awaiting its post-commit Eyes event.
+struct AttemptEvent {
+    slug: &'static str,
+    tier: &'static str,
+    passed: bool,
+}
+
+/// Score one finished game against every matching tier. No-op (returns
+/// default stats) when the registry is empty or the game is not a
+/// finished Solo game. Enqueues nothing; the caller owns scheduling.
+pub async fn score_game(
+    pool: &PgPool,
+    registry: &[ChallengeDef],
+    game_id: Uuid,
+    base_url: &str,
+    via: &'static str,
+) -> cja::Result<ChallengeScoreStats> {
+    if registry.is_empty() {
+        return Ok(ChallengeScoreStats::default());
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .wrap_err("Failed to begin challenge scoring")?;
+    // games.game_type stores display strings ('Solo'), not ruleset names:
+    // decode as a plain String and compare with GameType::as_str.
+    let game = sqlx::query!(
+        "SELECT board_size, game_type, status FROM games WHERE game_id = $1",
+        game_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to read challenge game")?;
+    let Some(game) = game.filter(|game| {
+        game.status == "finished" && game.game_type == GameType::Solo.as_str()
+    }) else {
+        return Ok(ChallengeScoreStats::default());
+    };
+    // Participants — the exact join award_for_game uses so
+    // leaderboard-entry rows resolve the same way. A solo game must have
+    // exactly one row (creation paths guarantee it via
+    // validate_battlesnake_count).
+    let rows = sqlx::query!(
+        r#"SELECT bs.user_id, bs.name AS snake_name,
+                  COALESCE(gb.battlesnake_id, le.battlesnake_id) AS "snake_id!"
+           FROM game_battlesnakes gb
+           LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id
+           JOIN battlesnakes bs ON bs.battlesnake_id = COALESCE(gb.battlesnake_id, le.battlesnake_id)
+           WHERE gb.game_id = $1"#,
+        game_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .wrap_err("Failed to read challenge participants")?;
+    let (user_id, snake_id, snake_name) = match rows.as_slice() {
+        [participant] => (
+            participant.user_id,
+            participant.snake_id,
+            participant.snake_name.clone(),
+        ),
+        [] => return Err(eyre!("solo game {game_id} has no participants")),
+        _ => {
+            return Err(eyre!(
+                "solo game {game_id} has {} participants",
+                rows.len()
+            ))
+        }
+    };
+    // The durable "this game was scored against this tier" records —
+    // the idempotency anchor (skip-set).
+    let existing = sqlx::query!(
+        "SELECT challenge, tier FROM challenge_attempts WHERE game_id = $1",
+        game_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .wrap_err("Failed to read existing challenge attempts")?;
+    let scored: HashSet<(String, String)> = existing
+        .into_iter()
+        .map(|row| (row.challenge, row.tier))
+        .collect();
+    let mut to_evaluate: Vec<(&ChallengeDef, ChallengeTier, &ChallengeTierDef)> = Vec::new();
+    for def in registry {
+        for tier in ChallengeTier::ALL {
+            let Some(tier_def) = tier_def_of(def, tier) else {
+                continue;
+            };
+            if tier_def.setup.board != game.board_size {
+                continue;
+            }
+            if scored.contains(&(def.slug.to_string(), tier.key().to_string())) {
+                continue;
+            }
+            to_evaluate.push((def, tier, tier_def));
+        }
+    }
+    if to_evaluate.is_empty() {
+        return Ok(ChallengeScoreStats::default());
+    }
+    let (width, height) = GameBoardSize::from_str(&game.board_size)
+        .wrap_err_with(|| format!("Failed to parse board size {}", game.board_size))?
+        .dimensions();
+    let board = (
+        i32::try_from(width).wrap_err("Board width out of i32 range")?,
+        i32::try_from(height).wrap_err("Board height out of i32 range")?,
+    );
+    // Frames load on the pool (the game is finished; turns are stable).
+    // Parse failures are data conditions recorded per tier below;
+    // transport failures fail the job (no attempt rows yet).
+    let frames: Result<SoloGameFrames, String> =
+        match load_solo_frames(pool, game_id, board).await {
+            Ok(frames) => Ok(frames),
+            Err(error) => {
+                if error.downcast_ref::<FrameParseError>().is_some() {
+                    Err(format!("{error:#}"))
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+    // Ownership snapshot: one upfront read for every grant decision.
+    let owned: HashSet<(String, String)> = sqlx::query!(
+        "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1",
+        user_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .wrap_err("Failed to read challenge ownership")?
+    .into_iter()
+    .map(|row| (row.customization_type, row.slug))
+    .collect();
+
+    let mut stats = ChallengeScoreStats::default();
+    let mut receipts = Vec::new();
+    let mut events = Vec::new();
+    // Per challenge: (head, tail) newly granted by THIS game's clears.
+    let mut grants_by_slug: Vec<(&'static str, bool, bool)> = Vec::new();
+
+    for (def, tier, tier_def) in to_evaluate {
+        let outcome: Result<Option<i32>, String> = if frames
+            .as_ref()
+            .is_ok_and(|frames| frames.frames.is_empty())
+        {
+            Err("no frames".to_string())
+        } else {
+            match &frames {
+                Ok(frames) => tier_def
+                    .check
+                    .first_clear(frames)
+                    .map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.clone()),
+            }
+        };
+        let (passed, cleared_turn, error) = match outcome {
+            Ok(Some(turn)) => (true, Some(turn), None),
+            Ok(None) => (false, None, None),
+            Err(error) => (false, None, Some(error)),
+        };
+        // ON CONFLICT is authoritative: a None return means a concurrent
+        // run won this tier — skip everything else for it.
+        let attempt = sqlx::query!(
+            r#"INSERT INTO challenge_attempts
+               (game_id, challenge, tier, user_id, battlesnake_id, passed, cleared_turn, error, evaluated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+               ON CONFLICT (game_id, challenge, tier) DO NOTHING
+               RETURNING challenge_attempt_id"#,
+            game_id,
+            def.slug,
+            tier.key(),
+            user_id,
+            snake_id,
+            passed,
+            cleared_turn,
+            error,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .wrap_err("Failed to record challenge attempt")?;
+        if attempt.is_none() {
+            continue;
+        }
+        stats.attempts += 1;
+        if let Some(error) = &error {
+            stats.errors += 1;
+            tracing::error!(
+                game_id = %game_id,
+                challenge = def.slug,
+                tier = tier.key(),
+                error = %error,
+                "Challenge check errored"
+            );
+        } else {
+            // Cleanly scored (passed or clean fail): Eyes event after
+            // commit. Errored attempts emit no event — a data error is
+            // not a fail.
+            events.push(AttemptEvent {
+                slug: def.slug,
+                tier: tier.key(),
+                passed,
+            });
+            if passed {
+                stats.passed += 1;
+            }
+        }
+        if !passed {
+            continue;
+        }
+        // A clear that already exists (another game's clear) grants
+        // nothing from this attempt.
+        let clear = sqlx::query!(
+            r#"INSERT INTO challenge_clears
+               (user_id, challenge, tier, battlesnake_id, game_id, turn_number, earned_at)
+               VALUES ($1, $2, $3, $4, $5, $6,
+                       COALESCE((SELECT finished_at FROM games WHERE game_id = $5), NOW()))
+               ON CONFLICT (user_id, challenge, tier) DO NOTHING
+               RETURNING challenge_clear_id"#,
+            user_id,
+            def.slug,
+            tier.key(),
+            snake_id,
+            game_id,
+            cleared_turn,
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .wrap_err("Failed to record challenge clear")?;
+        if clear.is_none() {
+            continue;
+        }
+        stats.clears += 1;
+        let Some(reward) = def.reward else {
+            // No-reward set members clear silently: no grant, no
+            // notification, no unlock line.
+            continue;
+        };
+        // Rule 8: base clears grant the head; hard clears grant the tail
+        // plus the head when missing. The head insert's ON CONFLICT is
+        // the authority when base granted it in this same run.
+        let wants_tail = matches!(tier, ChallengeTier::Hard) && reward.tail.is_some();
+        let mut head_granted = false;
+        let mut tail_granted = false;
+        for (kind, slug) in [
+            (Head::KIND, reward.head.slug()),
+            (Tail::KIND, reward.tail.map_or("", Tail::slug)),
+        ] {
+            if kind == Tail::KIND && (!wants_tail || slug.is_empty()) {
+                continue;
+            }
+            // Skip items the upfront ownership snapshot already covers;
+            // ON CONFLICT stays the race authority either way.
+            if owned.contains(&(kind.to_string(), slug.to_string())) {
+                continue;
+            }
+            let rows = sqlx::query!(
+                "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, $2, $3, 'challenge') ON CONFLICT (user_id, customization_type, slug) DO NOTHING",
+                user_id, kind, slug,
+            )
+            .execute(&mut *tx)
+            .await
+            .wrap_err("Failed to insert challenge grant")?
+            .rows_affected();
+            stats.grants += rows;
+            if rows > 0 {
+                if kind == Head::KIND {
+                    head_granted = true;
+                } else {
+                    tail_granted = true;
+                }
+            }
+        }
+        if head_granted || tail_granted {
+            if let Some(entry) = grants_by_slug
+                .iter_mut()
+                .find(|(slug, _, _)| *slug == def.slug)
+            {
+                entry.1 |= head_granted;
+                entry.2 |= tail_granted;
+            } else {
+                grants_by_slug.push((def.slug, head_granted, tail_granted));
+            }
+        }
+    }
+
+    // One notification per (user, game): one line per challenge that
+    // granted something new, items = everything newly granted.
+    if !grants_by_slug.is_empty() {
+        let mut unlocks = Vec::new();
+        let mut lines = Vec::new();
+        for def in registry {
+            let Some(&(_, head_granted, tail_granted)) = grants_by_slug
+                .iter()
+                .find(|(slug, _, _)| *slug == def.slug)
+            else {
+                continue;
+            };
+            let unlock = challenge_unlock(def, head_granted, tail_granted)?;
+            let items = [("head", &unlock.head), ("tail", &unlock.tail)]
+                .into_iter()
+                .filter_map(|(kind, item)| {
+                    item.as_ref().map(|item| format!("{kind} {}", item.slug))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("{}: {items}", unlock.name));
+            unlocks.push(unlock);
+        }
+        let body = lines.join("\n");
+        let achievements_url = format!(
+            "{}/customizations/achievements",
+            base_url.trim_end_matches('/')
+        );
+        let content = messages::achievement_earned(&unlocks, &achievements_url);
+        receipts.push(
+            notifications::record_in_tx(
+                &mut tx,
+                NewNotification {
+                    user_id,
+                    kind: NotificationKind::AchievementEarned,
+                    title: content.subject.clone(),
+                    body,
+                    link: Some("/customizations/achievements".to_string()),
+                    email: Some(NewEmail {
+                        subject: Some(content.subject),
+                        text: Some(content.text),
+                        html_body: Some(content.html_body),
+                        recipient: EmailRecipient::User,
+                        claim_imported_account_id: None,
+                        notification_email_request_id: None,
+                    }),
+                },
+            )
+            .await?,
+        );
+    }
+
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit challenge scoring")?;
+    // Post-commit only: notification receipts, then Eyes events.
+    for receipt in receipts {
+        receipt.log_enqueued();
+    }
+    for event in events {
+        cja::product_event!(
+            name: "challenge_attempt",
+            user_id: Some(&user_id),
+            message: "Challenge attempt scored",
+            properties: {
+                slug = event.slug,
+                tier = event.tier,
+                passed = event.passed,
+                via = via,
+                game_id = %game_id,
+                battlesnake_id = %snake_id,
+                snake_name = snake_name.as_str(),
+            }
+        );
+    }
+    Ok(stats)
+}
+
+/// Hourly backstop: score every finished solo game from the last 2
+/// hours. Missed qualifying games are awarded within 1 hour of finish
+/// (hourly cadence + 2h window). A game that errors (e.g. a missing
+/// participant row) is logged and SKIPPED — one poisoned game never
+/// blocks the rest of the window — and the function returns Err after
+/// the loop when any game failed, so the job's bounded retry
+/// re-attempts only the failures (already-scored games skip cheaply).
+pub async fn sweep_recent_games(
+    pool: &PgPool,
+    registry: &[ChallengeDef],
+    base_url: &str,
+) -> cja::Result<ChallengeScoreStats> {
+    if registry.is_empty() {
+        return Ok(ChallengeScoreStats::default());
+    }
+    let game_ids = sqlx::query_scalar!(
+        "SELECT game_id FROM games
+         WHERE game_type = 'Solo' AND status = 'finished'
+           AND finished_at IS NOT NULL AND finished_at > NOW() - INTERVAL '2 hours'
+         ORDER BY finished_at, game_id"
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to list recent solo games for challenge sweep")?;
+    let total = game_ids.len() as u64;
+    let mut stats = ChallengeScoreStats::default();
+    let mut failed = 0u64;
+    for game_id in game_ids {
+        match score_game(pool, registry, game_id, base_url, "sweep").await {
+            Ok(game_stats) => stats += game_stats,
+            Err(error) => {
+                tracing::error!(
+                    game_id = %game_id,
+                    error = %format!("{error:#}"),
+                    "Failed to sweep solo challenge game"
+                );
+                failed += 1;
+            }
+        }
+    }
+    tracing::info!(
+        games = total,
+        attempts = stats.attempts,
+        clears = stats.clears,
+        grants = stats.grants,
+        failed,
+        "Challenge sweep scored recent solo games"
+    );
+    if failed > 0 {
+        return Err(eyre!(
+            "challenge sweep: {failed} of {total} game(s) failed scoring — see error logs"
+        ));
+    }
+    Ok(stats)
+}
+
+/// Admin retry: re-score the game behind one ERRORED attempt. Refuses
+/// non-errored attempts and attempts whose challenge/tier is no longer
+/// defined in the registry — both BEFORE deleting anything, so a refused
+/// retry leaves the row untouched — then deletes the row and re-scores
+/// with via = "retry". Err when the attempt is missing, not errored, or
+/// no longer defined.
+pub async fn retry_attempt(
+    pool: &PgPool,
+    registry: &[ChallengeDef],
+    attempt_id: Uuid,
+    base_url: &str,
+) -> cja::Result<ChallengeScoreStats> {
+    let attempt = sqlx::query!(
+        "SELECT game_id, challenge, tier, error FROM challenge_attempts WHERE challenge_attempt_id = $1",
+        attempt_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to read challenge attempt")?;
+    let Some(attempt) = attempt else {
+        return Err(eyre!("challenge attempt {attempt_id} not found"));
+    };
+    if attempt.error.is_none() {
+        return Err(eyre!("only errored attempts can be retried"));
+    }
+    let def = registry
+        .iter()
+        .find(|def| def.slug == attempt.challenge)
+        .ok_or_else(|| eyre!("challenge {} is no longer defined", attempt.challenge))?;
+    let tier_defined = match attempt.tier.as_str() {
+        "base" => true,
+        "hard" => def.hard.is_some(),
+        _ => false,
+    };
+    if !tier_defined {
+        return Err(eyre!("challenge {} is no longer defined", attempt.challenge));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .wrap_err("Failed to begin challenge attempt retry")?;
+    sqlx::query!(
+        "DELETE FROM challenge_attempts WHERE challenge_attempt_id = $1",
+        attempt_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to delete challenge attempt")?;
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit challenge attempt retry")?;
+    score_game(pool, registry, attempt.game_id, base_url, "retry").await
+}
+
+/// Build the unlock line payload for one challenge, mirroring
+/// [`crate::customizations::achievements::achievement_unlock`]:
+/// display names via the catalog defs, PNG URLs via the OG renderer.
+fn challenge_unlock(
+    def: &ChallengeDef,
+    head_granted: bool,
+    tail_granted: bool,
+) -> cja::Result<AchievementUnlock> {
+    let reward = def
+        .reward
+        .ok_or_else(|| eyre!("Challenge {} granted items with no reward", def.name))?;
+    let head = if head_granted {
+        let slug = reward.head.slug();
+        Some(UnlockedItem {
+            display_name: reward.head.def().display_name.to_string(),
+            slug: slug.to_string(),
+            png_url: crate::routes::og::customization_png_url(AssetKind::Head, slug)
+                .ok_or_else(|| eyre!("Missing head PNG for {}: {slug}", def.name))
+                .wrap_err_with(|| format!("Failed to render {} head", def.name))?,
+        })
+    } else {
+        None
+    };
+    let tail = if tail_granted {
+        let item = reward
+            .tail
+            .ok_or_else(|| eyre!("Missing tail for {}", def.name))?;
+        let slug = item.slug();
+        Some(UnlockedItem {
+            display_name: item.def().display_name.to_string(),
+            slug: slug.to_string(),
+            png_url: crate::routes::og::customization_png_url(AssetKind::Tail, slug)
+                .ok_or_else(|| eyre!("Missing tail PNG for {}: {slug}", def.name))
+                .wrap_err_with(|| format!("Failed to render {} tail", def.name))?,
+        })
+    } else {
+        None
+    };
+    Ok(AchievementUnlock {
+        name: def.name.to_string(),
+        head,
+        tail,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Test-only fixtures — NEVER part of PRODUCTION (no-leak rule). The
+    // names deliberately mirror the Season 1 shapes so the framework
+    // covers every planned definition (same-setup thresholds, per-tier
+    // setups, no-reward set members).
+    const SURVIVE_BOX: ChallengeDef = ChallengeDef {
+        slug: "survive_box",
+        name: "Survive the Box",
+        description: "Survive 500 turns (base) or 2,000 turns (hard) of a 7x7 solo game.",
+        // Deliberately Slow and Steady's exact items: with the 'challenge'
+        // grant source the overlap is legal, and the
+        // challenge_source_grants_never_create_achievement_earns test
+        // uses it to pin that challenge grants never fabricate earns.
+        reward: Some(ChallengeReward {
+            head: Head::Turtle,
+            tail: Some(Tail::Turtle),
+        }),
+        set: None,
+        base: ChallengeTierDef {
+            name: "Survive 500",
+            setup: SoloSetup { board: "7x7" },
+            check: ChallengeCheck::SurviveTurns { turns: 500 },
+        },
+        hard: Some(ChallengeTierDef {
+            name: "Survive 2,000",
+            setup: SoloSetup { board: "7x7" },
+            check: ChallengeCheck::SurviveTurns { turns: 2000 },
+        }),
+    };
+
+    const MAX_SNAKE: ChallengeDef = ChallengeDef {
+        slug: "max_snake",
+        name: "Maximum Snake",
+        description: "Reach length 48 (base) or 50 (hard) in a 7x7 solo game.",
+        reward: Some(ChallengeReward {
+            head: Head::Antelope,
+            tail: Some(Tail::Antelope),
+        }),
+        set: None,
+        base: ChallengeTierDef {
+            name: "Length 48",
+            setup: SoloSetup { board: "7x7" },
+            check: ChallengeCheck::BodyLength { length: 48 },
+        },
+        hard: Some(ChallengeTierDef {
+            name: "Length 50",
+            setup: SoloSetup { board: "7x7" },
+            check: ChallengeCheck::BodyLength { length: 50 },
+        }),
+    };
+
+    const CORNERS_FRAME: ChallengeDef = ChallengeDef {
+        slug: "corners_frame",
+        name: "Occupy 4 Corners",
+        description: "Cover all four corners of a 19x19 board (base); fill the perfect frame on 11x11 (hard).",
+        reward: Some(ChallengeReward {
+            head: Head::Rose,
+            tail: Some(Tail::Rose),
+        }),
+        set: None,
+        base: ChallengeTierDef {
+            name: "Occupy 4 Corners",
+            setup: SoloSetup { board: "19x19" },
+            check: ChallengeCheck::OccupyCorners,
+        },
+        hard: Some(ChallengeTierDef {
+            name: "Perfect Frame",
+            setup: SoloSetup { board: "11x11" },
+            check: ChallengeCheck::PerfectFrame,
+        }),
+    };
+
+    const AVOID_WALLS_STARTER: ChallengeDef = ChallengeDef {
+        slug: "avoid_walls",
+        name: "Avoid Walls",
+        description: "Survive 100 turns of a 7x7 solo game.",
+        reward: None,
+        set: Some("starter_ladder"),
+        base: ChallengeTierDef {
+            name: "Avoid Walls",
+            setup: SoloSetup { board: "7x7" },
+            check: ChallengeCheck::SurviveTurns { turns: 100 },
+        },
+        hard: None,
+    };
+
+    fn fixture_registry() -> Vec<ChallengeDef> {
+        vec![SURVIVE_BOX, MAX_SNAKE, CORNERS_FRAME, AVOID_WALLS_STARTER]
+    }
+
+    fn frames(turns: std::ops::RangeInclusive<i32>, body: &[(i32, i32)]) -> SoloGameFrames {
+        SoloGameFrames {
+            board: (7, 7),
+            frames: turns
+                .step_by(1)
+                .map(|turn| SoloFrame {
+                    turn,
+                    body: body.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    fn edge_cells(size: i32) -> Vec<(i32, i32)> {
+        let mut cells = Vec::new();
+        for x in 0..size {
+            cells.push((x, 0));
+            cells.push((x, size - 1));
+        }
+        for y in 1..size - 1 {
+            cells.push((0, y));
+            cells.push((size - 1, y));
+        }
+        cells
+    }
+
+    async fn user(pool: &PgPool, number: i64) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
+        )
+        .bind(number)
+        .bind(format!("challenge-{number}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, $2, 'https://example.com') RETURNING battlesnake_id",
+        )
+        .bind(owner)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn game(
+        pool: &PgPool,
+        board: &str,
+        game_type: &str,
+        status: &str,
+        age_minutes: Option<i32>,
+    ) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO games (board_size, game_type, status, finished_at) \
+             VALUES ($1, $2, $3, \
+                     CASE WHEN $4::int IS NULL THEN NULL \
+                          ELSE NOW() - $4 * INTERVAL '1 minute' END) \
+             RETURNING game_id",
+        )
+        .bind(board)
+        .bind(game_type)
+        .bind(status)
+        .bind(age_minutes)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn solo_game(pool: &PgPool, board: &str, age_minutes: Option<i32>) -> Uuid {
+        game(pool, board, GameType::Solo.as_str(), "finished", age_minutes).await
+    }
+
+    async fn participant(pool: &PgPool, game_id: Uuid, snake_id: Uuid) {
+        sqlx::query("INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement) VALUES ($1, $2, 1)")
+            .bind(game_id)
+            .bind(snake_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn frame(turn: i32, body: &[(i32, i32)]) -> serde_json::Value {
+        serde_json::json!({
+            "Turn": turn,
+            "Snakes": [{
+                "ID": "solo",
+                "Name": "Solo Snake",
+                "Body": body.iter()
+                    .map(|&(x, y)| serde_json::json!({"X": x, "Y": y}))
+                    .collect::<Vec<_>>(),
+                "Health": 100,
+            }],
+            "Food": [],
+            "Hazards": [],
+        })
+    }
+
+    async fn turn_row(pool: &PgPool, game_id: Uuid, turn: i32, frame_data: Option<serde_json::Value>) {
+        sqlx::query("INSERT INTO turns (game_id, turn_number, frame_data) VALUES ($1, $2, $3)")
+            .bind(game_id)
+            .bind(turn)
+            .bind(frame_data)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn dense_frames(pool: &PgPool, game_id: Uuid, to_turn: i32, step: usize) {
+        for turn in (0..=to_turn).step_by(step) {
+            turn_row(pool, game_id, turn, Some(frame(turn, &[(3, 3), (3, 2), (3, 1)]))).await;
+        }
+    }
+
+    async fn count(pool: &PgPool, sql: &'static str, game_or_user: Uuid) -> i64 {
+        sqlx::query_scalar::<_, i64>(sql)
+            .bind(game_or_user)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    // --- Pure unit tests ---
+
+    #[test]
+    fn production_registry_is_empty() {
+        assert!(PRODUCTION.is_empty());
+        assert!(production_registry().is_empty());
+    }
+
+    #[test]
+    fn validate_registry_accepts_fixture_and_rejects_bad_definitions() {
+        assert_eq!(validate_registry(&fixture_registry()), Ok(()));
+
+        let mut duplicate = fixture_registry();
+        duplicate.push(SURVIVE_BOX);
+        assert!(validate_registry(&duplicate)
+            .unwrap_err()
+            .contains("duplicate challenge slug survive_box"));
+
+        let no_tail = ChallengeDef {
+            slug: "no_tail",
+            name: "No Tail",
+            description: "A hard tier without a tail reward.",
+            reward: Some(ChallengeReward {
+                head: Head::Rose,
+                tail: None,
+            }),
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: Some(ChallengeTierDef {
+                name: "Hard",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 20 },
+            }),
+        };
+        assert!(validate_registry(&[no_tail])
+            .unwrap_err()
+            .contains("hard tier without a tail reward"));
+
+        let custom_board = ChallengeDef {
+            slug: "custom_board",
+            name: "Custom Board",
+            description: "A non-standard board size.",
+            reward: Some(ChallengeReward {
+                head: Head::Rose,
+                tail: Some(Tail::Rose),
+            }),
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "13x13" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+        };
+        assert!(validate_registry(&[custom_board])
+            .unwrap_err()
+            .contains("non-standard board 13x13"));
+
+        let empty_name = ChallengeDef {
+            slug: "empty_name",
+            name: "",
+            description: "An empty name.",
+            reward: None,
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+        };
+        assert!(validate_registry(&[empty_name])
+            .unwrap_err()
+            .contains("empty name"));
+
+        let set_with_reward = ChallengeDef {
+            slug: "set_with_reward",
+            name: "Set With Reward",
+            description: "A set member with its own reward.",
+            reward: Some(ChallengeReward {
+                head: Head::Rose,
+                tail: Some(Tail::Rose),
+            }),
+            set: Some("starter_ladder"),
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+        };
+        assert!(validate_registry(&[set_with_reward])
+            .unwrap_err()
+            .contains("set member with its own reward"));
+    }
+
+    #[test]
+    fn survive_turns_clears_at_threshold_frame() {
+        // Frames to turn 600: the earning turn is the first frame at or
+        // past 500 — 500, not 600.
+        let game = frames(0..=600, &[(3, 3)]);
+        assert_eq!(
+            ChallengeCheck::SurviveTurns { turns: 500 }
+                .first_clear(&game)
+                .unwrap(),
+            Some(500)
+        );
+    }
+
+    #[test]
+    fn survive_turns_death_frame_clears_at_threshold() {
+        // The snake dies ON turn 500: the death frame is the last frame
+        // and still counts (Play's solo_survival scored game.turn). Do
+        // NOT "fix" this to require a living snake in the threshold frame.
+        let game = frames(0..=500, &[(3, 3)]);
+        assert_eq!(
+            ChallengeCheck::SurviveTurns { turns: 500 }
+                .first_clear(&game)
+                .unwrap(),
+            Some(500)
+        );
+    }
+
+    #[test]
+    fn survive_turns_rolled_back_turn_never_clears() {
+        // Real frames stop at 400; a rolled-back NULL frame row at 600 is
+        // filtered by the loader, so no frame ever reaches 500 — a naive
+        // MAX(turn_number) predicate would clear here.
+        let game = frames(0..=400, &[(3, 3)]);
+        assert_eq!(
+            ChallengeCheck::SurviveTurns { turns: 500 }
+                .first_clear(&game)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn body_length_counts_raw_entries() {
+        // 50 raw entries: 48 distinct on-board cells, one stacked
+        // duplicate, and an off-board head at (7, 0) — Maximum Snake's
+        // real end shape. Deduping caps 7x7 at 49 cells, so any
+        // distinct-cell count false-fails this.
+        let mut body: Vec<(i32, i32)> = (0..7)
+            .flat_map(|y| (0..7).map(move |x| (x, y)))
+            .take(48)
+            .collect();
+        body.push(body[0]);
+        body.push((7, 0));
+        assert_eq!(body.len(), 50);
+        let game = SoloGameFrames {
+            board: (7, 7),
+            frames: vec![
+                SoloFrame {
+                    turn: 336,
+                    body: vec![(0, 0), (0, 1)],
+                },
+                SoloFrame { turn: 337, body },
+            ],
+        };
+        assert_eq!(
+            ChallengeCheck::BodyLength { length: 50 }
+                .first_clear(&game)
+                .unwrap(),
+            Some(337)
+        );
+    }
+
+    #[test]
+    fn body_length_near_miss() {
+        let game = SoloGameFrames {
+            board: (7, 7),
+            frames: vec![SoloFrame {
+                turn: 300,
+                body: vec![(0, 0); 47],
+            }],
+        };
+        assert_eq!(
+            ChallengeCheck::BodyLength { length: 50 }
+                .first_clear(&game)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn occupy_corners_set_semantics() {
+        let corners = vec![(0, 0), (0, 0), (18, 0), (0, 18), (18, 18), (9, 9)];
+        let covered = SoloGameFrames {
+            board: (19, 19),
+            frames: vec![
+                SoloFrame {
+                    turn: 10,
+                    body: vec![(9, 9)],
+                },
+                SoloFrame {
+                    turn: 11,
+                    body: corners.clone(),
+                },
+            ],
+        };
+        // A duplicated corner cell doesn't change the set: still clears.
+        assert_eq!(
+            ChallengeCheck::OccupyCorners
+                .first_clear(&covered)
+                .unwrap(),
+            Some(11)
+        );
+
+        // False-clear case: a long body hugging three corners (with
+        // stacked duplicates) never clears while the fourth is missing.
+        let mut three = Vec::new();
+        for x in 0..19 {
+            three.push((x, 0));
+            three.push((x, 18));
+        }
+        for y in 0..19 {
+            three.push((0, y));
+        }
+        let duplicated = three[..10].to_vec();
+        three.extend_from_slice(&duplicated); // stacked duplicates
+        assert!(!three.contains(&(18, 18)));
+        let missed = SoloGameFrames {
+            board: (19, 19),
+            frames: vec![SoloFrame {
+                turn: 20,
+                body: three,
+            }],
+        };
+        assert_eq!(
+            ChallengeCheck::OccupyCorners.first_clear(&missed).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn perfect_frame_set_equality() {
+        // 41 raw entries whose distinct set is exactly the 40 edge cells
+        // (head/tail overlap): length 41 qualifies via set equality.
+        let mut body = edge_cells(11);
+        body.push(body[0]);
+        assert_eq!(body.len(), 41);
+        let game = SoloGameFrames {
+            board: (11, 11),
+            frames: vec![
+                SoloFrame {
+                    turn: 4,
+                    body: vec![(5, 5)],
+                },
+                SoloFrame { turn: 5, body: body.clone() },
+            ],
+        };
+        assert_eq!(
+            ChallengeCheck::PerfectFrame.first_clear(&game).unwrap(),
+            Some(5)
+        );
+
+        // (a) 40+ raw entries all on edges, but one edge cell missing and
+        // another duplicated: a raw edge-segment count >= 40 false-clears.
+        let mut missing_one = edge_cells(11);
+        missing_one.retain(|&cell| cell != (5, 0));
+        missing_one.push(missing_one[0]);
+        assert_eq!(missing_one.len(), 40);
+        let missing = SoloGameFrames {
+            board: (11, 11),
+            frames: vec![SoloFrame {
+                turn: 5,
+                body: missing_one,
+            }],
+        };
+        assert_eq!(
+            ChallengeCheck::PerfectFrame.first_clear(&missing).unwrap(),
+            None
+        );
+
+        // (b) len(body) >= 40 with interior cells covered: never a match.
+        let mut interiorish = edge_cells(11);
+        interiorish.truncate(30);
+        interiorish.extend((1..=10).map(|x| (x, 5)));
+        assert_eq!(interiorish.len(), 40);
+        let interiors = SoloGameFrames {
+            board: (11, 11),
+            frames: vec![SoloFrame {
+                turn: 5,
+                body: interiorish,
+            }],
+        };
+        assert_eq!(
+            ChallengeCheck::PerfectFrame.first_clear(&interiors).unwrap(),
+            None
+        );
+
+        // (c) an off-board cell present: the set has an extra member.
+        let mut with_off_board = edge_cells(11);
+        with_off_board.push((11, 5));
+        let off_board = SoloGameFrames {
+            board: (11, 11),
+            frames: vec![SoloFrame {
+                turn: 5,
+                body: with_off_board,
+            }],
+        };
+        assert_eq!(
+            ChallengeCheck::PerfectFrame
+                .first_clear(&off_board)
+                .unwrap(),
+            None
+        );
+    }
+
+    // --- DB integration tests ---
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn qualifying_game_clears_base_awards_head_and_notifies(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671001).await;
+        let solo = snake(&pool, owner, "challenge survivor").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 1,
+                errors: 0,
+                clears: 1,
+                grants: 1,
+            }
+        );
+
+        let attempts = sqlx::query!(
+            "SELECT challenge, tier, passed, cleared_turn, error, user_id, battlesnake_id
+             FROM challenge_attempts WHERE game_id = $1 ORDER BY tier",
+            game_id,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].challenge, "survive_box");
+        assert_eq!(attempts[0].tier, "base");
+        assert!(attempts[0].passed);
+        assert_eq!(attempts[0].cleared_turn, Some(500));
+        assert_eq!(attempts[0].error, None);
+        assert_eq!(attempts[0].user_id, owner);
+        assert_eq!(attempts[0].battlesnake_id, Some(solo));
+        assert!(!attempts[1].passed, "600 turns < hard threshold 2000");
+        assert_eq!(attempts[1].cleared_turn, None);
+        assert_eq!(attempts[1].error, None);
+
+        let clear = sqlx::query!(
+            "SELECT challenge, tier, battlesnake_id, game_id, turn_number, earned_at
+             FROM challenge_clears WHERE user_id = $1",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clear.challenge, "survive_box");
+        assert_eq!(clear.tier, "base");
+        assert_eq!(clear.battlesnake_id, Some(solo));
+        assert_eq!(clear.game_id, Some(game_id));
+        assert_eq!(clear.turn_number, Some(500));
+        let finished_at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT finished_at FROM games WHERE game_id = $1")
+                .bind(game_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(clear.earned_at, finished_at);
+
+        let grants = sqlx::query!(
+            "SELECT customization_type, slug, source FROM customization_grants WHERE user_id = $1",
+            owner,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].customization_type, "head");
+        assert_eq!(grants[0].slug, "turtle");
+        assert_eq!(grants[0].source, "challenge");
+
+        let row = sqlx::query!(
+            "SELECT n.title, n.body, n.link, e.text FROM notifications n
+             JOIN notification_emails e USING (notification_id)
+             WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.title, "Achievement unlocked: Survive the Box");
+        assert_eq!(row.body, "Survive the Box: head turtle");
+        assert_eq!(row.link.as_deref(), Some("/customizations/achievements"));
+        assert!(row.text.unwrap().contains("set head to \"turtle\""));
+
+        let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
+        assert_eq!(events.len(), 2);
+        let base = events.iter().find(|fields| fields["tier"] == "base").unwrap();
+        assert_eq!(base["slug"], "survive_box");
+        assert_eq!(base["passed"], "true");
+        assert_eq!(base["game_id"], game_id.to_string());
+        assert_eq!(base["via"], "game");
+        let hard = events.iter().find(|fields| fields["tier"] == "hard").unwrap();
+        assert_eq!(hard["slug"], "survive_box");
+        assert_eq!(hard["passed"], "false");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn hard_clear_grants_tail_and_missing_head(pool: PgPool) {
+        let owner = user(&pool, 1671002).await;
+        let solo = snake(&pool, owner, "challenge framer").await;
+        // 11x11: only CORNERS_FRAME's hard tier (PerfectFrame) matches.
+        let game_id = solo_game(&pool, "11x11", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        turn_row(&pool, game_id, 4, Some(frame(4, &[(5, 5)]))).await;
+        turn_row(&pool, game_id, 5, Some(frame(5, &edge_cells(11)))).await;
+
+        let registry = [CORNERS_FRAME];
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 1,
+                passed: 1,
+                errors: 0,
+                clears: 1,
+                grants: 2,
+            }
+        );
+
+        // Rule 8: a hard clear grants the tail AND the head when missing —
+        // and does NOT insert a base clear row.
+        let tiers: Vec<String> = sqlx::query_scalar(
+            "SELECT tier FROM challenge_clears WHERE user_id = $1 ORDER BY tier",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(tiers, vec!["hard".to_string()]);
+
+        let grants: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT customization_type, slug, source FROM customization_grants WHERE user_id = $1 ORDER BY customization_type",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            grants,
+            vec![
+                ("head".to_string(), "rose".to_string(), "challenge".to_string()),
+                ("tail".to_string(), "rose".to_string(), "challenge".to_string()),
+            ]
+        );
+
+        let row = sqlx::query!(
+            "SELECT title, body FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.title, "Achievement unlocked: Occupy 4 Corners");
+        assert_eq!(row.body, "Occupy 4 Corners: head rose, tail rose");
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(notifications, 1, "one notification, not one per item");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn same_setup_hard_clear_also_clears_base(pool: PgPool) {
+        let owner = user(&pool, 1671003).await;
+        let solo = snake(&pool, owner, "challenge marathon").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 2500, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 2,
+                errors: 0,
+                clears: 2,
+                grants: 2,
+            }
+        );
+
+        let clears = sqlx::query!(
+            "SELECT tier, turn_number FROM challenge_clears WHERE user_id = $1 ORDER BY tier",
+            owner,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clears.len(), 2);
+        assert_eq!(clears[0].tier, "base");
+        assert_eq!(clears[0].turn_number, Some(500));
+        assert_eq!(clears[1].tier, "hard");
+        assert_eq!(clears[1].turn_number, Some(2000));
+
+        let row = sqlx::query!(
+            "SELECT title, body FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.body, "Survive the Box: head turtle, tail turtle");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn non_qualifying_games_award_nothing(pool: PgPool) {
+        let owner = user(&pool, 1671004).await;
+        let solo = snake(&pool, owner, "challenge bystander").await;
+        let registry = [SURVIVE_BOX, MAX_SNAKE, AVOID_WALLS_STARTER];
+
+        // An 11x11 solo game against the 7x7-only registry: nothing.
+        let mismatched = solo_game(&pool, "11x11", Some(0)).await;
+        participant(&pool, mismatched, solo).await;
+        dense_frames(&pool, mismatched, 600, 100).await;
+        let stats = score_game(&pool, &registry, mismatched, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+                mismatched
+            ).await,
+            0
+        );
+
+        // A finished Standard 2-snake game: nothing.
+        let standard = game(&pool, "11x11", GameType::Standard.as_str(), "finished", Some(0)).await;
+        participant(&pool, standard, solo).await;
+        let rival = snake(&pool, owner, "challenge rival").await;
+        participant(&pool, standard, rival).await;
+        dense_frames(&pool, standard, 600, 100).await;
+        let stats = score_game(&pool, &registry, standard, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+
+        // A waiting solo game: nothing.
+        let waiting = game(&pool, "7x7", GameType::Solo.as_str(), "waiting", None).await;
+        participant(&pool, waiting, solo).await;
+        let stats = score_game(&pool, &registry, waiting, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+
+        // A solo game stored with a lowercase game_type string: the
+        // display-string comparison matches nothing.
+        let lowercase =
+            game(&pool, "7x7", "solo", "finished", Some(0)).await;
+        participant(&pool, lowercase, solo).await;
+        dense_frames(&pool, lowercase, 600, 100).await;
+        let stats = score_game(&pool, &registry, lowercase, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+
+        // A nonexistent game id: default stats, no error.
+        let stats = score_game(&pool, &registry, Uuid::new_v4(), "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE user_id = $1",
+                owner
+            ).await,
+            0,
+            "no attempts for any non-qualifying game"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+                owner
+            ).await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                owner
+            ).await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+                owner
+            ).await,
+            0
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn reruns_and_sweep_do_not_double_award_or_notify(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671005).await;
+        let solo = snake(&pool, owner, "challenge rescorer").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        let first = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(first.grants, 1);
+        let second = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(second, ChallengeScoreStats::default());
+        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+            .await
+            .unwrap();
+        assert_eq!(
+            swept,
+            ChallengeScoreStats::default(),
+            "the sweep path skips already-scored games too"
+        );
+
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+                owner
+            ).await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                owner
+            ).await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+                owner
+            ).await,
+            1
+        );
+        let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
+        assert_eq!(events.len(), 2);
+        let base_events = events
+            .iter()
+            .filter(|fields| fields["tier"] == "base")
+            .count();
+        assert_eq!(base_events, 1, "the base event fires exactly once");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn concurrent_scoring_does_not_double_notify(pool: PgPool) {
+        let owner = user(&pool, 1671006).await;
+        let solo = snake(&pool, owner, "challenge racer").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        let (a, b) = tokio::join!(
+            score_game(&pool, &registry, game_id, "https://arena.example", "game"),
+            score_game(&pool, &registry, game_id, "https://arena.example", "game"),
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(a.attempts + b.attempts, 2);
+        assert_eq!(a.clears + b.clears, 1);
+        assert_eq!(a.grants + b.grants, 1);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+                owner
+            ).await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+                owner
+            ).await,
+            1
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn errored_check_is_recorded_and_never_retried(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671007).await;
+        let solo = snake(&pool, owner, "challenge corrupt").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+        sqlx::query("UPDATE turns SET frame_data = '{\"Turn\": 500}' WHERE game_id = $1 AND turn_number = 500")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let registry = [SURVIVE_BOX];
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 0,
+                errors: 2,
+                clears: 0,
+                grants: 0,
+            }
+        );
+
+        let attempts = sqlx::query!(
+            "SELECT tier, passed, cleared_turn, error FROM challenge_attempts WHERE game_id = $1 ORDER BY tier",
+            game_id,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts.len(), 2);
+        for attempt in &attempts {
+            assert!(!attempt.passed);
+            assert_eq!(attempt.cleared_turn, None);
+            let error = attempt.error.as_deref().unwrap();
+            assert!(
+                error.contains("frame 500"),
+                "error should name the frame: {error}"
+            );
+        }
+
+        for table in ["challenge_clears", "customization_grants", "notifications"] {
+            let sql = match table {
+                "challenge_clears" => "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+                "customization_grants" => "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                _ => "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            };
+            let rows: i64 = sqlx::query_scalar(sql)
+                .bind(owner)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(rows, 0, "errored checks award nothing: {table}");
+        }
+        let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
+        assert!(events.is_empty(), "errored attempts emit no event");
+
+        // The recorded rows are the retry-stop: a rerun and the sweep
+        // both leave the game untouched.
+        let again = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(again, ChallengeScoreStats::default());
+        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+            .await
+            .unwrap();
+        assert_eq!(swept, ChallengeScoreStats::default());
+        let rows: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+            game_id,
+        ).await;
+        assert_eq!(rows, 2, "no new attempt rows from rerun or sweep");
+
+        // A finished solo game with zero turns rows: errored attempts
+        // with "no frames" (deterministic, honest, retryable-but-hopeless).
+        let empty = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, empty, solo).await;
+        let stats = score_game(&pool, &registry, empty, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats.attempts, 2);
+        assert_eq!(stats.errors, 2);
+        let errors: Vec<String> = sqlx::query_scalar(
+            "SELECT error FROM challenge_attempts WHERE game_id = $1",
+        )
+        .bind(empty)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(errors.iter().all(|error| error == "no frames"));
+
+        // Rolled-back shape: real frames to 400 plus a NULL frame_data row
+        // at 600 — the NULL row never counts as a frame (the DB variant
+        // of the pure rolled-back-turn trap).
+        let rolled_back = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, rolled_back, solo).await;
+        dense_frames(&pool, rolled_back, 400, 100).await;
+        turn_row(&pool, rolled_back, 600, None).await;
+        let stats = score_game(&pool, &registry, rolled_back, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 0,
+                errors: 0,
+                clears: 0,
+                grants: 0,
+            },
+            "a clean fail, not an error: MAX(turn_number) would have cleared"
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn admin_retry_rescores_after_fix(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671008).await;
+        let solo = snake(&pool, owner, "challenge retryee").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+        sqlx::query("UPDATE turns SET frame_data = '{\"Turn\": 500}' WHERE game_id = $1 AND turn_number = 500")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let registry = [SURVIVE_BOX];
+        let errored = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(errored.errors, 2);
+        let base_attempt_id: Uuid = sqlx::query_scalar(
+            "SELECT challenge_attempt_id FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+        )
+        .bind(game_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Restore the frame body, then retry the errored attempt.
+        sqlx::query("UPDATE turns SET frame_data = $2 WHERE game_id = $1 AND turn_number = 500")
+            .bind(game_id)
+            .bind(frame(500, &[(3, 3), (3, 2), (3, 1)]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stats = retry_attempt(&pool, &registry, base_attempt_id, "https://arena.example")
+            .await
+            .unwrap();
+        assert_eq!(stats.passed, 1);
+        assert_eq!(stats.clears, 1);
+        assert_eq!(stats.grants, 1);
+
+        // The old errored row is gone; a new passed attempt exists.
+        let rows = sqlx::query!(
+            "SELECT passed, cleared_turn, error FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+            game_id,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1, "the errored row was replaced");
+        assert!(rows[0].passed);
+        assert_eq!(rows[0].cleared_turn, Some(500));
+        assert_eq!(rows[0].error, None);
+        let clear: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(clear, 1);
+        let grants: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(grants, 1);
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(notifications, 1);
+
+        // Exactly one challenge_attempt event for (game, challenge, tier):
+        // the errored attempt never emitted one, the retried pass did.
+        let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["slug"], "survive_box");
+        assert_eq!(events[0]["tier"], "base");
+        assert_eq!(events[0]["passed"], "true");
+        assert_eq!(events[0]["via"], "retry");
+
+        // A retried CLEANLY-PASSED attempt is refused and left untouched.
+        let passed_id: Uuid = sqlx::query_scalar(
+            "SELECT challenge_attempt_id FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+        )
+        .bind(game_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let refused = retry_attempt(&pool, &registry, passed_id, "https://arena.example").await;
+        let message = format!("{}", refused.unwrap_err());
+        assert!(
+            message.contains("only errored attempts can be retried"),
+            "{message}"
+        );
+        let untouched: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
+            passed_id,
+        ).await;
+        assert_eq!(untouched, 1);
+
+        // An unknown attempt id errors.
+        let unknown = retry_attempt(&pool, &registry, Uuid::new_v4(), "https://arena.example").await;
+        let message = format!("{}", unknown.unwrap_err());
+        assert!(message.contains("not found"), "{message}");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn sweep_covers_missed_game_within_window(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let recent_owner = user(&pool, 1671009).await;
+        let recent_snake = snake(&pool, recent_owner, "challenge missed").await;
+        let recent = solo_game(&pool, "7x7", Some(30)).await;
+        participant(&pool, recent, recent_snake).await;
+        dense_frames(&pool, recent, 600, 100).await;
+
+        // Outside the 2h window: never touched.
+        let old_owner = user(&pool, 1671010).await;
+        let old_snake = snake(&pool, old_owner, "challenge ancient").await;
+        let old = solo_game(&pool, "7x7", Some(180)).await;
+        participant(&pool, old, old_snake).await;
+        dense_frames(&pool, old, 600, 100).await;
+
+        // Already fully scored: contributes zero new attempts.
+        let scored_owner = user(&pool, 1671017).await;
+        let scored_snake = snake(&pool, scored_owner, "challenge prescored").await;
+        let scored = solo_game(&pool, "7x7", Some(30)).await;
+        participant(&pool, scored, scored_snake).await;
+        dense_frames(&pool, scored, 600, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        score_game(&pool, &registry, scored, "https://arena.example", "game")
+            .await
+            .unwrap();
+
+        let stats = sweep_recent_games(&pool, &registry, "https://arena.example")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 1,
+                errors: 0,
+                clears: 1,
+                grants: 1,
+            }
+        );
+
+        // The missed game was awarded by the sweep.
+        let clear: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+            recent_owner,
+        ).await;
+        assert_eq!(clear, 1);
+        let grants: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            recent_owner,
+        ).await;
+        assert_eq!(grants, 1);
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            recent_owner,
+        ).await;
+        assert_eq!(notifications, 1);
+
+        // The old game scored nothing.
+        let old_attempts: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+            old,
+        ).await;
+        assert_eq!(old_attempts, 0);
+        let old_notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            old_owner,
+        ).await;
+        assert_eq!(old_notifications, 0);
+
+        // The pre-scored game contributed nothing new.
+        let scored_notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            scored_owner,
+        ).await;
+        assert_eq!(scored_notifications, 1);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn sweep_continues_past_poisoned_game(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let good_owner = user(&pool, 1671011).await;
+        let good_snake = snake(&pool, good_owner, "challenge healthy").await;
+        let good = solo_game(&pool, "7x7", Some(10)).await;
+        participant(&pool, good, good_snake).await;
+        dense_frames(&pool, good, 600, 100).await;
+
+        let poisoned_owner = user(&pool, 1671012).await;
+        let poisoned_snake = snake(&pool, poisoned_owner, "challenge poisoned").await;
+        let poisoned = solo_game(&pool, "7x7", Some(10)).await;
+        participant(&pool, poisoned, poisoned_snake).await;
+        dense_frames(&pool, poisoned, 600, 100).await;
+        // Poison: the participant row is deleted, so score_game errors
+        // before writing any attempt row.
+        sqlx::query("DELETE FROM game_battlesnakes WHERE game_id = $1")
+            .bind(poisoned)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let registry = [SURVIVE_BOX];
+        let result = sweep_recent_games(&pool, &registry, "https://arena.example").await;
+        let message = format!("{}", result.unwrap_err());
+        assert!(
+            message.contains("1 of 2"),
+            "sweep reports the failure count: {message}"
+        );
+        // The poisoned game's failure was logged with its game id.
+        let poisoned_logs = crate::test_capture::Capture::shared()
+            .log_lines_containing(&poisoned.to_string());
+        assert!(
+            poisoned_logs
+                .iter()
+                .any(|fields| fields
+                    .values()
+                    .any(|value| value.contains("Failed to sweep solo challenge game"))),
+            "the sweep error log names the poisoned game"
+        );
+
+        // One poisoned game never blocks the window: the good game was
+        // scored, cleared, granted, and notified anyway.
+        let good_attempts: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+            good,
+        ).await;
+        assert_eq!(good_attempts, 2);
+        let good_clears: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+            good_owner,
+        ).await;
+        assert_eq!(good_clears, 1);
+        let good_grants: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            good_owner,
+        ).await;
+        assert_eq!(good_grants, 1);
+        let good_notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            good_owner,
+        ).await;
+        assert_eq!(good_notifications, 1);
+        let poisoned_attempts: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+            poisoned,
+        ).await;
+        assert_eq!(poisoned_attempts, 0);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn no_reward_set_member_clears_silently(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671013).await;
+        let solo = snake(&pool, owner, "challenge starter").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 200, 25).await;
+
+        let registry = [AVOID_WALLS_STARTER];
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 1,
+                passed: 1,
+                errors: 0,
+                clears: 1,
+                grants: 0,
+            }
+        );
+
+        let attempt = sqlx::query!(
+            "SELECT challenge, tier, passed, cleared_turn FROM challenge_attempts WHERE game_id = $1",
+            game_id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempt.challenge, "avoid_walls");
+        assert_eq!(attempt.tier, "base");
+        assert!(attempt.passed);
+        assert_eq!(attempt.cleared_turn, Some(100));
+        let clear: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(clear, 1);
+        let grants: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(grants, 0, "no-reward set members grant nothing");
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            owner,
+        ).await;
+        assert_eq!(
+            notifications, 0,
+            "an unlock notification listing zero items would be wrong"
+        );
+        let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["slug"], "avoid_walls");
+        assert_eq!(events[0]["passed"], "true");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn challenge_source_grants_never_create_achievement_earns(pool: PgPool) {
+        let a = user(&pool, 1671014).await;
+        let snake_a = snake(&pool, a, "turtle overlap").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, snake_a).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let balance_before = crate::customizations::token_balance(&pool, a)
+            .await
+            .unwrap();
+        let registry = [SURVIVE_BOX];
+        score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+
+        // Turtle is Slow and Steady's exact item, but the grant source is
+        // 'challenge' — legal overlap, invisible to earn inference.
+        let grant = sqlx::query!(
+            "SELECT source FROM customization_grants WHERE user_id = $1 AND slug = 'turtle'",
+            a,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(grant.source, "challenge");
+        let balance_after = crate::customizations::token_balance(&pool, a)
+            .await
+            .unwrap();
+        assert_eq!(
+            balance_after, balance_before,
+            "challenge rewards never touch the token balance"
+        );
+
+        crate::customizations::achievements::backfill_earns_from_grants(&pool)
+            .await
+            .unwrap();
+        let a_earns: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1",
+            a,
+        ).await;
+        assert_eq!(a_earns, 0, "no achievement_earns fabricated for A");
+
+        // Control: the same turtle slug granted with source =
+        // 'achievement' DOES fabricate the earn — the source, not the
+        // slug, does the separating.
+        let b = user(&pool, 1671015).await;
+        sqlx::query(
+            "INSERT INTO customization_grants (user_id, customization_type, slug, source) \
+             VALUES ($1, 'head', 'turtle', 'achievement')",
+        )
+        .bind(b)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::customizations::achievements::backfill_earns_from_grants(&pool)
+            .await
+            .unwrap();
+        let b_earn: Option<String> = sqlx::query_scalar(
+            "SELECT achievement FROM achievement_earns WHERE user_id = $1",
+        )
+        .bind(b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(b_earn.as_deref(), Some("slow_and_steady"));
+    }
+
+    // --- Admin route tests (the routes use the empty production
+    // registry, so attempt rows are seeded via direct SQL) ---
+
+    use crate::routes::test_support::{create_user_session, signed_session_cookie};
+    use crate::state::AppState;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt as _;
+
+    async fn admin_request(
+        state: &AppState,
+        session: Option<Uuid>,
+        method: &str,
+        path: &str,
+    ) -> axum::response::Response {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(session) = session {
+            builder = builder.header(
+                header::COOKIE,
+                format!(
+                    "{}={}",
+                    crate::models::session::SESSION_COOKIE_NAME,
+                    signed_session_cookie(state, session)
+                ),
+            );
+        }
+        crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn response_body(response: axum::response::Response) -> String {
+        String::from_utf8(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn admin_challenge_retry_routes_guard_and_refuse(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let admin = create_user_session(&state.db, 1671016, true).await;
+        let regular = create_user_session(&state.db, 1671018, false).await;
+
+        // Non-admin (signed in) GET: 403.
+        let response = admin_request(&state, Some(regular), "GET", "/admin/challenges").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        // Seed an errored attempt and a cleanly-passed attempt directly.
+        let owner = user(&pool, 1671019).await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        let errored_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO challenge_attempts \
+             (game_id, challenge, tier, user_id, passed, error) \
+             VALUES ($1, 'ghost', 'base', $2, FALSE, 'frame 3 has no Snakes[0].Body') \
+             RETURNING challenge_attempt_id",
+        )
+        .bind(game_id)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let passed_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO challenge_attempts \
+             (game_id, challenge, tier, user_id, passed, cleared_turn) \
+             VALUES ($1, 'ghost', 'base', $2, TRUE, 500) \
+             RETURNING challenge_attempt_id",
+        )
+        .bind(game_id)
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Admin GET lists the errored attempt with its error text, and
+        // the retry action only appears on errored rows.
+        let response = admin_request(&state, Some(admin), "GET", "/admin/challenges").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = response_body(response).await;
+        assert!(html.contains("frame 3 has no Snakes[0].Body"), "{html}");
+        assert!(html.contains("ghost"));
+        assert!(html.contains(&format!("/admin/challenges/attempts/{errored_id}/retry")));
+        assert!(
+            !html.contains(&format!("/admin/challenges/attempts/{passed_id}/retry")),
+            "no retry action on cleanly-scored rows"
+        );
+
+        // POST retry on an unknown id: 404.
+        let response = admin_request(
+            &state,
+            Some(admin),
+            "POST",
+            &format!("/admin/challenges/attempts/{}/retry", Uuid::new_v4()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // POST retry on a passed (non-errored) attempt: 400, row untouched.
+        let response = admin_request(
+            &state,
+            Some(admin),
+            "POST",
+            &format!("/admin/challenges/attempts/{passed_id}/retry"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let untouched: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
+            passed_id,
+        ).await;
+        assert_eq!(untouched, 1);
+
+        // POST retry on an errored attempt whose challenge slug is not in
+        // the (empty) production registry: 404 "no longer defined", and
+        // the row was NOT deleted (registry resolution precedes the delete).
+        let response = admin_request(
+            &state,
+            Some(admin),
+            "POST",
+            &format!("/admin/challenges/attempts/{errored_id}/retry"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let still: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
+            errored_id,
+        ).await;
+        assert_eq!(still, 1, "a refused retry leaves the row untouched");
+    }
+}

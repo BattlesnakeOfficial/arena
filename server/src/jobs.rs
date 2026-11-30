@@ -340,6 +340,14 @@ impl Job<AppState> for AwardAchievementsForGameJob {
             &app_state.config.base_url,
         )
         .await?;
+        crate::customizations::challenges::score_game(
+            &app_state.db,
+            crate::customizations::challenges::production_registry(),
+            self.game_id,
+            &app_state.config.base_url,
+            "game",
+        )
+        .await?;
         Ok(())
     }
 }
@@ -386,7 +394,18 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
     const NAME: &'static str = "ReconcileRecentAchievementsJob";
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::customizations::achievements::reconcile_recent_achievements(&app_state.db).await?;
+        // Run both hourly backstops, THEN propagate: a failure of one must
+        // not skip the other (each protects different machinery).
+        let achievements =
+            crate::customizations::achievements::reconcile_recent_achievements(&app_state.db).await;
+        let sweep = crate::customizations::challenges::sweep_recent_games(
+            &app_state.db,
+            crate::customizations::challenges::production_registry(),
+            &app_state.config.base_url,
+        )
+        .await;
+        achievements?;
+        sweep?;
         Ok(())
     }
 }

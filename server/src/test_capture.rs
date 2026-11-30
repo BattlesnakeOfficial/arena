@@ -41,8 +41,9 @@ pub(crate) struct Capture {
     /// another span's close events.
     request_seq: Arc<AtomicU64>,
     /// Fields of product events (`battlesnake_created`, `user_authenticated`,
-    /// `achievement_earned`, and the achievement share events) — never
-    /// cleared; each test filters on its own unique ids.
+    /// `achievement_earned`, `challenge_attempt`, and the achievement
+    /// share events) — never cleared; each test filters on its own unique
+    /// ids.
     events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     /// Every event emitted from [`LOG_LINE_TARGETS`], `message` included,
     /// for tests that assert what reaches the log sinks. Never cleared;
@@ -56,6 +57,7 @@ const LOG_LINE_TARGETS: &[&str] = &[
     "arena::discord",
     "arena::snake_client",
     "arena::snake_health_sweeper",
+    "arena::customizations",
 ];
 
 /// Extension payload tying a `server.request` span to its capture sequence.
@@ -124,6 +126,7 @@ where
             | Some("user_authenticated")
             | Some("play_claim_succeeded")
             | Some("achievement_earned")
+            | Some("challenge_attempt")
             | Some("share_page_view")
             | Some("share_action")
             | Some("share_cta_click")
