@@ -1305,6 +1305,10 @@ mod tests {
         let mut three = Vec::new();
         for x in 0..19 {
             three.push((x, 0));
+        }
+        // Row 18 stops one cell short: the fourth corner (18, 18) stays
+        // uncovered — three corners hugged, the fourth missing.
+        for x in 0..18 {
             three.push((x, 18));
         }
         for y in 0..19 {
@@ -2400,7 +2404,7 @@ mod tests {
         let passed_id: Uuid = sqlx::query_scalar(
             "INSERT INTO challenge_attempts \
              (game_id, challenge, tier, user_id, passed, cleared_turn) \
-             VALUES ($1, 'ghost', 'base', $2, TRUE, 500) \
+             VALUES ($1, 'phantom', 'base', $2, TRUE, 500) \
              RETURNING challenge_attempt_id",
         )
         .bind(game_id)

@@ -119,13 +119,25 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
         "/conduct",
         "/privacy",
         "/terms",
-        "/api/stats",
         "/robots.txt",
     ];
     for path in anonymous_paths {
         let body = get_ok(&state, None, path).await;
         assert_no_challenge_content(&body, path);
     }
+
+    // /api/stats is admin-API-gated: an anonymous request gets 401 —
+    // assert no challenge content leaks in that body either.
+    let response = request(&state, None, "GET", "/api/stats").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "/api/stats");
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert_no_challenge_content(&body, "/api/stats");
 
     let signed_paths = ["/me", "/battlesnakes", "/notifications", "/notifications/drawer"];
     for path in signed_paths {

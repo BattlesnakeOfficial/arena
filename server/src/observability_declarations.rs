@@ -548,6 +548,7 @@ fn metrics() -> Result<Vec<NamedMetric>, String> {
         .display_name("Challenge attempts passed")
         .filter("passed", FilterOperator::Eq, true)
         .unit("attempts")
+        .bucket_seconds(86_400)
         .build()?,
         ProductMetricBuilder::count("product.challenges.by_slug", "challenge_attempt")
         .display_name("Challenge attempts by challenge")
