@@ -472,7 +472,14 @@ pub async fn redeem_code(
     flasher: Flasher,
     Form(form): Form<RedeemCodeForm>,
 ) -> ServerResult<axum::response::Response, StatusCode> {
-    let outcome = codes::redeem(&state.db, user.user_id, &form.code).await?;
+    let outcome = codes::redeem(
+        &state.db,
+        user.user_id,
+        &form.code,
+        customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?;
     let (status, message) = match outcome {
         RedeemOutcome::Granted { name, kind, slug } => {
             if let Err(error) = flasher
@@ -492,6 +499,9 @@ pub async fn redeem_code(
             StatusCode::CONFLICT,
             "You already unlocked this item. The code wasn't used.",
         ),
+        // DEV-2119: generic on purpose — the item is not released yet, so
+        // the message must not name what the code unlocks.
+        RedeemOutcome::NotYetAvailable => (StatusCode::CONFLICT, "This code is not available yet"),
         RedeemOutcome::RateLimited => (
             StatusCode::TOO_MANY_REQUESTS,
             "Too many failed redemptions. Try again later",
@@ -1225,6 +1235,34 @@ mod tests {
         // Sanity: the page itself still renders.
         assert!(hidden.contains("<h1>Customizations</h1>"));
         assert!(hidden.contains("head: default"));
+
+        // A grant holder sees the same hidden catalog (round-2 review):
+        // imported and admin-granted holders are in scope, and a
+        // regression like `item_live(...) || granted.contains(...)` would
+        // leak the head's slug, name, and art to them while the
+        // empty-granted render above still passes.
+        let mut holder = HashSet::new();
+        holder.insert((Head::KIND.to_string(), "antelope".to_string()));
+        let holder_hidden = catalog_body(
+            None,
+            &holder,
+            0,
+            0,
+            None,
+            &antelope_challenge(None, future),
+            now,
+        )
+        .into_string();
+        assert!(
+            !holder_hidden.contains("head: antelope"),
+            "unreleased head leaked to a grant holder"
+        );
+        assert!(!holder_hidden.contains("snakes/heads/antelope.svg"));
+        // The display name "Antelope" belongs to both the hidden head and
+        // the visible unrewarded tail; only the tail's card may print it
+        // (its title attribute and text node — two occurrences).
+        assert_eq!(hidden.matches("Antelope").count(), 2);
+        assert_eq!(holder_hidden.matches("Antelope").count(), 2);
 
         // Released: it reappears, and a granted user sees the Unlocked
         // badge on the now-visible card.

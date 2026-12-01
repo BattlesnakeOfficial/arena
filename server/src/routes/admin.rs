@@ -2770,7 +2770,9 @@ mod tests {
             .unwrap();
         let player = session_user_id(&db, regular_session).await;
         assert!(matches!(
-            codes::redeem(&db, player, code).await.unwrap(),
+            codes::redeem(&db, player, code, &[], chrono::Utc::now())
+                .await
+                .unwrap(),
             codes::RedeemOutcome::Granted { .. }
         ));
         let disable = code_request(
@@ -2796,9 +2798,15 @@ mod tests {
         );
         let third = create_user_session(&db, 164573, false).await;
         assert_eq!(
-            codes::redeem(&db, session_user_id(&db, third).await, code)
-                .await
-                .unwrap(),
+            codes::redeem(
+                &db,
+                session_user_id(&db, third).await,
+                code,
+                &[],
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap(),
             codes::RedeemOutcome::Disabled
         );
         let grants: i64 = sqlx::query_scalar(

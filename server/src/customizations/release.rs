@@ -63,14 +63,23 @@ impl Schedule {
 impl Release {
     pub const LIVE: Self = Self { schedule: None };
 
-    /// Construct a scheduled release. `DateTime::timestamp` is `const fn`
-    /// in the locked chrono (0.4.40), so `teaser_at > release_at` panics
-    /// at compile time for code-defined schedules — the same rule
-    /// `Schedule::validate` enforces at runtime for runtime-built ones.
+    /// Construct a scheduled release. The teaser-vs-release ordering
+    /// check uses full-instant precision — epoch seconds alone truncate
+    /// nanoseconds, so a teaser within the same second *after* release
+    /// would slip past a seconds-only comparison. Both `timestamp()` and
+    /// `timestamp_subsec_nanos()` are `const fn` in the locked chrono
+    /// (0.4.40), so the check panics at compile time for code-defined
+    /// schedules — the same rule `Schedule::validate` enforces at runtime
+    /// for runtime-built ones.
     pub const fn scheduled(teaser_at: Option<DateTime<Utc>>, release_at: DateTime<Utc>) -> Self {
         if let Some(teaser_at) = teaser_at {
+            let teaser_secs = teaser_at.timestamp();
+            let release_secs = release_at.timestamp();
             assert!(
-                teaser_at.timestamp() <= release_at.timestamp(),
+                teaser_secs < release_secs
+                    || (teaser_secs == release_secs
+                        && teaser_at.timestamp_subsec_nanos()
+                            <= release_at.timestamp_subsec_nanos()),
                 "release: teaser_at must not be after release_at"
             );
         }
