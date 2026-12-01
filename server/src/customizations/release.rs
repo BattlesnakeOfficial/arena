@@ -252,6 +252,16 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_rejects_teaser_after_release_within_same_second() {
+        let release_at = utc(1_800_000_000);
+        let teaser_at = release_at + chrono::Duration::nanoseconds(1);
+        assert!(
+            std::panic::catch_unwind(|| Release::scheduled(Some(teaser_at), release_at)).is_err(),
+            "a teaser after release must be rejected even when both instants share one epoch second"
+        );
+    }
+
+    #[test]
     fn item_live_rewarder_semantics() {
         // Pin the fixture assumption: no achievement rewards the antelope
         // head, so it starts unrewarded.
