@@ -922,8 +922,8 @@ async fn load_leaderboard_card(
     }))
 }
 
-/// GET /og/tournaments/{id}.png — 404 for participants-only tournaments,
-/// which only their participants can see.
+/// GET /og/tournaments/{id}.png — 404 for unlisted (participants_only)
+/// tournaments, which signed-out visitors (and so scrapers) can't see.
 pub async fn tournament_card(
     State(state): State<AppState>,
     Path(file): Path<String>,
@@ -953,14 +953,13 @@ async fn load_tournament_card(
     else {
         return Ok(None);
     };
+    // Scrapers are anonymous: show exactly what a logged-out visitor sees.
+    if !crate::routes::tournament::can_view(&t, None) {
+        return Ok(None);
+    }
     let registrations = tournament::get_registrations_with_details(&state.db, tournament_id)
         .await
         .wrap_err("Failed to get tournament registrations for social card")?;
-    // Scrapers are anonymous: show exactly what a logged-out visitor sees.
-    let participants: Vec<Uuid> = registrations.iter().map(|r| r.user_id).collect();
-    if !crate::routes::tournament::can_view(&t, None, &participants) {
-        return Ok(None);
-    }
 
     let matches = tournament::get_matches_for_tournament(&state.db, tournament_id)
         .await
