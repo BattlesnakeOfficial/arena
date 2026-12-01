@@ -3789,8 +3789,11 @@ mod tests {
         );
 
         // (c) Empty-slot fail-closed: a user holding an achievement-source
-        // grant for a future-scheduled achievement's reward (and no firing
-        // game) gets no earn row from a live record_earns path.
+        // grant for a future-scheduled achievement's reward WINS a 2-snake
+        // game. FirstWin fires (proving record_earns really ran for this
+        // owner), but CrowdPleaser's provenance slot stays empty (2 < 4
+        // participants), and the gate must refuse the
+        // achievement-source-grant branch of record_earns.
         let grant_holder = user(&pool, 1669631).await;
         sqlx::query(
             "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, 'head', 'monkey', 'achievement') ON CONFLICT DO NOTHING",
@@ -3799,11 +3802,13 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // A non-firing live call: a finished game with no qualifying rows
-        // for this user at all.
-        let noop = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        let grant_holder_snake = snake(&pool, grant_holder, "grant holder").await;
+        let fire = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        participant(&pool, fire, grant_holder_snake, 1, None).await;
+        let grant_rival = snake(&pool, user(&pool, 1669632).await, "grant holder rival").await;
+        participant(&pool, fire, grant_rival, 2, None).await;
         let future = chrono::Utc::now() + chrono::Duration::hours(1);
-        award_for_game(&pool, noop, "https://arena.example", |a| {
+        award_for_game(&pool, fire, "https://arena.example", |a| {
             if a == Achievement::CrowdPleaser {
                 super::Release::scheduled(None, future)
             } else {
@@ -3812,6 +3817,20 @@ mod tests {
         })
         .await
         .unwrap();
+        // The call really went through record_earns: FirstWin earned and
+        // granted for this owner.
+        assert!(has(&grants(&pool, grant_holder).await, Head::KIND, "frog"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
+            )
+            .bind(grant_holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "FirstWin earned: record_earns ran for the grant holder"
+        );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
@@ -3920,6 +3939,112 @@ mod tests {
             .unwrap(),
             1,
             "post-release-started game earns through reconcile"
+        );
+    }
+
+    /// The same-user straddle: when a user's EARLIEST qualifying game in
+    /// reconcile's window started pre-release and a later one started
+    /// post-release, the provenance slot holds the pre-release game and
+    /// the earn is DEFERRED this tick (the documented self-heal: the
+    /// post-release game earns once the window slides or through its own
+    /// `AwardAchievementsForGameJob` run). The pre-release game never
+    /// earns either way.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn reconcile_straddle_same_user_defers_the_earn(pool: PgPool) {
+        let owner = user(&pool, 1669651).await;
+        let winner = snake(&pool, owner, "same-user straddler").await;
+        let rivals = [
+            user(&pool, 1669652).await,
+            user(&pool, 1669653).await,
+            user(&pool, 1669654).await,
+            user(&pool, 1669655).await,
+        ];
+        let mut rival_snakes = Vec::new();
+        for (index, rival) in rivals.iter().enumerate() {
+            rival_snakes.push(snake(&pool, *rival, &format!("same-user rival {index}")).await);
+        }
+
+        // Both games finish inside the 2-hour window and the user wins
+        // both outright with 4 snakes. The early game finishes FIRST (it
+        // fills the crowd slot); its start predates the release, the late
+        // game's start postdates it. Release falls between the two starts.
+        let early = game(&pool, GameType::Standard.as_str(), "finished", Some(1)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '90 minutes' WHERE game_id = $1",
+        )
+        .bind(early)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, early, winner, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().take(3).enumerate() {
+            participant(
+                &pool,
+                early,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+        let late = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(late)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, late, winner, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().skip(1).take(3).enumerate() {
+            participant(
+                &pool,
+                late,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+
+        // Captured after seeding: DB-side NOW() rows land before this.
+        let now = chrono::Utc::now();
+        let schedule = super::Release::scheduled(None, now - chrono::Duration::minutes(45));
+        reconcile_recent_achievements(&pool, |a| {
+            if a == Achievement::CrowdPleaser {
+                schedule.clone()
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        // The slot holds the pre-release-started game, so no earn and no
+        // grant this tick — the deferral, not a leak.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0,
+            "earliest-window slot is the pre-release game: the earn defers"
+        );
+        assert!(!has(&grants(&pool, owner).await, Head::KIND, "monkey"));
+        // FirstWin is LIVE, so the same call still earns it — the deferral
+        // is specific to the scheduled achievement.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "live achievements are unaffected by the straddle"
         );
     }
 }

@@ -983,7 +983,22 @@ pub async fn release_preview(
             .into_iter()
             .filter(|a| a.def().release.is_scheduled())
             .collect();
-    let challenges = crate::customizations::challenges::production_registry();
+    // Grouped by state: hidden first, then teaser, then live (the plan's
+    // hidden / teaser / live grouping, as a sort within one table).
+    let state_rank = |release: &crate::customizations::release::Release| -> u8 {
+        if release.live(now) {
+            2
+        } else if release.teaser(now) {
+            1
+        } else {
+            0
+        }
+    };
+    let mut challenges: Vec<&crate::customizations::challenges::ChallengeDef> =
+        crate::customizations::challenges::production_registry()
+            .iter()
+            .collect();
+    challenges.sort_by_key(|def| state_rank(&def.release));
 
     let state_label = |release: &crate::customizations::release::Release| -> &'static str {
         if release.live(now) {
@@ -1027,12 +1042,14 @@ pub async fn release_preview(
                                 td { (def.description) }
                                 td {
                                     code { (Head::KIND) ": " (def.head.slug()) }
+                                    " — " (def.head.def().display_name)
                                     @if let Some(tail) = def.tail {
                                         " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                        " — " (tail.def().display_name)
                                     }
                                 }
                                 td { (release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
-                                td { (release.schedule().expect("scheduled").release_at.format("%Y-%m-%d %H:%M UTC")) }
+                                td { (release.schedule().map_or_else(|| "live".to_string(), |s| s.release_at.format("%Y-%m-%d %H:%M UTC").to_string())) }
                                 td { (state_label(release)) }
                             }
                         }
@@ -1055,8 +1072,10 @@ pub async fn release_preview(
                                 td {
                                     @if let Some(reward) = def.reward {
                                         code { (Head::KIND) ": " (reward.head.slug()) }
+                                        " — " (reward.head.def().display_name)
                                         @if let Some(tail) = reward.tail {
                                             " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                            " — " (tail.def().display_name)
                                         }
                                     } @else {
                                         "—"

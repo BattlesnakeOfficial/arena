@@ -802,9 +802,14 @@ pub async fn leaderboard_card(
     Path(file): Path<String>,
 ) -> ServerResult<Response, StatusCode> {
     let leaderboard_id = png_id(&file)?;
-    let card = load_leaderboard_card(&state, leaderboard_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_leaderboard_card(
+        &state,
+        leaderboard_id,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let bytes = render(move || cards::leaderboard_card(&card)).await?;
     Ok(png(bytes, HOUR))
 }
@@ -815,6 +820,8 @@ const LADDER_ROWS: i64 = 5;
 async fn load_leaderboard_card(
     state: &AppState,
     leaderboard_id: Uuid,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<Option<LeaderboardCard>> {
     let Some(lb) = leaderboard::get_leaderboard_by_id(&state.db, leaderboard_id)
         .await
@@ -878,30 +885,38 @@ async fn load_leaderboard_card(
         rows: top
             .into_iter()
             .zip(1..)
-            .map(|(entry, rank)| LadderRow {
-                rank,
-                rating: rating(entry.display_score),
-                snake: RosterSnake {
-                    // "" ⇒ snake_fallback gray for tombstones.
-                    color: snake_color(entry.snake_color.as_deref().unwrap_or("")),
-                    // Unchanged: the cosmetics lookup already skips deleted
-                    // snakes, so a tombstone head is the default shape.
-                    head: shape(
-                        AssetKind::Head,
-                        looks
-                            .get(&entry.battlesnake_id)
-                            .map_or("", |l| l.head.as_str()),
-                    ),
-                    name: if entry.deleted {
-                        "Deleted snake".to_string()
-                    } else {
-                        entry.snake_name.clone().unwrap_or_default()
+            .map(|(entry, rank)| {
+                // DEV-2119: the cosmetics row holds a STORED slug, so it
+                // passes through `visible_slug` — an unreleased reward
+                // item renders default art. "" (the cosmetics lookup
+                // skips deleted snakes, so a tombstone head is already
+                // the default shape) passes through unchanged.
+                let head = crate::customizations::release::visible_slug(
+                    challenges,
+                    crate::customizations::Head::KIND,
+                    looks
+                        .get(&entry.battlesnake_id)
+                        .map_or("", |l| l.head.as_str()),
+                    now,
+                );
+                LadderRow {
+                    rank,
+                    rating: rating(entry.display_score),
+                    snake: RosterSnake {
+                        // "" ⇒ snake_fallback gray for tombstones.
+                        color: snake_color(entry.snake_color.as_deref().unwrap_or("")),
+                        head: shape(AssetKind::Head, &head),
+                        name: if entry.deleted {
+                            "Deleted snake".to_string()
+                        } else {
+                            entry.snake_name.clone().unwrap_or_default()
+                        },
+                        // "" for tombstones: the card skips the owner line.
+                        owner: entry.owner_name.clone().unwrap_or_default(),
+                        placement: None,
+                        draw: false,
                     },
-                    // "" for tombstones: the card skips the owner line.
-                    owner: entry.owner_name.clone().unwrap_or_default(),
-                    placement: None,
-                    draw: false,
-                },
+                }
             })
             .collect(),
     }))
@@ -914,9 +929,14 @@ pub async fn tournament_card(
     Path(file): Path<String>,
 ) -> ServerResult<Response, StatusCode> {
     let tournament_id = png_id(&file)?;
-    let card = load_tournament_card(&state, tournament_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_tournament_card(
+        &state,
+        tournament_id,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let bytes = render(move || cards::tournament_card(&card)).await?;
     Ok(png(bytes, HOUR))
 }
@@ -924,6 +944,8 @@ pub async fn tournament_card(
 async fn load_tournament_card(
     state: &AppState,
     tournament_id: Uuid,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<Option<TournamentCard>> {
     let Some(t) = tournament::get_tournament_by_id(&state.db, tournament_id)
         .await
@@ -953,11 +975,17 @@ async fn load_tournament_card(
     let looks = battlesnake::get_cosmetics_by_ids(&state.db, &ids)
         .await
         .wrap_err("Failed to get entrants' cosmetics for social card")?;
+    // DEV-2119: the cosmetics row holds a STORED slug, so it passes
+    // through `visible_slug` — an unreleased reward item renders default
+    // art. "" (missing/deleted snakes) passes through unchanged.
     let head = |id: &Uuid| {
-        shape(
-            AssetKind::Head,
+        let slug = crate::customizations::release::visible_slug(
+            challenges,
+            crate::customizations::Head::KIND,
             looks.get(id).map_or("", |l| l.head.as_str()),
-        )
+            now,
+        );
+        shape(AssetKind::Head, &slug)
     };
 
     let status = match t.status {
@@ -1477,6 +1505,79 @@ mod tests {
             "player card lineup defaults the unreleased stored slug"
         );
 
+        // The leaderboard and tournament cards read the same stored slug
+        // through `get_cosmetics_by_ids` — both must default it too
+        // (DEV-2119 review round 1: these two loaders were the missed
+        // render choke points for stored slugs).
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('Stored Slug Ladder') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3)",
+        )
+        .bind(leaderboard_id)
+        .bind(snake_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::routes::test_support::register_snake_entries(&pool, snake_id).await;
+        let ladder = load_leaderboard_card(&state, leaderboard_id, &fixture, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ladder.rows[0].snake.head.map(|h| h.file),
+            Some("default"),
+            "leaderboard card row defaults the unreleased stored slug"
+        );
+
+        let tournament_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tournaments (name, user_id, status) VALUES ('Stored Slug Cup', $1, 'completed')
+             RETURNING tournament_id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tournament_registrations (tournament_id, battlesnake_id, user_id, seed)
+             VALUES ($1, $2, $3, 1)",
+        )
+        .bind(tournament_id)
+        .bind(snake_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tournament_matches
+                 (tournament_id, round, position, visual_column, visual_row, winner_id)
+             VALUES ($1, 1, 0, 0, 0, $2)",
+        )
+        .bind(tournament_id)
+        .bind(snake_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let cup = load_tournament_card(&state, tournament_id, &fixture, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cup.champion.as_ref().and_then(|c| c.head).map(|h| h.file),
+            Some("default"),
+            "tournament card champion defaults the unreleased stored slug"
+        );
+        assert_eq!(
+            cup.entrants[0].head.map(|h| h.file),
+            Some("default"),
+            "tournament card entrant defaults the unreleased stored slug"
+        );
+
         // Past release: the real art returns.
         let mut released = fixture;
         released[0].release = crate::customizations::release::Release::scheduled(
@@ -1499,6 +1600,24 @@ mod tests {
                 .and_then(|s| s.head)
                 .map(|h| h.file),
             Some("antelope")
+        );
+        let ungated_ladder = load_leaderboard_card(&state, leaderboard_id, &released, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ungated_ladder.rows[0].snake.head.map(|h| h.file),
+            Some("antelope"),
+            "leaderboard card row renders the released stored slug"
+        );
+        let ungated_cup = load_tournament_card(&state, tournament_id, &released, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ungated_cup.entrants[0].head.map(|h| h.file),
+            Some("antelope"),
+            "tournament card entrant renders the released stored slug"
         );
     }
 
@@ -1544,7 +1663,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
 
-        let ladder = load_leaderboard_card(&state, w.leaderboard_id)
+        let ladder = load_leaderboard_card(&state, w.leaderboard_id, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1556,7 +1675,7 @@ mod tests {
         assert_eq!(row.snake.owner, "OG Player");
         assert_eq!(row.snake.head.map(|h| h.file), Some("bendr"));
 
-        let cup = load_tournament_card(&state, w.tournament_id)
+        let cup = load_tournament_card(&state, w.tournament_id, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1578,7 +1697,7 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            load_tournament_card(&state, w.tournament_id)
+            load_tournament_card(&state, w.tournament_id, &[], chrono::Utc::now())
                 .await
                 .unwrap()
                 .is_none()
@@ -1611,7 +1730,7 @@ mod tests {
             crate::models::battlesnake::DeleteBattlesnakeOutcome::Deleted
         );
 
-        let card = load_leaderboard_card(&state, w.leaderboard_id)
+        let card = load_leaderboard_card(&state, w.leaderboard_id, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
