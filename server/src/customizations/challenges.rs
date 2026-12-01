@@ -20,7 +20,7 @@ use std::str::FromStr as _;
 
 use arena::design_kit::AssetKind;
 use color_eyre::eyre::{Context as _, eyre};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{Head, Tail};
@@ -113,7 +113,11 @@ pub enum ChallengeCheck {
 
 /// Structural invariants: unique non-empty slugs matching [a-z0-9_]+,
 /// non-empty names, boards parse to the three standard sizes, a hard
-/// tier implies a tail reward, set members have no own reward.
+/// tier implies a tail reward, set members have no own reward, and
+/// reward items resolve to a servable customization PNG URL (the
+/// definition-time guard for `challenge_unlock`'s PNG error — a bad
+/// reward must fail validation here, not prod scoring, which would
+/// roll the whole scoring transaction back with no terminal record).
 pub fn validate_registry(registry: &[ChallengeDef]) -> Result<(), String> {
     let mut slugs = HashSet::new();
     for def in registry {
@@ -142,6 +146,24 @@ pub fn validate_registry(registry: &[ChallengeDef]) -> Result<(), String> {
                 "challenge {} has a hard tier without a tail reward",
                 def.slug
             ));
+        }
+        if let Some(reward) = def.reward {
+            let head_slug = reward.head.slug();
+            if crate::routes::og::customization_png_url(AssetKind::Head, head_slug).is_none() {
+                return Err(format!(
+                    "challenge {} head {head_slug} has no customization PNG URL",
+                    def.slug
+                ));
+            }
+            if let Some(tail) = reward.tail {
+                let tail_slug = tail.slug();
+                if crate::routes::og::customization_png_url(AssetKind::Tail, tail_slug).is_none() {
+                    return Err(format!(
+                        "challenge {} tail {tail_slug} has no customization PNG URL",
+                        def.slug
+                    ));
+                }
+            }
         }
         for tier in tier_defs(def) {
             if tier.name.is_empty() {
@@ -295,6 +317,11 @@ fn body_coord(value: Option<&serde_json::Value>, turn: i32) -> cja::Result<i32> 
 /// Load every frame's turn + body for a game (body-only projection).
 /// Board dimensions convert (u32, u32) -> (i32, i32) via i32::try_from
 /// (GameBoardSize::dimensions returns u32; body cells can be negative).
+/// Runs on the caller's connection (the scoring transaction): a scorer
+/// must never hold its transaction on one pooled connection while
+/// acquiring a second for the frames — the prod pool is small (5
+/// connections shared by web, cron, and job workers), and several
+/// concurrent scorers would stall on the acquire timeout.
 /// A DB transport error propagates as Err (no attempt rows; the job
 /// retries). A NULL or malformed body is a data condition: it also
 /// returns Err, but as a [`FrameParseError`] score_game can distinguish,
@@ -303,7 +330,7 @@ fn body_coord(value: Option<&serde_json::Value>, turn: i32) -> cja::Result<i32> 
 /// empty `frames` vec, and `score_game` records each matching tier as an
 /// errored attempt with error "no frames".
 async fn load_solo_frames(
-    pool: &PgPool,
+    tx: &mut PgConnection,
     game_id: Uuid,
     board: (i32, i32),
 ) -> cja::Result<SoloGameFrames> {
@@ -315,7 +342,7 @@ async fn load_solo_frames(
            ORDER BY turn_number ASC"#,
         game_id,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .wrap_err("Failed to load solo challenge frames")?;
     let mut frames = Vec::with_capacity(rows.len());
@@ -362,6 +389,54 @@ struct AttemptEvent {
     passed: bool,
 }
 
+/// A completed in-transaction scoring run: the stats plus everything
+/// that must fire only AFTER the owning transaction commits — the
+/// notification receipts and the Eyes events, with the identifiers the
+/// events need. A default run (non-qualifying game) has no side
+/// effects to emit.
+#[derive(Default)]
+struct ScoreRun {
+    stats: ChallengeScoreStats,
+    user_id: Uuid,
+    snake_id: Uuid,
+    snake_name: String,
+    receipts: Vec<notifications::RecordResult>,
+    events: Vec<AttemptEvent>,
+}
+
+/// Fire a scoring run's post-commit side effects: notification
+/// receipts, then Eyes `challenge_attempt` events. Only valid after the
+/// transaction that produced the run committed.
+fn emit_post_commit(run: ScoreRun, game_id: Uuid, via: &'static str) {
+    let ScoreRun {
+        user_id,
+        snake_id,
+        snake_name,
+        receipts,
+        events,
+        ..
+    } = run;
+    for receipt in receipts {
+        receipt.log_enqueued();
+    }
+    for event in events {
+        cja::product_event!(
+            name: "challenge_attempt",
+            user_id: Some(&user_id),
+            message: "Challenge attempt scored",
+            properties: {
+                slug = event.slug,
+                tier = event.tier,
+                passed = event.passed,
+                via = via,
+                game_id = %game_id,
+                battlesnake_id = %snake_id,
+                snake_name = snake_name.as_str(),
+            }
+        );
+    }
+}
+
 /// Score one finished game against every matching tier. No-op (returns
 /// default stats) when the registry is empty or the game is not a
 /// finished Solo game. Enqueues nothing; the caller owns scheduling.
@@ -379,19 +454,41 @@ pub async fn score_game(
         .begin()
         .await
         .wrap_err("Failed to begin challenge scoring")?;
+    let run = score_game_in_tx(&mut tx, registry, game_id, base_url).await?;
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit challenge scoring")?;
+    let stats = run.stats;
+    emit_post_commit(run, game_id, via);
+    Ok(stats)
+}
+
+/// The transactional body of [`score_game`], run on the caller's
+/// transaction: everything from the game read to the notification
+/// insert. The caller commits and then calls [`emit_post_commit`]. Also
+/// the re-score half of [`retry_attempt`], which deletes the errored
+/// attempt and re-scores in ONE transaction — a failed re-score rolls
+/// the delete back, so the errored record stays recorded and
+/// retryable.
+async fn score_game_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    registry: &[ChallengeDef],
+    game_id: Uuid,
+    base_url: &str,
+) -> cja::Result<ScoreRun> {
     // games.game_type stores display strings ('Solo'), not ruleset names:
     // decode as a plain String and compare with GameType::as_str.
     let game = sqlx::query!(
         "SELECT board_size, game_type, status FROM games WHERE game_id = $1",
         game_id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .wrap_err("Failed to read challenge game")?;
     let Some(game) =
         game.filter(|game| game.status == "finished" && game.game_type == GameType::Solo.as_str())
     else {
-        return Ok(ChallengeScoreStats::default());
+        return Ok(ScoreRun::default());
     };
     // Participants — the exact join award_for_game uses so
     // leaderboard-entry rows resolve the same way. A solo game must have
@@ -406,7 +503,7 @@ pub async fn score_game(
            WHERE gb.game_id = $1"#,
         game_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .wrap_err("Failed to read challenge participants")?;
     let (user_id, snake_id, snake_name) = match rows.as_slice() {
@@ -424,7 +521,7 @@ pub async fn score_game(
         "SELECT challenge, tier FROM challenge_attempts WHERE game_id = $1",
         game_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .wrap_err("Failed to read existing challenge attempts")?;
     let scored: HashSet<(String, String)> = existing
@@ -447,7 +544,7 @@ pub async fn score_game(
         }
     }
     if to_evaluate.is_empty() {
-        return Ok(ChallengeScoreStats::default());
+        return Ok(ScoreRun::default());
     }
     let (width, height) = GameBoardSize::from_str(&game.board_size)
         .wrap_err_with(|| format!("Failed to parse board size {}", game.board_size))?
@@ -456,11 +553,12 @@ pub async fn score_game(
         i32::try_from(width).wrap_err("Board width out of i32 range")?,
         i32::try_from(height).wrap_err("Board height out of i32 range")?,
     );
-    // Frames load on the pool (the game is finished; turns are stable).
-    // Parse failures are data conditions recorded per tier below;
-    // transport failures fail the job (no attempt rows yet).
-    let frames: Result<SoloGameFrames, String> = match load_solo_frames(pool, game_id, board).await
-    {
+    // Frames load on the transaction's own connection — never a second
+    // pooled connection while the transaction is held (see
+    // [`load_solo_frames`]). Parse failures are data conditions recorded
+    // per tier below; transport failures fail the job (no attempt rows
+    // yet).
+    let frames: Result<SoloGameFrames, String> = match load_solo_frames(tx, game_id, board).await {
         Ok(frames) => Ok(frames),
         Err(error) => {
             if error.downcast_ref::<FrameParseError>().is_some() {
@@ -475,7 +573,7 @@ pub async fn score_game(
         "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1",
         user_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .wrap_err("Failed to read challenge ownership")?
     .into_iter()
@@ -523,7 +621,7 @@ pub async fn score_game(
             cleared_turn,
             error,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .wrap_err("Failed to record challenge attempt")?;
         if attempt.is_none() {
@@ -571,7 +669,7 @@ pub async fn score_game(
             game_id,
             cleared_turn,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .wrap_err("Failed to record challenge clear")?;
         if clear.is_none() {
@@ -605,7 +703,7 @@ pub async fn score_game(
                 "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, $2, $3, 'challenge') ON CONFLICT (user_id, customization_type, slug) DO NOTHING",
                 user_id, kind, slug,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .wrap_err("Failed to insert challenge grant")?
             .rows_affected();
@@ -661,7 +759,7 @@ pub async fn score_game(
         let content = messages::achievement_earned(&unlocks, &achievements_url);
         receipts.push(
             notifications::record_in_tx(
-                &mut tx,
+                &mut *tx,
                 NewNotification {
                     user_id,
                     kind: NotificationKind::AchievementEarned,
@@ -682,30 +780,14 @@ pub async fn score_game(
         );
     }
 
-    tx.commit()
-        .await
-        .wrap_err("Failed to commit challenge scoring")?;
-    // Post-commit only: notification receipts, then Eyes events.
-    for receipt in receipts {
-        receipt.log_enqueued();
-    }
-    for event in events {
-        cja::product_event!(
-            name: "challenge_attempt",
-            user_id: Some(&user_id),
-            message: "Challenge attempt scored",
-            properties: {
-                slug = event.slug,
-                tier = event.tier,
-                passed = event.passed,
-                via = via,
-                game_id = %game_id,
-                battlesnake_id = %snake_id,
-                snake_name = snake_name.as_str(),
-            }
-        );
-    }
-    Ok(stats)
+    Ok(ScoreRun {
+        stats,
+        user_id,
+        snake_id,
+        snake_name,
+        receipts,
+        events,
+    })
 }
 
 /// Hourly backstop: score every finished solo game from the last 2
@@ -768,8 +850,13 @@ pub async fn sweep_recent_games(
 /// non-errored attempts and attempts whose challenge/tier is no longer
 /// defined in the registry — both BEFORE deleting anything, so a refused
 /// retry leaves the row untouched — then deletes the row and re-scores
-/// with via = "retry". Err when the attempt is missing, not errored, or
-/// no longer defined.
+/// with via = "retry" in the SAME transaction: a failed re-score (a
+/// transient DB error, the participant-count bail, a notification
+/// insert failure) rolls the delete back, so the errored attempt stays
+/// recorded — and retryable. A failed retry must never erase the
+/// record it was retrying: the sweep only covers the last 2 hours, and
+/// admins retry games that finished long before that. Err when the
+/// attempt is missing, not errored, or no longer defined.
 pub async fn retry_attempt(
     pool: &PgPool,
     registry: &[ChallengeDef],
@@ -804,6 +891,10 @@ pub async fn retry_attempt(
             attempt.challenge
         ));
     }
+    // The delete and the re-score share ONE transaction: if the re-score
+    // fails, the delete rolls back and the errored attempt stays
+    // recorded (and retryable). Emitting the Eyes events and the
+    // notification receipts only happens after the commit.
     let mut tx = pool
         .begin()
         .await
@@ -815,10 +906,13 @@ pub async fn retry_attempt(
     .execute(&mut *tx)
     .await
     .wrap_err("Failed to delete challenge attempt")?;
+    let run = score_game_in_tx(&mut tx, registry, attempt.game_id, base_url).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit challenge attempt retry")?;
-    score_game(pool, registry, attempt.game_id, base_url, "retry").await
+    let stats = run.stats;
+    emit_post_commit(run, attempt.game_id, "retry");
+    Ok(stats)
 }
 
 /// Build the unlock line payload for one challenge, mirroring
