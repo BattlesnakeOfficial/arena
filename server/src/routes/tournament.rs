@@ -86,14 +86,11 @@ fn should_refresh_tournament(
 /// Registration permission matrix: the tournament must be in a pre-start
 /// status, and the registration_status must allow the caller.
 ///
-/// For participants-only tournaments, only the owner may register snakes.
-/// Otherwise an outsider could self-register, become a "participant", and
-/// defeat the visibility 404 that hides the tournament from them.
+/// Visibility doesn't factor in: an unlisted (`participants_only`)
+/// tournament is reachable only by signed-in users holding the direct link,
+/// and they register under the same rules as on a public one.
 fn can_register(tournament: &Tournament, is_owner: bool) -> bool {
     if !registrations_editable(tournament.status) {
-        return false;
-    }
-    if tournament.visibility == TournamentVisibility::ParticipantsOnly && !is_owner {
         return false;
     }
     match tournament.registration_status {
@@ -103,17 +100,13 @@ fn can_register(tournament: &Tournament, is_owner: bool) -> bool {
     }
 }
 
-/// Who can view a tournament page. `participants_only` tournaments are only
-/// visible to the owner and users with a registered snake.
-pub(crate) fn can_view(
-    tournament: &Tournament,
-    viewer_user_id: Option<Uuid>,
-    participant_user_ids: &[Uuid],
-) -> bool {
+/// Who can view a tournament page. `participants_only` tournaments are
+/// "unlisted": never listed anywhere, hidden (404) from anonymous viewers and
+/// scrapers, but viewable by any signed-in user who has the direct link.
+pub(crate) fn can_view(tournament: &Tournament, viewer_user_id: Option<Uuid>) -> bool {
     match tournament.visibility {
         TournamentVisibility::Public => true,
-        TournamentVisibility::ParticipantsOnly => viewer_user_id
-            .is_some_and(|id| id == tournament.user_id || participant_user_ids.contains(&id)),
+        TournamentVisibility::ParticipantsOnly => viewer_user_id.is_some(),
     }
 }
 
@@ -244,22 +237,11 @@ fn select_import_candidates(
 // sense inside that locked transaction.
 
 /// Whether this tournament must be concealed (404) from the requester,
-/// mirroring `show_tournament`'s `can_view` rule: participants_only
-/// tournaments don't exist for anyone but the owner and registered
-/// participants. Mutating handlers pass their locked transaction so the
-/// participant check reads in-transaction state.
-async fn is_hidden_from<'e, E>(executor: E, t: &Tournament, user_id: Uuid) -> cja::Result<bool>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
-    if t.visibility != TournamentVisibility::ParticipantsOnly || t.user_id == user_id {
-        return Ok(false);
-    }
-    let registrations =
-        tournament::count_registrations_for_user(executor, t.tournament_id, user_id)
-            .await
-            .wrap_err("Failed to count requester registrations")?;
-    Ok(registrations == 0)
+/// mirroring `show_tournament`'s `can_view` rule so mutating handlers and the
+/// detail page can never disagree. Every mutating handler has a signed-in
+/// requester, so under the current unlisted rule this never hides anything.
+fn is_hidden_from(t: &Tournament, user_id: Uuid) -> bool {
+    !can_view(t, Some(user_id))
 }
 
 /// Registration checks + insert against the locked tournament row: duplicate
@@ -711,7 +693,13 @@ fn tournament_form_fields(current: Option<&Tournament>) -> Markup {
             label for="visibility" { "Visibility" }
             select id="visibility" name="visibility" required {
                 option value="public" selected[visibility == TournamentVisibility::Public] { "Public" }
-                option value="participants_only" selected[visibility == TournamentVisibility::ParticipantsOnly] { "Participants Only" }
+                option value="participants_only" selected[visibility == TournamentVisibility::ParticipantsOnly] { "Unlisted (link only, sign-in required)" }
+            }
+            div class="help" {
+                "Unlisted tournaments don't appear on the tournaments page. "
+                "Share the tournament's link: anyone signed in who has it can view "
+                "the tournament and register snakes, following the Registration "
+                "setting above. Signed-out visitors can't see it."
             }
         }
 
@@ -1060,16 +1048,16 @@ pub async fn show_tournament(
         .wrap_err("Failed to fetch registrations")?;
 
     let viewer_id = viewer.as_ref().map(|u| u.user_id);
-    let participant_user_ids: Vec<Uuid> = registrations.iter().map(|r| r.user_id).collect();
 
-    // participants_only tournaments 404 for outsiders (don't reveal existence)
-    if !can_view(&t, viewer_id, &participant_user_ids) {
+    // Unlisted (participants_only) tournaments 404 for anonymous viewers
+    // (don't reveal existence); any signed-in link holder can view.
+    if !can_view(&t, viewer_id) {
         return Ok(crate::routes::render_not_found(page_factory));
     }
 
-    // Only cards an anonymous scraper can fetch: a participants-only
-    // tournament keeps the default card.
-    let social_card = can_view(&t, None, &participant_user_ids).then(|| {
+    // Only cards an anonymous scraper can fetch: an unlisted tournament
+    // keeps the default card.
+    let social_card = can_view(&t, None).then(|| {
         (
             crate::routes::og::tournament_card_path(tournament_id),
             format!("{} tournament", t.name),
@@ -1455,7 +1443,7 @@ pub async fn edit_tournament(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&state.db, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Ok(crate::routes::render_not_found(page_factory));
         }
         return Err("You don't have permission to edit this tournament".to_string())
@@ -1525,7 +1513,7 @@ pub async fn update_settings(
 
     if current.user_id != user.user_id {
         // Same shape as the in-tx checks: hidden tournaments 404 for outsiders.
-        if is_hidden_from(&state.db, &current, user.user_id).await? {
+        if is_hidden_from(&current, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("You don't have permission to edit this tournament".to_string())
@@ -1649,7 +1637,7 @@ pub async fn update_settings(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("You don't have permission to edit this tournament".to_string())
@@ -1748,7 +1736,7 @@ pub async fn register_snake(
         .with_status(StatusCode::NOT_FOUND)?;
 
     // Hidden tournaments 404 for outsiders, exactly like the detail page.
-    if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+    if is_hidden_from(&t, user.user_id) {
         return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
     }
 
@@ -1848,7 +1836,7 @@ pub async fn unregister_snake(
         .with_status(StatusCode::NOT_FOUND)?;
 
     // Hidden tournaments 404 for outsiders, exactly like the detail page.
-    if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+    if is_hidden_from(&t, user.user_id) {
         return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
     }
 
@@ -1938,7 +1926,7 @@ pub async fn move_seed(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("Only the tournament owner can change seeds".to_string())
@@ -2022,7 +2010,7 @@ pub async fn update_status(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("Only the tournament owner can change its status".to_string())
@@ -2191,7 +2179,7 @@ pub async fn start_tournament(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("Only the tournament owner can start it".to_string())
@@ -2375,7 +2363,7 @@ pub async fn reset_tournament(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("Only the tournament owner can reset it".to_string())
@@ -2462,7 +2450,7 @@ pub async fn import_leaderboard(
     if t.user_id != user.user_id {
         // Hidden tournaments 404 for outsiders — a 403 here would confirm the
         // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&mut *tx, &t, user.user_id).await? {
+        if is_hidden_from(&t, user.user_id) {
             return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
         }
         return Err("Only the tournament owner can import from a leaderboard".to_string())
@@ -2759,17 +2747,18 @@ mod tests {
             (Registration, Closed, Public, false, false),
             (Registration, Closed, Public, true, false),
             (InProgress, Closed, Public, true, false),
-            // ParticipantsOnly: only the OWNER may register snakes — an
-            // outsider self-registering would become a "participant" and
-            // defeat the visibility 404.
-            (Created, Open, ParticipantsOnly, false, false),
+            // ParticipantsOnly (unlisted): visibility doesn't change who may
+            // register — anyone signed in with the link follows the same
+            // registration_status rules as a public tournament.
+            (Created, Open, ParticipantsOnly, false, true),
             (Created, Open, ParticipantsOnly, true, true),
-            (Registration, Open, ParticipantsOnly, false, false),
+            (Registration, Open, ParticipantsOnly, false, true),
             (Registration, Open, ParticipantsOnly, true, true),
             (Registration, OwnerOnly, ParticipantsOnly, false, false),
             (Registration, OwnerOnly, ParticipantsOnly, true, true),
             (Registration, Closed, ParticipantsOnly, false, false),
             (Registration, Closed, ParticipantsOnly, true, false),
+            (InProgress, Open, ParticipantsOnly, false, false),
             (InProgress, Open, ParticipantsOnly, true, false),
             (Canceled, Open, ParticipantsOnly, true, false),
         ];
@@ -2791,8 +2780,8 @@ mod tests {
             RegistrationStatus::Open,
             TournamentVisibility::Public,
         );
-        assert!(can_view(&t, None, &[]));
-        assert!(can_view(&t, Some(Uuid::new_v4()), &[]));
+        assert!(can_view(&t, None));
+        assert!(can_view(&t, Some(Uuid::new_v4())));
     }
 
     #[test]
@@ -2805,13 +2794,14 @@ mod tests {
         let participant = Uuid::new_v4();
         let stranger = Uuid::new_v4();
 
-        // Anonymous and non-participants are denied
-        assert!(!can_view(&t, None, &[participant]));
-        assert!(!can_view(&t, Some(stranger), &[participant]));
+        // Unlisted: anonymous viewers (and scrapers) are denied...
+        assert!(!can_view(&t, None));
 
-        // The owner and registered participants can view
-        assert!(can_view(&t, Some(t.user_id), &[participant]));
-        assert!(can_view(&t, Some(participant), &[participant]));
+        // ...but anyone signed in with the direct link can view: the owner,
+        // registered participants, and people who haven't registered yet.
+        assert!(can_view(&t, Some(t.user_id)));
+        assert!(can_view(&t, Some(participant)));
+        assert!(can_view(&t, Some(stranger)));
     }
 
     #[test]
@@ -3148,26 +3138,115 @@ mod tests {
         Ok(())
     }
 
+    /// `participants_only` is "unlisted": off every listing, 404 for
+    /// anonymous viewers, but anyone signed in with the direct link can view
+    /// it and register under the normal registration rules.
     #[sqlx::test(migrations = "../migrations")]
-    async fn participants_only_tournaments_hidden_from_outsiders(pool: PgPool) -> cja::Result<()> {
+    async fn unlisted_tournaments_open_to_signed_in_link_holders(pool: PgPool) -> cja::Result<()> {
+        use crate::routes::test_support::{
+            create_user_session, session_user_id, signed_session_cookie,
+        };
+        use axum::body::Body;
+        use axum::http::{Request, header};
+        use tower::ServiceExt as _;
+
+        let state = AppState::test_from_pool(pool.clone());
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+
         let owner = fixture_user(&pool, 1, "owner").await?;
         let participant = fixture_user(&pool, 2, "participant").await?;
-        let outsider = fixture_user(&pool, 3, "outsider").await?;
-        let snake = fixture_snake(&pool, participant, "participant-snake").await?;
+        let participant_snake = fixture_snake(&pool, participant, "participant-snake").await?;
+        let outsider_session = create_user_session(&pool, 3, false).await;
+        let outsider = session_user_id(&pool, outsider_session).await;
+        let outsider_snake = fixture_snake(&pool, outsider, "outsider-snake").await?;
+        let outsider_cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, outsider_session)
+        );
 
         let mut params = create_params(1);
+        params.name = "Secret Unlisted Cup".to_string();
         params.visibility = TournamentVisibility::ParticipantsOnly;
         let t = tournament::create_tournament(&pool, owner, params).await?;
-        tournament::create_registration(&pool, t.tournament_id, snake, participant, 1).await?;
+        tournament::create_registration(&pool, t.tournament_id, participant_snake, participant, 1)
+            .await?;
+        let page = format!("/tournaments/{}", t.tournament_id);
 
-        let mut tx = pool.begin().await?;
-        let locked = tournament::get_tournament_for_update(&mut tx, t.tournament_id)
-            .await?
-            .expect("tournament exists");
+        let send = |method: &str, uri: &str, cookie: Option<&str>, body: Option<String>| {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(cookie) = cookie {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            if body.is_some() {
+                builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            }
+            let request = builder
+                .body(body.map_or_else(Body::empty, Body::from))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
 
-        assert!(!is_hidden_from(&mut *tx, &locked, owner).await?);
-        assert!(!is_hidden_from(&mut *tx, &locked, participant).await?);
-        assert!(is_hidden_from(&mut *tx, &locked, outsider).await?);
+        // Anonymous viewers (and scrapers) still get a 404.
+        let response = send("GET", &page, None, None).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // A signed-in user who hasn't registered can open the direct link
+        // and is offered their snake to register.
+        let response = send("GET", &page, Some(&outsider_cookie), None).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let html = String::from_utf8(body.to_vec())?;
+        assert!(html.contains("Secret Unlisted Cup"));
+        assert!(html.contains(&outsider_snake.to_string()));
+
+        // It stays off the public listing, signed in or not.
+        for cookie in [None, Some(outsider_cookie.as_str())] {
+            let response = send("GET", "/tournaments", cookie, None).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+            let html = String::from_utf8(body.to_vec())?;
+            assert!(!html.contains("Secret Unlisted Cup"));
+        }
+
+        // Mutating handlers follow the same rule: nobody signed in is hidden.
+        assert!(!is_hidden_from(&t, owner));
+        assert!(!is_hidden_from(&t, participant));
+        assert!(!is_hidden_from(&t, outsider));
+
+        // Open registration: the outsider can register via the link.
+        let register = format!("{page}/register");
+        let response = send(
+            "POST",
+            &register,
+            Some(&outsider_cookie),
+            Some(format!("battlesnake_id={outsider_snake}")),
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(
+            tournament::is_battlesnake_registered(&pool, t.tournament_id, outsider_snake).await?
+        );
+
+        // OwnerOnly still blocks non-owners.
+        let second_snake = fixture_snake(&pool, outsider, "outsider-snake-2").await?;
+        sqlx::query("UPDATE tournaments SET registration_status = 'owner_only', max_snakes_per_user = 5 WHERE tournament_id = $1")
+            .bind(t.tournament_id)
+            .execute(&pool)
+            .await?;
+        let response = send(
+            "POST",
+            &register,
+            Some(&outsider_cookie),
+            Some(format!("battlesnake_id={second_snake}")),
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(
+            !tournament::is_battlesnake_registered(&pool, t.tournament_id, second_snake).await?
+        );
         Ok(())
     }
 

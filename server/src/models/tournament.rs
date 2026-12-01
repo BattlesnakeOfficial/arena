@@ -98,8 +98,10 @@ impl FromStr for RegistrationStatus {
     }
 }
 
-// Tournament visibility differs from battlesnake `Visibility`: the private
-// variant is participants-only rather than owner-only.
+// Tournament visibility differs from battlesnake `Visibility`: the
+// non-public variant (stored as `participants_only`) means "unlisted" —
+// left off every listing and hidden from signed-out viewers, but open to
+// any signed-in user with the direct link.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
