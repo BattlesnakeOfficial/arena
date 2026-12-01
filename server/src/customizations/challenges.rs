@@ -2569,4 +2569,65 @@ mod tests {
         .await;
         assert_eq!(still, 1, "a refused retry leaves the row untouched");
     }
+
+    /// Lifecycle pin (DEV-2117 lifecycle check LC-1): admin retry commits
+    /// the DELETE of the errored attempt in its own transaction BEFORE
+    /// re-scoring. When the re-score then fails, the errored record is
+    /// gone. For a game older than the 2h sweep window nothing ever
+    /// re-scores it, and /admin/challenges no longer lists it, so the
+    /// admin can never retry it again. Contract: "a check that errors is
+    /// recorded ... can be retried by an admin" — a failed retry must not
+    /// erase the record it was retrying.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn failed_retry_keeps_errored_attempt_for_out_of_window_game(pool: PgPool) {
+        let owner = user(&pool, 1671777).await;
+        let solo = snake(&pool, owner, "challenge failed retry").await;
+        // Finished 3 hours ago: outside the 2h sweep window.
+        let game_id = solo_game(&pool, "7x7", Some(180)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+        sqlx::query("UPDATE turns SET frame_data = '{\"Turn\": 500}' WHERE game_id = $1 AND turn_number = 500")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let registry = [SURVIVE_BOX];
+        let errored = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(errored.errors, 2);
+        let base_attempt_id: Uuid = sqlx::query_scalar(
+            "SELECT challenge_attempt_id FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+        )
+        .bind(game_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // The re-score fails after the delete (here: the participant row
+        // is gone; a transient DB error or a deploy kill between the two
+        // transactions lands in the same state).
+        sqlx::query("DELETE FROM game_battlesnakes WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let retried =
+            retry_attempt(&pool, &registry, base_attempt_id, "https://arena.example").await;
+        assert!(retried.is_err(), "re-score fails without a participant");
+
+        // The sweep cannot recover a 3h-old game.
+        let _ = sweep_recent_games(&pool, &registry, "https://arena.example").await;
+
+        let remaining = count(
+            &pool,
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+            game_id,
+        )
+        .await;
+        assert_eq!(
+            remaining, 1,
+            "a failed admin retry must leave the errored attempt recorded (and retryable)"
+        );
+    }
 }
