@@ -6,6 +6,12 @@ const BASE_URL = `http://localhost:${PORT}`;
 const MOCK_GITHUB_URL = `http://localhost:${MOCK_GITHUB_PORT}`;
 const DATABASE_URL = process.env.DATABASE_URL || 'postgresql://localhost:5432/arena_test';
 
+// WebServer startup budget, in ms. 120s is plenty once the binaries are
+// prebuilt (the e2e workflow prebuilds exactly these two packages); the
+// workflow raises it in CI as a backstop for surprise rebuilds.
+const WEB_SERVER_TIMEOUT_MS =
+  parseInt(process.env.E2E_WEB_SERVER_TIMEOUT_MS ?? '', 10) || 120000;
+
 export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
@@ -39,7 +45,7 @@ export default defineConfig({
       cwd: '..',
       port: parseInt(MOCK_GITHUB_PORT),
       reuseExistingServer: !process.env.CI,
-      timeout: 120 * 1000,
+      timeout: WEB_SERVER_TIMEOUT_MS,
       env: {
         MOCK_GITHUB_PORT: MOCK_GITHUB_PORT,
       },
@@ -50,7 +56,7 @@ export default defineConfig({
       cwd: '..',
       url: BASE_URL,
       reuseExistingServer: !process.env.CI,
-      timeout: 120 * 1000,
+      timeout: WEB_SERVER_TIMEOUT_MS,
       env: {
         RUST_BACKTRACE: '1',
         RUST_LOG: 'arena=debug',
