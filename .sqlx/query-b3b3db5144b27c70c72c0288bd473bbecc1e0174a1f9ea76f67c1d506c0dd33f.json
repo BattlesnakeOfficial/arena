@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT turn_number,\n                  frame_data -> 'Snakes' -> 0 -> 'Body' AS \"body?: serde_json::Value\"\n           FROM turns\n           WHERE game_id = $1 AND frame_data IS NOT NULL\n           ORDER BY turn_number ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "turn_number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "turn_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "body?: serde_json::Value",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "b3b3db5144b27c70c72c0288bd473bbecc1e0174a1f9ea76f67c1d506c0dd33f"
+}

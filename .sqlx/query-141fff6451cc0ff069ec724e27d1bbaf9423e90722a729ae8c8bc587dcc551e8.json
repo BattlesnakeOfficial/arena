@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT passed, cleared_turn, error FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "passed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cleared_turn",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "cleared_turn"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "141fff6451cc0ff069ec724e27d1bbaf9423e90722a729ae8c8bc587dcc551e8"
+}

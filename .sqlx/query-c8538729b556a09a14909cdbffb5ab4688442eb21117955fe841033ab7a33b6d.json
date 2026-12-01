@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT game_id FROM games\n         WHERE game_type = 'Solo' AND status = 'finished'\n           AND finished_at IS NOT NULL AND finished_at > NOW() - INTERVAL '2 hours'\n         ORDER BY finished_at, game_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "game_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c8538729b556a09a14909cdbffb5ab4688442eb21117955fe841033ab7a33b6d"
+}

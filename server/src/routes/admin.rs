@@ -932,7 +932,10 @@ pub async fn retry_challenge_attempt(
     .fetch_optional(&state.db)
     .await?;
     let Some(attempt) = attempt else {
-        return Err(ServerError(eyre!("Unknown challenge attempt"), StatusCode::NOT_FOUND));
+        return Err(ServerError(
+            eyre!("Unknown challenge attempt"),
+            StatusCode::NOT_FOUND,
+        ));
     };
     if attempt.error.is_none() {
         return Err(ServerError(

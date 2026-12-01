@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM challenge_attempts WHERE challenge_attempt_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "deb0a9e3af169d0d9a5824c47fee4f6c59c1a8e49db72d2c78ceedbfa4876372"
+}

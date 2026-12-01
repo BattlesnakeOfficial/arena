@@ -151,14 +151,12 @@ pub fn validate_registry(registry: &[ChallengeDef]) -> Result<(), String> {
                 ));
             }
             match GameBoardSize::from_str(tier.setup.board) {
-                Ok(
-                    GameBoardSize::Small | GameBoardSize::Medium | GameBoardSize::Large,
-                ) => {}
+                Ok(GameBoardSize::Small | GameBoardSize::Medium | GameBoardSize::Large) => {}
                 _ => {
                     return Err(format!(
                         "challenge {} tier {} has non-standard board {}",
                         def.slug, tier.name, tier.setup.board
-                    ))
+                    ));
                 }
             }
         }
@@ -170,7 +168,7 @@ fn tier_defs(def: &ChallengeDef) -> impl Iterator<Item = &ChallengeTierDef> {
     std::iter::once(&def.base).chain(def.hard.as_ref())
 }
 
-fn tier_def_of<'a>(def: &'a ChallengeDef, tier: ChallengeTier) -> Option<&'a ChallengeTierDef> {
+fn tier_def_of(def: &ChallengeDef, tier: ChallengeTier) -> Option<&ChallengeTierDef> {
     match tier {
         ChallengeTier::Base => Some(&def.base),
         ChallengeTier::Hard => def.hard.as_ref(),
@@ -278,7 +276,10 @@ fn parse_body(body: Option<&serde_json::Value>, turn: i32) -> cja::Result<Vec<(i
         let object = element.as_object().ok_or_else(|| {
             FrameParseError(format!("frame {turn} body element is not an object"))
         })?;
-        cells.push((body_coord(object.get("X"), turn)?, body_coord(object.get("Y"), turn)?));
+        cells.push((
+            body_coord(object.get("X"), turn)?,
+            body_coord(object.get("Y"), turn)?,
+        ));
     }
     Ok(cells)
 }
@@ -387,9 +388,9 @@ pub async fn score_game(
     .fetch_optional(&mut *tx)
     .await
     .wrap_err("Failed to read challenge game")?;
-    let Some(game) = game.filter(|game| {
-        game.status == "finished" && game.game_type == GameType::Solo.as_str()
-    }) else {
+    let Some(game) =
+        game.filter(|game| game.status == "finished" && game.game_type == GameType::Solo.as_str())
+    else {
         return Ok(ChallengeScoreStats::default());
     };
     // Participants — the exact join award_for_game uses so
@@ -415,12 +416,7 @@ pub async fn score_game(
             participant.snake_name.clone(),
         ),
         [] => return Err(eyre!("solo game {game_id} has no participants")),
-        _ => {
-            return Err(eyre!(
-                "solo game {game_id} has {} participants",
-                rows.len()
-            ))
-        }
+        _ => return Err(eyre!("solo game {game_id} has {} participants", rows.len())),
     };
     // The durable "this game was scored against this tier" records —
     // the idempotency anchor (skip-set).
@@ -463,17 +459,17 @@ pub async fn score_game(
     // Frames load on the pool (the game is finished; turns are stable).
     // Parse failures are data conditions recorded per tier below;
     // transport failures fail the job (no attempt rows yet).
-    let frames: Result<SoloGameFrames, String> =
-        match load_solo_frames(pool, game_id, board).await {
-            Ok(frames) => Ok(frames),
-            Err(error) => {
-                if error.downcast_ref::<FrameParseError>().is_some() {
-                    Err(format!("{error:#}"))
-                } else {
-                    return Err(error);
-                }
+    let frames: Result<SoloGameFrames, String> = match load_solo_frames(pool, game_id, board).await
+    {
+        Ok(frames) => Ok(frames),
+        Err(error) => {
+            if error.downcast_ref::<FrameParseError>().is_some() {
+                Err(format!("{error:#}"))
+            } else {
+                return Err(error);
             }
-        };
+        }
+    };
     // Ownership snapshot: one upfront read for every grant decision.
     let owned: HashSet<(String, String)> = sqlx::query!(
         "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1",
@@ -493,20 +489,18 @@ pub async fn score_game(
     let mut grants_by_slug: Vec<(&'static str, bool, bool)> = Vec::new();
 
     for (def, tier, tier_def) in to_evaluate {
-        let outcome: Result<Option<i32>, String> = if frames
-            .as_ref()
-            .is_ok_and(|frames| frames.frames.is_empty())
-        {
-            Err("no frames".to_string())
-        } else {
-            match &frames {
-                Ok(frames) => tier_def
-                    .check
-                    .first_clear(frames)
-                    .map_err(|error| format!("{error:#}")),
-                Err(error) => Err(error.clone()),
-            }
-        };
+        let outcome: Result<Option<i32>, String> =
+            if frames.as_ref().is_ok_and(|frames| frames.frames.is_empty()) {
+                Err("no frames".to_string())
+            } else {
+                match &frames {
+                    Ok(frames) => tier_def
+                        .check
+                        .first_clear(frames)
+                        .map_err(|error| format!("{error:#}")),
+                    Err(error) => Err(error.clone()),
+                }
+            };
         let (passed, cleared_turn, error) = match outcome {
             Ok(Some(turn)) => (true, Some(turn), None),
             Ok(None) => (false, None, None),
@@ -643,9 +637,8 @@ pub async fn score_game(
         let mut unlocks = Vec::new();
         let mut lines = Vec::new();
         for def in registry {
-            let Some(&(_, head_granted, tail_granted)) = grants_by_slug
-                .iter()
-                .find(|(slug, _, _)| *slug == def.slug)
+            let Some(&(_, head_granted, tail_granted)) =
+                grants_by_slug.iter().find(|(slug, _, _)| *slug == def.slug)
             else {
                 continue;
             };
@@ -806,7 +799,10 @@ pub async fn retry_attempt(
         _ => false,
     };
     if !tier_defined {
-        return Err(eyre!("challenge {} is no longer defined", attempt.challenge));
+        return Err(eyre!(
+            "challenge {} is no longer defined",
+            attempt.challenge
+        ));
     }
     let mut tx = pool
         .begin()
@@ -1035,16 +1031,25 @@ mod tests {
     }
 
     async fn solo_game(pool: &PgPool, board: &str, age_minutes: Option<i32>) -> Uuid {
-        game(pool, board, GameType::Solo.as_str(), "finished", age_minutes).await
+        game(
+            pool,
+            board,
+            GameType::Solo.as_str(),
+            "finished",
+            age_minutes,
+        )
+        .await
     }
 
     async fn participant(pool: &PgPool, game_id: Uuid, snake_id: Uuid) {
-        sqlx::query("INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement) VALUES ($1, $2, 1)")
-            .bind(game_id)
-            .bind(snake_id)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement) VALUES ($1, $2, 1)",
+        )
+        .bind(game_id)
+        .bind(snake_id)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     fn frame(turn: i32, body: &[(i32, i32)]) -> serde_json::Value {
@@ -1063,7 +1068,12 @@ mod tests {
         })
     }
 
-    async fn turn_row(pool: &PgPool, game_id: Uuid, turn: i32, frame_data: Option<serde_json::Value>) {
+    async fn turn_row(
+        pool: &PgPool,
+        game_id: Uuid,
+        turn: i32,
+        frame_data: Option<serde_json::Value>,
+    ) {
         sqlx::query("INSERT INTO turns (game_id, turn_number, frame_data) VALUES ($1, $2, $3)")
             .bind(game_id)
             .bind(turn)
@@ -1075,7 +1085,13 @@ mod tests {
 
     async fn dense_frames(pool: &PgPool, game_id: Uuid, to_turn: i32, step: usize) {
         for turn in (0..=to_turn).step_by(step) {
-            turn_row(pool, game_id, turn, Some(frame(turn, &[(3, 3), (3, 2), (3, 1)]))).await;
+            turn_row(
+                pool,
+                game_id,
+                turn,
+                Some(frame(turn, &[(3, 3), (3, 2), (3, 1)])),
+            )
+            .await;
         }
     }
 
@@ -1101,9 +1117,11 @@ mod tests {
 
         let mut duplicate = fixture_registry();
         duplicate.push(SURVIVE_BOX);
-        assert!(validate_registry(&duplicate)
-            .unwrap_err()
-            .contains("duplicate challenge slug survive_box"));
+        assert!(
+            validate_registry(&duplicate)
+                .unwrap_err()
+                .contains("duplicate challenge slug survive_box")
+        );
 
         let no_tail = ChallengeDef {
             slug: "no_tail",
@@ -1125,9 +1143,11 @@ mod tests {
                 check: ChallengeCheck::SurviveTurns { turns: 20 },
             }),
         };
-        assert!(validate_registry(&[no_tail])
-            .unwrap_err()
-            .contains("hard tier without a tail reward"));
+        assert!(
+            validate_registry(&[no_tail])
+                .unwrap_err()
+                .contains("hard tier without a tail reward")
+        );
 
         let custom_board = ChallengeDef {
             slug: "custom_board",
@@ -1145,9 +1165,11 @@ mod tests {
             },
             hard: None,
         };
-        assert!(validate_registry(&[custom_board])
-            .unwrap_err()
-            .contains("non-standard board 13x13"));
+        assert!(
+            validate_registry(&[custom_board])
+                .unwrap_err()
+                .contains("non-standard board 13x13")
+        );
 
         let empty_name = ChallengeDef {
             slug: "empty_name",
@@ -1162,9 +1184,11 @@ mod tests {
             },
             hard: None,
         };
-        assert!(validate_registry(&[empty_name])
-            .unwrap_err()
-            .contains("empty name"));
+        assert!(
+            validate_registry(&[empty_name])
+                .unwrap_err()
+                .contains("empty name")
+        );
 
         let set_with_reward = ChallengeDef {
             slug: "set_with_reward",
@@ -1182,9 +1206,11 @@ mod tests {
             },
             hard: None,
         };
-        assert!(validate_registry(&[set_with_reward])
-            .unwrap_err()
-            .contains("set member with its own reward"));
+        assert!(
+            validate_registry(&[set_with_reward])
+                .unwrap_err()
+                .contains("set member with its own reward")
+        );
     }
 
     #[test]
@@ -1294,9 +1320,7 @@ mod tests {
         };
         // A duplicated corner cell doesn't change the set: still clears.
         assert_eq!(
-            ChallengeCheck::OccupyCorners
-                .first_clear(&covered)
-                .unwrap(),
+            ChallengeCheck::OccupyCorners.first_clear(&covered).unwrap(),
             Some(11)
         );
 
@@ -1344,7 +1368,10 @@ mod tests {
                     turn: 4,
                     body: vec![(5, 5)],
                 },
-                SoloFrame { turn: 5, body: body.clone() },
+                SoloFrame {
+                    turn: 5,
+                    body: body.clone(),
+                },
             ],
         };
         assert_eq!(
@@ -1383,7 +1410,9 @@ mod tests {
             }],
         };
         assert_eq!(
-            ChallengeCheck::PerfectFrame.first_clear(&interiors).unwrap(),
+            ChallengeCheck::PerfectFrame
+                .first_clear(&interiors)
+                .unwrap(),
             None
         );
 
@@ -1500,12 +1529,18 @@ mod tests {
 
         let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
         assert_eq!(events.len(), 2);
-        let base = events.iter().find(|fields| fields["tier"] == "base").unwrap();
+        let base = events
+            .iter()
+            .find(|fields| fields["tier"] == "base")
+            .unwrap();
         assert_eq!(base["slug"], "survive_box");
         assert_eq!(base["passed"], "true");
         assert_eq!(base["game_id"], game_id.to_string());
         assert_eq!(base["via"], "game");
-        let hard = events.iter().find(|fields| fields["tier"] == "hard").unwrap();
+        let hard = events
+            .iter()
+            .find(|fields| fields["tier"] == "hard")
+            .unwrap();
         assert_eq!(hard["slug"], "survive_box");
         assert_eq!(hard["passed"], "false");
     }
@@ -1556,8 +1591,16 @@ mod tests {
         assert_eq!(
             grants,
             vec![
-                ("head".to_string(), "rose".to_string(), "challenge".to_string()),
-                ("tail".to_string(), "rose".to_string(), "challenge".to_string()),
+                (
+                    "head".to_string(),
+                    "rose".to_string(),
+                    "challenge".to_string()
+                ),
+                (
+                    "tail".to_string(),
+                    "rose".to_string(),
+                    "challenge".to_string()
+                ),
             ]
         );
 
@@ -1574,7 +1617,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(notifications, 1, "one notification, not one per item");
     }
 
@@ -1634,21 +1678,35 @@ mod tests {
         let mismatched = solo_game(&pool, "11x11", Some(0)).await;
         participant(&pool, mismatched, solo).await;
         dense_frames(&pool, mismatched, 600, 100).await;
-        let stats = score_game(&pool, &registry, mismatched, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            mismatched,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
         assert_eq!(
             count(
                 &pool,
                 "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
                 mismatched
-            ).await,
+            )
+            .await,
             0
         );
 
         // A finished Standard 2-snake game: nothing.
-        let standard = game(&pool, "11x11", GameType::Standard.as_str(), "finished", Some(0)).await;
+        let standard = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
         participant(&pool, standard, solo).await;
         let rival = snake(&pool, owner, "challenge rival").await;
         participant(&pool, standard, rival).await;
@@ -1668,8 +1726,7 @@ mod tests {
 
         // A solo game stored with a lowercase game_type string: the
         // display-string comparison matches nothing.
-        let lowercase =
-            game(&pool, "7x7", "solo", "finished", Some(0)).await;
+        let lowercase = game(&pool, "7x7", "solo", "finished", Some(0)).await;
         participant(&pool, lowercase, solo).await;
         dense_frames(&pool, lowercase, 600, 100).await;
         let stats = score_game(&pool, &registry, lowercase, "https://arena.example", "game")
@@ -1678,9 +1735,15 @@ mod tests {
         assert_eq!(stats, ChallengeScoreStats::default());
 
         // A nonexistent game id: default stats, no error.
-        let stats = score_game(&pool, &registry, Uuid::new_v4(), "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            Uuid::new_v4(),
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
 
         assert_eq!(
@@ -1688,7 +1751,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM challenge_attempts WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             0,
             "no attempts for any non-qualifying game"
         );
@@ -1697,7 +1761,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -1705,7 +1770,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -1713,7 +1779,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             0
         );
     }
@@ -1750,7 +1817,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -1758,7 +1826,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -1766,7 +1835,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             1
         );
         let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
@@ -1800,7 +1870,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -1808,7 +1879,8 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
                 owner
-            ).await,
+            )
+            .await,
             1
         );
     }
@@ -1863,7 +1935,9 @@ mod tests {
         for table in ["challenge_clears", "customization_grants", "notifications"] {
             let sql = match table {
                 "challenge_clears" => "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
-                "customization_grants" => "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                "customization_grants" => {
+                    "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1"
+                }
                 _ => "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             };
             let rows: i64 = sqlx::query_scalar(sql)
@@ -1890,7 +1964,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
             game_id,
-        ).await;
+        )
+        .await;
         assert_eq!(rows, 2, "no new attempt rows from rerun or sweep");
 
         // A finished solo game with zero turns rows: errored attempts
@@ -1902,13 +1977,12 @@ mod tests {
             .unwrap();
         assert_eq!(stats.attempts, 2);
         assert_eq!(stats.errors, 2);
-        let errors: Vec<String> = sqlx::query_scalar(
-            "SELECT error FROM challenge_attempts WHERE game_id = $1",
-        )
-        .bind(empty)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let errors: Vec<String> =
+            sqlx::query_scalar("SELECT error FROM challenge_attempts WHERE game_id = $1")
+                .bind(empty)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert!(errors.iter().all(|error| error == "no frames"));
 
         // Rolled-back shape: real frames to 400 plus a NULL frame_data row
@@ -1918,9 +1992,15 @@ mod tests {
         participant(&pool, rolled_back, solo).await;
         dense_frames(&pool, rolled_back, 400, 100).await;
         turn_row(&pool, rolled_back, 600, None).await;
-        let stats = score_game(&pool, &registry, rolled_back, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            rolled_back,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -1991,19 +2071,22 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(clear, 1);
         let grants: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(grants, 1);
         let notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(notifications, 1);
 
         // Exactly one challenge_attempt event for (game, challenge, tier):
@@ -2033,11 +2116,13 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
             passed_id,
-        ).await;
+        )
+        .await;
         assert_eq!(untouched, 1);
 
         // An unknown attempt id errors.
-        let unknown = retry_attempt(&pool, &registry, Uuid::new_v4(), "https://arena.example").await;
+        let unknown =
+            retry_attempt(&pool, &registry, Uuid::new_v4(), "https://arena.example").await;
         let message = format!("{}", unknown.unwrap_err());
         assert!(message.contains("not found"), "{message}");
     }
@@ -2089,19 +2174,22 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
             recent_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(clear, 1);
         let grants: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
             recent_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(grants, 1);
         let notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             recent_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(notifications, 1);
 
         // The old game scored nothing.
@@ -2109,13 +2197,15 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
             old,
-        ).await;
+        )
+        .await;
         assert_eq!(old_attempts, 0);
         let old_notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             old_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(old_notifications, 0);
 
         // The pre-scored game contributed nothing new.
@@ -2123,7 +2213,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             scored_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(scored_notifications, 1);
     }
 
@@ -2157,14 +2248,12 @@ mod tests {
             "sweep reports the failure count: {message}"
         );
         // The poisoned game's failure was logged with its game id.
-        let poisoned_logs = crate::test_capture::Capture::shared()
-            .log_lines_containing(&poisoned.to_string());
+        let poisoned_logs =
+            crate::test_capture::Capture::shared().log_lines_containing(&poisoned.to_string());
         assert!(
-            poisoned_logs
-                .iter()
-                .any(|fields| fields
-                    .values()
-                    .any(|value| value.contains("Failed to sweep solo challenge game"))),
+            poisoned_logs.iter().any(|fields| fields
+                .values()
+                .any(|value| value.contains("Failed to sweep solo challenge game"))),
             "the sweep error log names the poisoned game"
         );
 
@@ -2174,31 +2263,36 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
             good,
-        ).await;
+        )
+        .await;
         assert_eq!(good_attempts, 2);
         let good_clears: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
             good_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(good_clears, 1);
         let good_grants: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
             good_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(good_grants, 1);
         let good_notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             good_owner,
-        ).await;
+        )
+        .await;
         assert_eq!(good_notifications, 1);
         let poisoned_attempts: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
             poisoned,
-        ).await;
+        )
+        .await;
         assert_eq!(poisoned_attempts, 0);
     }
 
@@ -2241,19 +2335,22 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(clear, 1);
         let grants: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(grants, 0, "no-reward set members grant nothing");
         let notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
             owner,
-        ).await;
+        )
+        .await;
         assert_eq!(
             notifications, 0,
             "an unlock notification listing zero items would be wrong"
@@ -2305,7 +2402,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1",
             a,
-        ).await;
+        )
+        .await;
         assert_eq!(a_earns, 0, "no achievement_earns fabricated for A");
 
         // Control: the same turtle slug granted with source =
@@ -2323,13 +2421,12 @@ mod tests {
         crate::customizations::achievements::backfill_earns_from_grants(&pool)
             .await
             .unwrap();
-        let b_earn: Option<String> = sqlx::query_scalar(
-            "SELECT achievement FROM achievement_earns WHERE user_id = $1",
-        )
-        .bind(b)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let b_earn: Option<String> =
+            sqlx::query_scalar("SELECT achievement FROM achievement_earns WHERE user_id = $1")
+                .bind(b)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(b_earn.as_deref(), Some("slow_and_steady"));
     }
 
@@ -2449,7 +2546,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
             passed_id,
-        ).await;
+        )
+        .await;
         assert_eq!(untouched, 1);
 
         // POST retry on an errored attempt whose challenge slug is not in
@@ -2467,7 +2565,8 @@ mod tests {
             &pool,
             "SELECT COUNT(*) FROM challenge_attempts WHERE challenge_attempt_id = $1",
             errored_id,
-        ).await;
+        )
+        .await;
         assert_eq!(still, 1, "a refused retry leaves the row untouched");
     }
 }

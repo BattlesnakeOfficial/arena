@@ -44,12 +44,7 @@ fn assert_no_challenge_content(body: &str, path: &str) {
     }
 }
 
-async fn request(
-    state: &AppState,
-    session: Option<Uuid>,
-    method: &str,
-    path: &str,
-) -> Response {
+async fn request(state: &AppState, session: Option<Uuid>, method: &str, path: &str) -> Response {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(session) = session {
         builder = builder.header(
@@ -139,7 +134,12 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     .unwrap();
     assert_no_challenge_content(&body, "/api/stats");
 
-    let signed_paths = ["/me", "/battlesnakes", "/notifications", "/notifications/drawer"];
+    let signed_paths = [
+        "/me",
+        "/battlesnakes",
+        "/notifications",
+        "/notifications/drawer",
+    ];
     for path in signed_paths {
         let body = get_ok(&state, Some(session), path).await;
         assert_no_challenge_content(&body, path);
@@ -159,7 +159,12 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
 
     // OG cards: a non-Achievement slug never resolves — a challenge slug
     // can never render a card.
-    let response = request(&state, None, "GET", "/og/achievements/anything-at-all/x.png")
-        .await;
+    let response = request(
+        &state,
+        None,
+        "GET",
+        "/og/achievements/anything-at-all/x.png",
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
