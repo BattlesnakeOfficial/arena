@@ -31,7 +31,7 @@ use crate::{
         user,
     },
     routes::UuidPath,
-    routes::auth::{CurrentUser, CurrentUserWithSession, OptionalUser},
+    routes::auth::{CurrentSession, CurrentUser, CurrentUserWithSession, OptionalUser},
     state::AppState,
     tournament_bracket::persist_bracket,
 };
@@ -1026,6 +1026,56 @@ pub async fn create_tournament(
     .await
 }
 
+/// What a signed-out visitor sees on an unlisted tournament: the name and a
+/// sign-in prompt, nothing else (no bracket, entrants, games, description,
+/// or organizer). `noindex`, and no tournament social card, so crawlers and
+/// link unfurls learn nothing beyond the title.
+fn unlisted_sign_in_page(
+    page_factory: PageFactory,
+    t: &Tournament,
+) -> crate::components::page::Page {
+    let sign_in_href = format!("/tournaments/{}/sign-in", t.tournament_id);
+    page_factory
+        .create_page(
+            t.name.clone(),
+            Box::new(html! {
+                div class="home" {
+                    section class="section" {
+                        h1 { (t.name) }
+                        p class="empty" { "Sign in to view and join this tournament." }
+                        div class="cta-row" {
+                            a class="btn solid" href=(sign_in_href) rel="nofollow" { "Sign in with GitHub" }
+                        }
+                    }
+                }
+            }),
+        )
+        .with_noindex(true)
+}
+
+/// GET /tournaments/{id}/sign-in — the sign-in button on an unlisted
+/// tournament's signed-out page. Saves the tournament as the session's
+/// post-login redirect (the same mechanism /oauth/authorize and
+/// /welcome-back use) and starts the GitHub login in resume mode, so the
+/// login lands back on the tournament. Doesn't look the tournament up, so
+/// it can't be used to probe which ids exist.
+pub async fn tournament_sign_in(
+    State(state): State<AppState>,
+    CurrentSession {
+        session: current, ..
+    }: CurrentSession,
+    UuidPath(tournament_id): UuidPath,
+) -> ServerResult<Redirect, StatusCode> {
+    session::set_post_login_redirect(
+        &state.db,
+        current.session_id,
+        format!("/tournaments/{tournament_id}"),
+    )
+    .await
+    .wrap_err("Failed to store post-login redirect")?;
+    Ok(Redirect::to("/auth/github?resume=true"))
+}
+
 /// GET /tournaments/{id} — detail page.
 #[allow(clippy::too_many_lines)]
 pub async fn show_tournament(
@@ -1043,17 +1093,18 @@ pub async fn show_tournament(
         return Ok(crate::routes::render_not_found(page_factory));
     };
 
+    let viewer_id = viewer.as_ref().map(|u| u.user_id);
+
+    // Unlisted (participants_only) tournaments show signed-out visitors only
+    // the name and a sign-in prompt that returns here; any signed-in link
+    // holder sees the full page.
+    if !can_view(&t, viewer_id) {
+        return Ok(unlisted_sign_in_page(page_factory, &t).into_response());
+    }
+
     let registrations = tournament::get_registrations_with_details(&state.db, tournament_id)
         .await
         .wrap_err("Failed to fetch registrations")?;
-
-    let viewer_id = viewer.as_ref().map(|u| u.user_id);
-
-    // Unlisted (participants_only) tournaments 404 for anonymous viewers
-    // (don't reveal existence); any signed-in link holder can view.
-    if !can_view(&t, viewer_id) {
-        return Ok(crate::routes::render_not_found(page_factory));
-    }
 
     // Only cards an anonymous scraper can fetch: an unlisted tournament
     // keeps the default card.
@@ -3155,7 +3206,7 @@ mod tests {
             .expect("asset router")
             .into_router();
 
-        let owner = fixture_user(&pool, 1, "owner").await?;
+        let owner = fixture_user(&pool, 1, "cup-organizer").await?;
         let participant = fixture_user(&pool, 2, "participant").await?;
         let participant_snake = fixture_snake(&pool, participant, "participant-snake").await?;
         let outsider_session = create_user_session(&pool, 3, false).await;
@@ -3189,9 +3240,61 @@ mod tests {
             app.clone().oneshot(request)
         };
 
-        // Anonymous viewers (and scrapers) still get a 404.
+        // Signed-out visitors (and scrapers) get only the name and a sign-in
+        // prompt: noindex, default social card, nothing else.
+        sqlx::query(
+            "UPDATE tournaments SET description = 'Secret description text' WHERE tournament_id = $1",
+        )
+        .bind(t.tournament_id)
+        .execute(&pool)
+        .await?;
         let response = send("GET", &page, None, None).await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let html = String::from_utf8(body.to_vec())?;
+        assert!(html.contains("Secret Unlisted Cup"));
+        assert!(html.contains("Sign in to view and join this tournament"));
+        let sign_in = format!("{page}/sign-in");
+        assert!(html.contains(&format!(r#"href="{sign_in}""#)));
+        assert!(html.contains(r#"<meta name="robots" content="noindex">"#));
+        assert!(html.contains(
+            r#"<meta property="og:image" content="http://localhost:3000/og/default.png">"#
+        ));
+        let leaks = [
+            "participant-snake",
+            "Secret description text",
+            "cup-organizer",
+            "Registered Snakes",
+            "Max snakes / user",
+            "Required to start",
+        ];
+        for leaked in leaks {
+            assert!(!html.contains(leaked), "signed-out page leaked {leaked:?}");
+        }
+
+        // The sign-in button saves the tournament as the post-login redirect
+        // and starts the GitHub login in resume mode.
+        let anon_session: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions DEFAULT VALUES RETURNING session_id")
+                .fetch_one(&pool)
+                .await?;
+        let anon_cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, anon_session)
+        );
+        let response = send("GET", &sign_in, Some(&anon_cookie), None).await?;
+        assert!(response.status().is_redirection());
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/auth/github?resume=true"
+        );
+        let saved: Option<String> =
+            sqlx::query_scalar("SELECT post_login_redirect FROM sessions WHERE session_id = $1")
+                .bind(anon_session)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(saved.as_deref(), Some(page.as_str()));
 
         // A signed-in user who hasn't registered can open the direct link
         // and is offered their snake to register.
@@ -3201,6 +3304,10 @@ mod tests {
         let html = String::from_utf8(body.to_vec())?;
         assert!(html.contains("Secret Unlisted Cup"));
         assert!(html.contains(&outsider_snake.to_string()));
+        // Control: the leak strings checked above really are on the full page.
+        for shown in leaks {
+            assert!(html.contains(shown), "signed-in page should show {shown:?}");
+        }
 
         // It stays off the public listing, signed in or not.
         for cookie in [None, Some(outsider_cookie.as_str())] {
