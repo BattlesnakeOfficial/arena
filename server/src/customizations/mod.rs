@@ -7,6 +7,7 @@
 
 pub mod achievements;
 pub mod catalog;
+pub mod challenges;
 
 use color_eyre::eyre::Context as _;
 use sqlx::{PgConnection, PgPool};

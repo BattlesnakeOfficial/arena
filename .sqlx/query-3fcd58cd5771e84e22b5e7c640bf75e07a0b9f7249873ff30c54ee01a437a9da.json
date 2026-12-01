@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT challenge, tier, passed, cleared_turn FROM challenge_attempts WHERE game_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tier",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "tier"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "passed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cleared_turn",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "cleared_turn"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3fcd58cd5771e84e22b5e7c640bf75e07a0b9f7249873ff30c54ee01a437a9da"
+}

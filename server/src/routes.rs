@@ -42,6 +42,8 @@ pub mod auth;
 pub mod battlesnake;
 #[cfg(test)]
 mod branding_tests;
+#[cfg(test)]
+mod challenge_leak_tests;
 pub mod claim;
 pub mod customizations;
 pub mod engine_host;
@@ -464,6 +466,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/admin/emails/{kind}/send-test",
             post(admin::send_test_email),
+        )
+        .route("/admin/challenges", get(admin::list_challenge_attempts))
+        .route(
+            "/admin/challenges/attempts/{id}/retry",
+            post(admin::retry_challenge_attempt),
         )
         .route("/admin/play-notices", get(play_notices::admin_page))
         .route(

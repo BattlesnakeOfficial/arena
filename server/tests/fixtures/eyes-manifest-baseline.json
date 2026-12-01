@@ -431,6 +431,42 @@
             {
               "kind": "stat",
               "label": null,
+              "query_id": "product.challenges.attempts",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "time_series",
+              "label": null,
+              "preferred_bucket_seconds": null,
+              "query_id": "product.challenges.attempts.daily",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "time_series",
+              "label": null,
+              "preferred_bucket_seconds": null,
+              "query_id": "product.challenges.passed",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "product.challenges.by_slug",
+              "unit": null,
+              "window_seconds": null
+            }
+          ],
+          "title": "Challenges"
+        },
+        {
+          "description": null,
+          "items": [
+            {
+              "kind": "stat",
+              "label": null,
               "query_id": "product.shares.page_views",
               "unit": null,
               "window_seconds": null
@@ -800,6 +836,22 @@
     },
     {
       "id": "product.achievements.by_slug",
+      "result_shape": "table"
+    },
+    {
+      "id": "product.challenges.attempts",
+      "result_shape": "scalar"
+    },
+    {
+      "id": "product.challenges.attempts.daily",
+      "result_shape": "time_series"
+    },
+    {
+      "id": "product.challenges.passed",
+      "result_shape": "time_series"
+    },
+    {
+      "id": "product.challenges.by_slug",
       "result_shape": "table"
     },
     {

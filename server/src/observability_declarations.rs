@@ -535,6 +535,26 @@ fn metrics() -> Result<Vec<NamedMetric>, String> {
         .breakdown("slug")
         .unit("earns")
         .build()?,
+        ProductMetricBuilder::count("product.challenges.attempts", "challenge_attempt")
+        .display_name("Challenge attempts")
+        .unit("attempts")
+        .build()?,
+        ProductMetricBuilder::count("product.challenges.attempts.daily", "challenge_attempt")
+        .display_name("Challenge attempts")
+        .unit("attempts")
+        .bucket_seconds(86_400)
+        .build()?,
+        ProductMetricBuilder::count("product.challenges.passed", "challenge_attempt")
+        .display_name("Challenge attempts passed")
+        .filter("passed", FilterOperator::Eq, true)
+        .unit("attempts")
+        .bucket_seconds(86_400)
+        .build()?,
+        ProductMetricBuilder::count("product.challenges.by_slug", "challenge_attempt")
+        .display_name("Challenge attempts by challenge")
+        .breakdown("slug")
+        .unit("attempts")
+        .build()?,
         ProductMetricBuilder::count("product.shares.page_views", "share_page_view")
         .display_name("Achievement share page views")
         .unit("views")
@@ -709,6 +729,14 @@ fn product_dashboard() -> Result<NamedDashboard, String> {
                 .item(Item::time_series("product.achievements.earned.daily"))
                 .item(Item::time_series("product.achievements.firsts.daily"))
                 .item(Item::table("product.achievements.by_slug")),
+        )
+        .section(
+            Section::new()
+                .title("Challenges")
+                .item(Item::stat("product.challenges.attempts"))
+                .item(Item::time_series("product.challenges.attempts.daily"))
+                .item(Item::time_series("product.challenges.passed"))
+                .item(Item::table("product.challenges.by_slug")),
         )
         .section(
             Section::new()

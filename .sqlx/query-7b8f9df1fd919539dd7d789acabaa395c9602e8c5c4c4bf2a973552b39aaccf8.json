@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO challenge_attempts\n               (game_id, challenge, tier, user_id, battlesnake_id, passed, cleared_turn, error, evaluated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())\n               ON CONFLICT (game_id, challenge, tier) DO NOTHING\n               RETURNING challenge_attempt_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge_attempt_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "challenge_attempts",
+            "name": "challenge_attempt_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b8f9df1fd919539dd7d789acabaa395c9602e8c5c4c4bf2a973552b39aaccf8"
+}
