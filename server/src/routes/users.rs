@@ -121,10 +121,13 @@ async fn render_user_profile(
         .await
         .wrap_err("Failed to fetch saved games")?;
 
-    let earned_achievements =
-        crate::customizations::achievements::earned_for_profile(&state.db, user.user_id)
-            .await
-            .wrap_err("Failed to fetch profile achievements")?;
+    let earned_achievements = crate::customizations::achievements::earned_for_profile(
+        &state.db,
+        user.user_id,
+        chrono::Utc::now(),
+    )
+    .await
+    .wrap_err("Failed to fetch profile achievements")?;
 
     let name = user.public_name().to_string();
     let social_image = crate::routes::og::player_card_path(user.user_id);

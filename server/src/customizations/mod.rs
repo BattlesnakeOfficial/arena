@@ -8,6 +8,7 @@
 pub mod achievements;
 pub mod catalog;
 pub mod challenges;
+pub mod release;
 
 use color_eyre::eyre::Context as _;
 use sqlx::{PgConnection, PgPool};
@@ -114,6 +115,8 @@ pub async fn unlock_with_token(
     user_id: Uuid,
     kind: &str,
     slug: &str,
+    challenges: &[challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<UnlockOutcome> {
     let def = match kind {
         Head::KIND => Head::from_slug(slug).map(Head::def),
@@ -123,6 +126,12 @@ pub async fn unlock_with_token(
     let Some(def) = def else {
         return Ok(UnlockOutcome::UnknownItem);
     };
+    // DEV-2119: an item rewarded only by unreleased defs is not token
+    // unlockable either. Honest 422 ("Customization cannot be unlocked
+    // with a token") — the route is authed, so a non-404 is fine here.
+    if !release::item_live(challenges, kind, slug, now) {
+        return Ok(UnlockOutcome::NotTokenUnlockable);
+    }
     if !def.is_token_unlockable() {
         return Ok(UnlockOutcome::NotTokenUnlockable);
     }
@@ -383,9 +392,17 @@ async fn resolve(
     customization_type: &str,
     declared_slug: &str,
     def: Option<CustomizationDef>,
+    challenges: &[challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<String> {
     if declared_slug.is_empty() || declared_slug == DEFAULT_SLUG {
         return Ok(declared_slug.to_string());
+    }
+
+    // Unreleased reward items are unwearable even for holders (DEV-2119):
+    // a worn item's art appears on public boards and OG cards.
+    if !release::item_live(challenges, customization_type, declared_slug, now) {
+        return Ok(DEFAULT_SLUG.to_string());
     }
 
     let allowed = match def {
@@ -404,15 +421,27 @@ async fn resolve(
 /// Resolve a declared head slug to what the snake may actually wear:
 /// unknown or ungranted slugs become [`DEFAULT_SLUG`], empty stays empty
 /// (the board renders its own default for empty).
-pub async fn resolve_head(pool: &PgPool, user_id: Uuid, declared: &str) -> cja::Result<String> {
+pub async fn resolve_head(
+    pool: &PgPool,
+    user_id: Uuid,
+    declared: &str,
+    challenges: &[challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<String> {
     let def = Head::from_slug(declared).map(Head::def);
-    resolve(pool, user_id, Head::KIND, declared, def).await
+    resolve(pool, user_id, Head::KIND, declared, def, challenges, now).await
 }
 
 /// Tail counterpart of [`resolve_head`].
-pub async fn resolve_tail(pool: &PgPool, user_id: Uuid, declared: &str) -> cja::Result<String> {
+pub async fn resolve_tail(
+    pool: &PgPool,
+    user_id: Uuid,
+    declared: &str,
+    challenges: &[challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<String> {
     let def = Tail::from_slug(declared).map(Tail::def);
-    resolve(pool, user_id, Tail::KIND, declared, def).await
+    resolve(pool, user_id, Tail::KIND, declared, def, challenges, now).await
 }
 
 /// Normalize a declared color to a valid `#rrggbb` hex string, or empty if
@@ -464,17 +493,17 @@ mod tests {
         assert_eq!(legacy_token_total(&pool, user).await?, 2);
         assert_eq!(token_balance(&pool, user).await?, 2);
         assert!(matches!(
-            unlock_with_token(&pool, user, "head", "alligator").await?,
+            unlock_with_token(&pool, user, "head", "alligator", &[], chrono::Utc::now()).await?,
             UnlockOutcome::Unlocked(_)
         ));
         assert_eq!(token_balance(&pool, user).await?, 1);
         assert!(matches!(
-            unlock_with_token(&pool, user, "tail", "alligator").await?,
+            unlock_with_token(&pool, user, "tail", "alligator", &[], chrono::Utc::now()).await?,
             UnlockOutcome::Unlocked(_)
         ));
         assert_eq!(token_balance(&pool, user).await?, 0);
         assert_eq!(
-            unlock_with_token(&pool, user, "head", "comet").await?,
+            unlock_with_token(&pool, user, "head", "comet", &[], chrono::Utc::now()).await?,
             UnlockOutcome::InsufficientTokens
         );
         sqlx::query!("INSERT INTO customization_active_weeks (user_id, week_start) VALUES ($1, '2026-10-05')", user)
@@ -639,28 +668,36 @@ mod tests {
         assert_eq!(token_balance(&pool, owner).await?, 2);
         assert_eq!(token_balance(&pool, other).await?, 2);
         assert_eq!(
-            unlock_with_token(&pool, owner, "head", "alligator").await?,
+            unlock_with_token(&pool, owner, "head", "alligator", &[], chrono::Utc::now()).await?,
             UnlockOutcome::Unlocked(Head::Alligator.def().display_name)
         );
         assert_eq!(
-            unlock_with_token(&pool, owner, "head", "alligator").await?,
+            unlock_with_token(&pool, owner, "head", "alligator", &[], chrono::Utc::now()).await?,
             UnlockOutcome::AlreadyOwned
         );
         assert_eq!(token_balance(&pool, owner).await?, 1);
         assert_eq!(
-            unlock_with_token(&pool, owner, "head", "default").await?,
+            unlock_with_token(&pool, owner, "head", "default", &[], chrono::Utc::now()).await?,
             UnlockOutcome::NotTokenUnlockable
         );
         assert_eq!(
-            unlock_with_token(&pool, owner, "head", "fish").await?,
+            unlock_with_token(&pool, owner, "head", "fish", &[], chrono::Utc::now()).await?,
             UnlockOutcome::NotTokenUnlockable
         );
         assert_eq!(
-            unlock_with_token(&pool, owner, "head", "not-real").await?,
+            unlock_with_token(&pool, owner, "head", "not-real", &[], chrono::Utc::now()).await?,
             UnlockOutcome::UnknownItem
         );
         assert_eq!(
-            unlock_with_token(&pool, owner, "invalid", "alligator").await?,
+            unlock_with_token(
+                &pool,
+                owner,
+                "invalid",
+                "alligator",
+                &[],
+                chrono::Utc::now()
+            )
+            .await?,
             UnlockOutcome::UnknownItem
         );
         crate::models::game::delete_game(&pool, game).await?;
@@ -941,11 +978,15 @@ mod tests {
         .await?;
         let a = {
             let pool = pool.clone();
-            tokio::spawn(async move { unlock_with_token(&pool, user, "head", "alligator").await })
+            tokio::spawn(async move {
+                unlock_with_token(&pool, user, "head", "alligator", &[], chrono::Utc::now()).await
+            })
         };
         let b = {
             let pool = pool.clone();
-            tokio::spawn(async move { unlock_with_token(&pool, user, "tail", "alligator").await })
+            tokio::spawn(async move {
+                unlock_with_token(&pool, user, "tail", "alligator", &[], chrono::Utc::now()).await
+            })
         };
         let wait = async {
             loop {
@@ -990,11 +1031,15 @@ mod tests {
         .await?;
         let a = {
             let pool = pool.clone();
-            tokio::spawn(async move { unlock_with_token(&pool, user, "head", "alligator").await })
+            tokio::spawn(async move {
+                unlock_with_token(&pool, user, "head", "alligator", &[], chrono::Utc::now()).await
+            })
         };
         let b = {
             let pool = pool.clone();
-            tokio::spawn(async move { unlock_with_token(&pool, user, "head", "alligator").await })
+            tokio::spawn(async move {
+                unlock_with_token(&pool, user, "head", "alligator", &[], chrono::Utc::now()).await
+            })
         };
         let wait = async {
             loop {
@@ -1259,7 +1304,9 @@ mod tests {
                         };
                         UnlockOutcome::Unlocked(name)
                     };
-                    let actual = unlock_with_token(&pool, users[owner], kind, slug).await?;
+                    let actual =
+                        unlock_with_token(&pool, users[owner], kind, slug, &[], chrono::Utc::now())
+                            .await?;
                     assert_eq!(
                         actual, expected,
                         "case {case}, step {step}, events={events:?}"
@@ -1322,11 +1369,17 @@ mod tests {
     async fn free_slugs_allowed_without_grant(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
 
-        assert_eq!(resolve_head(&pool, user_id, "beluga").await?, "beluga");
-        // Empty declarations stay empty; explicit default stays default.
-        assert_eq!(resolve_head(&pool, user_id, "").await?, "");
         assert_eq!(
-            resolve_tail(&pool, user_id, DEFAULT_SLUG).await?,
+            resolve_head(&pool, user_id, "beluga", &[], chrono::Utc::now()).await?,
+            "beluga"
+        );
+        // Empty declarations stay empty; explicit default stays default.
+        assert_eq!(
+            resolve_head(&pool, user_id, "", &[], chrono::Utc::now()).await?,
+            ""
+        );
+        assert_eq!(
+            resolve_tail(&pool, user_id, DEFAULT_SLUG, &[], chrono::Utc::now()).await?,
             DEFAULT_SLUG
         );
 
@@ -1338,7 +1391,7 @@ mod tests {
         let user_id = create_test_user(&pool).await?;
 
         assert_eq!(
-            resolve_head(&pool, user_id, "alligator").await?,
+            resolve_head(&pool, user_id, "alligator", &[], chrono::Utc::now()).await?,
             DEFAULT_SLUG
         );
 
@@ -1347,12 +1400,12 @@ mod tests {
         create_grant(&pool, user_id, Head::KIND, "alligator").await?;
 
         assert_eq!(
-            resolve_head(&pool, user_id, "alligator").await?,
+            resolve_head(&pool, user_id, "alligator", &[], chrono::Utc::now()).await?,
             "alligator"
         );
         // The grant is per-type: the alligator TAIL is still locked.
         assert_eq!(
-            resolve_tail(&pool, user_id, "alligator").await?,
+            resolve_tail(&pool, user_id, "alligator", &[], chrono::Utc::now()).await?,
             DEFAULT_SLUG
         );
 
@@ -1365,10 +1418,16 @@ mod tests {
 
         // 'fish' is in the hidden special-edition group.
         assert_eq!(Head::Fish.def().group.availability(), Availability::Hidden);
-        assert_eq!(resolve_head(&pool, user_id, "fish").await?, DEFAULT_SLUG);
+        assert_eq!(
+            resolve_head(&pool, user_id, "fish", &[], chrono::Utc::now()).await?,
+            DEFAULT_SLUG
+        );
 
         create_grant(&pool, user_id, Head::KIND, "fish").await?;
-        assert_eq!(resolve_head(&pool, user_id, "fish").await?, "fish");
+        assert_eq!(
+            resolve_head(&pool, user_id, "fish", &[], chrono::Utc::now()).await?,
+            "fish"
+        );
 
         Ok(())
     }
@@ -1377,7 +1436,7 @@ mod tests {
     async fn unknown_slug_falls_back_to_default(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
         assert_eq!(
-            resolve_head(&pool, user_id, "not-a-real-head").await?,
+            resolve_head(&pool, user_id, "not-a-real-head", &[], chrono::Utc::now()).await?,
             DEFAULT_SLUG
         );
         Ok(())

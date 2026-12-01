@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::{OnceCell, Semaphore};
 use uuid::Uuid;
 
-use crate::customizations::{Head, Tail, achievements::Achievement};
+use crate::customizations::{Head, Tail, achievements::Achievement, challenges::ChallengeDef};
 use arena::design_kit::AssetKind;
 
 use crate::{
@@ -76,6 +76,11 @@ static ART_RENDER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::Ato
 #[cfg(test)]
 static ART_FAIL_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Format the public customization PNG URL for a KNOWN catalog slug.
+/// DEV-2119: this stays ungated — it only formats URLs for *granted*
+/// items (notifications/emails), which are live by construction because
+/// grants for unreleased items can't be created; the route (and every
+/// renderer) is the enforcement point.
 pub fn customization_png_url(kind: AssetKind, slug: &str) -> Option<String> {
     let kind_path = match kind {
         AssetKind::Head if Head::from_slug(slug).is_some() => "heads",
@@ -99,6 +104,22 @@ pub async fn customization_png(
     };
     let slug = file.strip_suffix(".png").ok_or_else(not_found)?;
     if customization_png_url(asset_kind, slug).is_none() {
+        return Err(not_found());
+    }
+    // DEV-2119: an item rewarded only by unreleased defs must 404 —
+    // before the ART_CACHE lookup, so no cache entry is ever created for
+    // a gated slug. The route has no State: read the production registry
+    // directly.
+    let item_kind = match asset_kind {
+        AssetKind::Head => crate::customizations::Head::KIND,
+        AssetKind::Tail => crate::customizations::Tail::KIND,
+    };
+    if !crate::customizations::release::item_live(
+        crate::customizations::challenges::production_registry(),
+        item_kind,
+        slug,
+        chrono::Utc::now(),
+    ) {
         return Err(not_found());
     }
     let key = (kind, slug.to_string());
@@ -186,9 +207,15 @@ pub async fn game_card(
     Query(params): Query<ViewGameParams>,
 ) -> ServerResult<Response, StatusCode> {
     let game_id = png_id(&file)?;
-    let card = load_game_card(&state, game_id, params.show_spoilers())
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_game_card(
+        &state,
+        game_id,
+        params.show_spoilers(),
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let max_age = if card.status == cards::GameStatus::Finished {
         DAY
     } else {
@@ -207,6 +234,8 @@ async fn load_game_card(
     state: &AppState,
     game_id: Uuid,
     show_spoilers: bool,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> ServerResult<Option<GameCard>, StatusCode> {
     let Some(game) = get_game_by_id(&state.db, game_id)
         .await
@@ -257,7 +286,7 @@ async fn load_game_card(
         mode: game.game_type.as_str().to_string(),
         width,
         height,
-        roster: roster(&snakes, frame.as_ref(), spoilers),
+        roster: roster(&snakes, frame.as_ref(), spoilers, challenges, now),
         board: board(width, height, frame.as_ref(), spoilers),
         spoilers,
         turns: frame.as_ref().filter(|_| spoilers).map(|f| f.turn),
@@ -322,11 +351,15 @@ async fn archived_card_frame(
 
 /// Roster entries in `snakes` order. Colour and head come from the frame
 /// when there is one (what the snake wore in this game), else the snake's
-/// current settings.
+/// current settings. DEV-2119: the frame-miss fallback is a STORED slug,
+/// so it passes through `visible_slug` (the worn frame value is
+/// engine-resolved and safe).
 fn roster(
     snakes: &[GameBattlesnakeWithDetails],
     frame: Option<&EngineGameFrame>,
     spoilers: bool,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<RosterSnake> {
     let in_frame: HashMap<&str, &EngineSnake> = frame
         .map(|f| f.snakes.iter().map(|s| (s.id.as_str(), s)).collect())
@@ -340,14 +373,18 @@ fn roster(
             let color = worn
                 .and_then(|s| s.color.as_deref())
                 .unwrap_or(&snake.color);
-            let head = worn
-                .and_then(|s| s.head_type.as_deref())
-                .unwrap_or(&snake.head);
+            let head = crate::customizations::release::visible_slug(
+                challenges,
+                crate::customizations::Head::KIND,
+                worn.and_then(|s| s.head_type.as_deref())
+                    .unwrap_or(&snake.head),
+                now,
+            );
             RosterSnake {
                 name: snake.name.clone(),
                 owner: snake.owner_name.clone(),
                 color: snake_color(color),
-                head: shape(AssetKind::Head, head),
+                head: shape(AssetKind::Head, &head),
                 placement: snake.placement.filter(|_| spoilers),
                 draw: no_winner && snake.placement == Some(1),
             }
@@ -433,9 +470,14 @@ pub async fn snake_card(
     Path(file): Path<String>,
 ) -> ServerResult<Response, StatusCode> {
     let battlesnake_id = png_id(&file)?;
-    let card = load_snake_card(&state, battlesnake_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_snake_card(
+        &state,
+        battlesnake_id,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let bytes = render(move || cards::profile_card(&card)).await?;
     Ok(png(bytes, HOUR))
 }
@@ -443,6 +485,8 @@ pub async fn snake_card(
 async fn load_snake_card(
     state: &AppState,
     battlesnake_id: Uuid,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<Option<ProfileCard>> {
     let Some(snake) = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
         .await
@@ -481,6 +525,21 @@ async fn load_snake_card(
         }
     }
 
+    // DEV-2119: stored slugs bypass the wearing gate — normalize them so
+    // unreleased items render default art on public cards.
+    let head = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Head::KIND,
+        &snake.head,
+        now,
+    );
+    let tail = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Tail::KIND,
+        &snake.tail,
+        now,
+    );
+
     let color = snake_color(&snake.color);
     let win_rate = if stats.finished_games > 0 {
         format!("{:.1}%", stats.win_rate)
@@ -491,14 +550,14 @@ async fn load_snake_card(
         kicker: "Battlesnake".to_string(),
         title: snake.name,
         subtitle: format!("by {}", owner_name(owner.as_ref())),
-        avatar: Some((shape(AssetKind::Head, &snake.head), color)),
+        avatar: Some((shape(AssetKind::Head, &head), color)),
         stats: vec![
             Stat::new("Games", comma_separate(stats.total_games)),
             Stat::new("Wins", comma_separate(stats.wins)),
             Stat::new("Win rate", win_rate),
         ],
         highlight: best.map(|(rank, name)| format!("#{rank} on {name}")),
-        board: portrait_board(color, &snake.head, &snake.tail),
+        board: portrait_board(color, &head, &tail),
     }))
 }
 
@@ -509,9 +568,15 @@ pub async fn entry_card(
 ) -> ServerResult<Response, StatusCode> {
     let leaderboard_id: Uuid = leaderboard_id.parse().map_err(|_| not_found())?;
     let entry_id = png_id(&file)?;
-    let card = load_entry_card(&state, leaderboard_id, entry_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_entry_card(
+        &state,
+        leaderboard_id,
+        entry_id,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let bytes = render(move || cards::profile_card(&card)).await?;
     Ok(png(bytes, HOUR))
 }
@@ -520,6 +585,8 @@ async fn load_entry_card(
     state: &AppState,
     leaderboard_id: Uuid,
     entry_id: Uuid,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<Option<ProfileCard>> {
     let Some(lb) = leaderboard::get_leaderboard_by_id(&state.db, leaderboard_id)
         .await
@@ -552,12 +619,27 @@ async fn load_entry_card(
     .await
     .wrap_err("Failed to rank entry for social card")?;
 
+    // DEV-2119: stored slugs bypass the wearing gate — normalize them so
+    // unreleased items render default art on public cards.
+    let head = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Head::KIND,
+        &snake.head,
+        now,
+    );
+    let tail = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Tail::KIND,
+        &snake.tail,
+        now,
+    );
+
     let color = snake_color(&snake.color);
     Ok(Some(ProfileCard {
         kicker: format!("{} leaderboard", lb.name),
         title: snake.name,
         subtitle: format!("by {}", owner_name(owner.as_ref())),
-        avatar: Some((shape(AssetKind::Head, &snake.head), color)),
+        avatar: Some((shape(AssetKind::Head, &head), color)),
         stats: vec![
             Stat::new(
                 "Rank",
@@ -567,7 +649,7 @@ async fn load_entry_card(
             Stat::new("Games", comma_separate(entry.games_played)),
         ],
         highlight: None,
-        board: portrait_board(color, &snake.head, &snake.tail),
+        board: portrait_board(color, &head, &tail),
     }))
 }
 
@@ -577,14 +659,24 @@ pub async fn player_card(
     Path(file): Path<String>,
 ) -> ServerResult<Response, StatusCode> {
     let user_id = png_id(&file)?;
-    let card = load_player_card(&state, user_id)
-        .await?
-        .ok_or_else(not_found)?;
+    let card = load_player_card(
+        &state,
+        user_id,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(not_found)?;
     let bytes = render(move || cards::profile_card(&card)).await?;
     Ok(png(bytes, HOUR))
 }
 
-async fn load_player_card(state: &AppState, user_id: Uuid) -> cja::Result<Option<ProfileCard>> {
+async fn load_player_card(
+    state: &AppState,
+    user_id: Uuid,
+    challenges: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<Option<ProfileCard>> {
     let Some(user) = get_user_by_id(&state.db, user_id)
         .await
         .wrap_err("Failed to get player for social card")?
@@ -598,9 +690,29 @@ async fn load_player_card(state: &AppState, user_id: Uuid) -> cja::Result<Option
         .await
         .wrap_err("Failed to get player rating for social card")?;
 
-    let lineup: Vec<(Color, &str, &str)> = snakes
+    // DEV-2119: stored slugs bypass the wearing gate — normalize them so
+    // unreleased items render default art on the lineup.
+    let owned_lineup: Vec<(Color, String, String)> = snakes
         .iter()
-        .map(|s| (snake_color(&s.color), s.head.as_str(), s.tail.as_str()))
+        .map(|s| {
+            let head = crate::customizations::release::visible_slug(
+                challenges,
+                crate::customizations::Head::KIND,
+                &s.head,
+                now,
+            );
+            let tail = crate::customizations::release::visible_slug(
+                challenges,
+                crate::customizations::Tail::KIND,
+                &s.tail,
+                now,
+            );
+            (snake_color(&s.color), head, tail)
+        })
+        .collect();
+    let lineup: Vec<(Color, &str, &str)> = owned_lineup
+        .iter()
+        .map(|(color, head, tail)| (*color, head.as_str(), tail.as_str()))
         .collect();
     Ok(Some(ProfileCard {
         kicker: "Player".to_string(),
@@ -640,6 +752,11 @@ pub async fn achievement_card(
     let Some(achievement) = Achievement::from_slug(&slug) else {
         return Err(not_found());
     };
+    // DEV-2119: defense in depth — an unreleased achievement has no earn
+    // rows through code paths, but the invariant is local to each route.
+    if !achievement.def().release.live(chrono::Utc::now()) {
+        return Err(not_found());
+    }
     let earn = crate::routes::achievements::load_earn(&state.db, user_id, achievement)
         .await
         .wrap_err("Failed to load achievement for social card")?
@@ -1224,7 +1341,10 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
 
-        let snake = load_snake_card(&state, w.snake_id).await.unwrap().unwrap();
+        let snake = load_snake_card(&state, w.snake_id, &[], chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(snake.title, "Card Shark");
         assert_eq!(snake.subtitle, "by OG Player");
         assert_eq!(snake.highlight.as_deref(), Some("#1 on OG Ladder"));
@@ -1237,17 +1357,26 @@ mod tests {
             Some("bendr")
         );
 
-        let entry = load_entry_card(&state, w.leaderboard_id, w.entry_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let entry = load_entry_card(
+            &state,
+            w.leaderboard_id,
+            w.entry_id,
+            &[],
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(entry.kicker, "OG Ladder leaderboard");
         assert_eq!(
             stats(&entry),
             [("Rank", "#1"), ("Rating", "33.3"), ("Games", "12")]
         );
 
-        let player = load_player_card(&state, w.user_id).await.unwrap().unwrap();
+        let player = load_player_card(&state, w.user_id, &[], chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (player.title.as_str(), player.subtitle.as_str()),
             ("OG Player", "@og-player")
@@ -1255,6 +1384,122 @@ mod tests {
         assert_eq!(player.stats[0].value, "1");
         assert_eq!(player.board.snakes.len(), 1);
         assert_eq!(player.board.snakes[0].head.map(|h| h.file), Some("bendr"));
+    }
+
+    /// DEV-2119: stored unreleased slugs render default art on the snake
+    /// card (avatar and portrait) and the player card's lineup — grant
+    /// holders included; past release, the real art returns.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn stored_unreleased_slugs_render_default_card_art(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let now = chrono::Utc::now();
+        let fixture = vec![crate::customizations::challenges::ChallengeDef {
+            slug: "fixture_antelope",
+            name: "Fixture Antelope",
+            description: "Test-only fixture rewarding an antelope head.",
+            reward: Some(crate::customizations::challenges::ChallengeReward {
+                head: Head::Antelope,
+                tail: None,
+            }),
+            set: None,
+            base: crate::customizations::challenges::ChallengeTierDef {
+                name: "Base",
+                setup: crate::customizations::challenges::SoloSetup { board: "7x7" },
+                check: crate::customizations::challenges::ChallengeCheck::SurviveTurns {
+                    turns: 10,
+                },
+            },
+            hard: None,
+            release: crate::customizations::release::Release::scheduled(
+                None,
+                now + chrono::Duration::hours(1),
+            ),
+        }];
+
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login, display_name) \
+             VALUES (888021, 'stored-slug-owner', 'Stored Slug Owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let snake_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, color, head, tail) \
+             VALUES ($1, 'Stored Antelope', 'https://example.com', '#3ddba0', 'antelope', 'bolt') \
+             RETURNING battlesnake_id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Even WITH a grant, the unreleased stored slug renders default.
+        sqlx::query(
+            "INSERT INTO customization_grants (user_id, customization_type, slug, source) \
+             VALUES ($1, 'head', 'antelope', 'admin') ON CONFLICT DO NOTHING",
+        )
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let card = load_snake_card(&state, snake_id, &fixture, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            card.avatar.and_then(|(h, _)| h).map(|h| h.file),
+            Some("default"),
+            "snake card avatar defaults the unreleased stored slug"
+        );
+        assert_eq!(
+            card.board
+                .snakes
+                .first()
+                .and_then(|s| s.head)
+                .map(|h| h.file),
+            Some("default"),
+            "portrait board defaults the unreleased stored slug"
+        );
+
+        let player = load_player_card(&state, user_id, &fixture, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            player
+                .board
+                .snakes
+                .first()
+                .and_then(|s| s.head)
+                .map(|h| h.file),
+            Some("default"),
+            "player card lineup defaults the unreleased stored slug"
+        );
+
+        // Past release: the real art returns.
+        let mut released = fixture;
+        released[0].release = crate::customizations::release::Release::scheduled(
+            None,
+            now - chrono::Duration::hours(1),
+        );
+        let ungated = load_snake_card(&state, snake_id, &released, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ungated.avatar.and_then(|(h, _)| h).map(|h| h.file),
+            Some("antelope")
+        );
+        assert_eq!(
+            ungated
+                .board
+                .snakes
+                .first()
+                .and_then(|s| s.head)
+                .map(|h| h.file),
+            Some("antelope")
+        );
     }
 
     /// Social cards are public, so a snake's best rank never names a private
@@ -1287,7 +1532,10 @@ mod tests {
         .await
         .unwrap();
 
-        let snake = load_snake_card(&state, w.snake_id).await.unwrap().unwrap();
+        let snake = load_snake_card(&state, w.snake_id, &[], chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(snake.highlight.as_deref(), Some("#1 on OG Ladder"));
     }
 
@@ -1504,7 +1752,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
 
-        let card = load_game_card(&state, game_id, false)
+        let card = load_game_card(&state, game_id, false, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1529,7 +1777,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let running = load_game_card(&state, game_id, true)
+        let running = load_game_card(&state, game_id, true, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1560,7 +1808,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
 
-        let card = load_game_card(&state, game_id, true)
+        let card = load_game_card(&state, game_id, true, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1578,7 +1826,7 @@ mod tests {
         assert!(!card.board.snakes[1].eliminated);
 
         assert!(
-            load_game_card(&state, Uuid::new_v4(), true)
+            load_game_card(&state, Uuid::new_v4(), true, &[], chrono::Utc::now())
                 .await
                 .unwrap()
                 .is_none()
@@ -1708,11 +1956,11 @@ mod tests {
             .await
             .unwrap();
 
-        let opening_before = load_game_card(&state, game_id, false)
+        let opening_before = load_game_card(&state, game_id, false, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
-        let final_before = load_game_card(&state, game_id, true)
+        let final_before = load_game_card(&state, game_id, true, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
@@ -1732,11 +1980,11 @@ mod tests {
             .unwrap();
         assert_eq!(remaining, 0, "fixture was actually pruned");
 
-        let opening_after = load_game_card(&state, game_id, false)
+        let opening_after = load_game_card(&state, game_id, false, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();
-        let final_after = load_game_card(&state, game_id, true)
+        let final_after = load_game_card(&state, game_id, true, &[], chrono::Utc::now())
             .await
             .unwrap()
             .unwrap();

@@ -338,6 +338,7 @@ impl Job<AppState> for AwardAchievementsForGameJob {
             &app_state.db,
             self.game_id,
             &app_state.config.base_url,
+            crate::customizations::achievements::def_release,
         )
         .await?;
         crate::customizations::challenges::score_game(
@@ -360,7 +361,12 @@ impl Job<AppState> for BackfillAchievementsJob {
     const NAME: &'static str = "BackfillAchievementsJob";
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        match crate::customizations::achievements::backfill_earns_from_grants(&app_state.db).await {
+        match crate::customizations::achievements::backfill_earns_from_grants(
+            &app_state.db,
+            crate::customizations::achievements::def_release,
+        )
+        .await
+        {
             Ok(earns) => tracing::info!(earns, "Achievement earns backfilled from grants"),
             Err(error) => tracing::error!(
                 error = %format!("{error:#}"),
@@ -369,9 +375,11 @@ impl Job<AppState> for BackfillAchievementsJob {
         }
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_secs(30) {
-            let page =
-                crate::customizations::achievements::backfill_achievement_page(&app_state.db)
-                    .await?;
+            let page = crate::customizations::achievements::backfill_achievement_page(
+                &app_state.db,
+                crate::customizations::achievements::def_release,
+            )
+            .await?;
             tracing::info!(
                 inserted = page.inserted,
                 processed = page.processed,
@@ -396,8 +404,11 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
         // Run both hourly backstops, THEN propagate: a failure of one must
         // not skip the other (each protects different machinery).
-        let achievements =
-            crate::customizations::achievements::reconcile_recent_achievements(&app_state.db).await;
+        let achievements = crate::customizations::achievements::reconcile_recent_achievements(
+            &app_state.db,
+            crate::customizations::achievements::def_release,
+        )
+        .await;
         let sweep = crate::customizations::challenges::sweep_recent_games(
             &app_state.db,
             crate::customizations::challenges::production_registry(),

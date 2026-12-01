@@ -242,6 +242,7 @@ pub async fn dashboard(
                     a href="/admin/play-notices" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Play shutdown notices" }
                     a href="/admin/highlights" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Highlights" }
                     a href="/admin/challenges" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Challenges" }
+                    a href="/admin/releases" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Release preview" }
                     a href="/admin/oauth-clients" style="display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding: 8px 16px; background: #666; color: white; text-decoration: none; border-radius: 4px;" { "OAuth clients" }
                     a href="/stats" style="display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding: 8px 16px; background: #666; color: white; text-decoration: none; border-radius: 4px;" { "Stats" }
                 }
@@ -966,6 +967,112 @@ pub async fn retry_challenge_attempt(
     )
     .await?;
     Ok(Redirect::to("/admin/challenges"))
+}
+
+/// GET /admin/releases — preview scheduled (unreleased or teaser-window)
+/// achievements and challenges with full details (DEV-2119). The one
+/// sanctioned place unreleased names, rules, and rewards are visible.
+pub async fn release_preview(
+    State(_state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let now = Utc::now();
+    let scheduled_achievements: Vec<crate::customizations::achievements::Achievement> =
+        crate::customizations::achievements::Achievement::ALL
+            .into_iter()
+            .filter(|a| a.def().release.is_scheduled())
+            .collect();
+    let challenges = crate::customizations::challenges::production_registry();
+
+    let state_label = |release: &crate::customizations::release::Release| -> &'static str {
+        if release.live(now) {
+            "live"
+        } else if release.teaser(now) {
+            "teaser"
+        } else {
+            "hidden"
+        }
+    };
+
+    Ok(page_factory.create_page(
+        "Release preview".to_string(),
+        Box::new(html! {
+            div class="crumb" { a href="/admin" { "Admin" } " / Release preview" }
+            div class="page-head" {
+                h1 { "Release preview" }
+                div class="sub" {
+                    "Scheduled achievements and challenges with full details. \
+                     This is the only place unreleased names, rules, and rewards \
+                     are visible before release. Times are UTC."
+                }
+            }
+            @if scheduled_achievements.is_empty() && challenges.is_empty() {
+                p class="empty" { "No scheduled releases." }
+            }
+            @if !scheduled_achievements.is_empty() {
+                h2 { "Achievements" }
+                div style="overflow-x:auto" { table {
+                    thead { tr {
+                        th { "Slug" } th { "Name" } th { "Rule" } th { "Rewards" }
+                        th { "Teaser" } th { "Release" } th { "State" }
+                    } }
+                    tbody {
+                        @for achievement in &scheduled_achievements {
+                            @let def = achievement.def();
+                            @let release = &def.release;
+                            tr {
+                                td { code { (achievement.slug()) } }
+                                td { (def.name) }
+                                td { (def.description) }
+                                td {
+                                    code { (Head::KIND) ": " (def.head.slug()) }
+                                    @if let Some(tail) = def.tail {
+                                        " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                    }
+                                }
+                                td { (release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (release.schedule().expect("scheduled").release_at.format("%Y-%m-%d %H:%M UTC")) }
+                                td { (state_label(release)) }
+                            }
+                        }
+                    }
+                } }
+            }
+            @if !challenges.is_empty() {
+                h2 { "Challenges" }
+                div style="overflow-x:auto" { table {
+                    thead { tr {
+                        th { "Slug" } th { "Name" } th { "Rule" } th { "Rewards" }
+                        th { "Teaser" } th { "Release" } th { "State" }
+                    } }
+                    tbody {
+                        @for def in challenges {
+                            tr {
+                                td { code { (def.slug) } }
+                                td { (def.name) }
+                                td { (def.description) }
+                                td {
+                                    @if let Some(reward) = def.reward {
+                                        code { (Head::KIND) ": " (reward.head.slug()) }
+                                        @if let Some(tail) = reward.tail {
+                                            " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                        }
+                                    } @else {
+                                        "—"
+                                    }
+                                }
+                                td { (def.release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (def.release.schedule().map_or_else(|| "live".to_string(), |s| s.release_at.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (state_label(&def.release)) }
+                            }
+                        }
+                    }
+                } }
+            }
+            a href="/admin" style="display:inline-flex;align-items:center;min-height:44px" { "← Back to Admin" }
+        }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2843,5 +2950,56 @@ mod tests {
         assert_eq!(json["error_count"], 1);
         assert!(json["last_error_message"].is_null());
         assert!(json["last_failed_at"].is_null());
+    }
+
+    /// DEV-2119: the admin release preview is the one sanctioned view of
+    /// unreleased names — admin-gated, and empty with the prod registry.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn release_preview_is_admin_gated_and_empty_today(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+        let regular_session = create_user_session(&db, 164581, false).await;
+        let regular_cookie = signed_session_cookie(&state, regular_session);
+        // Anonymous 401, non-admin 403.
+        assert_eq!(
+            code_request(&app, Method::GET, "/admin/releases", None, "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            code_request(
+                &app,
+                Method::GET,
+                "/admin/releases",
+                Some(&regular_cookie),
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        // Admin sees the empty prod registry, and the dashboard links it.
+        let admin_session = create_user_session(&db, 164582, true).await;
+        let admin_cookie = signed_session_cookie(&state, admin_session);
+        let page = body(
+            code_request(
+                &app,
+                Method::GET,
+                "/admin/releases",
+                Some(&admin_cookie),
+                "",
+            )
+            .await,
+        )
+        .await;
+        assert!(page.contains("No scheduled releases."));
+        assert!(page.contains("← Back to Admin"));
+        let dashboard =
+            body(code_request(&app, Method::GET, "/admin", Some(&admin_cookie), "").await).await;
+        assert!(dashboard.contains("href=\"/admin/releases\""));
+        assert!(dashboard.contains("Release preview"));
     }
 }

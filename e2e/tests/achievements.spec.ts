@@ -12,6 +12,8 @@ test('guest ladder fits a phone and tabs navigate', async ({ page }) => {
   const ladder = page.locator('ol.cz-ladder');
   const steps = ladder.locator('li.cz-step');
   await expect(steps).toHaveCount(5);
+  // DEV-2119: the empty prod registry renders no teaser section.
+  await expect(page.getByRole('heading', { name: 'Coming soon' })).toHaveCount(0);
   for (let index = 0; index < NAMES.length; index++) {
     await expect(steps.nth(index).getByRole('heading', { name: NAMES[index] })).toBeVisible();
     await expect(steps.nth(index).locator('.cz-step-state')).toHaveText('Locked');

@@ -1289,7 +1289,8 @@ mod tests {
             .expect("claim succeeds");
         assert_eq!(claim.grants_created, 0);
         assert_eq!(
-            crate::customizations::resolve_head(&pool, user, "alligator").await?,
+            crate::customizations::resolve_head(&pool, user, "alligator", &[], chrono::Utc::now())
+                .await?,
             "default"
         );
 
@@ -1319,7 +1320,8 @@ mod tests {
                 .contains(&("head".to_string(), "alligator".to_string()))
         );
         assert_eq!(
-            crate::customizations::resolve_head(&pool, user, "alligator").await?,
+            crate::customizations::resolve_head(&pool, user, "alligator", &[], chrono::Utc::now())
+                .await?,
             "alligator"
         );
         Ok(())
