@@ -281,9 +281,11 @@ pub const ARCHIVE_VERSION: i32 = 2;
 /// first: a reader that has only decompressed the object can identify the
 /// format and the game before interpreting anything else.
 ///
-/// Test-only since DEV-1984: production writes through the streamed
-/// [`crate::backup::ExportWriter`], which must stay byte-identical to
-/// `serde_json::to_vec(&GameExport{..})` (pinned by a byte-equality test).
+/// Test-only reference builder: production stopped writing Play v2
+/// objects when the engine-DB archive path was removed (DEV-1545; Play
+/// closed 2026-11-30); native objects use `NativeGameHeader`. This struct
+/// pins the v2 byte layout that `crate::backup::build_compressed_export`
+/// and the archive-reader fixtures (`routes::game::api` tests) depend on.
 #[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 pub struct GameExport {

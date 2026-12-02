@@ -18,10 +18,6 @@ DATABASE_URL=$(gcloud secrets versions access latest \
   --secret="tf-arena-database-url" \
   --project="$PROJECT")
 
-ENGINE_DATABASE_URL=$(gcloud secrets versions access latest \
-  --secret="tf-arena-engine-database-url" \
-  --project="$PROJECT")
-
 COOKIE_KEY=$(gcloud secrets versions access latest \
   --secret="tf-arena-cookie-key" \
   --project="$PROJECT")
@@ -29,7 +25,6 @@ COOKIE_KEY=$(gcloud secrets versions access latest \
 echo "Secrets loaded. Starting server..."
 
 export DATABASE_URL
-export ENGINE_DATABASE_URL
 export COOKIE_KEY
 export GCS_BUCKET
 export RUST_LOG="${RUST_LOG:-info,arena=debug}"
