@@ -3309,14 +3309,45 @@ mod tests {
             assert!(html.contains(shown), "signed-in page should show {shown:?}");
         }
 
-        // It stays off the public listing, signed in or not.
-        for cookie in [None, Some(outsider_cookie.as_str())] {
-            let response = send("GET", "/tournaments", cookie, None).await?;
+        // The /tournaments list leaves it off for signed-out viewers and
+        // signed-in non-registrants, but shows it to a registrant (who isn't
+        // the owner) and to the owner.
+        let mut listing_viewers = vec![
+            ("anonymous", None, false),
+            ("non-registrant", Some(outsider_cookie.clone()), false),
+        ];
+        for (label, user) in [("registrant", participant), ("owner", owner)] {
+            let session: Uuid = sqlx::query_scalar(
+                "INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+            let cookie = format!(
+                "{}={}",
+                crate::models::session::SESSION_COOKIE_NAME,
+                signed_session_cookie(&state, session)
+            );
+            listing_viewers.push((label, Some(cookie), true));
+        }
+        for (label, cookie, expected) in listing_viewers {
+            let response = send("GET", "/tournaments", cookie.as_deref(), None).await?;
             assert_eq!(response.status(), StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
             let html = String::from_utf8(body.to_vec())?;
-            assert!(!html.contains("Secret Unlisted Cup"));
+            assert_eq!(
+                html.contains("Secret Unlisted Cup"),
+                expected,
+                "{label} listing visibility"
+            );
         }
+        // Registration counts are unaffected by the registrant filter.
+        let listed = tournament::list_visible_tournaments(&pool, Some(participant)).await?;
+        let listed = listed
+            .iter()
+            .find(|item| item.tournament_id == t.tournament_id)
+            .expect("registrant sees the unlisted tournament");
+        assert_eq!(listed.registration_count, 1);
 
         // Mutating handlers follow the same rule: nobody signed in is hidden.
         assert!(!is_hidden_from(&t, owner));
