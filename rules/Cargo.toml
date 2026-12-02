@@ -13,3 +13,5 @@ serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
 proptest = "1"
+# Initial-board fixture test (DEV-2788): pins pre-change boards as JSON.
+serde_json = "1.0"
