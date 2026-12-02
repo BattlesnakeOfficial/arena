@@ -1,7 +1,8 @@
-//! Read side of the game archive (`backup.rs` is the Play/engine-DB write
-//! side, DEV-1980's `native_backup.rs` the native write side): serves
-//! archived games (imported Play stubs, pruned native games) to the public
-//! game endpoints through the same shapes as DB-backed games.
+//! Read side of the game archive (`native_backup.rs` is the only write
+//! side; Play objects were written by the engine-DB writer that DEV-1545
+//! removed): serves archived games (imported Play stubs, pruned native
+//! games) to the public game endpoints through the same shapes as
+//! DB-backed games.
 //!
 //! Three object shapes, one decode path: v1/v2 Play (`GameExport`,
 //! `EngineGame`-shaped `game`) and v2-family native (`NativeGameExport`,
