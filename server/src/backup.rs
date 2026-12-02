@@ -1,9 +1,9 @@
 //! Shared archive constants and the test-only v2 reference builder.
 //!
 //! The Play engine-DB writer (hourly discovery, single-game backup, the
-//! streamed `ExportWriter`) was removed 2026-12-01 after every engine game
-//! was verified archived (DEV-1545; post-close count 236,738/236,738, 0
-//! absent) and the engine DB retired. What remains here: the constants and
+//! streamed `ExportWriter`) was removed (DEV-1545) after every engine game
+//! was verified archived (post-close count 236,738/236,738, 0 absent);
+//! arena no longer reads the engine DB. What remains here: the constants and
 //! error type shared by `native_backup.rs`/`turn_retention.rs`, and the
 //! test-only v2 reference builder. The `"archive"` cja concurrency key is
 //! declared in `jobs.rs` (DEV-2432) with its two remaining members

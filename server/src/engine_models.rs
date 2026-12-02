@@ -70,19 +70,6 @@ where
     deserializer.deserialize_any(StringOrInt)
 }
 
-/// Normalize an engine game type string to its canonical form.
-/// Known types are mapped to PascalCase; unknown types are passed through as-is.
-pub(crate) fn normalize_game_type(engine_type: &str) -> String {
-    match engine_type.to_lowercase().as_str() {
-        "standard" => "Standard".to_string(),
-        "royale" => "Royale".to_string(),
-        "constrictor" => "Constrictor".to_string(),
-        "snail_mode" | "snail mode" => "Snail Mode".to_string(),
-        "solo" => "Solo".to_string(),
-        _ => engine_type.to_string(),
-    }
-}
-
 /// Game metadata from the Engine's `games` table `value` column.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EngineGame {
@@ -128,25 +115,6 @@ pub struct EngineGame {
     /// Unix timestamp in microseconds
     #[serde(rename = "Created", default)]
     pub created: i64,
-}
-
-impl EngineGame {
-    /// Get the board size as a string like "11x11"
-    pub fn board_size(&self) -> String {
-        format!("{}x{}", self.width, self.height)
-    }
-
-    /// Get the game type from the ruleset name, normalized to canonical form.
-    /// `RulesetName` wins when present; pre-2022 games usually carry only
-    /// `Ruleset.name` (e.g. Eric's solo run), so fall back to that (DEV-1984).
-    pub fn game_type(&self) -> String {
-        let raw = self
-            .ruleset_name
-            .as_deref()
-            .or_else(|| self.ruleset.get("name").map(String::as_str))
-            .unwrap_or("standard");
-        normalize_game_type(raw)
-    }
 }
 
 /// A single frame/turn of a game from the Engine's `game_frames` table `value` column.
@@ -299,61 +267,6 @@ pub struct GameExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalize_game_type_known_values() {
-        assert_eq!(normalize_game_type("standard"), "Standard");
-        assert_eq!(normalize_game_type("royale"), "Royale");
-        assert_eq!(normalize_game_type("constrictor"), "Constrictor");
-        assert_eq!(normalize_game_type("snail_mode"), "Snail Mode");
-        assert_eq!(normalize_game_type("STANDARD"), "Standard");
-        assert_eq!(normalize_game_type("solo"), "Solo");
-        assert_eq!(normalize_game_type("Solo"), "Solo");
-    }
-
-    #[test]
-    fn normalize_game_type_unknown_preserved() {
-        assert_eq!(normalize_game_type("wrapped"), "wrapped");
-        assert_eq!(normalize_game_type("custom_ruleset"), "custom_ruleset");
-    }
-
-    fn game_from_json(ruleset_name: Option<&str>, ruleset: serde_json::Value) -> EngineGame {
-        serde_json::from_value(serde_json::json!({
-            "ID": "g-type",
-            "Status": "complete",
-            "Width": 11,
-            "Height": 11,
-            "Source": null,
-            "RulesetName": ruleset_name,
-            "Ruleset": ruleset,
-            "RulesStages": null,
-            "Map": "standard",
-        }))
-        .unwrap()
-    }
-
-    /// DEV-1984: `RulesetName` is absent on nearly all games before 2022,
-    /// while `Ruleset.name` is usually present — the game type must fall
-    /// back to it instead of defaulting everything to "Standard".
-    #[test]
-    fn game_type_falls_back_to_ruleset_name() {
-        // (a) RulesetName absent, Ruleset.name present.
-        let game = game_from_json(None, serde_json::json!({"name": "solo"}));
-        assert_eq!(game.game_type(), "Solo");
-
-        // (b) Both present: RulesetName wins (same precedence as the walk
-        // tick's SQL COALESCE).
-        let game = game_from_json(Some("standard"), serde_json::json!({"name": "solo"}));
-        assert_eq!(game.game_type(), "Standard");
-
-        // (c) Neither key: default.
-        let game = game_from_json(None, serde_json::json!({}));
-        assert_eq!(game.game_type(), "Standard");
-
-        // (d) Unknown value passes through, like normalize_game_type.
-        let game = game_from_json(None, serde_json::json!({"name": "wrapped"}));
-        assert_eq!(game.game_type(), "wrapped");
-    }
 
     /// Go's `omitempty` omits zero coordinates, so archived frames look like
     /// `{"X":1}` or `{}`. `Point`'s `#[serde(default)]` handles it — pinned

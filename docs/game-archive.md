@@ -20,10 +20,10 @@ serving and failure rules.
 ## Who writes
 
 - The Play engine-DB writer (`backup.rs`: hourly discovery, single-game
-  backup, the streamed `ExportWriter`) was removed 2026-12-01 (DEV-1545)
-  after the post-close count verified 236,738/236,738 engine games
-  archived (0 absent); the engine DB is retired.
-- DEV-1980's `native_backup.rs` writes through the same
+  backup, the streamed `ExportWriter`) was removed (DEV-1545) after the
+  post-close count verified 236,738/236,738 engine games archived
+  (0 absent); arena no longer reads the engine DB.
+- DEV-1980's `native_backup.rs` writes through the
   `AppState.object_store` seam.
 
 ## Play history walk (DEV-1984) — historical
@@ -35,8 +35,8 @@ engine `games` in `(created, id)` order from the oldest
 never be satisfied once a job's count was lost (batch 11 stalled
 2026-01-27 with `jobs_enqueued = 501` against a discovery `LIMIT 500`).
 The walk backfilled every un-archived engine game oldest-first and
-finished with 236,738/236,738 archived; it was removed 2026-12-01
-(DEV-1545) after Play closed 2026-11-30. The `backup_batches`,
+finished with 236,738/236,738 archived; it was removed (DEV-1545)
+after Play closed 2026-11-30. The `backup_batches`,
 `play_history_walk_cursor`, and `play_archive_exceptions` tables remain
 as the record: reasons for any permanently unarchivable engine game
 live in `play_archive_exceptions`.
@@ -53,7 +53,7 @@ v1 objects under `games/1970/01/01/` were missing them: snake `Team`,
 header `Mode`, and header `MaxTurnsToNextFoodSpawn`. The repair
 re-archived all of them: 1,024/1,024 queue rows `done` as of 2026-11-14.
 The sweep/repair code (`DroppedFieldsRepairSweepJob` /
-`DroppedFieldsRepairGameJob`) was removed 2026-12-01 (DEV-1545).
+`DroppedFieldsRepairGameJob`) was removed (DEV-1545).
 
 The `dropped_fields_repair_queue` rows are retained precisely as the
 rollback record — each row captured the pre-repair pointers, and the old
