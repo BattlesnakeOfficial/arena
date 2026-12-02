@@ -1,7 +1,8 @@
 //! Archive arena-native games (engine_game_id IS NULL) to GCS.
 //!
-//! Write side of the native archive; `backup.rs` is the Play/engine-DB write
-//! side, DEV-1979 is the read side. Object layout (format v2 family):
+//! Write side of the archive (the only one since DEV-1545 removed the
+//! Play engine-DB writer); `archive.rs` (DEV-1979) is the read side.
+//! Object layout (format v2 family):
 //! `native/YYYY/MM/DD/<game_id>.json.zst`, dated by the game's created_at.
 //! Body: {"archive_version":2,"game_id":<uuid>,"game":{game_type,board_size,
 //! status,created_at,finished_at},"frames":[…raw turns.frame_data values in
