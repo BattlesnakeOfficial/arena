@@ -687,8 +687,9 @@ pub struct TournamentListItem {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// List tournaments visible to a viewer: all public tournaments, plus the
-/// viewer's own non-public ones when logged in.
+/// List tournaments visible to a viewer: all public tournaments, plus, when
+/// logged in, the viewer's own unlisted ones and unlisted ones they have
+/// registered a snake in. Signed-out viewers see only public tournaments.
 pub async fn list_visible_tournaments(
     pool: &PgPool,
     viewer_user_id: Option<Uuid>,
@@ -719,7 +720,12 @@ pub async fn list_visible_tournaments(
         FROM tournaments t
         JOIN users u ON t.user_id = u.user_id
         LEFT JOIN tournament_registrations r ON r.tournament_id = t.tournament_id
-        WHERE t.visibility = 'public' OR t.user_id = $1
+        WHERE t.visibility = 'public'
+           OR t.user_id = $1
+           OR EXISTS (
+               SELECT 1 FROM tournament_registrations tr
+               WHERE tr.tournament_id = t.tournament_id AND tr.user_id = $1
+           )
         GROUP BY t.tournament_id, u.github_login, u.display_name
         ORDER BY t.created_at DESC
         "#,
