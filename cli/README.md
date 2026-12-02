@@ -85,10 +85,10 @@ With `--browser`, Chrome and other Chromium browsers ask once: "board.battlesnak
 
 - Game types (`-g`): `standard`, `solo`, `royale`, `constrictor`, `snail_mode`
 - Board sizes: 7x7, 11x11, 19x19
-- Snakes: 1 to 8
+- Snakes: 1 to 16 (9 or more need an 11x11 or 19x19 board)
 - Maps (`-m`): `standard`, `royale`, `empty`, `snail_mode`
 
-Not ported yet: wrapped rulesets, board sizes other than the three above, more than 8 snakes, and the remaining 21 maps from the Go CLI. Until those land, the Go CLI ([`github.com/BattlesnakeOfficial/rules`](https://github.com/BattlesnakeOfficial/rules)) still runs them.
+Not ported yet: wrapped rulesets, board sizes other than the three above, 9-16 snakes on 7x7 boards (that needs random placement), and the remaining 21 maps from the Go CLI. More than 16 snakes isn't supported by the Go rules either. Until those land, the Go CLI ([`github.com/BattlesnakeOfficial/rules`](https://github.com/BattlesnakeOfficial/rules)) still runs them.
 
 ### Go CLI compatibility
 
@@ -98,7 +98,7 @@ Flag names and short forms match the Go CLI, so existing commands for the five g
 - `-g royale` always has hazards (the Go CLI needed `-m royale` for them).
 - `-g constrictor` never spawns food.
 - An unknown `-g` value is an error that lists the valid game types — the Go CLI silently ran `standard`.
-- Board sizes other than 7x7/11x11/19x19, maps outside the four above, and 9+ snakes exit with an "isn't available yet" error naming what is valid.
+- Board sizes other than 7x7/11x11/19x19 and maps outside the four above exit with an "isn't available yet" error naming what is valid; 9+ snakes on a 7x7 board and more than 16 snakes exit with the Go engine's `too many snakes for fixed start positions` error.
 
 ## More
 

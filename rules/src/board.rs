@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use crate::types::*;
 
-/// Create a default board with snakes at fixed spawn positions and initial food.
+/// Create a default board with snakes and food, the placement algorithm
+/// chosen from the board shape and snake count (see
+/// [`place_snakes_automatically`]).
 pub fn create_default_board_state(
     rng: &mut impl Rng,
     width: i32,
@@ -20,7 +22,7 @@ pub fn create_default_board_state(
         hazards: Vec::new(),
     };
 
-    place_snakes_fixed(rng, &mut board, snake_ids);
+    place_snakes_automatically(rng, &mut board, snake_ids)?;
     place_food_fixed(rng, &mut board)?;
 
     Ok(board)
@@ -103,32 +105,74 @@ pub fn get_even_unoccupied_points(board: &BoardState) -> Vec<Point> {
         .collect()
 }
 
+/// Port of Go's `PlaceSnakesAutomatically` (board.go): choose a placement
+/// algorithm from the board shape and snake count.
+///
+/// Arena's shape, deliberately narrower than Go's:
+/// - up to 8 snakes: fixed placement, on every board size (Go gates this
+///   on `width >= BoardSizeSmall`; arena keeps today's behavior for every
+///   size, so nothing the server can create changes)
+/// - 9-16 snakes on square boards at least [`BOARD_SIZE_MEDIUM`] wide:
+///   distributed placement (which itself refuses more than
+///   [`MAX_SNAKES`])
+/// - 9+ snakes anywhere else: an error. Go's last resort is random
+///   placement, out of scope here; refusing replaces the pre-DEV-2788
+///   silent drop to 8 snakes.
+fn place_snakes_automatically(
+    rng: &mut impl Rng,
+    board: &mut BoardState,
+    snake_ids: &[String],
+) -> Result<(), RulesError> {
+    if snake_ids.len() <= 8 {
+        // 8 = the fixed-position count (corners + cardinals).
+        return place_snakes_fixed(rng, board, snake_ids);
+    }
+    if is_square_board(board) && board.width >= BOARD_SIZE_MEDIUM {
+        return place_many_snakes_distributed(rng, board, snake_ids);
+    }
+    Err(RulesError::TooManySnakes)
+}
+
 /// Place snakes at fixed spawn positions.
 ///
-/// - `mn=1`, `md=(width-1)/2`, `mx=width-2`
-/// - 4 corner points: `(mn,mn), (mn,mx), (mx,mn), (mx,mx)`
-/// - 4 cardinal points: `(mn,md), (md,mn), (md,mx), (mx,md)`
+/// - `mn=1`, `mdx=(width-1)/2`, `mxx=width-2`; `mdy=(height-1)/2`,
+///   `mxy=height-2` (the y axis derives from height, not width)
+/// - 4 corner points: `(mn,mn), (mn,mxy), (mxx,mn), (mxx,mxy)`
+/// - 4 cardinal points: `(mn,mdy), (mdx,mn), (mdx,mxy), (mxx,mdy)`
 /// - Shuffle both lists, coin-flip which comes first
-/// - Take `num_snakes` positions from combined list
-/// - Each snake: body = 3 copies of spawn point, health = 100
-fn place_snakes_fixed(rng: &mut impl Rng, board: &mut BoardState, snake_ids: &[String]) {
+/// - Assign position i to snake i; each snake: body = 3 copies of spawn
+///   point, health = 100
+/// - More than 8 snakes is [`RulesError::TooManySnakes`], checked before
+///   any RNG use — never a silent drop
+fn place_snakes_fixed(
+    rng: &mut impl Rng,
+    board: &mut BoardState,
+    snake_ids: &[String],
+) -> Result<(), RulesError> {
     let mn = 1;
-    let md = (board.width - 1) / 2;
-    let mx = board.width - 2;
+    let mdx = (board.width - 1) / 2;
+    let mxx = board.width - 2;
+    let mdy = (board.height - 1) / 2;
+    let mxy = board.height - 2;
 
     let mut corner_points = vec![
         Point::new(mn, mn),
-        Point::new(mn, mx),
-        Point::new(mx, mn),
-        Point::new(mx, mx),
+        Point::new(mn, mxy),
+        Point::new(mxx, mn),
+        Point::new(mxx, mxy),
     ];
 
     let mut cardinal_points = vec![
-        Point::new(mn, md),
-        Point::new(md, mn),
-        Point::new(md, mx),
-        Point::new(mx, md),
+        Point::new(mn, mdy),
+        Point::new(mdx, mn),
+        Point::new(mdx, mxy),
+        Point::new(mxx, mdy),
     ];
+
+    // Sanity check (Go's `PlaceSnakesFixed`): refuse before any RNG use.
+    if snake_ids.len() > corner_points.len() + cardinal_points.len() {
+        return Err(RulesError::TooManySnakes);
+    }
 
     corner_points.shuffle(rng);
     cardinal_points.shuffle(rng);
@@ -144,9 +188,6 @@ fn place_snakes_fixed(rng: &mut impl Rng, board: &mut BoardState, snake_ids: &[S
     };
 
     for (i, id) in snake_ids.iter().enumerate() {
-        if i >= start_points.len() {
-            break;
-        }
         let pos = start_points[i];
         let body = vec![pos; SNAKE_START_SIZE];
         board.snakes.push(Snake {
@@ -157,6 +198,98 @@ fn place_snakes_fixed(rng: &mut impl Rng, board: &mut BoardState, snake_ids: &[S
             eliminated_by: String::new(),
             eliminated_on_turn: 0,
         });
+    }
+
+    Ok(())
+}
+
+/// Port of Go's `PlaceManySnakesDistributed` (board.go): places up to
+/// [`MAX_SNAKES`] snakes, distributed evenly and randomly across the
+/// board's quadrants. Intended for square boards at least
+/// [`BOARD_SIZE_MEDIUM`] wide. More than [`MAX_SNAKES`] snakes is an
+/// error.
+fn place_many_snakes_distributed(
+    rng: &mut impl Rng,
+    board: &mut BoardState,
+    snake_ids: &[String],
+) -> Result<(), RulesError> {
+    if snake_ids.len() > MAX_SNAKES {
+        return Err(RulesError::TooManySnakes);
+    }
+
+    let quad_h_space = board.width / 2;
+    let quad_v_space = board.height / 2;
+    let h_offset = quad_h_space / 3;
+    let v_offset = quad_v_space / 3;
+
+    // Quad 1: the four inner corners of the bottom-left quadrant's middle
+    // band. The other three quads are its mirrors (Go builds each from
+    // `quads[0]` the same way).
+    let quad1 = [
+        Point::new(h_offset, v_offset),
+        Point::new(quad_h_space - h_offset, v_offset),
+        Point::new(h_offset, quad_v_space - v_offset),
+        Point::new(quad_h_space - h_offset, quad_v_space - v_offset),
+    ];
+    let mirror = |p: Point, x: bool, y: bool| {
+        Point::new(
+            if x { board.width - p.x - 1 } else { p.x },
+            if y { board.height - p.y - 1 } else { p.y },
+        )
+    };
+    let mut quads = [
+        RandomPositionBucket::filled(quad1),
+        RandomPositionBucket::filled(quad1.map(|p| mirror(p, true, false))),
+        RandomPositionBucket::filled(quad1.map(|p| mirror(p, false, true))),
+        RandomPositionBucket::filled(quad1.map(|p| mirror(p, true, true))),
+    ];
+
+    // Start in a random quadrant, then rotate: snakes are spread evenly
+    // across quads, in a random rotation.
+    let mut current_quad = rng.gen_range(0..quads.len());
+    for id in snake_ids {
+        // Rotation takes at most ceil(n/4) <= 4 points from any bucket of
+        // 4, so a dry bucket is unreachable; the error is the backstop
+        // (Go's `Take` returns "no more positions available").
+        let pos = quads[current_quad]
+            .take(rng)
+            .ok_or(RulesError::TooManySnakes)?;
+        board.snakes.push(Snake {
+            id: id.clone(),
+            body: vec![pos; SNAKE_START_SIZE],
+            health: SNAKE_MAX_HEALTH,
+            eliminated_cause: EliminationCause::NotEliminated,
+            eliminated_by: String::new(),
+            eliminated_on_turn: 0,
+        });
+        current_quad = (current_quad + 1) % quads.len();
+    }
+    Ok(())
+}
+
+/// Port of Go's `RandomPositionBucket` (board.go): candidate spawn
+/// points; `take` removes and returns one chosen uniformly at random.
+struct RandomPositionBucket {
+    positions: Vec<Point>,
+}
+
+impl RandomPositionBucket {
+    fn filled(points: [Point; 4]) -> Self {
+        Self {
+            positions: points.to_vec(),
+        }
+    }
+
+    fn take(&mut self, rng: &mut impl Rng) -> Option<Point> {
+        if self.positions.is_empty() {
+            return None;
+        }
+        // Go picks `rand.Intn(len)` then removes with the fast
+        // swap-with-last method: same RNG consumption, same result.
+        let idx = rng.gen_range(0..self.positions.len());
+        let last = self.positions.len() - 1;
+        self.positions.swap(idx, last);
+        self.positions.pop()
     }
 }
 
@@ -238,7 +371,7 @@ fn place_food_fixed(rng: &mut impl Rng, board: &mut BoardState) -> Result<(), Ru
 mod tests {
     use super::*;
     use crate::food::place_food_randomly;
-    use crate::test_utils::make_snake;
+    use crate::test_utils::{make_board, make_snake};
     use rand::SeedableRng;
     use rand::rngs::StdRng;
     use std::collections::HashSet;
@@ -565,6 +698,287 @@ mod tests {
                 valid.contains(&snake.head()),
                 "spawn at {:?} not valid",
                 snake.head()
+            );
+        }
+    }
+
+    // --- DEV-2788: 9-16 snakes, Go's distributed placement ---
+
+    /// `place_snakes_fixed` refuses more than 8 snakes instead of silently
+    /// dropping them (the pre-DEV-2788 behavior dropped every snake past
+    /// 8 with no error).
+    #[test]
+    fn place_snakes_fixed_refuses_more_than_eight() {
+        let ids: Vec<String> = (0..9).map(|i| format!("s{i}")).collect();
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut board = make_board(11, 11, Vec::new());
+
+        let result = place_snakes_fixed(&mut rng, &mut board, &ids);
+
+        assert_eq!(result, Err(RulesError::TooManySnakes));
+        assert!(
+            board.snakes.is_empty(),
+            "refusal must not leave a partial placement"
+        );
+    }
+
+    /// Port of Go's `TestPlaceSnakesFixed`, compared by invariant (the RNG
+    /// sequences can't match): 8 ids on 11x11 always cover exactly the 8
+    /// fixed positions, each once, and every head is on an even square
+    /// (`(x+y) % 2 == 0` — true for fixed positions on 7/11/19).
+    #[test]
+    fn place_snakes_fixed_heads_cover_the_eight_fixed_positions() {
+        let expected: HashSet<Point> = [
+            Point::new(1, 1),
+            Point::new(1, 9),
+            Point::new(9, 1),
+            Point::new(9, 9),
+            Point::new(1, 5),
+            Point::new(5, 1),
+            Point::new(5, 9),
+            Point::new(9, 5),
+        ]
+        .into_iter()
+        .collect();
+        let ids: Vec<String> = (0..8).map(|i| format!("s{i}")).collect();
+
+        for seed in 0..20u64 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut board = make_board(11, 11, Vec::new());
+            place_snakes_fixed(&mut rng, &mut board, &ids).expect("8 ids place fine on 11x11");
+
+            let heads: HashSet<Point> = board.snakes.iter().map(|s| s.head()).collect();
+            assert_eq!(
+                heads, expected,
+                "seed {seed}: heads must cover the 8 fixed positions exactly"
+            );
+            for snake in &board.snakes {
+                let head = snake.head();
+                assert_eq!(
+                    (head.x + head.y) % 2,
+                    0,
+                    "seed {seed}: fixed heads sit on even squares"
+                );
+            }
+        }
+    }
+
+    /// Shared placement soundness: every requested snake is on the board,
+    /// bodies are start-size, all points in bounds, heads distinct.
+    fn assert_placement_sound(board: &BoardState, size: i32, count: usize, label: &str) {
+        assert_eq!(board.snakes.len(), count, "{label}: snake count");
+        let mut heads: HashSet<Point> = HashSet::new();
+        for snake in &board.snakes {
+            assert_eq!(snake.body.len(), SNAKE_START_SIZE, "{label}: body size");
+            for p in &snake.body {
+                assert!(
+                    p.x >= 0 && p.x < size && p.y >= 0 && p.y < size,
+                    "{label}: point {p:?} out of bounds"
+                );
+            }
+            heads.insert(snake.head());
+        }
+        assert_eq!(heads.len(), count, "{label}: heads must be distinct");
+    }
+
+    /// Port of Go's `TestPlaceSnakesDefault` (square rows) plus the 9-16
+    /// rows. 9+ snakes on 7x7 error — a documented divergence from Go,
+    /// whose dispatch falls through to random placement (out of scope
+    /// here). Exactly-max and max+1 rows sit on both sides of every
+    /// guard: (7,8)/(7,9), (11,16)/(11,17).
+    #[test]
+    fn place_snakes_automatically_dispatch_table() {
+        for (size, count, expect_ok) in [
+            (7, 1usize, true),
+            (7, 8, true),
+            (7, 9, false),
+            (7, 16, false),
+            (11, 8, true),
+            (11, 9, true),
+            (11, 16, true),
+            (11, 17, false),
+            (19, 8, true),
+            (19, 9, true),
+            (19, 16, true),
+            (19, 17, false),
+        ] {
+            let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+            for seed in 0..10u64 {
+                let label = format!("{size}x{size} {count} snakes seed {seed}");
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut board = make_board(size, size, Vec::new());
+                let result = place_snakes_automatically(&mut rng, &mut board, &ids);
+                assert_eq!(
+                    result.is_ok(),
+                    expect_ok,
+                    "{label}: got {result:?}, expected ok={expect_ok}"
+                );
+                if result.is_ok() {
+                    assert_placement_sound(&board, size, count, &label);
+                    if count <= 8 {
+                        // Fixed placement: heads sit on even squares. Do
+                        // NOT extend this to distributed rows — 16
+                        // distributed heads split 8 even / 8 odd.
+                        for snake in &board.snakes {
+                            let head = snake.head();
+                            assert_eq!(
+                                (head.x + head.y) % 2,
+                                0,
+                                "{label}: fixed heads sit on even squares"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The umbrella property: every requested snake is placed, or the
+    /// call errors — `TooManySnakes` is the only refusal, never a silent
+    /// drop to 8.
+    #[test]
+    fn every_requested_snake_is_placed_or_the_call_errors() {
+        for size in [7, 11, 19] {
+            for count in 1..=17usize {
+                let expect_ok = count <= MAX_SNAKES && (count <= 8 || size >= BOARD_SIZE_MEDIUM);
+                let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+                let mut rng = StdRng::seed_from_u64(0);
+                let mut board = make_board(size, size, Vec::new());
+                let label = format!("{size}x{size} {count} snakes");
+                match place_snakes_automatically(&mut rng, &mut board, &ids) {
+                    Ok(()) => {
+                        assert!(expect_ok, "{label}: placed but expected refusal");
+                        assert_eq!(board.snakes.len(), count, "{label}: dropped snakes");
+                    }
+                    Err(RulesError::TooManySnakes) => {
+                        assert!(!expect_ok, "{label}: refused but expected placement");
+                    }
+                    Err(other) => panic!("{label}: unexpected error {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// One (size, grid, count, seed) cell of the candidate-grid sweep:
+    /// all snakes placed, heads distinct and on Go's spawn grid, stacked
+    /// start bodies at full health, and the quadrant rotation keeps
+    /// per-quadrant head counts within 1.
+    fn assert_distributed_grid(size: i32, grid: &[i32; 4], count: usize, seed: u64) {
+        let label = format!("{size}x{size} {count} snakes seed {seed}");
+        let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut board = make_board(size, size, Vec::new());
+        place_many_snakes_distributed(&mut rng, &mut board, &ids)
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+
+        assert_placement_sound(&board, size, count, &label);
+
+        let mut heads: HashSet<Point> = HashSet::new();
+        let mut quadrant_counts = [0usize; 4];
+        for snake in &board.snakes {
+            let head = snake.head();
+            assert!(
+                grid.contains(&head.x),
+                "{label}: head x {} off grid",
+                head.x
+            );
+            assert!(
+                grid.contains(&head.y),
+                "{label}: head y {} off grid",
+                head.y
+            );
+            assert_eq!(
+                snake.body,
+                vec![head; SNAKE_START_SIZE],
+                "{label}: stacked start body"
+            );
+            assert_eq!(snake.health, SNAKE_MAX_HEALTH, "{label}: health");
+            assert!(
+                !snake.eliminated_cause.is_eliminated(),
+                "{label}: fresh snakes are not eliminated"
+            );
+            heads.insert(head);
+            let quadrant = usize::from(head.x >= size / 2) + 2 * usize::from(head.y >= size / 2);
+            quadrant_counts[quadrant] += 1;
+        }
+        assert_eq!(heads.len(), count, "{label}: heads must be distinct");
+        let spread = quadrant_counts.iter().max().unwrap() - quadrant_counts.iter().min().unwrap();
+        assert!(
+            spread <= 1,
+            "{label}: quadrant rotation broken: {quadrant_counts:?}"
+        );
+    }
+
+    /// `place_many_snakes_distributed` heads cover Go's candidate grid
+    /// (11x11: x,y in {1,4,6,9}; 19x19: {3,6,12,15} — verified by running
+    /// Go rules at 87e094e), distinct and balanced across quadrants.
+    /// Parity is deliberately NOT asserted: distributed placement mixes
+    /// even and odd squares (16 snakes on 11x11 give 8 even + 8 odd
+    /// heads).
+    #[test]
+    fn place_many_snakes_distributed_heads_cover_the_candidate_grid() {
+        for (size, grid) in [(11, [1, 4, 6, 9]), (19, [3, 6, 12, 15])] {
+            for count in 9..=16usize {
+                for seed in 0..25u64 {
+                    assert_distributed_grid(size, &grid, count, seed);
+                }
+            }
+        }
+    }
+
+    /// More than `MAX_SNAKES` snakes is a refusal, not a placement.
+    #[test]
+    fn place_many_snakes_distributed_refuses_more_than_sixteen() {
+        for size in [11, 19] {
+            let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+            let mut rng = StdRng::seed_from_u64(0);
+            let mut board = make_board(size, size, Vec::new());
+            let result = place_many_snakes_distributed(&mut rng, &mut board, &ids);
+            assert_eq!(result, Err(RulesError::TooManySnakes), "{size}x{size}");
+            assert!(
+                board.snakes.is_empty(),
+                "{size}x{size}: refusal must not leave a partial placement"
+            );
+        }
+    }
+
+    /// Port of Go's `TestCreateDefaultBoardState` 16-ids row: 16 snakes on
+    /// 11x11/19x19 get 17 food (16 per-snake + 1 center), ids in request
+    /// order.
+    #[test]
+    fn sixteen_snakes_get_per_snake_food_plus_center() {
+        for (size, center) in [(11, Point::new(5, 5)), (19, Point::new(9, 9))] {
+            let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
+            let mut rng = StdRng::seed_from_u64(42);
+            let board = create_default_board_state(&mut rng, size, size, &ids)
+                .unwrap_or_else(|error| panic!("{size}x{size}: {error:?}"));
+
+            assert_eq!(board.snakes.len(), 16, "{size}x{size}: snake count");
+            for (snake, id) in board.snakes.iter().zip(&ids) {
+                assert_eq!(snake.id, *id, "{size}x{size}: ids in request order");
+            }
+            assert_eq!(board.food.len(), 17, "{size}x{size}: 16 per-snake + center");
+            assert!(
+                board.food.contains(&center),
+                "{size}x{size}: center food missing"
+            );
+        }
+    }
+
+    /// 9+ snakes on 7x7 are refused. Divergence from Go: Go's dispatch
+    /// randomly places 9-16 snakes on 7x7 (`PlaceSnakesRandomly`);
+    /// random placement is out of scope (separate task), so arena
+    /// refuses instead of silently dropping to 8.
+    #[test]
+    fn create_default_board_state_refuses_nine_plus_snakes_on_7x7() {
+        for count in [9usize, 16, 17] {
+            let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+            let mut rng = StdRng::seed_from_u64(0);
+            let result = create_default_board_state(&mut rng, 7, 7, &ids);
+            assert_eq!(
+                result,
+                Err(RulesError::TooManySnakes),
+                "{count} snakes on 7x7 must be refused"
             );
         }
     }

@@ -689,13 +689,14 @@ mod tests {
         assert!(create_initial_game(&mut rng, game_id, 3, 3, GameMode::Standard, &snakes).is_err());
     }
 
-    /// Every input `play` accepts (7/11/19 square boards, 1–8 snakes) can
-    /// always be populated — `NoRoomForFood` is unreachable for validated
-    /// inputs. Bounded seed sweep (iteration-bounded, not wall-clock).
+    /// Every input `play` accepts (7/11/19 square boards, 1-8 snakes plus
+    /// 9-16 on 11x11/19x19 via distributed placement) can always be
+    /// populated — `NoRoomForFood` is unreachable for validated inputs.
+    /// Bounded seed sweep (iteration-bounded, not wall-clock).
     #[test]
     fn create_initial_game_ok_for_every_valid_play_input() {
-        for &(width, height) in &[(7, 7), (11, 11), (19, 19)] {
-            for count in 1..=8 {
+        for &(width, height, max_count) in &[(7, 7, 8usize), (11, 11, 16), (19, 19, 16)] {
+            for count in 1..=max_count {
                 let snakes: Vec<InitialSnake> = (0..count)
                     .map(|i| InitialSnake {
                         id: format!("s{i}"),
@@ -714,6 +715,32 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Snake counts `place_snakes_automatically` refuses are errors
+    /// through `create_initial_game` too — the engine-level backstop for
+    /// paths that skip CLI validation. The message is the eyre context
+    /// with the `RulesError` in Debug format (`TooManySnakes`); Go's exact
+    /// error text is the CLI pre-flight check's job, not the engine's.
+    #[test]
+    fn create_initial_game_refuses_unsupported_snake_counts() {
+        for &(width, count) in &[(7, 9usize), (7, 17), (11, 17), (19, 17)] {
+            let snakes: Vec<InitialSnake> = (0..count)
+                .map(|i| InitialSnake {
+                    id: format!("s{i}"),
+                    name: format!("S{i}"),
+                })
+                .collect();
+            let (mut rng, game_id) = seeded_game(0);
+            let error =
+                create_initial_game(&mut rng, game_id, width, width, GameMode::Standard, &snakes)
+                    .expect_err("refused snake count was accepted");
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("TooManySnakes"),
+                "{width}x{width} {count} snakes: {message}"
+            );
         }
     }
 
