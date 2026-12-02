@@ -340,7 +340,7 @@ pub async fn github_auth_callback(
     }
 
     // Resume a saved page: an OAuth consent flow parked by /oauth/authorize,
-    // or /welcome-back. The allowlist is the second half of the open-redirect
+    // /welcome-back, or an unlisted tournament's sign-in button. The allowlist is the second half of the open-redirect
     // guard. CLI logins never get here (they returned above). Rotation
     // carried the saved path onto the new row; the take consumes it there.
     let resume = take_post_login_redirect(&state.db, new_session.session_id)
@@ -357,7 +357,16 @@ pub async fn github_auth_callback(
 
 /// Paths a login may return to from the session's saved post-login redirect.
 fn is_resumable_post_login_path(path: &str) -> bool {
-    path.starts_with("/oauth/authorize") || path == crate::routes::welcome_back::PATH
+    path.starts_with("/oauth/authorize")
+        || path == crate::routes::welcome_back::PATH
+        || is_tournament_page_path(path)
+}
+
+/// `/tournaments/{uuid}` exactly — what an unlisted tournament's sign-in
+/// button saves. No query, no extra segments.
+fn is_tournament_page_path(path: &str) -> bool {
+    path.strip_prefix("/tournaments/")
+        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
 }
 
 // Route handler for logging out
@@ -424,5 +433,31 @@ mod private_email_guard {
         let url = super::authorization_url(&config, "state");
         assert!(url.contains("state=state"));
         assert!(!url.contains("scope="));
+    }
+}
+
+#[cfg(test)]
+mod resume_path_tests {
+    use super::is_resumable_post_login_path;
+
+    #[test]
+    fn tournament_pages_are_resumable_but_nothing_else_under_tournaments() {
+        let id = uuid::Uuid::new_v4();
+        assert!(is_resumable_post_login_path(&format!("/tournaments/{id}")));
+        assert!(is_resumable_post_login_path("/welcome-back"));
+        assert!(is_resumable_post_login_path("/oauth/authorize?client_id=x"));
+
+        for path in [
+            "/tournaments/".to_string(),
+            "/tournaments/not-a-uuid".to_string(),
+            format!("/tournaments/{id}/edit"),
+            format!("/tournaments/{id}?x=1"),
+            format!("/tournaments/{id}//evil.example"),
+            format!("//evil.example/tournaments/{id}"),
+            "/tournaments".to_string(),
+            "https://evil.example".to_string(),
+        ] {
+            assert!(!is_resumable_post_login_path(&path), "{path}");
+        }
     }
 }

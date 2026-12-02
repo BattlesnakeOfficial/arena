@@ -45,19 +45,30 @@ test.describe('Missing pages', () => {
     expect(new URL(authenticatedPage.url()).pathname).not.toBe(otherPlayersFlow);
   });
 
-  test('hidden tournaments use the same page as missing tournaments', async ({ authenticatedPage, mockUser, page }) => {
+  test('unlisted tournaments show signed-out visitors only a sign-in prompt', async ({ authenticatedPage: _owner, mockUser, page }) => {
     const [tournament] = await query<{ tournament_id: string }>(
-      `INSERT INTO tournaments (user_id, name, visibility)
-       SELECT user_id, 'Hidden tournament test', 'participants_only'
+      `INSERT INTO tournaments (user_id, name, description, visibility)
+       SELECT user_id, 'Unlisted tournament test', 'Unlisted secret description', 'participants_only'
        FROM users WHERE github_login = $1 RETURNING tournament_id`,
       [mockUser.login],
     );
-    // Anonymous page has no session belonging to the owner.
-    const hidden = await page.goto(`/tournaments/${tournament.tournament_id}`);
-    expect(hidden?.status()).toBe(404);
-    const hiddenBody = await page.locator('main').innerText();
+    // Anonymous page has no session: name + sign-in prompt, nothing else.
+    const unlisted = await page.goto(`/tournaments/${tournament.tournament_id}`);
+    expect(unlisted?.status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Unlisted tournament test' })).toBeVisible();
+    await expect(page.getByText('Sign in to view and join this tournament')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Sign in with GitHub' }).last()).toHaveAttribute(
+      'href',
+      `/tournaments/${tournament.tournament_id}/sign-in`,
+    );
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+    const main = await page.locator('main').innerText();
+    expect(main).not.toContain('Unlisted secret description');
+    expect(main).not.toContain(mockUser.login);
+    expect(main).not.toContain('Registered Snakes');
+
+    // Missing tournaments still 404.
     const missing = await page.goto(`/tournaments/${randomUUID()}`);
     expect(missing?.status()).toBe(404);
-    expect(await page.locator('main').innerText()).toBe(hiddenBody);
   });
 });
