@@ -4,8 +4,7 @@
     "RunMatchJob",
     "RunTournamentRoundJob",
     "UpdateTournamentStatusJob",
-    "LeaderboardRatingUpdateJob",
-    "BackupSingleGameJob"
+    "LeaderboardRatingUpdateJob"
   ],
   "dashboards": [
     {

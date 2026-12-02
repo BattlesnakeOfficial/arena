@@ -616,7 +616,7 @@ async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja:
 
 /// DEV-2432 incident regression (2026-11-16: 98/100 workers parked
 /// behind one hung archive holding the old in-body `BACKUP_SLOT`; game
-/// runners went unclaimed and matchmaking froze ~3 h). The four archive
+/// runners went unclaimed and matchmaking froze ~3 h). The two archive
 /// types share one cja `PerProcessShared` key (`"archive"`, limit 1):
 /// while the key is saturated — here held from OUTSIDE the worker, the
 /// wedge shape — every archive row is invisible at claim, so a wedged
@@ -628,7 +628,7 @@ async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja:
 /// `drop(held)`; the ≤10 s drain runs AFTER the hold is released.
 ///
 /// Division of proof: this test's exclusion + drain steps prove the real
-/// four types' WIRING (excluded at claim while the "archive" key is
+/// two types' WIRING (excluded at claim while the "archive" key is
 /// held, claimed and serialized once it is released — summed locked
 /// count ≤1 on every drain poll); `shared_key_types_never_run_concurrently`
 /// proves NON-OVERLAP via marker intervals. `Worker::new` also runs
@@ -639,19 +639,14 @@ async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja:
 /// by `ConcurrencyScope` (type name or shared key), so this is the ONLY
 /// test in the arena bin allowed to contend the real `"archive"` key and
 /// spawn workers through the real `crate::jobs::Jobs` registry (it
-/// enqueues exactly the four archive rows + one `GameRunnerJob`). Every
+/// enqueues exactly the two archive rows + one `GameRunnerJob`). Every
 /// other worker test must use probe types with unique `NAME`s AND
 /// unique shared keys, never the real `"archive"` key.
 #[sqlx::test(migrations = "../migrations")]
 async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::Result<()> {
-    const ARCHIVE_JOB_NAMES: [&str; 4] = [
-        "BackupSingleGameJob",
-        "NativeBackupSingleGameJob",
-        "PruneGameTurnsJob",
-        "DroppedFieldsRepairGameJob",
-    ];
+    const ARCHIVE_JOB_NAMES: [&str; 2] = ["NativeBackupSingleGameJob", "PruneGameTurnsJob"];
 
-    let (mut state, _store, _engine) = crate::backup::test_support::engine_fixture(&pool).await?;
+    let mut state = AppState::test_from_pool(pool.clone());
     Arc::make_mut(&mut state.config).job.poll_interval_ms = 200;
 
     // Hold the REAL "archive" key from outside, before any worker runs —
@@ -664,9 +659,8 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
         )
         .expect("the shared archive key must be free before any worker runs");
 
-    // All five rows enqueued together, BEFORE any worker runs (the
+    // All three rows enqueued together, BEFORE any worker runs (the
     // incident's order: archive rows parked first, the game alongside).
-    crate::backup::enqueue_backup_job(&state, "wedged-archive-game").await?;
     crate::jobs::NativeBackupSingleGameJob {
         game_id: Uuid::new_v4(),
     }
@@ -674,11 +668,6 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
     .await?;
     crate::jobs::PruneGameTurnsJob {
         game_id: Uuid::new_v4(),
-    }
-    .enqueue(state.clone(), "test".into(), None)
-    .await?;
-    crate::jobs::DroppedFieldsRepairGameJob {
-        engine_game_id: "wedged-archive-game".into(),
     }
     .enqueue(state.clone(), "test".into(), None)
     .await?;
@@ -691,7 +680,7 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
     let shutdown = CancellationToken::new();
     let workers = spawn_real_workers(&state, || crate::jobs::Jobs, shutdown.clone(), 3).await;
 
-    // Each of the four archive rows is still queued, unclaimed, and never
+    // Each of the two archive rows is still queued, unclaimed, and never
     // attempted while the key is held. Deliberately stronger than
     // `count_locked == 0`: cja DELETES successful attempts and failed
     // attempts return with `error_count >= 1`, so a miswired type gets
@@ -729,7 +718,7 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
         .await?;
 
         // THEN the exclusion stability window: assert, sleep ~1 s, assert
-        // again — the four archive rows never moved while the key was held.
+        // again — the two archive rows never moved while the key was held.
         archive_rows_never_attempted().await?;
         tokio::time::sleep(Duration::from_secs(1)).await;
         archive_rows_never_attempted().await?;
@@ -737,15 +726,13 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
     }
     .await;
 
-    // Release the wedge; all four archive rows must now drain. On EVERY
-    // poll iteration the summed locked count across the four names must
+    // Release the wedge; both archive rows must now drain. On EVERY
+    // poll iteration the summed locked count across the two names must
     // be ≤ 1 — never two archive types claimed at once — and drain-to-zero
     // proves each row WAS claimed (rows only disappear through a claim).
-    // Expected outcomes: backup — engine row missing → permanent failure
-    // recorded → Ok; native — skips missing game → Ok; prune — predicate
-    // no match → Skipped → Ok; repair — engine row missing → queue row
-    // marked failed → Ok. Releasing an external hold wakes no idle worker;
-    // at 200 ms polling the 10 s drain window is ample.
+    // Expected outcomes: native — skips missing game → Ok; prune —
+    // predicate no match → Ok. Releasing an external hold wakes no idle
+    // worker; at 200 ms polling the 10 s drain window is ample.
     drop(held);
     let drain_result: cja::Result<()> = async {
         poll_until(Duration::from_secs(10), || async {
@@ -761,7 +748,7 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
             }
             cja::color_eyre::eyre::ensure!(
                 locked_sum <= 1,
-                "{locked_sum} archive rows locked at once across the four archive \
+                "{locked_sum} archive rows locked at once across the two archive \
                  types; the shared archive key must serialize them"
             );
             Ok(remaining == 0)

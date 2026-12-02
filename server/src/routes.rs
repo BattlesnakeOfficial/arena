@@ -397,6 +397,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/tournaments/{id}", get(tournament::show_tournament))
         .route("/tournaments/{id}/edit", get(tournament::edit_tournament))
         .route(
+            "/tournaments/{id}/sign-in",
+            get(tournament::tournament_sign_in),
+        )
+        .route(
             "/tournaments/{id}/settings",
             axum::routing::post(tournament::update_settings),
         )

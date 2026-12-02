@@ -1,7 +1,8 @@
-//! Read side of the game archive (`backup.rs` is the Play/engine-DB write
-//! side, DEV-1980's `native_backup.rs` the native write side): serves
-//! archived games (imported Play stubs, pruned native games) to the public
-//! game endpoints through the same shapes as DB-backed games.
+//! Read side of the game archive (`native_backup.rs` is the only write
+//! side; Play objects were written by the engine-DB writer that DEV-1545
+//! removed): serves archived games (imported Play stubs, pruned native
+//! games) to the public game endpoints through the same shapes as
+//! DB-backed games.
 //!
 //! Three object shapes, one decode path: v1/v2 Play (`GameExport`,
 //! `EngineGame`-shaped `game`) and v2-family native (`NativeGameExport`,
@@ -269,18 +270,6 @@ impl ArchiveCache {
         }
     }
 
-    /// Remove one entry (weight and FIFO slot) if present. Correctness
-    /// after a repoint does NOT depend on this — peek/insert are
-    /// path-aware — it just frees the weight promptly
-    /// (see [`ArchiveReader::invalidate`]).
-    fn remove(&self, game_id: Uuid) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, weight, _)) = state.entries.remove(&game_id) {
-            state.bytes -= weight;
-            state.order.retain(|id| *id != game_id);
-        }
-    }
-
     /// Acquire the per-key lock (inserting it if absent). The returned
     /// guard releases the mutex on drop and removes the map entry iff the
     /// map still holds this exact `Arc` (`Arc::ptr_eq`) and
@@ -404,19 +393,6 @@ impl ArchiveReader {
         self.cache
             .insert(game_id, gcs_path, archived.clone(), weight);
         Ok(archived)
-    }
-
-    /// Drop a game's cached entry after a repoint (DEV-2344). Correctness
-    /// does not depend on this — peek/insert are path-aware, so an
-    /// old-path entry can never satisfy a new-path load — it just frees
-    /// the cache weight promptly. Takes the per-key in-flight lock first
-    /// so a concurrent load of the same game settles before the removal.
-    pub(crate) async fn invalidate(&self, game_id: Uuid) {
-        if !self.cache.is_enabled() {
-            return;
-        }
-        let _guard = std::sync::Arc::clone(&self.cache).lock_key(game_id).await;
-        self.cache.remove(game_id);
     }
 
     async fn fetch_and_decode(
@@ -958,29 +934,6 @@ mod tests {
         // ...but it cannot poison the cache for the new path.
         let served = r.load(id, "new", ArchiveRowKind::Play).await.unwrap();
         assert_eq!(served.parse_game().unwrap().width as i64, new_w);
-    }
-
-    /// DEV-2344: `invalidate` drops a cached entry after a repoint — the
-    /// next load re-fetches instead of keeping the weight around.
-    #[tokio::test]
-    async fn invalidate_drops_cached_entry() {
-        let store = Arc::new(InMemoryObjectStore::default());
-        store
-            .put("z", fx::v1_archive("dddddddd-4444-4444-4444-444444444444"))
-            .await
-            .unwrap();
-        let r = reader(store.clone(), DEFAULT_ARCHIVE_CACHE_MAX_BYTES);
-        let id = Uuid::new_v4();
-        r.load(id, "z", ArchiveRowKind::Play).await.unwrap();
-        r.load(id, "z", ArchiveRowKind::Play).await.unwrap();
-        assert_eq!(store.get_count(), 1, "second load was a cache hit");
-        assert!(r.cache.peek_any(id));
-
-        r.invalidate(id).await;
-
-        assert!(!r.cache.peek_any(id), "invalidate dropped the entry");
-        r.load(id, "z", ArchiveRowKind::Play).await.unwrap();
-        assert_eq!(store.get_count(), 2, "next load re-fetches");
     }
 
     #[tokio::test]

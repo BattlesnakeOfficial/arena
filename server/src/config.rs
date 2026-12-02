@@ -255,7 +255,6 @@ pub struct AppConfig {
     pub play_redirect_hosts: Vec<String>,
 
     // Optional services
-    pub engine_database_url: Option<String>,
     pub gcs_bucket: Option<String>,
     pub github: Option<GitHubOAuthConfig>,
     pub mailgun: Option<MailgunConfig>,
@@ -484,7 +483,6 @@ impl AppConfig {
             engine_api_hosts: engine_api_hosts_from_env(),
             play_redirect_hosts,
 
-            engine_database_url: optional_env("ENGINE_DATABASE_URL"),
             gcs_bucket: optional_env("GCS_BUCKET"),
             github: github_config_from_env(),
             mailgun: mailgun_config_from_env(),
@@ -558,7 +556,6 @@ impl AppConfig {
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
-            engine_database_url: None,
             gcs_bucket: None,
             github: None,
             mailgun: None,
@@ -803,7 +800,6 @@ mod tests {
         let c = AppConfig::test_default();
         assert!(c.github.is_none());
         assert!(c.mailgun.is_none());
-        assert!(c.engine_database_url.is_none());
         assert!(c.gcs_bucket.is_none());
         assert!(c.gcp_project_id.is_none());
         assert_eq!(c.job.workers, 1);
