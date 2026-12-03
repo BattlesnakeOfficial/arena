@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.board_size, g.game_type, g.status, g.created_at AS \"started_at!\",\n                  g.engine_game_id,\n                  EXISTS (SELECT 1 FROM match_games mg WHERE mg.game_id = g.game_id) AS \"tournament!\",\n                  EXISTS (SELECT 1 FROM leaderboard_games lg WHERE lg.game_id = g.game_id) AS \"ladder!\"\n           FROM games g WHERE g.game_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "board_size",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "game_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "started_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "engine_game_id",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "tournament!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "ladder!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "8881a1bcdaabe88b3b490165bf74f1a91d614d3fb6ee79373396caae1d183c67"
+}

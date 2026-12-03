@@ -871,12 +871,15 @@ fn participant_by_seat<'a>(
     participants.iter().find(|p| p.seat == seat)
 }
 
-fn first_participant<'a>(
-    participants: &'a [MomentParticipant],
+fn first_participant(
+    participants: &[MomentParticipant],
     user_id: Uuid,
-) -> Option<&'a MomentParticipant> {
+) -> Option<&MomentParticipant> {
     participants.iter().find(|p| p.user_id == user_id)
 }
+
+/// A skip-set entry for one user: `(passed, battlesnake_id, cleared_turn)`.
+type SkipEntry = (bool, Option<Uuid>, Option<i32>);
 
 /// Phase 1 — pooled reads, no transaction: eligibility, participants,
 /// skip-set, pending computation, NthGame candidacy, and (only when a
@@ -981,10 +984,7 @@ async fn prepare_run(
     .fetch_all(pool)
     .await
     .wrap_err("Failed to read existing moment attempts")?;
-    let mut scored: HashMap<
-        (String, MomentTier),
-        HashMap<Uuid, (bool, Option<Uuid>, Option<i32>)>,
-    > = HashMap::new();
+    let mut scored: HashMap<(String, MomentTier), HashMap<Uuid, SkipEntry>> = HashMap::new();
     for row in existing {
         let tier = match row.tier.as_str() {
             "base" => MomentTier::Base,
@@ -3075,6 +3075,19 @@ mod tests {
         .unwrap()
     }
 
+    /// Resolve the battlesnake id a seat row carries — attempt
+    /// provenance (battlesnake_id) stores the SNAKE id, while seat
+    /// fixtures return the game_battlesnake id.
+    async fn seat_snake(pool: &PgPool, seat: Uuid) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT battlesnake_id FROM game_battlesnakes WHERE game_battlesnake_id = $1",
+        )
+        .bind(seat)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
     /// Link a PUBLIC leaderboard (defaults: Standard, 11x11, 4) to the
     /// game — the ladder-game marker. The model fn stamps the active
     /// season (the `create_leaderboard_preseason_after_insert` trigger
@@ -3319,6 +3332,7 @@ mod tests {
         // Gap 15: base (15+) hits, hard (20+) clean-fails.
         let (game_id, seats, winner) =
             qualifying_ladder_game(&pool, 2122001, &[1], 5, 20, Some(0)).await;
+        let winner_snake = seat_snake(&pool, seats[0]).await;
 
         let registry = [GIANT_SLAYER];
         let stats = score_game(
@@ -3354,7 +3368,7 @@ mod tests {
         assert_eq!(attempts[0].moment, "giant_slayer");
         assert_eq!(attempts[0].tier, "base");
         assert_eq!(attempts[0].user_id, winner);
-        assert_eq!(attempts[0].battlesnake_id, Some(seats[0]));
+        assert_eq!(attempts[0].battlesnake_id, Some(winner_snake));
         assert!(attempts[0].passed);
         assert_eq!(attempts[0].cleared_turn, Some(DEATH_TURN));
         assert_eq!(attempts[0].error, None);
@@ -3369,7 +3383,7 @@ mod tests {
         .unwrap();
         assert_eq!(clear.moment, "giant_slayer");
         assert_eq!(clear.tier, "base");
-        assert_eq!(clear.battlesnake_id, Some(seats[0]));
+        assert_eq!(clear.battlesnake_id, Some(winner_snake));
         assert_eq!(clear.game_id, Some(game_id));
         assert_eq!(clear.turn_number, Some(DEATH_TURN));
         let finished_at: chrono::DateTime<chrono::Utc> =
@@ -3636,6 +3650,7 @@ mod tests {
             hard: None,
             ..DOUBLE_KILL.clone()
         };
+        let winner_snake = seat_snake(&pool, seats[0]).await;
         let first = score_game(
             &pool,
             &[no_hard],
@@ -3684,7 +3699,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(hard.battlesnake_id, Some(seats[0]));
+        assert_eq!(hard.battlesnake_id, Some(winner_snake));
         assert_eq!(hard.cleared_turn, Some(DEATH_TURN));
         let hard_clear = sqlx::query!(
             "SELECT turn_number, battlesnake_id FROM moment_clears \
@@ -3695,7 +3710,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(hard_clear.turn_number, Some(DEATH_TURN));
-        assert_eq!(hard_clear.battlesnake_id, Some(seats[0]));
+        assert_eq!(hard_clear.battlesnake_id, Some(winner_snake));
         // The base attempt count is unchanged — the candidate leg ran
         // without any frame work.
         let base_rows: i64 = count(
@@ -3804,7 +3819,10 @@ mod tests {
         let swept = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
             .await
             .unwrap();
-        assert_eq!(swept.attempts, 2, "game 2's base + hard attempts; games 0/1 contributed none (count 2 < 3 in sweep order)");
+        assert_eq!(
+            swept.attempts, 2,
+            "game 2's base + hard attempts; games 0/1 contributed none (count 2 < 3 in sweep order)"
+        );
         assert_eq!(swept.clears, 1, "the hard clear");
         let base_rows: i64 = count(
             &pool,
@@ -4259,7 +4277,7 @@ mod tests {
 
         // A waiting game.
         let waiting = game(&pool, "11x11", GameType::Standard.as_str(), "waiting", None).await;
-        let waiting_owner = user(&pool, 2122196).await;
+        let waiting_owner = user(&pool, 2122205).await;
         let waiting_snake = snake(&pool, waiting_owner, "moment waiting").await;
         seat(&pool, waiting, waiting_snake, 1).await;
 
@@ -4300,7 +4318,7 @@ mod tests {
         // A lowercase-stored game_type row does NOT match the Solo
         // comparison (display strings, never lowercase literals): the
         // game is treated as a non-solo game and IS scored.
-        let (lowercase, _seats, _users) = seeded_game(&pool, 2122197, &[1, 2], 5, 8, Some(0)).await;
+        let (lowercase, _seats, _users) = seeded_game(&pool, 2122210, &[1, 2], 5, 8, Some(0)).await;
         sqlx::query("UPDATE games SET game_type = 'solo' WHERE game_id = $1")
             .bind(lowercase)
             .execute(&pool)
@@ -4387,13 +4405,12 @@ mod tests {
 
         // Private-participant custom game: the sweep SQL does not carry
         // the all-public rule, but score_game skips it — agreement is
-        // asserted at the outcome level (no rows).
-        let private_owner = user(&pool, 2122260).await;
-        let private_snake_id = private_snake(&pool, private_owner, "sweep private").await;
+        // asserted at the outcome level (no rows). Flip the fourth
+        // participant's SNAKE (not its seat id) to private.
         let custom_private = seeded_game(&pool, 2122261, &[1, 2], 5, 8, Some(30)).await;
-        let _ = private_snake_id;
+        let custom_private_snake = seat_snake(&pool, custom_private.1[3]).await;
         sqlx::query("UPDATE battlesnakes SET visibility = 'private' WHERE battlesnake_id = $1")
-            .bind(custom_private.1[3])
+            .bind(custom_private_snake)
             .execute(&pool)
             .await
             .unwrap();
@@ -5007,11 +5024,22 @@ mod tests {
         assert_eq!(events[0]["passed"], "true");
         assert_eq!(events[0]["via"], "retry");
 
-        // A retried CLEANLY-PASSED attempt is refused and left untouched.
+        // A retried CLEANLY-PASSED attempt is refused and left
+        // untouched. The successful retry DELETED the errored row and
+        // inserted a new passed one — refusal needs the new row's id.
+        let retried_passed_id: Uuid = sqlx::query_scalar(
+            "SELECT moment_attempt_id FROM moment_attempts \
+             WHERE game_id = $1 AND tier = 'base' AND user_id = $2",
+        )
+        .bind(game_id)
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let refused = retry_moment_attempt(
             &pool,
             &registry,
-            base_attempt_id,
+            retried_passed_id,
             "https://arena.example",
             &house(),
         )
@@ -5024,7 +5052,7 @@ mod tests {
         let untouched: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM moment_attempts WHERE moment_attempt_id = $1",
-            base_attempt_id,
+            retried_passed_id,
         )
         .await;
         assert_eq!(untouched, 1);
@@ -5053,6 +5081,14 @@ mod tests {
     async fn failed_retry_keeps_errored_attempt_for_out_of_window_game(pool: PgPool) {
         let (game_id, seats, _winner) =
             qualifying_ladder_game(&pool, 2122390, &[1, 2], 5, 8, Some(180)).await;
+        let original_frame: serde_json::Value = sqlx::query_scalar(
+            "SELECT frame_data FROM turns WHERE game_id = $1 AND turn_number = $2",
+        )
+        .bind(game_id)
+        .bind(DEATH_TURN)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         sqlx::query("UPDATE turns SET frame_data = $2 WHERE game_id = $1 AND turn_number = $3")
             .bind(game_id)
             .bind(serde_json::json!({
@@ -5083,7 +5119,16 @@ mod tests {
         .await
         .unwrap();
 
-        // The re-score fails INSIDE the transaction (after the delete).
+        // The re-score must reach the clear insert to fail INSIDE the
+        // transaction (after the delete): restore the frame so the
+        // winner's check passes, then drop the clears table.
+        sqlx::query("UPDATE turns SET frame_data = $2 WHERE game_id = $1 AND turn_number = $3")
+            .bind(game_id)
+            .bind(original_frame)
+            .bind(DEATH_TURN)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("DROP TABLE moment_clears")
             .execute(&pool)
             .await

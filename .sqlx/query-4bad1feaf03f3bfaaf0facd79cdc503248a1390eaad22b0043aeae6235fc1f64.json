@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO moment_attempts\n           (game_id, moment, tier, user_id, battlesnake_id, passed, cleared_turn, error, evaluated_at)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())\n           ON CONFLICT (game_id, moment, tier, user_id) DO NOTHING\n           RETURNING moment_attempt_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moment_attempt_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4bad1feaf03f3bfaaf0facd79cdc503248a1390eaad22b0043aeae6235fc1f64"
+}

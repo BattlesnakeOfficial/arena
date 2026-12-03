@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM moment_attempts WHERE moment_attempt_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "426fa901e35d38a10e45485bac52f32d67d57a2fc48c3d5398aabc9986f5780b"
+}

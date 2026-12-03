@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO moment_clears\n           (user_id, moment, tier, battlesnake_id, game_id, turn_number, earned_at)\n           VALUES ($1, $2, $3, $4, $5, $6,\n                   COALESCE((SELECT finished_at FROM games WHERE game_id = $5), NOW()))\n           ON CONFLICT (user_id, moment, tier) DO NOTHING\n           RETURNING moment_clear_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moment_clear_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "24072d18052ce60657a8b04643e0cd2e8d92b0de1b3b776602849817094dbdaa"
+}

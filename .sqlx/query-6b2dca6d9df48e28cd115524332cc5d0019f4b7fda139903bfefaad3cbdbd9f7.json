@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT gb.game_battlesnake_id, gb.placement, bs.user_id AS \"user_id!\",\n                  bs.name AS snake_name, bs.visibility, u.github_login AS \"login?\",\n                  COALESCE(gb.battlesnake_id, le.battlesnake_id) AS \"snake_id!\"\n           FROM game_battlesnakes gb\n           LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n           JOIN battlesnakes bs ON bs.battlesnake_id = COALESCE(gb.battlesnake_id, le.battlesnake_id)\n           LEFT JOIN users u ON u.user_id = bs.user_id\n           WHERE gb.game_id = $1\n           ORDER BY gb.game_battlesnake_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_battlesnake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "placement",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "snake_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "visibility",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "login?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "snake_id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "6b2dca6d9df48e28cd115524332cc5d0019f4b7fda139903bfefaad3cbdbd9f7"
+}

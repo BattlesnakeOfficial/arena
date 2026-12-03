@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tier, passed, cleared_turn, error FROM moment_attempts WHERE game_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tier",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "passed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "cleared_turn",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "error",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "4a4811e0ff6b34b61aa4d55dc7cc14b5292b4d5160ec1af5ba8988bcf84b604e"
+}
