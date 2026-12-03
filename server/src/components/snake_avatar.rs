@@ -21,9 +21,32 @@ use crate::customizations::normalize_color;
 /// declared colour; anything not strict `#rrggbb` falls back to the CSS
 /// default (#888888, the old chip fallback). The SVG is `aria-hidden`:
 /// rows repeat the snake's name as link text right next to it.
-pub fn snake_avatar(head: &str, tail: &str, color: &str) -> Markup {
-    let head = crate::og::board::shape(AssetKind::Head, head);
-    let tail = crate::og::board::shape(AssetKind::Tail, tail);
+///
+/// DEV-2119: stored slugs can be Play-era raw values that bypass the
+/// wearing gate (claimed accounts insert them directly), so stored heads
+/// and tails pass through `release::visible_slug` — an item rewarded only
+/// by unreleased defs renders the default art, grant holders included.
+pub fn snake_avatar(
+    head: &str,
+    tail: &str,
+    color: &str,
+    challenges: &[crate::customizations::challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Markup {
+    let head = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Head::KIND,
+        head,
+        now,
+    );
+    let tail = crate::customizations::release::visible_slug(
+        challenges,
+        crate::customizations::Tail::KIND,
+        tail,
+        now,
+    );
+    let head = crate::og::board::shape(AssetKind::Head, &head);
+    let tail = crate::og::board::shape(AssetKind::Tail, &tail);
     let color = normalize_color(color);
     let dim = crate::og::board::is_dark_hex(&color);
     let class = if dim { "snake dim" } else { "snake" };
@@ -68,7 +91,7 @@ mod tests {
     use super::*;
 
     fn body(head: &str, tail: &str, color: &str) -> String {
-        snake_avatar(head, tail, color).into_string()
+        snake_avatar(head, tail, color, &[], chrono::Utc::now()).into_string()
     }
 
     fn head_d(slug: &str) -> &'static str {
@@ -222,5 +245,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// DEV-2119: a stored slug whose item is rewarded only by unreleased
+    /// defs renders the default art — grant holders included; an
+    /// unrewarded tail stays live. With the release past, the real art
+    /// returns.
+    #[test]
+    fn stored_unreleased_slugs_render_default_art() {
+        let now = chrono::Utc::now();
+        let fixture = vec![crate::customizations::challenges::ChallengeDef {
+            slug: "fixture_antelope",
+            name: "Fixture Antelope",
+            description: "Test-only fixture rewarding an antelope head.",
+            reward: Some(crate::customizations::challenges::ChallengeReward {
+                head: crate::customizations::Head::Antelope,
+                tail: None,
+            }),
+            set: None,
+            base: crate::customizations::challenges::ChallengeTierDef {
+                name: "Base",
+                setup: crate::customizations::challenges::SoloSetup { board: "7x7" },
+                check: crate::customizations::challenges::ChallengeCheck::SurviveTurns {
+                    turns: 10,
+                },
+            },
+            hard: None,
+            release: crate::customizations::release::Release::scheduled(
+                None,
+                now + chrono::Duration::hours(1),
+            ),
+        }];
+
+        let gated = snake_avatar("antelope", "bolt", "#FF4F86", &fixture, now).into_string();
+        assert!(
+            gated.contains(head_d("default")),
+            "default head path missing: {gated}"
+        );
+        assert!(
+            !gated.contains(head_d("antelope")),
+            "unreleased head leaked"
+        );
+        // The unrewarded tail still renders normally.
+        assert!(gated.contains(tail_d("bolt")), "live tail path missing");
+
+        // Past release: the real art returns.
+        let mut released = fixture;
+        released[0].release = crate::customizations::release::Release::scheduled(
+            None,
+            now - chrono::Duration::hours(1),
+        );
+        let ungated = snake_avatar("antelope", "bolt", "#FF4F86", &released, now).into_string();
+        assert!(ungated.contains(head_d("antelope")));
+        assert!(ungated.contains(tail_d("bolt")));
     }
 }

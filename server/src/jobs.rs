@@ -12,12 +12,12 @@ use crate::notifications::{NotificationChannel, NotificationKind};
 use crate::play_shutdown_notices::PlayShutdownNoticeJob;
 
 /// The shared budget name: one archive operation at a time per process,
-/// across ALL FOUR archive job types (`BackupSingleGameJob`,
-/// `NativeBackupSingleGameJob`, `PruneGameTurnsJob`,
-/// `DroppedFieldsRepairGameJob`) via cja's `Concurrency::PerProcessShared`
-/// (cja #97 / DEV-2431, adopted here in DEV-2432). The wait happens at
-/// claim — while the key is saturated, every archive row is invisible to
-/// the claim query, so a wedged holder parks ZERO workers. All four types
+/// across BOTH remaining archive job types (`NativeBackupSingleGameJob`,
+/// `PruneGameTurnsJob`) via cja's `Concurrency::PerProcessShared`
+/// (cja #97 / DEV-2431, adopted here in DEV-2432). The engine-DB members
+/// of this key left with the engine-DB code (DEV-1545). The wait happens
+/// at claim — while the key is saturated, every archive row is invisible to
+/// the claim query, so a wedged holder parks ZERO workers. Both types
 /// MUST reference this same const: cja fails worker startup on
 /// conflicting limits for one key, but same-limit-different-key is silent.
 const BACKUP_ARCHIVE_KEY: &str = "archive";
@@ -316,11 +316,6 @@ where
     Ok(exists)
 }
 
-/// Job to discover games that need backup and enqueue individual backup jobs.
-/// Runs as a cron job every hour, checking games from the last 4 hours.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct GameBackupJob;
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CustomizationActiveWeekBackfillJob;
 
@@ -338,6 +333,7 @@ impl Job<AppState> for AwardAchievementsForGameJob {
             &app_state.db,
             self.game_id,
             &app_state.config.base_url,
+            crate::customizations::achievements::def_release,
         )
         .await?;
         crate::customizations::challenges::score_game(
@@ -360,7 +356,12 @@ impl Job<AppState> for BackfillAchievementsJob {
     const NAME: &'static str = "BackfillAchievementsJob";
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        match crate::customizations::achievements::backfill_earns_from_grants(&app_state.db).await {
+        match crate::customizations::achievements::backfill_earns_from_grants(
+            &app_state.db,
+            crate::customizations::achievements::def_release,
+        )
+        .await
+        {
             Ok(earns) => tracing::info!(earns, "Achievement earns backfilled from grants"),
             Err(error) => tracing::error!(
                 error = %format!("{error:#}"),
@@ -369,9 +370,11 @@ impl Job<AppState> for BackfillAchievementsJob {
         }
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_secs(30) {
-            let page =
-                crate::customizations::achievements::backfill_achievement_page(&app_state.db)
-                    .await?;
+            let page = crate::customizations::achievements::backfill_achievement_page(
+                &app_state.db,
+                crate::customizations::achievements::def_release,
+            )
+            .await?;
             tracing::info!(
                 inserted = page.inserted,
                 processed = page.processed,
@@ -396,8 +399,11 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
         // Run both hourly backstops, THEN propagate: a failure of one must
         // not skip the other (each protects different machinery).
-        let achievements =
-            crate::customizations::achievements::reconcile_recent_achievements(&app_state.db).await;
+        let achievements = crate::customizations::achievements::reconcile_recent_achievements(
+            &app_state.db,
+            crate::customizations::achievements::def_release,
+        )
+        .await;
         let sweep = crate::customizations::challenges::sweep_recent_games(
             &app_state.db,
             crate::customizations::challenges::production_registry(),
@@ -465,55 +471,6 @@ impl Job<AppState> for CustomizationActiveWeekBackfillJob {
     }
 }
 
-#[async_trait::async_trait]
-impl Job<AppState> for GameBackupJob {
-    const NAME: &'static str = "GameBackupJob";
-    /// Observed 517-796 s (the 5000-row JSON rescan); restructured to
-    /// seconds in DEV-2427 (id-only select + batched checks). 30m is a
-    /// deliberate margin — leave it.
-    const MAX_RUNTIME: Duration = Duration::from_secs(30 * 60);
-
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::backup::run_backup_discovery(&app_state).await?;
-        Ok(())
-    }
-}
-
-/// Job to backup a single game from the Engine database to GCS.
-/// Enqueued by GameBackupJob and the play-history walk (DEV-1984) for each
-/// game that needs archiving. Member of the shared `"archive"` cja
-/// concurrency key (DEV-2432): one archive operation at a time per
-/// process across all four archive types, enforced at claim, so a wedged
-/// holder parks zero workers. The attempt's `ConcurrencySlot` rides into
-/// `spawn_blocking` closures, keeping the budget held while bounded CPU
-/// work runs even if the attempt is dropped (arena#221).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct BackupSingleGameJob {
-    pub engine_game_id: String,
-}
-
-#[async_trait::async_trait]
-impl Job<AppState> for BackupSingleGameJob {
-    const NAME: &'static str = "BackupSingleGameJob";
-    const CONCURRENCY: Concurrency = BACKUP_ARCHIVE_CONCURRENCY;
-    const MAX_RUNTIME: Duration = BACKUP_ARCHIVE_MAX_RUNTIME;
-
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::backup::backup_single_game(&app_state, &self.engine_game_id).await?;
-        Ok(())
-    }
-
-    async fn run_with_cancellation(
-        &self,
-        app_state: AppState,
-        _cancellation_token: CancellationToken,
-        slot: ConcurrencySlot,
-    ) -> cja::Result<()> {
-        crate::backup::backup_single_game_with_slot(&app_state, &self.engine_game_id, slot).await?;
-        Ok(())
-    }
-}
-
 /// Cron job: hourly discovery of arena-native games needing GCS archive —
 /// fresh terminal flips (recent tier) plus the unarchived backlog, oldest
 /// first. See [`crate::native_backup`].
@@ -533,8 +490,8 @@ impl Job<AppState> for NativeGameBackupJob {
 /// Archive one arena-native game to GCS. Enqueued by NativeGameBackupJob;
 /// idempotent (re-checks archived_at inside the attempt before any work).
 /// Member of the shared `"archive"` cja concurrency key (DEV-2432): one
-/// archive operation at a time per process across all four archive types,
-/// enforced at claim; the attempt's slot rides into the compress
+/// archive operation at a time per process across both remaining archive
+/// types, enforced at claim; the attempt's slot rides into the compress
 /// `spawn_blocking` closure (arena#221).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NativeBackupSingleGameJob {
@@ -584,7 +541,7 @@ impl Job<AppState> for TurnRetentionJob {
 /// re-checked inside the attempt and `turns_pruned_at` is set inside
 /// the delete transaction. Member of the shared `"archive"` cja
 /// concurrency key (DEV-2432): one archive operation at a time per
-/// process across all four archive types, enforced at claim; the
+/// process across both remaining archive types, enforced at claim; the
 /// attempt's slot rides into the confirm `spawn_blocking` closure
 /// (arena#221).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -611,73 +568,6 @@ impl Job<AppState> for PruneGameTurnsJob {
         crate::turn_retention::prune_game_turns_with_slot(&app_state, self.game_id, slot)
             .await
             .map(|_| ())
-    }
-}
-
-/// Cron job: one tick of the play-history archive walk (DEV-1984) —
-/// pages engine games oldest-first past a durable cursor, trickles backup
-/// jobs for unarchived ones (in-flight-capped, below game-runner priority),
-/// corrects imported rows' created_at/game_type, and advances only past
-/// games that are archived or permanently excepted. See [`crate::play_history_walk`].
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PlayHistoryWalkJob;
-
-#[async_trait::async_trait]
-impl Job<AppState> for PlayHistoryWalkJob {
-    const NAME: &'static str = "PlayHistoryWalkJob";
-
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::play_history_walk::run_walk_tick(&app_state).await?;
-        Ok(())
-    }
-}
-
-/// Cron (5 min): fill the dropped-fields repair queue once from the
-/// census list, then trickle DroppedFieldsRepairGameJob under the shared
-/// in-flight ceiling. See [`crate::dropped_fields_repair`].
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct DroppedFieldsRepairSweepJob;
-
-#[async_trait::async_trait]
-impl Job<AppState> for DroppedFieldsRepairSweepJob {
-    const NAME: &'static str = "DroppedFieldsRepairSweepJob";
-
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::dropped_fields_repair::run_sweep_tick(&app_state).await
-    }
-}
-
-/// Repair one game: new v2 object (create-only) with Team/Mode/
-/// MaxTurnsToNextFoodSpawn restored, verify the built export BEFORE any
-/// write, repoint the row, invalidate the archive cache. See
-/// [`crate::dropped_fields_repair`]. Member of the shared `"archive"` cja
-/// concurrency key (DEV-2432): one archive operation at a time per
-/// process across all four archive types, enforced at claim; the
-/// attempt's slot rides into the decode `spawn_blocking` closures
-/// (arena#221).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct DroppedFieldsRepairGameJob {
-    pub engine_game_id: String,
-}
-
-#[async_trait::async_trait]
-impl Job<AppState> for DroppedFieldsRepairGameJob {
-    const NAME: &'static str = "DroppedFieldsRepairGameJob";
-    const CONCURRENCY: Concurrency = BACKUP_ARCHIVE_CONCURRENCY;
-    const MAX_RUNTIME: Duration = BACKUP_ARCHIVE_MAX_RUNTIME;
-
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::dropped_fields_repair::repair_game(&app_state, &self.engine_game_id).await
-    }
-
-    async fn run_with_cancellation(
-        &self,
-        app_state: AppState,
-        _cancellation_token: CancellationToken,
-        slot: ConcurrencySlot,
-    ) -> cja::Result<()> {
-        crate::dropped_fields_repair::repair_game_with_slot(&app_state, &self.engine_game_id, slot)
-            .await
     }
 }
 
@@ -888,17 +778,12 @@ cja::impl_job_registry!(
     PlayGrantReconcileJob,
     SendNotificationEmailJob,
     GameRunnerJob,
-    GameBackupJob,
     CustomizationActiveWeekBackfillJob,
     AwardAchievementsForGameJob,
     BackfillAchievementsJob,
     ReconcileRecentAchievementsJob,
     AchievementClipsSweepJob,
     RenderAchievementClipJob,
-    BackupSingleGameJob,
-    PlayHistoryWalkJob,
-    DroppedFieldsRepairSweepJob,
-    DroppedFieldsRepairGameJob,
     NativeGameBackupJob,
     NativeBackupSingleGameJob,
     TurnRetentionJob,

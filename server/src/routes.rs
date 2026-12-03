@@ -75,6 +75,8 @@ mod private_leaderboard_tests;
 #[cfg(test)]
 mod public_name_tests;
 pub mod redirects;
+#[cfg(test)]
+mod release_leak_tests;
 pub mod saved_games;
 pub mod settings;
 pub mod stats;
@@ -395,6 +397,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/tournaments/{id}", get(tournament::show_tournament))
         .route("/tournaments/{id}/edit", get(tournament::edit_tournament))
         .route(
+            "/tournaments/{id}/sign-in",
+            get(tournament::tournament_sign_in),
+        )
+        .route(
             "/tournaments/{id}/settings",
             axum::routing::post(tournament::update_settings),
         )
@@ -425,10 +431,6 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/tournaments/{id}/reset",
             axum::routing::post(tournament::reset_tournament),
-        )
-        .route(
-            "/tournaments/{id}/import-leaderboard",
-            axum::routing::post(tournament::import_leaderboard),
         )
         // Admin routes
         .route("/admin", get(admin::dashboard))
@@ -472,6 +474,7 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/admin/challenges/attempts/{id}/retry",
             post(admin::retry_challenge_attempt),
         )
+        .route("/admin/releases", get(admin::release_preview))
         .route("/admin/play-notices", get(play_notices::admin_page))
         .route(
             "/admin/play-notices/{wave}/send-test",
@@ -1028,7 +1031,7 @@ fn home_ladder_grid(
                                     td class="rank" { "#" (i + 1) }
                                     td {
                                         div class="snake-cell" {
-                                            (crate::components::snake_avatar::snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or("")))
+                                            (crate::components::snake_avatar::snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or(""), crate::customizations::challenges::production_registry(), chrono::Utc::now()))
                                             span {
                                                 @if entry.deleted {
                                                     span class="name" { "Deleted snake" }

@@ -565,23 +565,13 @@ async fn private_leaderboards_are_unlisted(pool: PgPool) {
     assert!(active.iter().any(|l| l.leaderboard_id == lb));
 }
 
+/// The Import-from-Leaderboard surface is gone: the owner's editable
+/// tournament page renders no import UI (migrations seed a public ladder,
+/// which is what made the block render), and the old route 404s without
+/// creating registrations.
 #[sqlx::test(migrations = "../migrations")]
-async fn tournaments_cannot_import_from_private_leaderboards(pool: PgPool) {
+async fn tournament_import_route_is_gone(pool: PgPool) {
     let fx = Fixture::new(pool).await;
-    let lb = fx.create_private("Closed League").await;
-    let entry_id = leaderboard::get_or_create_entry(fx.db(), lb, fx.member_snake)
-        .await
-        .unwrap()
-        .expect("live snake joins")
-        .leaderboard_entry_id;
-    sqlx::query!(
-        "UPDATE leaderboard_entries SET games_played = $2 WHERE leaderboard_entry_id = $1",
-        entry_id,
-        MIN_GAMES_FOR_RANKING
-    )
-    .execute(fx.db())
-    .await
-    .unwrap();
     let outsider_id = session_user_id(fx.db(), fx.outsider_session).await;
     let tournament_id = sqlx::query_scalar!(
         "INSERT INTO tournaments (name, user_id, status)
@@ -592,7 +582,8 @@ async fn tournaments_cannot_import_from_private_leaderboards(pool: PgPool) {
     .await
     .unwrap();
 
-    // The owner's import dropdown lists public ladders only.
+    // The page still renders for the owner of an editable tournament,
+    // but with no import block.
     let (status, body) = fx
         .get(
             &format!("/tournaments/{tournament_id}"),
@@ -600,18 +591,25 @@ async fn tournaments_cannot_import_from_private_leaderboards(pool: PgPool) {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Standard 11x11"), "{body}");
-    assert!(!body.contains(&lb.to_string()), "{body}");
+    assert!(body.contains("Import Cup"), "{body}");
+    assert!(!body.contains("import-leaderboard"), "{body}");
+    assert!(!body.contains("Import from Leaderboard"), "{body}");
 
-    // A forged import of the private ladder imports nothing.
+    // The route itself is gone: Axum's default 404 for an unmatched
+    // route. The body is a valid form for the seeded public ladder, so
+    // pre-removal this POST redirected (303) — the 404 assert is the
+    // red-first proof.
     let status = fx
         .post_form(
             &format!("/tournaments/{tournament_id}/import-leaderboard"),
             fx.outsider_session,
-            &format!("leaderboard_id={lb}&count=8"),
+            &format!(
+                "leaderboard_id={}&count=8",
+                fx.first_public_leaderboard().await
+            ),
         )
         .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let registrations = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "count!" FROM tournament_registrations WHERE tournament_id = $1"#,
         tournament_id

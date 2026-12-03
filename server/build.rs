@@ -21,6 +21,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             "theme-bootstrap.js",
         ))
         .entry(cja_build::Entry::new("src/share-copy.ts", "share-copy.js"))
+        .entry(cja_build::Entry::new(
+            "src/achievement-teaser.ts",
+            "achievement-teaser.js",
+        ))
         .entry(cja_build::Entry::new("src/share-card.ts", "share-card.js"))
         .entry(cja_build::Entry::new(
             "src/country-select.ts",

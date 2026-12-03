@@ -308,6 +308,10 @@ pub async fn share_page(
     let Some(achievement) = Achievement::from_slug(&slug) else {
         return Ok(crate::routes::render_not_found(page_factory));
     };
+    // DEV-2119: an unreleased achievement is a 404 on every public route.
+    if !achievement.def().release.live(chrono::Utc::now()) {
+        return Ok(crate::routes::render_not_found(page_factory));
+    }
     // Truncated or mangled share links land on the branded 404, not a
     // plain extractor rejection.
     let Ok(user_id) = Uuid::parse_str(&user_id) else {
@@ -539,6 +543,11 @@ async fn valid_share_target(
     let Some(achievement) = Achievement::from_slug(slug) else {
         return Err(not_found_error());
     };
+    // DEV-2119: an unreleased achievement is a 404 on every public
+    // route — name, rule, art, slug appear nowhere.
+    if !achievement.def().release.live(chrono::Utc::now()) {
+        return Err(not_found_error());
+    }
     let Ok(user_id) = Uuid::parse_str(user_id) else {
         return Err(not_found_error());
     };
@@ -572,6 +581,11 @@ pub async fn share_clip(
     let Some(achievement) = Achievement::from_slug(&slug) else {
         return Err(not_found_error());
     };
+    // DEV-2119: same gate as `valid_share_target` — an unreleased
+    // achievement is a 404 on every public route.
+    if !achievement.def().release.live(chrono::Utc::now()) {
+        return Err(not_found_error());
+    }
     let Ok(user_id) = Uuid::parse_str(&user_id) else {
         return Err(not_found_error());
     };

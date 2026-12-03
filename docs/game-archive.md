@@ -19,167 +19,56 @@ serving and failure rules.
 
 ## Who writes
 
-- `backup.rs` (Play/engine-DB games) writes through
-  `AppState.object_store` (`put`). Its `backup_single_game` is shared by
-  the hourly `GameBackupJob` path and the play-history walk below, so a
-  permanently-unarchivable live game can land in
-  `play_archive_exceptions` too — intended: the completeness report
-  covers all engine games.
-- DEV-1980's `native_backup.rs` writes through the same seam.
+- The Play engine-DB writer (`backup.rs`: hourly discovery, single-game
+  backup, the streamed `ExportWriter`) was removed (DEV-1545) after the
+  post-close count verified 236,738/236,738 engine games archived
+  (0 absent); arena no longer reads the engine DB.
+- DEV-1980's `native_backup.rs` writes through the
+  `AppState.object_store` seam.
 
-## Play history walk (DEV-1984)
+## Play history walk (DEV-1984) — historical
 
-The historical backfill is a cron-driven, resumable walk over engine
-`games` in `(created, id)` order from the oldest (`play_history_walk.rs`,
-`PlayHistoryWalkJob`, every 5 min). It replaced the fork-join
+The play-history archive walk was a cron-driven, resumable walk over
+engine `games` in `(created, id)` order from the oldest
+(`play_history_walk.rs`, every 5 min). It replaced the fork-join
 `backup_batches` chain, which is dead: its completion arithmetic could
 never be satisfied once a job's count was lost (batch 11 stalled
 2026-01-27 with `jobs_enqueued = 501` against a discovery `LIMIT 500`).
-The `backup_batches` TABLE remains for DEV-1545.
+The walk backfilled every un-archived engine game oldest-first and
+finished with 236,738/236,738 archived; it was removed (DEV-1545)
+after Play closed 2026-11-30. The `backup_batches`,
+`play_history_walk_cursor`, and `play_archive_exceptions` tables remain
+as the record: reasons for any permanently unarchivable engine game
+live in `play_archive_exceptions`.
 
-- **Cursor**: the `play_history_walk_cursor` singleton holds
-  `(last_created, last_id)`, seeded with a FINITE `1970-01-01` sentinel
-  (never `-infinity`: sqlx's NaiveDateTime decoder panics on it, and a
-  panic kills the whole process). Advance is monotonic and guarded by a
-  row comparison, so duplicate/concurrent ticks can never move it
-  backward. The cursor only advances past rows that are done (archived
-  in arena, or in `play_archive_exceptions`) — an in-flight, retrying,
-  or dropped job pins the cursor so its game is never lost. The enqueue
-  scan still continues through the rest of the page, but the page STARTS
-  at the cursor: a pin that lasts stops new work after at most
-  `PLAY_WALK_PAGE_SIZE` (2,000) more rows, so a persistent pin is on a
-  clock, not an infinite leash. A pin whose job is failing shows as a
-  per-tick WARN (`cursor pinned by in-flight job`) with the game id and
-  `error_count` — investigate one that outlasts a few hours with a
-  rising `error_count`.
-- **Rate**: `PLAY_WALK_INFLIGHT_CEILING` bounds how many
-  `BackupSingleGameJob`/`NativeBackupSingleGameJob` jobs may be pending
-  (queued + running) at once — walk-originated or not: budget = ceiling
-  minus ALL such pending rows, so the walk never stacks on the
-  hourly/native drains. A code constant, not env config; ramping is a
-  one-line PR and 0 pauses the walk. Jobs go out at
-  `BACKUP_JOB_PRIORITY` (-10, below game runners at 0). During the
-  hourly archive drains (~:21-:45) the budget is zero and the tick
-  enqueues nothing, but still advances the cursor and applies
-  corrections. `PruneGameTurnsJob`'s ~2,000/hour queue is deliberately
-  NOT counted — it is not backfill backlog.
-- **24h floor**: the walk only pages games older than 24 h, so the
-  cursor can never pass a game younger than that; anything that flips
-  terminal within 24 h of creation is guaranteed a later page (closing
-  the hourly job's 4-hour-window gap). Once the backlog is gone, ticks
-  are cheap no-op pages — there is no "done" state until DEV-1545
-  removes the walk.
-- **Exceptions**: `play_archive_exceptions` records games that
-  permanently cannot be archived, with a reason — structural failures
-  only (`engine_row_missing`, `game_header_unparseable`,
-  `frame_unparseable`, `frame_null_value`, `no_frames`). Transient
-  errors (GCS 5xx, DB errors) retry through cja and NEVER land there;
-  no error-count threshold converts one to the other. Nothing with zero
-  frames is ever uploaded. A game that is both archived and excepted
-  stays archived — the completeness report prefers archived state.
-  Re-arming a game after a fix takes TWO steps: delete its exception
-  row AND make the walk see the game again — rewind
-  `play_history_walk_cursor` behind it (a rewind to the seed re-walks
-  ~270k done rows at 2,000/tick, ~11 h of cheap no-op pages) or enqueue
-  a `BackupSingleGameJob` for it directly. Once the cursor has passed a
-  game no tick revisits it, so deleting the row alone does nothing —
-  and erases the only record of why the game is missing.
-- **Dates**: `games.created_at`, the GCS date path, and the archived
-  header's `Created` (when the JSON key is missing) all come from the
-  engine `created` COLUMN. Pre-2023 `value` rows often lack the JSON
-  key, which used to date objects 1970-01-01.
-- **Row corrections**: as the walk passes archived rows it corrects
-  `created_at` — only when the stored value is the 1970 epoch artifact,
-  never the ~211k rows whose JSON `Created` differs by milliseconds —
-  and `game_type` whenever it differs (`Ruleset.name` fallback: the
-  JSON `RulesetName` key is absent on nearly all pre-2022 games).
-  `gcs_path` and the objects are never touched. A header serving with
-  `Created` 0 serves the row's corrected date; a missing `RulesetName`
-  serves `Ruleset.name`.
-- **Streamed writer**: production builds v2 objects through the
-  incremental `ExportWriter` (frames paged 200 at a time through one
-  zstd stream, parse/serialize/compress on the blocking pool under the
-  shared `"archive"` concurrency key) — byte-identical to the one-shot
-  reference builder and bounded to ~one page of memory, so the 285 games
-  over 1,000 frames (max 5,567) can't OOM the 1 GiB box the way the old
-  whole-game fetch correlated with. Since DEV-2432 all four archive job
-  types (`BackupSingleGameJob`, `NativeBackupSingleGameJob`,
-  `PruneGameTurnsJob`, `DroppedFieldsRepairGameJob`) share one cja
-  `PerProcessShared` key (limit 1, enforced at claim), so a wedged
-  holder parks zero workers and game runners always stay claimable;
-  each attempt is bounded by a 5-minute `MAX_RUNTIME`. The attempt's
-  `ConcurrencySlot` moves into the `spawn_blocking` closures, keeping
-  the budget held while bounded CPU work runs even if the attempt is
-  dropped (arena#221). Achievement-clip renders use a per-type cap
-  (`RenderAchievementClipJob`, replacing the old `CLIP_RENDER_SLOT`
-  since DEV-2427).
+`NativeBackupSingleGameJob` and `PruneGameTurnsJob` share the `"archive"`
+cja `PerProcessShared` key (limit 1, enforced at claim) — the
+`native_backup.rs`/`turn_retention.rs` sections below describe this.
 
-## Dropped-fields repair (DEV-2344)
+## Dropped-fields repair (DEV-2344) — completed
 
 The January 2026 fork-join backfill exported through typed structs that
-lacked three engine JSON keys — serde ignores unknown fields — so **1,024
-v1 objects under `games/1970/01/01/` are missing them**: snake `Team` (a
-string; non-empty in **403** team-mode games, 2020-03-27 to 2020-07-17),
-header `Mode` (a string; **994** games), and header
-`MaxTurnsToNextFoodSpawn` (a JSON **number**, always 12; **815** games).
-All are 2019-11 to 2020-07 games; the DEV-1984 walk's v2 objects are
-unaffected. The engine DB is the only remaining copy, so the repair must
-finish before the engine DB teardown after Play closes 2026-11-30.
+lacked three engine JSON keys — serde ignores unknown fields — so 1,024
+v1 objects under `games/1970/01/01/` were missing them: snake `Team`,
+header `Mode`, and header `MaxTurnsToNextFoodSpawn`. The repair
+re-archived all of them: 1,024/1,024 queue rows `done` as of 2026-11-14.
+The sweep/repair code (`DroppedFieldsRepairSweepJob` /
+`DroppedFieldsRepairGameJob`) was removed (DEV-1545).
 
-- **Flow**: `DroppedFieldsRepairSweepJob` (cron, 5 min) fills the
-  `dropped_fields_repair_queue` table ONCE from the checked-in census
-  list (`server/src/dropped_fields_repair_ids.txt`, 1,024 engine game
-  ids = `team_games.txt` ∪ `mode_ids.txt` from the coordinator's
-  evidence), filtered to arena rows still on the v1 1970 path — no
-  engine-DB query during fill. It then trickles
-  `DroppedFieldsRepairGameJob`s (one game each, `BACKUP_JOB_PRIORITY`)
-  under an in-flight ceiling of 25; with no pending rows left the sweep
-  is a cheap no-op that still emits its done line every tick. Queue rows
-  are never deleted, so "empty" means "never filled".
-- **Per game**: fix the structs (`engine_models.rs` gained
-  `EngineSnake.team`, `EngineGame.mode`,
-  `EngineGame.max_turns_to_next_food_spawn`, all `Option` +
-  `skip_serializing_if` so other games' bytes don't change) → re-export
-  through the normal v2 writer inside the shared `"archive"` budget → **verify the built
-  bytes against the engine BEFORE any write** (every frame normalized
-  and Value-equal, header fields compared as JSON Values) → create-only
-  put (`put_if_absent`, GCS `ifGenerationMatch=0`) at the correct date
-  path → read back → one predicate-guarded UPDATE repoints
-  `gcs_path`/`archive_version` → the archive cache entry is invalidated
-  (peek/insert are path-aware, so correctness never depended on it).
-- **Never overwrite**: no existing object is ever overwritten or deleted
-  (the bucket has no versioning, DEV-2128) and the old v1 objects under
-  `games/1970/01/01/` stay. An object already at the target (crash
-  recovery) is verified and reused, never rewritten.
-- **Failure semantics**: `Err` retries (GCS 5xx, timeouts, read-back
-  anomalies); a `failed` queue row is terminal (missing rows,
-  unparseable headers, verify mismatches) and **blocks engine-DB
-  teardown sign-off**. Re-arm after fixing the cause (no cursor to
-  rewind): `UPDATE dropped_fields_repair_queue SET status = 'pending',
-  reason = NULL WHERE engine_game_id = '…';`
-- **Reconciliation from logs**: fill line "queue filled from census
-  list" (`filled` = 1,024 expected; an `error` "listed games not queued"
-  line lists any missing ids); per-game lines "Re-archived game with
-  dropped fields restored" — count `mode: Some(` → 994,
-  `max_turns_to_next_food_spawn: Some(` → 815, `team_frames: N > 0` →
-  403; done line "dropped-fields repair complete" fires on every tick
-  once no pending rows remain (the `error`-level "complete with
-  failures" variant means failed rows exist). Count convergence from
-  `SELECT status, COUNT(*) FROM dropped_fields_repair_queue GROUP BY
-  status`, not from `games.archived_at`/`updated_at` bins.
-- **Rollback**: restore each row's pre-repair pointers, captured at fill
-  time (`updated_at` bumps via the trigger):
+The `dropped_fields_repair_queue` rows are retained precisely as the
+rollback record — each row captured the pre-repair pointers, and the old
+v1 objects under `games/1970/01/01/` are still in place:
 
-  ```sql
-  UPDATE games g
-  SET gcs_path = q.old_gcs_path, archive_version = q.old_archive_version
-  FROM dropped_fields_repair_queue q
-  WHERE g.engine_game_id = q.engine_game_id
-    AND q.status = 'done';
-  ```
+```sql
+UPDATE games g
+SET gcs_path = q.old_gcs_path, archive_version = q.old_archive_version
+FROM dropped_fields_repair_queue q
+WHERE g.engine_game_id = q.engine_game_id
+  AND q.status = 'done';
+```
 
-  (scope per game or run for all `done` rows — the old v1 objects are
-  still in place.)
+(scope per game or run for all `done` rows — the old v1 objects are
+still in place.)
 
 ## Who reads
 

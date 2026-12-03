@@ -23,7 +23,6 @@ pub const CRITICAL_JOBS: &[&str] = &[
     "RunTournamentRoundJob",
     "UpdateTournamentStatusJob",
     "LeaderboardRatingUpdateJob",
-    "BackupSingleGameJob",
 ];
 
 pub(crate) fn http_monitors(server_enabled: bool) -> Vec<HttpMonitor> {

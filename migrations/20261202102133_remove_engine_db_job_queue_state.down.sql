@@ -1,0 +1,5 @@
+-- Cannot reverse the cleanup: the deleted jobs/crons rows are not
+-- recoverable. The cron_pauses rows inserted by the up migration stay in
+-- place and expire 1 day after it ran: a redeployed old revision's crons
+-- stay paused for at most that remaining window, then resume and recreate
+-- their crons rows lazily on first claim.

@@ -1,5 +1,7 @@
 //! The one module that talks to object storage for game archives.
-//! `backup.rs` writes through `put`; `archive.rs` reads through `get`.
+//! `native_backup.rs` and `achievement_clips.rs` write through `put`
+//! (`put_if_absent` currently has no production caller); `archive.rs`
+//! reads through `get`.
 //! Each implementation owns its destination (bucket) — DEV-1664's S3
 //! support lands here as another impl, nowhere else.
 

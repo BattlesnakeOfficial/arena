@@ -18,8 +18,6 @@ pub struct AppState {
     pub idle_poll_gate: IdlePollGate,
     pub db: sqlx::Pool<sqlx::Postgres>,
     pub cookie_key: cja::server::cookies::CookieKey,
-    /// Connection to the legacy Battlesnake Engine database (for game backup)
-    pub engine_db: Option<sqlx::Pool<sqlx::Postgres>>,
     /// Process-local viewers, shared by clones of this state.
     pub watched_games: WatchedGames,
     /// HTTP client for calling snake APIs
@@ -133,24 +131,6 @@ impl AppState {
         } else {
             tracing::warn!("GitHub OAuth not configured, auth will be disabled");
         }
-
-        // Optional: Engine database for game backup
-        let engine_db = match &config.engine_database_url {
-            Some(url) => {
-                tracing::info!("Connecting to Engine database for game backup");
-                let engine_pool = PgPoolOptions::new()
-                    .max_connections(2)
-                    .acquire_timeout(std::time::Duration::from_secs(60))
-                    .connect(url)
-                    .await
-                    .wrap_err("Failed to connect to Engine database")?;
-                Some(engine_pool)
-            }
-            None => {
-                tracing::info!("ENGINE_DATABASE_URL not set, game backup disabled");
-                None
-            }
-        };
 
         if config.gcs_bucket.is_some() {
             tracing::info!("GCS bucket configured for game backup");
@@ -274,7 +254,6 @@ impl AppState {
             config: Arc::new(config),
             db: pool,
             cookie_key,
-            engine_db,
             watched_games: WatchedGames::new(),
             http_client,
             proxy_east_client,
@@ -300,7 +279,7 @@ impl AppState {
 #[cfg(test)]
 impl AppState {
     /// Minimal AppState for DB-backed tests: a real pool, inert everything
-    /// else (no OAuth, no engine DB, an empty scoring registry).
+    /// else (no OAuth, an empty scoring registry).
     pub fn test_from_pool(db: sqlx::PgPool) -> Self {
         let config = AppConfig::test_default();
         let object_store: std::sync::Arc<dyn crate::object_store::ObjectStore> =
@@ -315,7 +294,6 @@ impl AppState {
             db,
             cookie_key: cja::server::cookies::CookieKey::from_env_or_generate()
                 .expect("failed to generate a test cookie key"),
-            engine_db: None,
             watched_games: WatchedGames::new(),
             http_client: reqwest::Client::new(),
             proxy_east_client: reqwest::Client::new(),

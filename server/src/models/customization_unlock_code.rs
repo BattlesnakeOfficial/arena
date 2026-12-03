@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::customizations::{Head, Tail};
+use crate::customizations::challenges::ChallengeDef;
+use crate::customizations::{Head, Tail, release};
 
 const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -48,6 +49,14 @@ pub enum RedeemOutcome {
     AlreadyRedeemed,
     AlreadyOwned,
     RateLimited,
+    /// The code is valid but its item is not released yet (DEV-2119): an
+    /// item rewarded only by unreleased defs must not be granted, counted,
+    /// or named before release. A unit variant by design — it carries no
+    /// item data, so no response or flash can reveal what the code
+    /// unlocks. Unlike the other non-granted outcomes it is not a failed
+    /// submission (the code works once the item releases), so it spends
+    /// no rate-limit budget and writes nothing.
+    NotYetAvailable,
 }
 
 fn catalog_item(
@@ -150,7 +159,13 @@ async fn record_failure(tx: &mut Transaction<'_, Postgres>, user_id: Uuid) -> cj
     Ok(())
 }
 
-pub async fn redeem(pool: &PgPool, user_id: Uuid, submitted: &str) -> cja::Result<RedeemOutcome> {
+pub async fn redeem(
+    pool: &PgPool,
+    user_id: Uuid,
+    submitted: &str,
+    challenges: &[ChallengeDef],
+    now: DateTime<Utc>,
+) -> cja::Result<RedeemOutcome> {
     let mut tx = pool
         .begin()
         .await
@@ -186,6 +201,16 @@ pub async fn redeem(pool: &PgPool, user_id: Uuid, submitted: &str) -> cja::Resul
             .wrap_err("Failed to commit failed code attempt")?;
         return Ok(RedeemOutcome::Unknown);
     };
+    // DEV-2119: an item rewarded only by unreleased defs is not
+    // redeemable either — the grant, the redemption row, and the used
+    // count must not land before the item's release, and the outcome must
+    // not name it. A valid code that is simply early is not a failed
+    // submission (the code works once the item releases), so nothing is
+    // written and no rate-limit budget is spent; the read-only
+    // transaction rolls back when it drops.
+    if !release::item_live(challenges, &code.customization_type, &code.slug, now) {
+        return Ok(RedeemOutcome::NotYetAvailable);
+    }
     let redeemed = sqlx::query!("SELECT 1 AS marker FROM customization_code_redemptions WHERE code_id = $1 AND user_id = $2", code.code_id, user_id)
         .fetch_optional(&mut *tx).await.wrap_err("Failed to check prior code redemption")?;
     let owned = sqlx::query!("SELECT 1 AS marker FROM customization_grants WHERE user_id = $1 AND customization_type = $2 AND slug = $3", user_id, code.customization_type, code.slug)
@@ -241,6 +266,9 @@ pub async fn redeem(pool: &PgPool, user_id: Uuid, submitted: &str) -> cja::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::customizations::challenges::{
+        ChallengeCheck, ChallengeReward, ChallengeTierDef, SoloSetup,
+    };
     use crate::customizations::token_balance;
     use sqlx::Row as _;
     use std::time::Duration;
@@ -249,6 +277,15 @@ mod tests {
         Ok(sqlx::query_scalar("INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id")
             .bind(github_id).bind(format!("code-{github_id}"))
             .fetch_one(pool).await?)
+    }
+
+    /// Test-call the production `redeem` with an empty challenge registry
+    /// and the wall clock: every item these tests redeem is unrewarded by
+    /// any scheduled def, hence live (DEV-2119). Fixture-driven release
+    /// tests call `super::redeem` directly with their own registry and
+    /// `now`.
+    async fn redeem(pool: &PgPool, user_id: Uuid, submitted: &str) -> cja::Result<RedeemOutcome> {
+        super::redeem(pool, user_id, submitted, &[], Utc::now()).await
     }
 
     fn input(kind: &str, slug: &str, max: i32) -> CreateCode {
@@ -422,6 +459,86 @@ mod tests {
             RedeemOutcome::Granted { .. }
         ));
         assert_eq!(failed_count(&pool, player).await?, 10);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn unreleased_code_items_are_not_redeemable_until_release(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        // DEV-2119: a valid code for an item rewarded only by an
+        // unreleased def must not grant, count, or name the item before
+        // its release — and must redeem normally after it.
+        let admin = user(&pool, 164590).await?;
+        let player = user(&pool, 164591).await?;
+        // The antelope head is token-unlockable (code-creatable) and no
+        // achievement rewards it (pinned in release.rs's tests).
+        let code = create(&pool, admin, &input("head", "antelope", 5)).await?;
+
+        // A fixture registry rewarding the antelope head with a future
+        // release: the only rewarder is unreleased, so the item is not
+        // live. Capture `now` after seeding (fixture-clock rule (a)).
+        let now = Utc::now();
+        let release_at = now + chrono::Duration::hours(1);
+        let registry = vec![ChallengeDef {
+            slug: "fixture_antelope",
+            name: "Fixture Antelope",
+            description: "Test-only fixture rewarding an antelope head.",
+            reward: Some(ChallengeReward {
+                head: Head::Antelope,
+                tail: None,
+            }),
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+            release: release::Release::scheduled(None, release_at),
+        }];
+
+        // Before release: no grant, no redemption row, no used count, no
+        // failed attempt — and an outcome that carries no item data, so
+        // no response or flash can name what the code unlocks.
+        assert_eq!(
+            super::redeem(&pool, player, &code, &registry, now).await?,
+            RedeemOutcome::NotYetAvailable
+        );
+        let grants: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM customization_grants WHERE user_id = $1")
+                .bind(player)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(grants, 0);
+        let redemptions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM customization_code_redemptions WHERE user_id = $1",
+        )
+        .bind(player)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(redemptions, 0);
+        assert_eq!(used(&pool, &code).await?, 0);
+        assert_eq!(failed_count(&pool, player).await?, 0);
+
+        // After release: the same code, unchanged, redeems normally.
+        let after = release_at + chrono::Duration::hours(1);
+        assert_eq!(
+            super::redeem(&pool, player, &code, &registry, after).await?,
+            RedeemOutcome::Granted {
+                name: "Antelope",
+                kind: "head",
+                slug: "antelope"
+            }
+        );
+        let source: String = sqlx::query_scalar(
+            "SELECT source FROM customization_grants WHERE user_id = $1 AND customization_type = 'head' AND slug = 'antelope'",
+        )
+        .bind(player)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(source, "code");
+        assert_eq!(used(&pool, &code).await?, 1);
         Ok(())
     }
 
