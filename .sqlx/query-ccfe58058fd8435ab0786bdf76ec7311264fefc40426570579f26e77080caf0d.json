@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT live, game_id FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "live",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "achievement_earns",
+            "name": "live"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "game_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "achievement_earns",
+            "name": "game_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "ccfe58058fd8435ab0786bdf76ec7311264fefc40426570579f26e77080caf0d"
+}

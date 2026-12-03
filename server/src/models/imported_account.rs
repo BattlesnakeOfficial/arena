@@ -1078,7 +1078,15 @@ mod tests {
         )
         .execute(&pool).await?;
         assert_eq!(
-            crate::customizations::unlock_with_token(&pool, user_id, "head", "alligator").await?,
+            crate::customizations::unlock_with_token(
+                &pool,
+                user_id,
+                "head",
+                "alligator",
+                &[],
+                chrono::Utc::now()
+            )
+            .await?,
             crate::customizations::UnlockOutcome::Unlocked(
                 crate::customizations::Head::Alligator.def().display_name
             ),
@@ -1224,7 +1232,15 @@ mod tests {
         let unlock = {
             let pool = pool.clone();
             tokio::spawn(async move {
-                crate::customizations::unlock_with_token(&pool, user_id, "head", "alligator").await
+                crate::customizations::unlock_with_token(
+                    &pool,
+                    user_id,
+                    "head",
+                    "alligator",
+                    &[],
+                    chrono::Utc::now(),
+                )
+                .await
             })
         };
         let wait = async {
@@ -1338,7 +1354,14 @@ mod tests {
         assert_eq!(display_name.as_deref(), Some("Player 1"));
 
         // The granted head is now usable in games.
-        let resolved = crate::customizations::resolve_head(&pool, user_id, "alligator").await?;
+        let resolved = crate::customizations::resolve_head(
+            &pool,
+            user_id,
+            "alligator",
+            &[],
+            chrono::Utc::now(),
+        )
+        .await?;
         assert_eq!(resolved, "alligator");
 
         Ok(())

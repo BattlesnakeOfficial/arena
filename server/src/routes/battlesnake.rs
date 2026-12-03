@@ -1286,6 +1286,27 @@ struct ProfileView<'a> {
     /// The hosting client whose mark this snake carries, for the
     /// "Hosted on X" badge (public page — display projection only).
     host: Option<oauth::HostingProviderDisplay>,
+    /// DEV-2119: the challenge registry and request time for stored-slug
+    /// release gating (see `display_slug`).
+    challenges: &'a [crate::customizations::challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+/// The head/tail a profile page should display for stored slugs: the
+/// stored slug when its item is live, else "default" (DEV-2119 — stored
+/// slugs can be Play-era raw values that bypass the wearing gate). Pure
+/// so it is unit-testable.
+fn display_slug(
+    challenges: &[crate::customizations::challenges::ChallengeDef],
+    kind: &str,
+    stored: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    if stored.is_empty() {
+        "default".to_string()
+    } else {
+        crate::customizations::release::visible_slug(challenges, kind, stored, now)
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1296,16 +1317,18 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
     let is_owner = view.viewer == ProfileViewer::Owner;
     let is_public = snake.visibility == Visibility::Public;
 
-    let display_head = if snake.head.is_empty() {
-        "default"
-    } else {
-        snake.head.as_str()
-    };
-    let display_tail = if snake.tail.is_empty() {
-        "default"
-    } else {
-        snake.tail.as_str()
-    };
+    let display_head = display_slug(
+        view.challenges,
+        crate::customizations::Head::KIND,
+        &snake.head,
+        view.now,
+    );
+    let display_tail = display_slug(
+        view.challenges,
+        crate::customizations::Tail::KIND,
+        &snake.tail,
+        view.now,
+    );
     let raw_color = if snake.color.is_empty() {
         "#888888"
     } else {
@@ -1770,6 +1793,8 @@ pub async fn view_battlesnake_profile(
         tags: &snake_tags,
         latency: &recent_latency,
         host,
+        challenges: crate::customizations::challenges::production_registry(),
+        now: chrono::Utc::now(),
     });
 
     // The page shell renders the flash; don't render it again in the body.
@@ -3554,6 +3579,63 @@ mod creation_event_tests {
             events[0].get("source").map(String::as_str),
             Some("web"),
             "{events:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod release_display_tests {
+    use super::display_slug;
+
+    /// DEV-2119: the profile page's stored-slug display gate — pure test.
+    #[test]
+    fn display_slug_gates_unreleased_stored_slugs() {
+        let now = chrono::Utc::now();
+        let fixture = vec![crate::customizations::challenges::ChallengeDef {
+            slug: "fixture_antelope",
+            name: "Fixture Antelope",
+            description: "Test-only fixture rewarding an antelope head.",
+            reward: Some(crate::customizations::challenges::ChallengeReward {
+                head: crate::customizations::Head::Antelope,
+                tail: None,
+            }),
+            set: None,
+            base: crate::customizations::challenges::ChallengeTierDef {
+                name: "Base",
+                setup: crate::customizations::challenges::SoloSetup { board: "7x7" },
+                check: crate::customizations::challenges::ChallengeCheck::SurviveTurns {
+                    turns: 10,
+                },
+            },
+            hard: None,
+            release: crate::customizations::release::Release::scheduled(
+                None,
+                now + chrono::Duration::hours(1),
+            ),
+        }];
+        assert_eq!(
+            display_slug(&fixture, crate::customizations::Head::KIND, "antelope", now),
+            "default"
+        );
+        // Past release: the stored slug displays again.
+        let mut released = fixture.clone();
+        released[0].release = crate::customizations::release::Release::scheduled(
+            None,
+            now - chrono::Duration::hours(1),
+        );
+        assert_eq!(
+            display_slug(
+                &released,
+                crate::customizations::Head::KIND,
+                "antelope",
+                now
+            ),
+            "antelope"
+        );
+        // Empty stays "default" (the page's own fallback).
+        assert_eq!(
+            display_slug(&fixture, crate::customizations::Head::KIND, "", now),
+            "default"
         );
     }
 }

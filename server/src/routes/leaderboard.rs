@@ -491,7 +491,7 @@ pub async fn show_leaderboard(
                                             td class="rank" { (format!("{rank:02}")) }
                                             td {
                                                 div class="snake-cell" {
-                                                    (snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or("")))
+                                                    (snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or(""), crate::customizations::challenges::production_registry(), chrono::Utc::now()))
                                                     div class="snake-details" {
                                                         @if entry.deleted {
                                                             span class="name" { "Deleted snake" }
@@ -561,7 +561,7 @@ pub async fn show_leaderboard(
                                         tr {
                                             td {
                                                 div class="snake-cell" {
-                                                    (snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or("")))
+                                                    (snake_avatar(entry.snake_head.as_deref().unwrap_or(""), entry.snake_tail.as_deref().unwrap_or(""), entry.snake_color.as_deref().unwrap_or(""), crate::customizations::challenges::production_registry(), chrono::Utc::now()))
                                                     div class="snake-details" {
                                                         @if entry.deleted {
                                                             span class="name" { "Deleted snake" }
@@ -622,7 +622,7 @@ pub async fn show_leaderboard(
                             @for entry in &user_entries {
                                 @if let Some(snake) = user_snakes.iter().find(|s| s.battlesnake_id == entry.battlesnake_id) {
                                     div class="mine" {
-                                        (snake_avatar(&snake.head, &snake.tail, &snake.color))
+                                        (snake_avatar(&snake.head, &snake.tail, &snake.color, crate::customizations::challenges::production_registry(), chrono::Utc::now()))
                                         span class="mname" { (snake.name) }
                                         @if snake.retired_at.is_some() {
                                             span class="badge" { "Retired" }

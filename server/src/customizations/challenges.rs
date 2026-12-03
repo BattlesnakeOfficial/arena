@@ -24,6 +24,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{Head, Tail};
+use crate::customizations::release::Release;
 use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
 use crate::models::game::{GameBoardSize, GameType};
 use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -37,7 +38,7 @@ pub fn production_registry() -> &'static [ChallengeDef] {
     PRODUCTION
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ChallengeDef {
     /// Stable machine identifier: `challenge_attempts.challenge`,
     /// `challenge_clears.challenge`, and the `challenge_attempt` event's
@@ -51,6 +52,11 @@ pub struct ChallengeDef {
     pub set: Option<&'static str>,
     pub base: ChallengeTierDef,
     pub hard: Option<ChallengeTierDef>,
+    /// DEV-2119: when this challenge becomes public. `Release::LIVE` for
+    /// live-now definitions; Season 1 defs (DEV-2742) carry schedules
+    /// const-constructible via `release::utc`. A game that STARTED before
+    /// release never earns it.
+    pub release: Release,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -134,6 +140,13 @@ pub fn validate_registry(registry: &[ChallengeDef]) -> Result<(), String> {
         }
         if def.name.is_empty() {
             return Err(format!("challenge {} has an empty name", def.slug));
+        }
+        // DEV-2119: a teaser after release is meaningless (a teaser
+        // without a release is unrepresentable by the type).
+        if let Some(schedule) = def.release.schedule() {
+            schedule.validate().map_err(|error| {
+                format!("challenge {} has an invalid schedule: {error}", def.slug)
+            })?;
         }
         if def.set.is_some() && def.reward.is_some() {
             return Err(format!(
@@ -478,8 +491,10 @@ async fn score_game_in_tx(
 ) -> cja::Result<ScoreRun> {
     // games.game_type stores display strings ('Solo'), not ruleset names:
     // decode as a plain String and compare with GameType::as_str.
+    // `created_at` is DEV-2119's release gate input: a game that STARTED
+    // before a challenge's release never earns it.
     let game = sqlx::query!(
-        "SELECT board_size, game_type, status FROM games WHERE game_id = $1",
+        r#"SELECT board_size, game_type, status, created_at AS "started_at!" FROM games WHERE game_id = $1"#,
         game_id
     )
     .fetch_optional(&mut **tx)
@@ -530,6 +545,13 @@ async fn score_game_in_tx(
         .collect();
     let mut to_evaluate: Vec<(&ChallengeDef, ChallengeTier, &ChallengeTierDef)> = Vec::new();
     for def in registry {
+        // A game that started before the challenge's release never earns
+        // it, even after it finishes (DEV-2119) — same treatment as a
+        // board mismatch: no attempt row, so sweeps and retries stay
+        // free.
+        if !def.release.earnable_by(game.started_at) {
+            continue;
+        }
         for tier in ChallengeTier::ALL {
             let Some(tier_def) = tier_def_of(def, tier) else {
                 continue;
@@ -991,6 +1013,7 @@ mod tests {
             setup: SoloSetup { board: "7x7" },
             check: ChallengeCheck::SurviveTurns { turns: 2000 },
         }),
+        release: Release::LIVE,
     };
 
     const MAX_SNAKE: ChallengeDef = ChallengeDef {
@@ -1012,6 +1035,7 @@ mod tests {
             setup: SoloSetup { board: "7x7" },
             check: ChallengeCheck::BodyLength { length: 50 },
         }),
+        release: Release::LIVE,
     };
 
     const CORNERS_FRAME: ChallengeDef = ChallengeDef {
@@ -1033,6 +1057,7 @@ mod tests {
             setup: SoloSetup { board: "11x11" },
             check: ChallengeCheck::PerfectFrame,
         }),
+        release: Release::LIVE,
     };
 
     const AVOID_WALLS_STARTER: ChallengeDef = ChallengeDef {
@@ -1047,6 +1072,7 @@ mod tests {
             check: ChallengeCheck::SurviveTurns { turns: 100 },
         },
         hard: None,
+        release: Release::LIVE,
     };
 
     fn fixture_registry() -> Vec<ChallengeDef> {
@@ -1236,6 +1262,7 @@ mod tests {
                 setup: SoloSetup { board: "7x7" },
                 check: ChallengeCheck::SurviveTurns { turns: 20 },
             }),
+            release: Release::LIVE,
         };
         assert!(
             validate_registry(&[no_tail])
@@ -1258,6 +1285,7 @@ mod tests {
                 check: ChallengeCheck::SurviveTurns { turns: 10 },
             },
             hard: None,
+            release: Release::LIVE,
         };
         assert!(
             validate_registry(&[custom_board])
@@ -1277,6 +1305,7 @@ mod tests {
                 check: ChallengeCheck::SurviveTurns { turns: 10 },
             },
             hard: None,
+            release: Release::LIVE,
         };
         assert!(
             validate_registry(&[empty_name])
@@ -1299,6 +1328,7 @@ mod tests {
                 check: ChallengeCheck::SurviveTurns { turns: 10 },
             },
             hard: None,
+            release: Release::LIVE,
         };
         assert!(
             validate_registry(&[set_with_reward])
@@ -2489,9 +2519,12 @@ mod tests {
             "challenge rewards never touch the token balance"
         );
 
-        crate::customizations::achievements::backfill_earns_from_grants(&pool)
-            .await
-            .unwrap();
+        crate::customizations::achievements::backfill_earns_from_grants(
+            &pool,
+            crate::customizations::achievements::def_release,
+        )
+        .await
+        .unwrap();
         let a_earns: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1",
@@ -2512,9 +2545,12 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        crate::customizations::achievements::backfill_earns_from_grants(&pool)
-            .await
-            .unwrap();
+        crate::customizations::achievements::backfill_earns_from_grants(
+            &pool,
+            crate::customizations::achievements::def_release,
+        )
+        .await
+        .unwrap();
         let b_earn: Option<String> =
             sqlx::query_scalar("SELECT achievement FROM achievement_earns WHERE user_id = $1")
                 .bind(b)
@@ -2722,6 +2758,231 @@ mod tests {
         assert_eq!(
             remaining, 1,
             "a failed admin retry must leave the errored attempt recorded (and retryable)"
+        );
+    }
+
+    // --- DEV-2119: scheduled release gates ---------------------------------
+
+    #[test]
+    fn validate_registry_release_rules() {
+        let at = chrono::Utc::now();
+        // A teaser after release is meaningless: `Schedule::validate`
+        // rejects it, and `Release::scheduled` panics on it (const-checkable
+        // — see the const assert inside), so no code-defined schedule can
+        // carry one.
+        let bad = crate::customizations::release::Schedule {
+            teaser_at: Some(at + chrono::Duration::hours(1)),
+            release_at: at,
+        };
+        assert!(bad.validate().is_err());
+
+        let mut teaser_equals_release = SURVIVE_BOX.clone();
+        teaser_equals_release.release = Release::scheduled(Some(at), at);
+        assert_eq!(validate_registry(&[teaser_equals_release]), Ok(()));
+
+        let mut no_teaser = SURVIVE_BOX.clone();
+        no_teaser.release = Release::scheduled(None, at);
+        assert_eq!(validate_registry(&[no_teaser]), Ok(()));
+    }
+
+    #[test]
+    #[should_panic(expected = "release: teaser_at must not be after release_at")]
+    fn scheduled_panics_on_teaser_after_release() {
+        let at = chrono::Utc::now();
+        let _ = Release::scheduled(Some(at + chrono::Duration::hours(1)), at);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn pre_release_game_never_earns_even_after_finishing(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671101).await;
+        let solo = snake(&pool, owner, "pre release challenge").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        // Started 2 hours ago — before every release below; finished now
+        // (a game that straddles the release).
+        sqlx::query("UPDATE games SET created_at = NOW() - INTERVAL '2 hours' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let mut registry = [SURVIVE_BOX.clone()];
+        registry[0].release =
+            Release::scheduled(None, chrono::Utc::now() + chrono::Duration::hours(1));
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+        for sql in [
+            "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1",
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+        ] {
+            assert_eq!(count(&pool, sql, owner).await, 0, "{sql}");
+        }
+        assert!(
+            crate::test_capture::Capture::shared()
+                .events("challenge_attempt", owner)
+                .is_empty()
+        );
+
+        // Release passing does not resurrect old games: the release is now
+        // in the past but still AFTER the game started.
+        registry[0].release =
+            Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+                game_id
+            )
+            .await,
+            0
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn post_release_game_earns_and_notifies(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let owner = user(&pool, 1671102).await;
+        let solo = snake(&pool, owner, "post release challenge").await;
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        // Started 30 minutes ago — after the release below.
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 600, 100).await;
+
+        let mut registry = [SURVIVE_BOX.clone()];
+        registry[0].release =
+            Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
+        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
+            .await
+            .unwrap();
+        assert_eq!(stats.attempts, 2, "base and hard both attempt");
+        assert_eq!(stats.passed, 1, "base clears at 500 turns");
+        assert_eq!(stats.clears, 1);
+        assert_eq!(stats.grants, 1);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+                owner
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            crate::test_capture::Capture::shared()
+                .events("challenge_attempt", owner)
+                .len(),
+            2
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn sweep_and_retry_respect_the_gate(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let early_owner = user(&pool, 1671103).await;
+        let late_owner = user(&pool, 1671104).await;
+        let early_snake = snake(&pool, early_owner, "sweep early").await;
+        let late_snake = snake(&pool, late_owner, "sweep late").await;
+        // Seed at ~90 minutes (inside the 2h sweep window, comfortably off
+        // its edge): started before the release below.
+        let early = solo_game(&pool, "7x7", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '90 minutes' WHERE game_id = $1",
+        )
+        .bind(early)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, early, early_snake).await;
+        dense_frames(&pool, early, 600, 100).await;
+        // A good post-release-started game in the same window.
+        let late = solo_game(&pool, "7x7", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(late)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, late, late_snake).await;
+        dense_frames(&pool, late, 600, 100).await;
+
+        let mut registry = [SURVIVE_BOX.clone()];
+        // Release between the two games' starts.
+        registry[0].release =
+            Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
+        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+            .await
+            .unwrap();
+        // Only the late game scores (2 attempts: base + hard, 1 clear, 1
+        // grant); the early game is non-qualifying — no attempt row.
+        assert_eq!(swept.attempts, 2);
+        assert_eq!(swept.grants, 1);
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+                early
+            )
+            .await,
+            0,
+            "sweep records nothing for a pre-release-started game"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                late_owner
+            )
+            .await,
+            1
+        );
+
+        // Retry path: an errored attempt row for the pre-release-started
+        // game (manufactured directly — errored attempts only exist for
+        // qualifying games in the real flow). The retry deletes and
+        // re-scores in one tx; the re-score records no replacement row.
+        let errored_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO challenge_attempts \
+             (game_id, challenge, tier, user_id, battlesnake_id, passed, error, evaluated_at) \
+             VALUES ($1, 'survive_box', 'base', $2, $3, FALSE, 'manufactured', NOW()) \
+             RETURNING challenge_attempt_id",
+        )
+        .bind(early)
+        .bind(early_owner)
+        .bind(early_snake)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let stats = retry_attempt(&pool, &registry, errored_id, "https://arena.example")
+            .await
+            .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+                early
+            )
+            .await,
+            0,
+            "the errored row is gone and no replacement row exists"
         );
     }
 }

@@ -2290,6 +2290,7 @@ mod tests {
             &state.db,
             game_id,
             &state.config.base_url,
+            crate::customizations::achievements::def_release,
         )
         .await
         .unwrap();

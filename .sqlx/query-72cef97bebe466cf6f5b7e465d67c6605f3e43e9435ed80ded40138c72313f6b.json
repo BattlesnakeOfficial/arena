@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.game_id, g.game_type, bs.user_id, bs.name AS snake_name, gb.placement, gb.leaderboard_entry_id,\n            COALESCE(gb.battlesnake_id, le.battlesnake_id) AS \"snake_id!\",\n            (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id) AS \"participants!\",\n            (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id AND peer.placement = 1) AS \"first_places!\"\n        FROM games g\n        JOIN game_battlesnakes gb ON gb.game_id = g.game_id\n        LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n        JOIN battlesnakes bs ON bs.battlesnake_id = COALESCE(gb.battlesnake_id, le.battlesnake_id)\n        WHERE g.status = 'finished' AND g.finished_at IS NOT NULL\n          AND g.finished_at > NOW() - INTERVAL '2 hours'\n        ORDER BY g.finished_at, g.game_id",
+  "query": "SELECT g.game_id, g.game_type, g.created_at AS \"started_at!\", bs.user_id, bs.name AS snake_name, gb.placement, gb.leaderboard_entry_id,\n            COALESCE(gb.battlesnake_id, le.battlesnake_id) AS \"snake_id!\",\n            (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id) AS \"participants!\",\n            (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id AND peer.placement = 1) AS \"first_places!\"\n        FROM games g\n        JOIN game_battlesnakes gb ON gb.game_id = g.game_id\n        LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n        JOIN battlesnakes bs ON bs.battlesnake_id = COALESCE(gb.battlesnake_id, le.battlesnake_id)\n        WHERE g.status = 'finished' AND g.finished_at IS NOT NULL\n          AND g.finished_at > NOW() - INTERVAL '2 hours'\n        ORDER BY g.finished_at, g.game_id",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "started_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "user_id",
         "type_info": "Uuid",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "snake_name",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "placement",
         "type_info": "Int4",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "leaderboard_entry_id",
         "type_info": "Uuid",
         "origin": {
@@ -70,19 +81,19 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "snake_id!",
         "type_info": "Uuid",
         "origin": "Expression"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "participants!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "first_places!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -96,6 +107,7 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       null,
@@ -103,5 +115,5 @@
       null
     ]
   },
-  "hash": "c5c471bf52ca231b74f0c16acef3971f7f8ab4df4818fdb611e7383acbccea25"
+  "hash": "72cef97bebe466cf6f5b7e465d67c6605f3e43e9435ed80ded40138c72313f6b"
 }
