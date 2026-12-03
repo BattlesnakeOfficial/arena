@@ -521,10 +521,12 @@ impl MomentCheck {
                     return Ok(Vec::new());
                 }
                 // The earning turn: the moment the sweep completed — the
-                // last victim's death turn.
+                // last victim's death turn. `kills()` only returns
+                // victims with deaths; filter_map keeps that invariant
+                // explicit instead of an expect().
                 let turn = victims
                     .iter()
-                    .map(|victim| victim.death.as_ref().expect("kills have deaths").turn)
+                    .filter_map(|victim| victim.death.as_ref().map(|death| death.turn))
                     .max()
                     .unwrap_or_default();
                 Ok(vec![MomentHit {
@@ -544,8 +546,11 @@ impl MomentCheck {
                     let victims = game.kills(participant, *filter);
                     let mut by_turn: BTreeMap<i32, usize> = BTreeMap::new();
                     for victim in &victims {
-                        let turn = victim.death.as_ref().expect("kills have deaths").turn;
-                        *by_turn.entry(turn).or_insert(0) += 1;
+                        // `kills()` only returns victims with deaths;
+                        // the let-else keeps that invariant explicit
+                        // instead of an expect().
+                        let Some(death) = &victim.death else { continue };
+                        *by_turn.entry(death.turn).or_insert(0) += 1;
                     }
                     for (turn, count) in by_turn {
                         let survives = snake.death.as_ref().is_none_or(|death| death.turn > turn);
@@ -1146,7 +1151,13 @@ async fn prepare_run(
             Ok(check_hits) => {
                 let mut by_user: BTreeMap<Uuid, Vec<MomentHit>> = BTreeMap::new();
                 for hit in check_hits {
-                    if let Some(participant) = participant_by_seat(&participants, &hit.seat) {
+                    // A house seat never earns, even when the same user
+                    // also holds a non-house seat that made them pending
+                    // for this tier (the pending gate is per user; the
+                    // hit belongs to the house seat).
+                    if let Some(participant) =
+                        participant_by_seat(&participants, &hit.seat).filter(|p| !p.is_house)
+                    {
                         by_user.entry(participant.user_id).or_default().push(hit);
                     }
                 }
@@ -3200,7 +3211,7 @@ mod tests {
                                 "EliminatedBy": eliminated_by,
                             })),
                             if turn == *death_turn { 200 } else { 0 },
-                            if turn == *death_turn { "" } else { "" },
+                            "",
                         ),
                         _ => (None, 200, ""),
                     };
@@ -3270,7 +3281,7 @@ mod tests {
         for index in 0..4 {
             let owner = user(pool, number + index as i64).await;
             let snake_id = snake(pool, owner, &format!("moment snake {}-{index}", number)).await;
-            let seat_id = seat(pool, game_id, snake_id, (index + 1) as i32).await;
+            let seat_id = seat(pool, game_id, snake_id, index + 1).await;
             seats.push(seat_id);
             users.push(owner);
         }
@@ -3426,7 +3437,7 @@ mod tests {
         assert_eq!(events[0]["tier"], "base");
         assert_eq!(events[0]["passed"], "true");
         assert_eq!(events[0]["game_id"], game_id.to_string());
-        assert_eq!(events[0]["battlesnake_id"], seats[0].to_string());
+        assert_eq!(events[0]["battlesnake_id"], winner_snake.to_string());
         assert_eq!(events[0]["via"], "game");
         assert_eq!(events[0]["snake_name"], "moment snake 2122001-0");
     }
@@ -3736,7 +3747,7 @@ mod tests {
             .collect();
         assert_eq!(hard_events.len(), 1);
         assert_eq!(hard_events[0]["slug"], "double_kill");
-        assert_eq!(hard_events[0]["battlesnake_id"], seats[0].to_string());
+        assert_eq!(hard_events[0]["battlesnake_id"], winner_snake.to_string());
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -3774,7 +3785,7 @@ mod tests {
                     &format!("race rival {index}-{opponent}"),
                 )
                 .await;
-                seats.push(seat(&pool, game_id, opponent_snake, (opponent + 2) as i32).await);
+                seats.push(seat(&pool, game_id, opponent_snake, opponent + 2).await);
             }
             public_ladder(&pool, game_id).await;
             let lengths = [5, 8, 8, 8];
@@ -4131,7 +4142,7 @@ mod tests {
                 .map(|(seat_index, (seat, body_len))| FrameSpec {
                     seat: seat.to_string(),
                     body_len,
-                    death: matches!(seat_index, 2 | 3 | 4 | 5).then(|| {
+                    death: matches!(seat_index, 2..=5).then(|| {
                         let killer = if matches!(seat_index, 2 | 3) { 0 } else { 1 };
                         (
                             "snake-collision".to_string(),
@@ -4520,6 +4531,87 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(notifications, 0, "no house notification noise");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn house_seat_hit_never_earns_for_its_owner(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        // The shared-owner gap (PR review round 1): one user holds a
+        // house-named seat AND a regular seat in the same game. The
+        // regular seat makes the user pending for the tier, and the
+        // Giant Slayer hit belongs to the house-named seat — a house
+        // participant never earns, so the hit-to-user mapping must drop
+        // it (and nothing else lands either: the hit is the only one).
+        let shared_owner = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (external_github_id, github_login) VALUES (2122281, 'moment-shared-owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // House by NAME under the default HouseSnakeConfig
+        // ("Bombastic Bob"), owned by a regular user.
+        let house_named_snake = snake(&pool, shared_owner, "Bombastic Bob").await;
+        let regular_snake = snake(&pool, shared_owner, "moment shared regular").await;
+        let game_id = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let winner_seat = seat(&pool, game_id, house_named_snake, 1).await;
+        let victim_user = user(&pool, 2122291).await;
+        let victim_snake = snake(&pool, victim_user, "moment shared victim").await;
+        let victim_seat = seat(&pool, game_id, victim_snake, 2).await;
+        let shared_seat = seat(&pool, game_id, regular_snake, 3).await;
+        let other_user = user(&pool, 2122292).await;
+        let other_snake = snake(&pool, other_user, "moment shared other").await;
+        let other_seat = seat(&pool, game_id, other_snake, 4).await;
+        public_ladder(&pool, game_id).await;
+        let seats = [winner_seat, victim_seat, shared_seat, other_seat];
+        let lengths = [5, 20, 8, 8];
+        let specs: Vec<FrameSpec> = seats
+            .iter()
+            .zip(lengths)
+            .map(|(seat, body_len)| FrameSpec {
+                seat: seat.to_string(),
+                body_len,
+                death: (*seat == victim_seat).then(|| {
+                    (
+                        "snake-collision".to_string(),
+                        DEATH_TURN,
+                        winner_seat.to_string(),
+                    )
+                }),
+            })
+            .collect();
+        write_frames(&pool, game_id, &build_frames(&specs)).await;
+
+        let registry = [GIANT_SLAYER];
+        let stats = score_game(
+            &pool,
+            &registry,
+            game_id,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats, MomentScoreStats::default());
+        let rows: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM moment_attempts WHERE game_id = $1",
+            game_id,
+        )
+        .await;
+        assert_eq!(rows, 0, "a house-named seat's hit never earns");
+        let notifications: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(notifications, 0);
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -5705,6 +5797,9 @@ mod tests {
     /// GET /api/games/{id}/frames: normalize_public_frame fills missing
     /// StatusCode with 0 and rewrites Latency, so a normalized fixture
     /// would never exercise the loader's null-tolerance branches.
+    /// The Name/Author fields inside the frames belong to the captured
+    /// game; the test roster uses synthetic identities — the loader
+    /// reads neither field.
     const REAL_CAPTURE_FRAMES: &str = r##"{"frame_data": {"Food": [{"X": 10, "Y": 2}, {"X": 2, "Y": 10}, {"X": 2, "Y": 0}, {"X": 10, "Y": 8}, {"X": 5, "Y": 5}], "Turn": 0, "Snakes": [{"ID": "4111abc8-4139-4757-9445-60bacdc6162a", "URL": "", "Body": [{"X": 9, "Y": 1}, {"X": 9, "Y": 1}, {"X": 9, "Y": 1}], "Name": "lyk", "Color": "#7b2ff7", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "helen521653", "Health": 100, "Latency": "0", "HeadType": "evil", "ProxyURL": "", "TailType": "bolt", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4", "URL": "", "Body": [{"X": 1, "Y": 9}, {"X": 1, "Y": 9}, {"X": 1, "Y": 9}], "Name": "Snakes on a Control Plane", "Color": "#fff200", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "wiggels", "Health": 100, "Latency": "0", "HeadType": "sand-worm", "ProxyURL": "", "TailType": "replit-notmark", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "URL": "", "Body": [{"X": 1, "Y": 1}, {"X": 1, "Y": 1}, {"X": 1, "Y": 1}], "Name": "Typhon", "Color": "#8a0303", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "n0nuser", "Health": 100, "Latency": "0", "HeadType": "lantern-fish", "ProxyURL": "", "TailType": "cosmic-horror", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "a19d486e-978e-4a21-97ac-5ef3d5f9fc63", "URL": "", "Body": [{"X": 9, "Y": 9}, {"X": 9, "Y": 9}, {"X": 9, "Y": 9}], "Name": "manhart", "Color": "#215c44", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "OverLordic", "Health": 100, "Latency": "0", "HeadType": "default", "ProxyURL": "", "TailType": "default", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}], "Hazards": [], "GameState": {}, "PointState": []}, "turn_number": 0}
 {"frame_data": {"Food": [{"X": 10, "Y": 2}, {"X": 2, "Y": 10}, {"X": 2, "Y": 0}, {"X": 10, "Y": 8}, {"X": 5, "Y": 5}, {"X": 5, "Y": 3}], "Turn": 1, "Snakes": [{"ID": "4111abc8-4139-4757-9445-60bacdc6162a", "URL": "", "Body": [{"X": 8, "Y": 1}, {"X": 9, "Y": 1}, {"X": 9, "Y": 1}], "Name": "lyk", "Color": "#7b2ff7", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "helen521653", "Health": 99, "Latency": "351", "HeadType": "evil", "ProxyURL": "", "TailType": "bolt", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4", "URL": "", "Body": [{"X": 2, "Y": 9}, {"X": 1, "Y": 9}, {"X": 1, "Y": 9}], "Name": "Snakes on a Control Plane", "Color": "#fff200", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "wiggels", "Health": 99, "Latency": "6", "HeadType": "sand-worm", "ProxyURL": "", "TailType": "replit-notmark", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "URL": "", "Body": [{"X": 1, "Y": 0}, {"X": 1, "Y": 1}, {"X": 1, "Y": 1}], "Name": "Typhon", "Color": "#8a0303", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "n0nuser", "Health": 99, "Latency": "391", "HeadType": "lantern-fish", "ProxyURL": "", "TailType": "cosmic-horror", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "a19d486e-978e-4a21-97ac-5ef3d5f9fc63", "URL": "", "Body": [{"X": 9, "Y": 8}, {"X": 9, "Y": 9}, {"X": 9, "Y": 9}], "Name": "manhart", "Color": "#215c44", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "OverLordic", "Health": 99, "Latency": "110", "HeadType": "default", "ProxyURL": "", "TailType": "default", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}], "Hazards": [], "GameState": {}, "PointState": []}, "turn_number": 1}
 {"frame_data": {"Food": [{"X": 6, "Y": 10}, {"X": 9, "Y": 0}], "Turn": 51, "Snakes": [{"ID": "4111abc8-4139-4757-9445-60bacdc6162a", "URL": "", "Body": [{"X": 4, "Y": 3}, {"X": 4, "Y": 4}, {"X": 5, "Y": 4}, {"X": 6, "Y": 4}, {"X": 7, "Y": 4}, {"X": 8, "Y": 4}, {"X": 8, "Y": 3}, {"X": 8, "Y": 2}], "Name": "lyk", "Color": "#7b2ff7", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "helen521653", "Health": 91, "Latency": "397", "HeadType": "evil", "ProxyURL": "", "TailType": "bolt", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4", "URL": "", "Body": [{"X": 6, "Y": 7}, {"X": 5, "Y": 7}, {"X": 5, "Y": 8}, {"X": 4, "Y": 8}], "Name": "Snakes on a Control Plane", "Color": "#fff200", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "wiggels", "Health": 51, "Latency": "6", "HeadType": "sand-worm", "ProxyURL": "", "TailType": "replit-notmark", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "URL": "", "Body": [{"X": 5, "Y": 0}, {"X": 4, "Y": 0}, {"X": 4, "Y": 1}, {"X": 4, "Y": 2}, {"X": 3, "Y": 2}, {"X": 3, "Y": 1}], "Name": "Typhon", "Color": "#8a0303", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "n0nuser", "Health": 94, "Latency": "355", "HeadType": "lantern-fish", "ProxyURL": "", "TailType": "cosmic-horror", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "a19d486e-978e-4a21-97ac-5ef3d5f9fc63", "URL": "", "Body": [{"X": 7, "Y": 6}, {"X": 6, "Y": 6}, {"X": 5, "Y": 6}], "Name": "manhart", "Color": "#215c44", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "OverLordic", "Health": 49, "Latency": "97", "HeadType": "default", "ProxyURL": "", "TailType": "default", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}], "Hazards": [{"X": 0, "Y": 0}, {"X": 0, "Y": 1}, {"X": 0, "Y": 2}, {"X": 0, "Y": 3}, {"X": 0, "Y": 4}, {"X": 0, "Y": 5}, {"X": 0, "Y": 6}, {"X": 0, "Y": 7}, {"X": 0, "Y": 8}, {"X": 0, "Y": 9}, {"X": 0, "Y": 10}, {"X": 1, "Y": 10}, {"X": 2, "Y": 10}, {"X": 3, "Y": 10}, {"X": 4, "Y": 10}, {"X": 5, "Y": 10}, {"X": 6, "Y": 10}, {"X": 7, "Y": 10}, {"X": 8, "Y": 10}, {"X": 9, "Y": 10}, {"X": 10, "Y": 10}], "GameState": {}, "PointState": []}, "turn_number": 51}
@@ -5713,32 +5808,36 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn real_capture_frames_parse_and_exclude_the_faulted_kill(pool: PgPool) {
-        // The real roster: seat IDs are the game_battlesnake_ids the
-        // frames reference, placements from game_battlesnakes.
+        // The captured game's roster shape: seat IDs are the
+        // game_battlesnake_ids the frames reference and placements come
+        // from game_battlesnakes — but the owner logins and snake names
+        // are synthetic. The test needs the frame shape, not the real
+        // players' identities (the loader reads neither Name nor Author
+        // from frames, so the captured frame_data can keep its own).
         let roster = [
             (
                 "a19d486e-978e-4a21-97ac-5ef3d5f9fc63",
                 1,
-                "manhart",
-                "OverLordic",
+                "capture winner",
+                "moment-capture-winner",
             ),
             (
                 "99200c91-ed7b-4568-8c12-919d12c4a5d3",
                 2,
-                "Typhon",
-                "n0nuser",
+                "capture killer",
+                "moment-capture-killer",
             ),
             (
                 "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4",
                 3,
-                "Snakes on a Control Plane",
-                "wiggels",
+                "capture bystander",
+                "moment-capture-bystander",
             ),
             (
                 "4111abc8-4139-4757-9445-60bacdc6162a",
                 4,
-                "lyk",
-                "helen521653",
+                "capture victim",
+                "moment-capture-victim",
             ),
         ];
         let game_id = game(
@@ -5807,8 +5906,8 @@ mod tests {
         // turn 0 is never faulted.
         assert!(facts.snakes.iter().all(|snake| !snake.faulted.contains(&0)));
 
-        // The victim died at turn 52 into Typhon — first-seen death,
-        // real cause and killer seat.
+        // The victim died at turn 52 into the killer — first-seen
+        // death, real cause and killer seat.
         let victim = facts
             .snakes
             .iter()
@@ -5835,15 +5934,16 @@ mod tests {
             .unwrap();
         assert_eq!(length_at(killer, 52), Some(6));
 
-        // The unique winner is manhart (exactly one placement 1).
+        // The unique winner is the placement-1 seat (exactly one
+        // placement 1).
         let winner = facts.unique_winner().unwrap();
         assert!(winner.seat.starts_with("a19d486e"));
 
-        // Typhon's kill of lyk: counted with no filter, EXCLUDED under
-        // the highlights-aligned faulted window — the frame's cause
-        // label says "snake-collision", but the victim timed out and
-        // the engine fabricated the move.
-        let typhon = facts
+        // The killer's kill of the timed-out victim: counted with no
+        // filter, EXCLUDED under the highlights-aligned faulted
+        // window — the frame's cause label says "snake-collision", but
+        // the victim timed out and the engine fabricated the move.
+        let killer_participant = facts
             .participants
             .iter()
             .find(|participant| participant.seat.starts_with("99200c91"))
@@ -5854,7 +5954,7 @@ mod tests {
             exclude_faulted_within: None,
             exclude_same_owner: false,
         };
-        let kills = facts.kills(&typhon, no_filter);
+        let kills = facts.kills(&killer_participant, no_filter);
         assert_eq!(kills.len(), 1);
         assert!(kills[0].seat.starts_with("4111abc8"));
         let faulted_filter = VictimFilter {
@@ -5863,7 +5963,7 @@ mod tests {
             exclude_same_owner: false,
         };
         assert!(
-            facts.kills(&typhon, faulted_filter).is_empty(),
+            facts.kills(&killer_participant, faulted_filter).is_empty(),
             "the timeout kill is excluded under Some(2)"
         );
 
