@@ -324,9 +324,23 @@ pub struct AwardAchievementsForGameJob {
     pub game_id: Uuid,
 }
 
+/// DEV-2122 DD 9: 2 concurrent award jobs per process. 2 is statically
+/// nonzero; the `None` arm is unreachable and exists only to keep the
+/// match exhaustive — no unwrap/expect in prod code (house rule; the
+/// codebase's precedent is `NonZeroUsize::MIN` for 1, and the only
+/// `NonZeroUsize::new(2).expect` calls are test-only, jobs/tests.rs).
+const AWARD_JOB_CONCURRENCY: NonZeroUsize = match NonZeroUsize::new(2) {
+    Some(n) => n,
+    None => panic!("2 is nonzero by construction"),
+};
+
 #[async_trait::async_trait]
 impl Job<AppState> for AwardAchievementsForGameJob {
     const NAME: &'static str = "AwardAchievementsForGameJob";
+    /// DEV-2122 DD 9: moments scoring loads frame history per game; cap
+    /// concurrent award jobs so a matchmaker-round burst can't occupy
+    /// the 5-connection pool. cja enforces at claim (DEV-2427 pattern).
+    const CONCURRENCY: Concurrency = Concurrency::PerProcess(AWARD_JOB_CONCURRENCY);
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
         crate::customizations::achievements::award_for_game(
@@ -342,6 +356,15 @@ impl Job<AppState> for AwardAchievementsForGameJob {
             self.game_id,
             &app_state.config.base_url,
             "game",
+        )
+        .await?;
+        crate::customizations::moments::score_game(
+            &app_state.db,
+            crate::customizations::moments::production_registry(),
+            self.game_id,
+            &app_state.config.base_url,
+            "game",
+            &app_state.config.highlights_house(),
         )
         .await?;
         Ok(())
@@ -397,8 +420,8 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
     const NAME: &'static str = "ReconcileRecentAchievementsJob";
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        // Run both hourly backstops, THEN propagate: a failure of one must
-        // not skip the other (each protects different machinery).
+        // Run all hourly backstops, THEN propagate: a failure of one must
+        // not skip the others (each protects different machinery).
         let achievements = crate::customizations::achievements::reconcile_recent_achievements(
             &app_state.db,
             crate::customizations::achievements::def_release,
@@ -410,8 +433,16 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
             &app_state.config.base_url,
         )
         .await;
+        let moments = crate::customizations::moments::sweep_recent_moments(
+            &app_state.db,
+            crate::customizations::moments::production_registry(),
+            &app_state.config.base_url,
+            &app_state.config.highlights_house(),
+        )
+        .await;
         achievements?;
         sweep?;
+        moments?;
         Ok(())
     }
 }

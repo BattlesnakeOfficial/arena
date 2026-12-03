@@ -13,11 +13,14 @@
 //! player-visible presence at all; between teaser and release the only
 //! allowed presence is a silhouette plus a countdown carrying no name,
 //! slug, rule, or art. [`crate::routes::admin::release_preview`] is the one
-//! sanctioned exception.
+//! sanctioned exception. An item rewarded only by an unreleased
+//! achievement, challenge, or MOMENT def is hidden everywhere — moment
+//! defs are item rewarders for release gating exactly like challenge
+//! defs (DEV-2122).
 
 use chrono::{DateTime, Utc};
 
-use super::{Head, Tail, achievements::Achievement, challenges::ChallengeDef};
+use super::{Head, Tail, achievements::Achievement, challenges::ChallengeDef, moments::MomentDef};
 
 /// Release schedule for one achievement or challenge. `schedule: None`
 /// means live now (the original five achievements). All times are stored
@@ -131,11 +134,31 @@ impl Release {
 }
 
 /// Player-visible catalog item state at `now`: an item rewarded only by
-/// unreleased defs is hidden everywhere (picker, catalog, achievements
-/// page, OG assets, wearing, token unlock) — grant holders included; the
-/// admin preview page is the exception. Items with no scheduled rewarder,
-/// or with at least one live rewarder, are unaffected.
+/// unreleased defs (achievements, challenges, or moments) is hidden
+/// everywhere (picker, catalog, achievements page, OG assets, wearing,
+/// token unlock) — grant holders included; the admin preview page is
+/// the exception. Items with no scheduled rewarder, or with at least
+/// one live rewarder, are unaffected.
 pub fn item_live(challenges: &[ChallengeDef], kind: &str, slug: &str, now: DateTime<Utc>) -> bool {
+    item_live_families(
+        challenges,
+        crate::customizations::moments::production_registry(),
+        kind,
+        slug,
+        now,
+    )
+}
+
+/// The multi-family body of [`item_live`] — challenge defs plus moment
+/// defs (DEV-2122). The public signature stays challenge-only so the
+/// ~19 call sites are untouched.
+pub(crate) fn item_live_families(
+    challenges: &[ChallengeDef],
+    moments: &[MomentDef],
+    kind: &str,
+    slug: &str,
+    now: DateTime<Utc>,
+) -> bool {
     let mut any_rewarder = false;
     let mut any_live = false;
     for achievement in Achievement::ALL {
@@ -148,6 +171,16 @@ pub fn item_live(challenges: &[ChallengeDef], kind: &str, slug: &str, now: DateT
         }
     }
     for def in challenges {
+        if let Some(reward) = def.reward {
+            let rewards = (kind == Head::KIND && slug == reward.head.slug())
+                || (kind == Tail::KIND && reward.tail.is_some_and(|tail| slug == tail.slug()));
+            if rewards {
+                any_rewarder = true;
+                any_live |= def.release.live(now);
+            }
+        }
+    }
+    for def in moments {
         if let Some(reward) = def.reward {
             let rewards = (kind == Head::KIND && slug == reward.head.slug())
                 || (kind == Tail::KIND && reward.tail.is_some_and(|tail| slug == tail.slug()));
@@ -172,7 +205,24 @@ pub fn visible_slug(
     declared: &str,
     now: DateTime<Utc>,
 ) -> String {
-    if declared.is_empty() || item_live(challenges, kind, declared, now) {
+    visible_slug_families(
+        challenges,
+        crate::customizations::moments::production_registry(),
+        kind,
+        declared,
+        now,
+    )
+}
+
+/// The multi-family body of [`visible_slug`] (DEV-2122).
+pub(crate) fn visible_slug_families(
+    challenges: &[ChallengeDef],
+    moments: &[MomentDef],
+    kind: &str,
+    declared: &str,
+    now: DateTime<Utc>,
+) -> String {
+    if declared.is_empty() || item_live_families(challenges, moments, kind, declared, now) {
         declared.to_string()
     } else {
         super::DEFAULT_SLUG.to_string()
@@ -347,6 +397,113 @@ mod tests {
         assert_eq!(
             visible_slug(&unreleased, Head::KIND, "default", now),
             "default"
+        );
+    }
+
+    /// A moment registry rewarding `Head::Antelope` (no achievement or
+    /// challenge fixture rewards it) with a runtime-constructible
+    /// schedule — the moment twin of `antelope_registry`.
+    fn antelope_moment_registry(
+        teaser_at: Option<DateTime<Utc>>,
+        release_at: DateTime<Utc>,
+    ) -> Vec<super::super::moments::MomentDef> {
+        use super::super::moments::{MomentCheck, MomentDef, MomentReward, MomentTierDef};
+        vec![MomentDef {
+            slug: "fixture_moment",
+            name: "Fixture Moment",
+            description: "Test-only moment fixture rewarding an antelope head.",
+            reward: Some(MomentReward {
+                head: Head::Antelope,
+                tail: None,
+            }),
+            base: MomentTierDef {
+                name: "Base",
+                check: MomentCheck::GiantSlayer { min_advantage: 15 },
+            },
+            hard: None,
+            release: Release::scheduled(teaser_at, release_at),
+        }]
+    }
+
+    #[test]
+    fn item_live_families_moment_rewarders() {
+        // Pin the fixture assumption: no achievement rewards the antelope
+        // head, so it starts unrewarded.
+        assert!(super::super::achievements::for_item(Head::KIND, "antelope").is_none());
+
+        let now = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let future = now + chrono::Duration::hours(1);
+
+        // (a) An unreleased MOMENT rewarder hides the item — no challenge
+        // registry needed.
+        let unreleased = antelope_moment_registry(None, future);
+        assert!(!item_live_families(
+            &[],
+            &unreleased,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+
+        // (b) A released moment rewarder keeps it visible.
+        let released = antelope_moment_registry(None, now - chrono::Duration::hours(1));
+        assert!(item_live_families(
+            &[],
+            &released,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+
+        // (c) Mixed live + unreleased rewarders across FAMILIES: the live
+        // challenge rewarder keeps the item visible despite the
+        // unreleased moment one.
+        let mixed_live_challenge = antelope_registry(
+            Some(now - chrono::Duration::hours(2)),
+            now - chrono::Duration::hours(1),
+        );
+        assert!(item_live_families(
+            &mixed_live_challenge,
+            &unreleased,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+
+        // (d) Unreleased challenge + unreleased moment both rewarding it:
+        // still hidden (no live rewarder in either family).
+        let unreleased_challenge = antelope_registry(None, future);
+        assert!(!item_live_families(
+            &unreleased_challenge,
+            &unreleased,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+    }
+
+    #[test]
+    fn visible_slug_families_defaults_unreleased_stored_slugs() {
+        let now = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let future = now + chrono::Duration::hours(1);
+        let unreleased = antelope_moment_registry(None, future);
+        assert_eq!(
+            visible_slug_families(&[], &unreleased, Head::KIND, "antelope", now),
+            "default"
+        );
+        let released = antelope_moment_registry(None, now - chrono::Duration::hours(1));
+        assert_eq!(
+            visible_slug_families(&[], &released, Head::KIND, "antelope", now),
+            "antelope"
+        );
+        // Empty declared passes through; unknown slugs pass through.
+        assert_eq!(
+            visible_slug_families(&[], &unreleased, Head::KIND, "", now),
+            ""
+        );
+        assert_eq!(
+            visible_slug_families(&[], &unreleased, Head::KIND, "not-a-slug", now),
+            "not-a-slug"
         );
     }
 

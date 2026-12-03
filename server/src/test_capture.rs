@@ -41,9 +41,9 @@ pub(crate) struct Capture {
     /// another span's close events.
     request_seq: Arc<AtomicU64>,
     /// Fields of product events (`battlesnake_created`, `user_authenticated`,
-    /// `achievement_earned`, `challenge_attempt`, and the achievement
-    /// share events) — never cleared; each test filters on its own unique
-    /// ids.
+    /// `achievement_earned`, `challenge_attempt`, `moment_attempt`, and
+    /// the achievement share events) — never cleared; each test filters on
+    /// its own unique ids.
     events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     /// Every event emitted from [`LOG_LINE_TARGETS`], `message` included,
     /// for tests that assert what reaches the log sinks. Never cleared;
@@ -127,6 +127,7 @@ where
             | Some("play_claim_succeeded")
             | Some("achievement_earned")
             | Some("challenge_attempt")
+            | Some("moment_attempt")
             | Some("share_page_view")
             | Some("share_action")
             | Some("share_cta_click")

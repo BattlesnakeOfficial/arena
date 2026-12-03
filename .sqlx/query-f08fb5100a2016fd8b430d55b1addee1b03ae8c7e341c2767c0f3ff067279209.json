@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM moment_attempts\n                           WHERE moment = $1 AND tier = 'base' AND user_id = $2 AND passed",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f08fb5100a2016fd8b430d55b1addee1b03ae8c7e341c2767c0f3ff067279209"
+}

@@ -58,6 +58,8 @@ pub mod health;
 pub mod highlights;
 pub mod leaderboard;
 #[cfg(test)]
+mod moment_leak_tests;
+#[cfg(test)]
 mod notification_tests;
 pub mod notifications;
 pub mod oauth;
@@ -490,6 +492,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/admin/challenges/attempts/{id}/retry",
             post(admin::retry_challenge_attempt),
+        )
+        .route("/admin/moments", get(admin::list_moment_attempts))
+        .route(
+            "/admin/moments/attempts/{id}/retry",
+            post(admin::retry_moment_attempt),
         )
         .route("/admin/releases", get(admin::release_preview))
         .route("/admin/play-notices", get(play_notices::admin_page))
