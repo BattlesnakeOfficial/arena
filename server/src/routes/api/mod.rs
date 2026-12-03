@@ -1,3 +1,4 @@
+pub mod challenges;
 pub mod games;
 pub mod leaderboards;
 pub mod me;
