@@ -1,14 +1,13 @@
-use rand::Rng;
-use rand::seq::SliceRandom;
 use std::collections::HashSet;
 
+use crate::maps::MapRng;
 use crate::types::*;
 
 /// Create a default board with snakes and food, the placement algorithm
 /// chosen from the board shape and snake count (see
 /// [`place_snakes_automatically`]).
 pub fn create_default_board_state(
-    rng: &mut impl Rng,
+    rng: &mut dyn MapRng,
     width: i32,
     height: i32,
     snake_ids: &[String],
@@ -22,7 +21,7 @@ pub fn create_default_board_state(
         hazards: Vec::new(),
     };
 
-    place_snakes_automatically(rng, &mut board, snake_ids)?;
+    place_snakes_automatically(&mut *rng, &mut board, snake_ids)?;
     place_food_fixed(rng, &mut board)?;
 
     Ok(board)
@@ -118,17 +117,17 @@ pub fn get_even_unoccupied_points(board: &BoardState) -> Vec<Point> {
 /// - 9+ snakes anywhere else: an error. Go's last resort is random
 ///   placement, out of scope here; refusing replaces the pre-DEV-2788
 ///   silent drop to 8 snakes.
-fn place_snakes_automatically(
-    rng: &mut impl Rng,
+pub fn place_snakes_automatically(
+    rng: &mut dyn MapRng,
     board: &mut BoardState,
     snake_ids: &[String],
 ) -> Result<(), RulesError> {
     if snake_ids.len() <= 8 {
         // 8 = the fixed-position count (corners + cardinals).
-        return place_snakes_fixed(rng, board, snake_ids);
+        return place_snakes_fixed(&mut *rng, board, snake_ids);
     }
     if is_square_board(board) && board.width >= BOARD_SIZE_MEDIUM {
-        return place_many_snakes_distributed(rng, board, snake_ids);
+        return place_many_snakes_distributed(&mut *rng, board, snake_ids);
     }
     Err(RulesError::TooManySnakes)
 }
@@ -145,7 +144,7 @@ fn place_snakes_automatically(
 /// - More than 8 snakes is [`RulesError::TooManySnakes`], checked before
 ///   any RNG use — never a silent drop
 fn place_snakes_fixed(
-    rng: &mut impl Rng,
+    rng: &mut dyn MapRng,
     board: &mut BoardState,
     snake_ids: &[String],
 ) -> Result<(), RulesError> {
@@ -174,10 +173,10 @@ fn place_snakes_fixed(
         return Err(RulesError::TooManySnakes);
     }
 
-    corner_points.shuffle(rng);
-    cardinal_points.shuffle(rng);
+    crate::maps::shuffle_slice(rng, &mut corner_points);
+    crate::maps::shuffle_slice(rng, &mut cardinal_points);
 
-    let start_points = if rng.gen_bool(0.5) {
+    let start_points = if rng.coin() {
         let mut points = corner_points;
         points.extend(cardinal_points);
         points
@@ -209,7 +208,7 @@ fn place_snakes_fixed(
 /// [`BOARD_SIZE_MEDIUM`] wide. More than [`MAX_SNAKES`] snakes is an
 /// error.
 fn place_many_snakes_distributed(
-    rng: &mut impl Rng,
+    rng: &mut dyn MapRng,
     board: &mut BoardState,
     snake_ids: &[String],
 ) -> Result<(), RulesError> {
@@ -246,7 +245,7 @@ fn place_many_snakes_distributed(
 
     // Start in a random quadrant, then rotate: snakes are spread evenly
     // across quads, in a random rotation.
-    let mut current_quad = rng.gen_range(0..quads.len());
+    let mut current_quad = rng.index(quads.len());
     for id in snake_ids {
         // Rotation takes at most ceil(n/4) <= 4 points from any bucket of
         // 4, so a dry bucket is unreachable; the error is the backstop
@@ -280,13 +279,13 @@ impl RandomPositionBucket {
         }
     }
 
-    fn take(&mut self, rng: &mut impl Rng) -> Option<Point> {
+    fn take(&mut self, rng: &mut dyn MapRng) -> Option<Point> {
         if self.positions.is_empty() {
             return None;
         }
         // Go picks `rand.Intn(len)` then removes with the fast
         // swap-with-last method: same RNG consumption, same result.
-        let idx = rng.gen_range(0..self.positions.len());
+        let idx = rng.index(self.positions.len());
         let last = self.positions.len() - 1;
         self.positions.swap(idx, last);
         self.positions.pop()
@@ -302,7 +301,14 @@ impl RandomPositionBucket {
 ///
 /// Phase 2 — center food (always):
 /// - Place food at center if unoccupied
-fn place_food_fixed(rng: &mut impl Rng, board: &mut BoardState) -> Result<(), RulesError> {
+///
+/// RNG order-invariance: phase 1 draws one `index` per snake from the
+/// fixed `diagonals` array (its content never depends on the unoccupied
+/// enumeration), and phase 2's only use of the unoccupied set is a
+/// `contains` check for the center — so flipping the enumeration order of
+/// `get_unoccupied_points` (commit (c)) changes neither which cells are
+/// candidates nor the stream.
+fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), RulesError> {
     let num_snakes = board.snakes.len();
     let is_small_board = board.width * board.height < BOARD_SIZE_MEDIUM * BOARD_SIZE_MEDIUM;
     let center = Point::new((board.width - 1) / 2, (board.height - 1) / 2);
@@ -351,7 +357,7 @@ fn place_food_fixed(rng: &mut impl Rng, board: &mut BoardState) -> Result<(), Ru
                 return Err(RulesError::NoRoomForFood);
             }
 
-            let chosen = valid[rng.gen_range(0..valid.len())];
+            let chosen = valid[rng.index(valid.len())];
             board.food.push(chosen);
         }
     }

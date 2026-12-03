@@ -1,7 +1,5 @@
-use rand::Rng;
-use rand::seq::SliceRandom;
-
 use crate::board::get_unoccupied_points;
+use crate::maps::MapRng;
 use crate::types::*;
 
 /// Mid-game food spawning.
@@ -15,13 +13,13 @@ use crate::types::*;
 /// Spawning uses `get_unoccupied_points(board, false, false)`, shuffled, then
 /// takes first N. Note: `food_spawn_chance=100` is 99% per roll (fails when
 /// RNG returns 0).
-pub fn maybe_spawn_food(rng: &mut impl Rng, board: &mut BoardState, settings: &StandardSettings) {
+pub fn maybe_spawn_food(rng: &mut dyn MapRng, board: &mut BoardState, settings: &StandardSettings) {
     let current_food = board.food.len() as i32;
 
     let food_needed = if current_food < settings.minimum_food {
         settings.minimum_food - current_food
     } else if settings.food_spawn_chance > 0
-        && (100 - rng.gen_range(0..100)) < settings.food_spawn_chance
+        && (100 - rng.intn(100) as i32) < settings.food_spawn_chance
     {
         1
     } else {
@@ -29,7 +27,7 @@ pub fn maybe_spawn_food(rng: &mut impl Rng, board: &mut BoardState, settings: &S
     };
 
     let mut unoccupied = get_unoccupied_points(board, false, false);
-    unoccupied.shuffle(rng);
+    crate::maps::shuffle_slice(rng, &mut unoccupied);
 
     let to_place = (food_needed as usize).min(unoccupied.len());
     for p in unoccupied.into_iter().take(to_place) {
@@ -38,13 +36,13 @@ pub fn maybe_spawn_food(rng: &mut impl Rng, board: &mut BoardState, settings: &S
 }
 
 /// Place N food at random unoccupied positions, re-checking occupancy after each.
-pub fn place_food_randomly(rng: &mut impl Rng, board: &mut BoardState, n: usize) {
+pub fn place_food_randomly(rng: &mut dyn MapRng, board: &mut BoardState, n: usize) {
     for _ in 0..n {
         let mut unoccupied = get_unoccupied_points(board, false, false);
         if unoccupied.is_empty() {
             return;
         }
-        unoccupied.shuffle(rng);
+        crate::maps::shuffle_slice(rng, &mut unoccupied);
         board.food.push(unoccupied[0]);
     }
 }
@@ -177,7 +175,38 @@ mod tests {
         let actual: Vec<(i32, i32)> = board.food.iter().map(|p| (p.x, p.y)).collect();
         assert_eq!(
             actual.as_slice(),
-            [(14, 10), (16, 7), (18, 1), (1, 8), (19, 20), (7, 22), (14, 13), (21, 12), (2, 9), (4, 20), (0, 18), (23, 20), (24, 13), (22, 22), (10, 8), (14, 6), (18, 12), (6, 12), (6, 8), (6, 5), (21, 17), (5, 1), (16, 18), (16, 8), (9, 1), (9, 15), (7, 2), (17, 7), (21, 19), (12, 2)],
+            [
+                (14, 10),
+                (16, 7),
+                (18, 1),
+                (1, 8),
+                (19, 20),
+                (7, 22),
+                (14, 13),
+                (21, 12),
+                (2, 9),
+                (4, 20),
+                (0, 18),
+                (23, 20),
+                (24, 13),
+                (22, 22),
+                (10, 8),
+                (14, 6),
+                (18, 12),
+                (6, 12),
+                (6, 8),
+                (6, 5),
+                (21, 17),
+                (5, 1),
+                (16, 18),
+                (16, 8),
+                (9, 1),
+                (9, 15),
+                (7, 2),
+                (17, 7),
+                (21, 19),
+                (12, 2)
+            ],
             "the food chance-roll stream moved"
         );
     }

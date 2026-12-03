@@ -25,7 +25,6 @@
 
 use engine_core::{EngineGame, GameMode, InitialSnake};
 use rand::seq::SliceRandom;
-use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rules::{Direction, Point};
 use serde::{Deserialize, Serialize};
@@ -179,9 +178,8 @@ fn run_game(mode: GameMode, seed: u64) -> Record {
 /// failure, and each mode's games must run past turn 10 (non-vacuity).
 #[test]
 fn prod_mode_games_match_pre_dev2147_fixtures() {
-    let fixture: Vec<Record> =
-        serde_json::from_str(include_str!("fixtures/prod_mode_games.json"))
-            .expect("fixture file must be valid JSON");
+    let fixture: Vec<Record> = serde_json::from_str(include_str!("fixtures/prod_mode_games.json"))
+        .expect("fixture file must be valid JSON");
 
     assert_eq!(
         fixture.len(),
@@ -201,7 +199,11 @@ fn prod_mode_games_match_pre_dev2147_fixtures() {
         for seed in SEEDS {
             let record = records.next().expect("count check guaranteed a record");
             let label = format!("mode {} seed {seed}", record.mode);
-            assert_eq!(record.mode, format!("{mode:?}"), "{label}: record order drifted");
+            assert_eq!(
+                record.mode,
+                format!("{mode:?}"),
+                "{label}: record order drifted"
+            );
             assert_eq!(record.seed, seed, "{label}: record order drifted");
 
             let actual = run_game(mode, seed);
