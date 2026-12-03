@@ -1,6 +1,7 @@
 pub mod board;
 pub mod constrictor;
 pub mod food;
+pub mod maps;
 pub mod royale;
 pub mod snail;
 pub mod solo;

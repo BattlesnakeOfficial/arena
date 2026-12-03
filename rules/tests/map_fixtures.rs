@@ -1,0 +1,803 @@
+//! Map-layer fixture tests: the Rust driver vs Go's boards (DEV-2147).
+//!
+//! The driver runs the map hooks in Go's per-turn order (map pre-update
+//! → ruleset stages → map post-update → `turn += 1`) and its frames are
+//! compared against the checked-in fixtures produced by
+//! `testdata/go-fixtures/` (a Go program pinned to
+//! `BattlesnakeOfficial/rules` @ 87e094e). Min/Max fixtures are comparable
+//! in Rust; seed fixtures are rejected loudly (Go `math/rand` is not
+//! reproducible here).
+//!
+//! The driver holds NO RNG of its own — the map derives per-call RNGs
+//! from `MapSettings.rand` (`MapRand::rand_for(turn)`), Go's
+//! `settings.GetRand(turn)` model.
+//!
+//! This is an integration test (not `#[cfg(test)]`) because the
+//! driver-vs-engine consistency test calls `engine_core`: the cyclic
+//! dev-dependency only type-checks from an integration test (a unit
+//! test under `src/` would fail E0308 — two copies of `rules`).
+
+use rules::maps::{GameMap, MapRand, MapSettings};
+use rules::types::{BoardState, Direction, Point, RulesError, SnakeMove, StandardSettings};
+use rules::{snail, solo, standard};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+// ---------------------------------------------------------------------------
+// Fixture JSON types
+// ---------------------------------------------------------------------------
+
+/// Strict local point: do NOT reuse `rules::Point` for parsing (it
+/// derives Deserialize without strictness; tightening its serde
+/// attributes would change every other consumer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PointJson {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SnakeJson {
+    id: String,
+    body: Vec<PointJson>,
+    health: i32,
+    eliminated_cause: String,
+    eliminated_by: String,
+    eliminated_on_turn: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveJson {
+    id: String,
+    #[serde(rename = "move")]
+    move_: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrameJson {
+    turn: i32,
+    moves: Vec<MoveJson>,
+    food: Vec<PointJson>,
+    hazards: Vec<PointJson>,
+    snakes: Vec<SnakeJson>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SettingsJson {
+    food_spawn_chance: i32,
+    minimum_food: i32,
+    hazard_damage_per_turn: i32,
+    shrink_every_n_turns: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureJson {
+    map: String,
+    width: i32,
+    height: i32,
+    snakes: Vec<String>,
+    rand: String,
+    turns: i32,
+    settings: SettingsJson,
+    frames: Vec<FrameJson>,
+    stopped: String,
+}
+
+// ---------------------------------------------------------------------------
+// The driver: Go's createNextBoardState order, CLI-shaped stop
+// ---------------------------------------------------------------------------
+
+const CYCLE: [Direction; 4] = [
+    Direction::Up,
+    Direction::Right,
+    Direction::Down,
+    Direction::Left,
+];
+
+/// The scripted move for turn `t` (0-based, pre-increment) and snake
+/// index `i` (in snake-ID order): `CYCLE[(t + i) % 4]`, issued only for
+/// alive snakes.
+fn cycle_moves(board: &BoardState) -> Vec<SnakeMove> {
+    board
+        .snakes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.eliminated_cause.is_eliminated())
+        .map(|(i, s)| SnakeMove {
+            id: s.id.clone(),
+            direction: CYCLE[(board.turn + i as i32) as usize % 4],
+        })
+        .collect()
+}
+
+/// One recorded driver turn: the board after the turn plus the moves
+/// issued to produce it. Frame 0 (the `setup_board` output) records no
+/// moves, matching Go's generator.
+struct DriverFrame {
+    board: BoardState,
+    moves: Vec<SnakeMove>,
+}
+
+/// Run a map for `turns` turns in Go's per-turn order, recording the
+/// board after every turn. Frame 0 is the `setup_board` output (Go's
+/// init `ruleset.Execute(board, nil)` is a no-op for every standard
+/// stage at turn 0 with no moves, so no Rust equivalent is needed).
+///
+/// Per turn: game-over check first (breaks with `"game_over"`), then
+/// the scripted moves, `pre_update_board`, the standard stages
+/// individually, `post_update_board`, `turn += 1`, record. Returns the
+/// frames (each carrying the moves issued to produce it) and the stop
+/// reason (`"turn_limit"` when the loop exhausts `turns`).
+fn run_map_driver(
+    map: &'static dyn GameMap,
+    width: i32,
+    height: i32,
+    snake_ids: &[String],
+    settings: &MapSettings,
+    turns: i32,
+) -> Result<(Vec<DriverFrame>, &'static str), String> {
+    let mut board = map
+        .setup_board(width, height, snake_ids, settings)
+        .map_err(|e| format!("setup_board: {e}"))?;
+
+    let mut frames = vec![DriverFrame {
+        board: board.clone(),
+        moves: vec![],
+    }];
+    let mut stopped = "turn_limit";
+    while board.turn < turns {
+        let game_over = if snake_ids.len() < 2 {
+            solo::is_game_over(&board)
+        } else {
+            standard::is_game_over(&board)
+        };
+        if game_over {
+            stopped = "game_over";
+            break;
+        }
+
+        let moves = cycle_moves(&board);
+        map.pre_update_board(&mut board, settings)
+            .map_err(|e| format!("pre_update_board: {e}"))?;
+        standard::move_snakes(&mut board, &moves).map_err(|e| format!("move_snakes: {e}"))?;
+        standard::reduce_snake_health(&mut board);
+        standard::damage_hazards(&mut board, &settings.standard);
+        standard::feed_snakes(&mut board);
+        standard::eliminate_snakes(&mut board).map_err(|e| format!("eliminate_snakes: {e}"))?;
+        map.post_update_board(&mut board, settings)
+            .map_err(|e| format!("post_update_board: {e}"))?;
+        board.turn += 1;
+        frames.push(DriverFrame {
+            board: board.clone(),
+            moves,
+        });
+    }
+    Ok((frames, stopped))
+}
+
+// ---------------------------------------------------------------------------
+// The comparator: field-keyed mismatches
+// ---------------------------------------------------------------------------
+
+/// Compare one driver frame against one fixture frame, returning the
+/// mismatches (empty = equal). Food, snakes and the issued moves
+/// compare exactly; hazards compare as a multiset (Go's hazard order
+/// is nondeterministic — snail decays by iterating a Go map).
+fn compare_frame(
+    frame_no: usize,
+    actual: &BoardState,
+    moves: &[SnakeMove],
+    expected: &FrameJson,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+
+    // The issued moves: same snakes, same order, same direction (Go
+    // serializes "up"/"right"/…, exactly `Direction`'s Display text).
+    let actual_moves: Vec<(String, String)> = moves
+        .iter()
+        .map(|m| (m.id.clone(), m.direction.to_string()))
+        .collect();
+    let expected_moves: Vec<(String, String)> = expected
+        .moves
+        .iter()
+        .map(|m| (m.id.clone(), m.move_.clone()))
+        .collect();
+    if actual_moves != expected_moves {
+        mismatches.push(format!(
+            "frame {frame_no}: moves {actual_moves:?} != {expected_moves:?}"
+        ));
+    }
+
+    if actual.turn != expected.turn {
+        mismatches.push(format!(
+            "frame {frame_no}: turn {} != {}",
+            actual.turn, expected.turn
+        ));
+    }
+
+    let actual_food: Vec<(i32, i32)> = actual.food.iter().map(|p| (p.x, p.y)).collect();
+    let expected_food: Vec<(i32, i32)> = expected.food.iter().map(|p| (p.x, p.y)).collect();
+    if actual_food != expected_food {
+        mismatches.push(format!(
+            "frame {frame_no}: food {actual_food:?} != {expected_food:?}"
+        ));
+    }
+
+    let mut actual_hazards: Vec<(i32, i32)> = actual.hazards.iter().map(|p| (p.x, p.y)).collect();
+    let mut expected_hazards: Vec<(i32, i32)> =
+        expected.hazards.iter().map(|p| (p.x, p.y)).collect();
+    actual_hazards.sort();
+    expected_hazards.sort();
+    if actual_hazards != expected_hazards {
+        mismatches.push(format!(
+            "frame {frame_no}: hazards (multiset) {actual_hazards:?} != {expected_hazards:?}"
+        ));
+    }
+
+    if actual.snakes.len() != expected.snakes.len() {
+        mismatches.push(format!(
+            "frame {frame_no}: {} snakes != {}",
+            actual.snakes.len(),
+            expected.snakes.len()
+        ));
+        return mismatches;
+    }
+    for (a, e) in actual.snakes.iter().zip(&expected.snakes) {
+        let label = format!("frame {frame_no}: snakes[{}]", a.id);
+        if a.id != e.id {
+            mismatches.push(format!("{label}: id {} != {}", a.id, e.id));
+            continue;
+        }
+        let body: Vec<(i32, i32)> = a.body.iter().map(|p| (p.x, p.y)).collect();
+        let expected_body: Vec<(i32, i32)> = e.body.iter().map(|p| (p.x, p.y)).collect();
+        if body != expected_body {
+            mismatches.push(format!("{label}: body {body:?} != {expected_body:?}"));
+        }
+        if a.health != e.health {
+            mismatches.push(format!("{label}: health {} != {}", a.health, e.health));
+        }
+        let cause = a.eliminated_cause.go_slug();
+        if cause != e.eliminated_cause {
+            mismatches.push(format!(
+                "{label}: cause {cause:?} != {:?}",
+                e.eliminated_cause
+            ));
+        }
+        if a.eliminated_by != e.eliminated_by {
+            mismatches.push(format!(
+                "{label}: eliminated_by {:?} != {:?}",
+                a.eliminated_by, e.eliminated_by
+            ));
+        }
+        if a.eliminated_on_turn != e.eliminated_on_turn {
+            mismatches.push(format!(
+                "{label}: eliminated_on_turn {} != {}",
+                a.eliminated_on_turn, e.eliminated_on_turn
+            ));
+        }
+    }
+
+    mismatches
+}
+
+/// Build the MapSettings a fixture records (with the Min/Max Rand it
+/// was generated under).
+fn settings_from_fixture(fixture: &FixtureJson) -> MapSettings {
+    MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: fixture.settings.food_spawn_chance,
+            minimum_food: fixture.settings.minimum_food,
+            hazard_damage_per_turn: fixture.settings.hazard_damage_per_turn,
+        },
+        shrink_every_n_turns: fixture.settings.shrink_every_n_turns,
+        rand: match fixture.rand.as_str() {
+            "min" => MapRand::Min,
+            "max" => MapRand::Max,
+            other => panic!(
+                "fixture rand mode {other:?} is not reproducible in Rust — use min or max \
+                 (Go math/rand streams diverge from ChaCha8; see \
+                 testdata/go-fixtures/README.md)"
+            ),
+        },
+    }
+}
+
+fn load_fixture(path: &Path) -> FixtureJson {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+}
+
+/// Run the driver on a fixture and compare every frame. Returns the
+/// mismatches across all frames (empty = the Rust layer reproduces
+/// Go's board).
+fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
+    let map = rules::maps::get_map(&fixture.map)
+        .unwrap_or_else(|| panic!("fixture map {:?} not registered", fixture.map));
+    let settings = settings_from_fixture(fixture);
+
+    let (frames, stopped) = run_map_driver(
+        map,
+        fixture.width,
+        fixture.height,
+        &fixture.snakes,
+        &settings,
+        fixture.turns,
+    )
+    .unwrap_or_else(|e| panic!("driver failed: {e}"));
+
+    let mut mismatches = Vec::new();
+    if frames.len() != fixture.frames.len() {
+        mismatches.push(format!(
+            "frame count {} != {} (driver stopped={stopped})",
+            frames.len(),
+            fixture.frames.len()
+        ));
+    }
+    if stopped != fixture.stopped {
+        mismatches.push(format!("stopped {stopped:?} != {:?}", fixture.stopped));
+    }
+    for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
+        mismatches.extend(compare_frame(i, &frame.board, &frame.moves, expected));
+    }
+    mismatches
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+/// Every checked-in Go fixture is reproduced by the Rust map layer,
+/// frame for frame. The directory census is exact — a broken fixture
+/// must fail, not skip — and seed fixtures panic loudly.
+#[test]
+fn go_fixture_files_match_the_driver() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    files.sort();
+
+    assert_eq!(
+        files.as_slice(),
+        [
+            "empty_11x11_min.json",
+            "royale_11x11_min.json",
+            "snail_mode_11x11_min.json",
+            "standard_11x11_12snakes_min.json",
+            "standard_11x11_max.json",
+            "standard_11x11_min.json",
+        ],
+        "the fixture census changed — add/remove fixtures deliberately, and \
+         update this list (and the README's regenerate commands)"
+    );
+
+    let mut all_mismatches = Vec::new();
+    for file in &files {
+        let fixture = load_fixture(&dir.join(file));
+        let mismatches = driver_matches_fixture(&fixture);
+        for m in &mismatches {
+            all_mismatches.push(format!("{file}: {m}"));
+        }
+    }
+    assert!(
+        all_mismatches.is_empty(),
+        "the map layer diverged from Go's boards:\n{}",
+        all_mismatches.join("\n")
+    );
+}
+
+/// The comparator can fail: perturb one fixture in memory — shift a
+/// food point, drop a body cell from a snake, append a hazard — and
+/// each perturbation must produce a mismatch. A comparator that can't
+/// fail is comparing nothing.
+#[test]
+fn fixture_comparator_discriminates() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+    let mut fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    // A frame with food and snakes to perturb.
+    let frame = &mut fixture.frames[1];
+    assert!(!frame.food.is_empty() && !frame.snakes[0].body.is_empty());
+
+    // Shift one food point.
+    frame.food[0] = PointJson {
+        x: frame.food[0].x,
+        y: frame.food[0].y + 3,
+    };
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 1: food")),
+        "a shifted food point must be reported: {mismatches:?}"
+    );
+
+    // Drop one body cell from one snake.
+    let mut fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    let frame = &mut fixture.frames[1];
+    frame.snakes[0].body.pop();
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches
+            .iter()
+            .any(|m| m.contains("frame 1: snakes[s0]: body")),
+        "a dropped body cell must be reported: {mismatches:?}"
+    );
+
+    // Append one hazard.
+    let mut fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    let frame = &mut fixture.frames[1];
+    frame.hazards.push(PointJson { x: 0, y: 0 });
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 1: hazards")),
+        "an appended hazard must be reported: {mismatches:?}"
+    );
+
+    // Flip one issued move's direction (the driver recomputes moves from
+    // the CYCLE script, so this purely perturbs the recorded side).
+    let mut fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    let frame = &mut fixture.frames[1];
+    assert!(!frame.moves.is_empty() && frame.moves[0].move_ == "up");
+    frame.moves[0].move_ = "left".to_string();
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 1: moves")),
+        "a flipped issued move must be reported: {mismatches:?}"
+    );
+
+    // And the unperturbed fixture is clean (both sides of the guard).
+    let fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    assert!(driver_matches_fixture(&fixture).is_empty());
+}
+
+/// Event-coverage assertions: each fixture actually exercises the
+/// behavior class it exists for.
+#[test]
+fn fixtures_cover_their_event_classes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+
+    // standard_max: chance spawns fire under MaxRand (100 − 99 = 1 < 15
+    // every turn) — the food count grows across frames and the final
+    // count exceeds frame 0's.
+    let max = load_fixture(&dir.join("standard_11x11_max.json"));
+    let first = max.frames[0].food.len();
+    let last = max.frames.last().unwrap().food.len();
+    assert!(
+        last > first,
+        "standard_max: final food {last} must exceed frame 0's {first} \
+         (chance spawning must fire under MaxRand)"
+    );
+
+    // The 12-snake fixture's frame 0 carries exactly 12 snakes and 13
+    // food (12 per-snake + center; 11x11 is not a small board) — Go's
+    // output is truth.
+    let twelve = load_fixture(&dir.join("standard_11x11_12snakes_min.json"));
+    assert_eq!(twelve.frames[0].snakes.len(), 12);
+    assert_eq!(twelve.frames[0].food.len(), 13);
+
+    // royale_min: non-empty hazards by frame turn 25 (the first
+    // shrink), and the game ends in hazard deaths.
+    let royale = load_fixture(&dir.join("royale_11x11_min.json"));
+    let frame25 = royale
+        .frames
+        .iter()
+        .find(|f| f.turn == 25)
+        .expect("royale fixture must reach turn 25");
+    assert!(
+        !frame25.hazards.is_empty(),
+        "royale: first shrink at turn 25 must place hazards"
+    );
+    assert_eq!(royale.stopped, "game_over");
+    assert!(
+        royale
+            .frames
+            .iter()
+            .any(|f| { f.snakes.iter().any(|s| s.eliminated_cause == "hazard") }),
+        "royale: at least one snake must die of hazard damage"
+    );
+
+    // empty: zero food in every frame (Go's EmptyMap.PostUpdateBoard is
+    // a no-op).
+    let empty = load_fixture(&dir.join("empty_11x11_min.json"));
+    assert!(empty.frames.iter().all(|f| f.food.is_empty()));
+
+    // snail: at least one frame contains an off-board hazard point
+    // (y >= height, pending-tail bookkeeping) AND a stacked on-board
+    // point (multiset count > 1) — the moving parts the multiset
+    // comparison exists for.
+    let snail = load_fixture(&dir.join("snail_mode_11x11_min.json"));
+    let height = snail.height;
+    let mut found_off_board = false;
+    let mut found_stack = false;
+    for f in &snail.frames {
+        if f.hazards.iter().any(|p| p.y >= height) {
+            found_off_board = true;
+        }
+        let mut counts: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        for p in &f.hazards {
+            *counts.entry((p.x, p.y)).or_insert(0) += 1;
+        }
+        if counts.values().any(|&c| c > 1) {
+            found_stack = true;
+        }
+    }
+    assert!(
+        found_off_board,
+        "snail: no off-board pending tail in any frame"
+    );
+    assert!(found_stack, "snail: no stacked hazard point in any frame");
+
+    // Elimination coverage: the CYCLE script never eliminates under
+    // standard/empty rules, so royale, snail and the 12-snake fixture
+    // carry the terminal transitions (go_slug causes in the frames).
+    let mut causes: Vec<String> = Vec::new();
+    for name in [
+        "royale_11x11_min.json",
+        "snail_mode_11x11_min.json",
+        "standard_11x11_12snakes_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        for f in &fixture.frames {
+            for s in &f.snakes {
+                if !s.eliminated_cause.is_empty() {
+                    causes.push(s.eliminated_cause.clone());
+                }
+            }
+        }
+    }
+    assert!(
+        !causes.is_empty(),
+        "royale/snail/12-snake fixtures must exercise eliminations"
+    );
+    assert!(
+        causes.iter().any(|c| c != "hazard"),
+        "besides hazard deaths, the crowded 12-snake board must produce \
+         collision eliminations (got {causes:?})"
+    );
+}
+
+/// A seed fixture is rejected loudly, never silently skipped: the
+/// comparator panics on a rand mode it cannot reproduce.
+#[test]
+#[should_panic(expected = "is not reproducible in Rust")]
+fn seed_fixtures_are_rejected_loudly() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+    let mut fixture = load_fixture(&dir.join("standard_11x11_min.json"));
+    fixture.rand = "42".to_string();
+    let _ = settings_from_fixture(&fixture);
+}
+
+// ---------------------------------------------------------------------------
+// Driver-vs-engine stage-order consistency
+// ---------------------------------------------------------------------------
+
+/// Drive an `engine_core` game with the same scripted CYCLE moves and
+/// per-turn RNGs, mirroring the driver's loop shape. The game's ID is
+/// built so `game_seed(game_id) == k` (game_seed reads
+/// `u64::from_le_bytes(bytes[..8])` from the first 8 bytes of the UUID
+/// — the fn is private, so this test relies on the formula, never
+/// calls it).
+///
+/// Order-independence assumptions this test guards (named per map):
+/// - Standard: the driver spawns food BEFORE `turn += 1`, the engine
+///   AFTER — equivalent because `maybe_spawn_food` reads neither
+///   `board.turn` nor anything the increment touches.
+/// - Snail: the driver runs food-then-trail, the engine
+///   trail-then-food — equivalent because `maybe_spawn_food`'s
+///   unoccupied set ignores hazards (`get_unoccupied_points(board,
+///   false, false)`) and the trail update reads only hazards and snake
+///   bodies. A future "food avoids hazards" change must fail this test.
+/// - Royale: the driver runs food-then-hazards, the engine
+///   hazards-then-food — same disjoint-reads argument.
+fn engine_frames(
+    mode: engine_core::GameMode,
+    k: u64,
+    turns: i32,
+) -> (Vec<BoardState>, &'static str) {
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let mut bytes = [0xEEu8; 16];
+    bytes[..8].copy_from_slice(&k.to_le_bytes());
+    let game_id = uuid::Uuid::from_bytes(bytes);
+
+    let snakes = vec![
+        engine_core::InitialSnake {
+            id: "s0".to_string(),
+            name: "Snake 0".to_string(),
+        },
+        engine_core::InitialSnake {
+            id: "s1".to_string(),
+            name: "Snake 1".to_string(),
+        },
+    ];
+
+    // The engine's own placement stream for seed k: create_initial_game
+    // draws placement/food from the passed rng, and the map layer's
+    // setup draws from MapRand::Seeded(k).rand_for(0) — both
+    // ChaCha8Rng::seed_from_u64(k).
+    let mut rng = ChaCha8Rng::seed_from_u64(k);
+    let mut game = engine_core::create_initial_game(&mut rng, game_id, 11, 11, mode, &snakes)
+        .expect("valid initial game");
+
+    // Settings matched on both sides: chance 15, minimum 1, damage 14,
+    // shrink 25 (the fixture defaults).
+    game.meta.settings = StandardSettings {
+        food_spawn_chance: 15,
+        minimum_food: 1,
+        hazard_damage_per_turn: 14,
+    };
+    if let Some(royale) = game.meta.royale.as_mut() {
+        royale.shrink_every_n_turns = 25;
+    }
+
+    let mut frames = vec![game.board.clone()];
+    let mut stopped = "turn_limit";
+    while game.board.turn < turns {
+        let game_over = standard::is_game_over(&game.board);
+        if game_over {
+            stopped = "game_over";
+            break;
+        }
+
+        let t = game.board.turn;
+        let moves: Vec<(String, Direction)> = game
+            .board
+            .snakes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.eliminated_cause.is_eliminated())
+            .map(|(i, s)| (s.id.clone(), CYCLE[(t + i as i32) as usize % 4]))
+            .collect();
+
+        // The engine turn's food RNG: a fresh stream derived from k + t,
+        // matching the driver's rand_for(t).
+        let mut turn_rng = ChaCha8Rng::seed_from_u64(k.wrapping_add(t as u64));
+        engine_core::advance_turn(&mut game, &moves, &mut turn_rng).expect("valid engine turn");
+        frames.push(game.board.clone());
+    }
+    (frames, stopped)
+}
+
+/// Driver-vs-engine per-turn board equality for standard, snail and
+/// royale, under `MapRand::Seeded(k)` with matching settings (~30 turns
+/// to cross royale's first shrink at 25). The engine pipeline
+/// (`apply_turn`/`spawn_food`, the production turn path) and the map
+/// hooks (the extension point) must produce the same boards turn for
+/// turn.
+#[test]
+fn driver_matches_engine_turn_for_turn() {
+    const TURNS: i32 = 30;
+    for (map_id, mode) in [
+        ("standard", engine_core::GameMode::Standard),
+        ("snail_mode", engine_core::GameMode::SnailMode),
+        ("royale", engine_core::GameMode::Royale),
+    ] {
+        for k in [7u64, 42] {
+            let map = rules::maps::get_map(map_id).unwrap();
+            let snake_ids = vec!["s0".to_string(), "s1".to_string()];
+            let settings = MapSettings {
+                standard: StandardSettings {
+                    food_spawn_chance: 15,
+                    minimum_food: 1,
+                    hazard_damage_per_turn: 14,
+                },
+                shrink_every_n_turns: 25,
+                rand: MapRand::Seeded(k),
+            };
+
+            let (driver_frames, driver_stopped) =
+                run_map_driver(map, 11, 11, &snake_ids, &settings, TURNS)
+                    .unwrap_or_else(|e| panic!("{map_id} seed {k}: driver failed: {e}"));
+            let (engine_frames, engine_stopped) = engine_frames(mode, k, TURNS);
+
+            assert_eq!(
+                driver_frames.len(),
+                engine_frames.len(),
+                "{map_id} seed {k}: frame count (driver stopped {driver_stopped:?}, \
+                 engine {engine_stopped:?})"
+            );
+            assert_eq!(
+                driver_stopped, engine_stopped,
+                "{map_id} seed {k}: stop reason"
+            );
+
+            for (turn, (d, e)) in driver_frames.iter().zip(&engine_frames).enumerate() {
+                assert_eq!(
+                    &d.board, e,
+                    "{map_id} seed {k} frame {turn}: the driver and the engine \
+                     produce different boards — a stage-order assumption broke"
+                );
+            }
+        }
+    }
+}
+
+/// The royale hook's hazard output is identical to the engine's
+/// `apply_turn` royale arm turn-for-turn (both construct
+/// `ChaCha8Rng::seed_from_u64(seed)` and replay the same draws): fed
+/// `MapRand::Seeded(game_seed(game_id))` with matching settings, the
+/// hook's hazards equal the engine game's hazards on every frame.
+#[test]
+fn royale_hook_hazards_match_the_engine_arm() {
+    const TURNS: i32 = 30; // crosses the first shrink at turn 25
+    const K: u64 = 7;
+
+    let map = rules::maps::get_map("royale").unwrap();
+    let snake_ids = vec!["s0".to_string(), "s1".to_string()];
+    let settings = MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: 15,
+            minimum_food: 1,
+            hazard_damage_per_turn: 14,
+        },
+        shrink_every_n_turns: 25,
+        rand: MapRand::Seeded(K),
+    };
+
+    let (driver_frames, _) =
+        run_map_driver(map, 11, 11, &snake_ids, &settings, TURNS).expect("driver runs");
+    let (engine_frames, _) = engine_frames(engine_core::GameMode::Royale, K, TURNS);
+
+    // Hazards equal on every frame (already implied by full board
+    // equality above; asserted explicitly because the hazard stream is
+    // the stored-seed cross-process contract).
+    let mut hazard_frames = 0;
+    for (turn, (d, e)) in driver_frames.iter().zip(&engine_frames).enumerate() {
+        assert_eq!(
+            d.board.hazards, e.hazards,
+            "turn {turn}: the royale hook's hazard stream diverged from the \
+             engine's apply_turn royale arm"
+        );
+        if !d.board.hazards.is_empty() {
+            hazard_frames += 1;
+        }
+    }
+    assert!(hazard_frames > 0, "the run must cross the first shrink");
+}
+
+/// `RulesError` flows through the driver's error path with its Display
+/// text intact (the map layer's refusals render through it).
+#[test]
+fn driver_propagates_rules_errors() {
+    let map = rules::maps::get_map("standard").unwrap();
+    let settings = MapSettings {
+        standard: StandardSettings::default(),
+        shrink_every_n_turns: 25,
+        rand: MapRand::Min,
+    };
+    // 17 snakes: TooManySnakes through the dispatch.
+    let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+    let err = map.setup_board(11, 11, &ids, &settings).unwrap_err();
+    assert_eq!(err, RulesError::TooManySnakes);
+    assert_eq!(err.to_string(), "too many snakes for fixed start positions");
+
+    // A shrink frequency below 1 refuses through the royale hook.
+    let map = rules::maps::get_map("royale").unwrap();
+    let mut board = BoardState {
+        turn: 0,
+        width: 11,
+        height: 11,
+        food: vec![],
+        snakes: vec![],
+        hazards: vec![],
+    };
+    let mut s = settings.clone();
+    s.shrink_every_n_turns = 0;
+    let err = map.post_update_board(&mut board, &s).unwrap_err();
+    assert_eq!(err, RulesError::InvalidShrinkFrequency);
+    assert!(err.to_string().contains("shrink"));
+    let _ = Point::new(0, 0); // keep the Point import exercised
+    let _ = snail::post_update_board; // module import exercised via fixtures
+}

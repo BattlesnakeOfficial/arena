@@ -199,7 +199,45 @@ pub enum RulesError {
     /// algorithm supports (8 fixed positions; 16 distributed; 8 on boards
     /// where distributed placement doesn't apply).
     TooManySnakes,
+    /// Go's `RulesetError(string)` — an error from a map/ruleset's own
+    /// logic, carried as text (e.g. Go's `maps.Metadata.Validate`
+    /// messages). The map layer's `setup_board` refusals render through
+    /// this.
+    Ruleset(String),
 }
+
+impl std::fmt::Display for RulesError {
+    /// Single-line messages: a `main() -> Result` CLI boundary prints
+    /// Debug for non-Report errors, which wrecks multi-line messages.
+    /// The two ID-carrying variants include the ID (deliberate
+    /// enrichment over Go's bare constants — dropping it would hide the
+    /// actionable part).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RulesError::NoMoveFound(id) => {
+                write!(f, "move not provided for snake {id}")
+            }
+            RulesError::ZeroLengthSnake(id) => {
+                write!(f, "snake {id} is length zero")
+            }
+            RulesError::NoRoomForFood => {
+                write!(f, "not enough space to place food")
+            }
+            RulesError::InvalidShrinkFrequency => {
+                write!(
+                    f,
+                    "royale game can't shrink more frequently than every turn"
+                )
+            }
+            RulesError::TooManySnakes => {
+                write!(f, "too many snakes for fixed start positions")
+            }
+            RulesError::Ruleset(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl std::error::Error for RulesError {}
 
 pub const SNAKE_MAX_HEALTH: i32 = 100;
 pub const SNAKE_START_SIZE: usize = 3;
@@ -257,6 +295,58 @@ mod tests {
         assert_eq!(Collision.go_slug(), "snake-collision");
         assert_eq!(HeadToHeadCollision.go_slug(), "head-collision");
         assert_eq!(Hazard.go_slug(), "hazard");
+    }
+
+    /// All six Display texts, single-line, `TooManySnakes` with Go's
+    /// exact `ErrorTooManySnakes` text, and the ID-carrying variants
+    /// including their ID. Also proves `RulesError` is an
+    /// `std::error::Error` (the impl compiles and formats).
+    #[test]
+    fn rules_error_display_texts() {
+        use RulesError::*;
+        assert_eq!(
+            NoMoveFound("snake-7".into()).to_string(),
+            "move not provided for snake snake-7"
+        );
+        assert_eq!(
+            ZeroLengthSnake("s".into()).to_string(),
+            "snake s is length zero"
+        );
+        assert_eq!(NoRoomForFood.to_string(), "not enough space to place food");
+        assert_eq!(
+            InvalidShrinkFrequency.to_string(),
+            "royale game can't shrink more frequently than every turn"
+        );
+        assert_eq!(
+            TooManySnakes.to_string(),
+            "too many snakes for fixed start positions"
+        );
+        assert_eq!(
+            Ruleset("This map can only be played with 1-16 players".into()).to_string(),
+            "This map can only be played with 1-16 players"
+        );
+
+        // Single-line: no newlines in any fixed message (the CLI
+        // boundary prints Debug for non-Report errors, which wrecks
+        // multi-line messages). `Ruleset` passes caller text through —
+        // its callers (later map cards) own their own line discipline.
+        for err in [
+            NoMoveFound("a b".into()),
+            ZeroLengthSnake("x y".into()),
+            NoRoomForFood,
+            InvalidShrinkFrequency,
+            TooManySnakes,
+            Ruleset("text".into()),
+        ] {
+            assert!(!err.to_string().contains('\n'), "{err:?}");
+        }
+
+        // std::error::Error impl: the source() and description paths
+        // exist (returns none for these leaf errors).
+        fn assert_error<E: std::error::Error>(err: &E) {
+            assert!(err.source().is_none());
+        }
+        assert_error(&TooManySnakes);
     }
 
     /// The two vocabularies differ ONLY for SelfCollision: arena frames
