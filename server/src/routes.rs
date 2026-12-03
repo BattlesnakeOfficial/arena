@@ -432,10 +432,6 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/tournaments/{id}/reset",
             axum::routing::post(tournament::reset_tournament),
         )
-        .route(
-            "/tournaments/{id}/import-leaderboard",
-            axum::routing::post(tournament::import_leaderboard),
-        )
         // Admin routes
         .route("/admin", get(admin::dashboard))
         .route(
