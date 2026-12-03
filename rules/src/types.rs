@@ -196,9 +196,14 @@ pub enum RulesError {
     InvalidShrinkFrequency,
     /// Go's `ErrorTooManySnakes` ("too many snakes for fixed start
     /// positions"): the snake count exceeds what the chosen placement
-    /// algorithm supports (8 fixed positions; 16 distributed; 8 on boards
-    /// where distributed placement doesn't apply).
+    /// algorithm supports (8 fixed positions; 16 distributed; 8 on
+    /// square boards under [`BOARD_SIZE_SMALL`] wide, where Go's ladder
+    /// refuses before random placement is reached).
     TooManySnakes,
+    /// Go's `ErrorNoRoomForSnake` ("not enough space to place snake"):
+    /// random placement ran out of candidate squares (even, unoccupied,
+    /// non-center points).
+    NoRoomForSnake,
     /// Go's `RulesetError(string)` — an error from a map/ruleset's own
     /// logic, carried as text (e.g. Go's `maps.Metadata.Validate`
     /// messages). The map layer's `setup_board` refusals render through
@@ -232,6 +237,9 @@ impl std::fmt::Display for RulesError {
             RulesError::TooManySnakes => {
                 write!(f, "too many snakes for fixed start positions")
             }
+            RulesError::NoRoomForSnake => {
+                write!(f, "not enough space to place snake")
+            }
             RulesError::Ruleset(s) => write!(f, "{s}"),
         }
     }
@@ -242,6 +250,9 @@ impl std::error::Error for RulesError {}
 pub const SNAKE_MAX_HEALTH: i32 = 100;
 pub const SNAKE_START_SIZE: usize = 3;
 pub const BOARD_SIZE_MEDIUM: i32 = 11;
+/// Go's `BoardSizeSmall`: the width at which square boards switch from
+/// random to fixed placement and food.
+pub const BOARD_SIZE_SMALL: i32 = 7;
 /// Go's `PlaceManySnakesDistributed` cap: the largest snake count any
 /// placement algorithm supports.
 pub const MAX_SNAKES: usize = 16;
@@ -297,10 +308,10 @@ mod tests {
         assert_eq!(Hazard.go_slug(), "hazard");
     }
 
-    /// All six Display texts, single-line, `TooManySnakes` with Go's
-    /// exact `ErrorTooManySnakes` text, and the ID-carrying variants
-    /// including their ID. Also proves `RulesError` is an
-    /// `std::error::Error` (the impl compiles and formats).
+    /// All seven Display texts, single-line, `TooManySnakes` and
+    /// `NoRoomForSnake` with Go's exact error-constant texts, and the
+    /// ID-carrying variants including their ID. Also proves `RulesError`
+    /// is an `std::error::Error` (the impl compiles and formats).
     #[test]
     fn rules_error_display_texts() {
         use RulesError::*;
@@ -322,6 +333,10 @@ mod tests {
             "too many snakes for fixed start positions"
         );
         assert_eq!(
+            NoRoomForSnake.to_string(),
+            "not enough space to place snake"
+        );
+        assert_eq!(
             Ruleset("This map can only be played with 1-16 players".into()).to_string(),
             "This map can only be played with 1-16 players"
         );
@@ -336,6 +351,7 @@ mod tests {
             NoRoomForFood,
             InvalidShrinkFrequency,
             TooManySnakes,
+            NoRoomForSnake,
             Ruleset("text".into()),
         ] {
             assert!(!err.to_string().contains('\n'), "{err:?}");

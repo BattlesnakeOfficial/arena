@@ -742,26 +742,62 @@ mod tests {
 
     // --- create_initial_game reachability (DEV-2144 carry-over #1) ---
 
-    /// 3×3 can never be populated: every snake spawn point collapses to the
-    /// center (1,1), every diagonal of (1,1) is a board corner, so food
-    /// placement has no valid square and the center itself is occupied.
+    /// 3×3 with 2 snakes now works (random placement + random food,
+    /// DEV-2789): board is 3x3, both snakes placed with distinct
+    /// in-bounds even heads, at least 1 food.
     #[test]
-    fn create_initial_game_3x3_is_err() {
+    fn create_initial_game_3x3_places_two_snakes() {
         let (mut rng, game_id) = seeded_game(0);
-        let snakes = vec![InitialSnake {
-            id: "s0".into(),
-            name: "S0".into(),
-        }];
-        assert!(create_initial_game(&mut rng, game_id, 3, 3, GameMode::Standard, &snakes).is_err());
+        let snakes = vec![
+            InitialSnake {
+                id: "s0".into(),
+                name: "S0".into(),
+            },
+            InitialSnake {
+                id: "s1".into(),
+                name: "S1".into(),
+            },
+        ];
+        let game = create_initial_game(&mut rng, game_id, 3, 3, GameMode::Standard, &snakes)
+            .expect("3x3 with 2 snakes places");
+        assert_eq!(game.board.width, 3);
+        assert_eq!(game.board.height, 3);
+        assert_eq!(game.board.snakes.len(), 2);
+        let mut heads = std::collections::HashSet::new();
+        for snake in &game.board.snakes {
+            let head = snake.head();
+            assert!(head.x >= 0 && head.x < 3 && head.y >= 0 && head.y < 3);
+            assert_eq!((head.x + head.y) % 2, 0, "random heads sit on even squares");
+            heads.insert(head);
+        }
+        assert_eq!(heads.len(), 2);
+        assert!(!game.board.food.is_empty(), "random food: one per snake");
     }
 
-    /// Every input `play` accepts (7/11/19 square boards, 1-8 snakes plus
-    /// 9-16 on 11x11/19x19 via distributed placement) can always be
-    /// populated — `NoRoomForFood` is unreachable for validated inputs.
-    /// Bounded seed sweep (iteration-bounded, not wall-clock).
+    /// Every input `play` accepts — any size, 1-16 snakes (3x3 caps at
+    /// 4 by capacity and 5x5 at 8 by the ladder's small-board row, not
+    /// its capacity of 12; 7x7 now sweeps 9-16 too via random placement
+    /// plus fixed food — small board ⇒ center only, never occupied) —
+    /// can always be populated: `NoRoomForFood` is unreachable for
+    /// validated inputs (random food never errors). Bounded seed sweep
+    /// (iteration-bounded, not wall-clock): the prod sizes keep the
+    /// 0..200 sweep; the new sizes use 0..=10 to stay fast. Every food
+    /// point is asserted in bounds on every row (E8) — swapped axes
+    /// would place food off-board.
     #[test]
     fn create_initial_game_ok_for_every_valid_play_input() {
-        for &(width, height, max_count) in &[(7, 7, 8usize), (11, 11, 16), (19, 19, 16)] {
+        // (width, height, max_count, seed sweep)
+        for &(width, height, max_count, seed_limit) in &[
+            (3, 3, 4usize, 10u64),
+            (5, 5, 8, 10),
+            (7, 7, 16, 200),
+            (9, 9, 16, 10),
+            (11, 11, 16, 200),
+            (19, 19, 16, 200),
+            (25, 25, 16, 10),
+            (19, 11, 16, 10),
+            (11, 19, 16, 10),
+        ] {
             for count in 1..=max_count {
                 let snakes: Vec<InitialSnake> = (0..count)
                     .map(|i| InitialSnake {
@@ -770,28 +806,44 @@ mod tests {
                     })
                     .collect();
                 for mode in MODES {
-                    for seed in 0..200u64 {
+                    for seed in 0..seed_limit {
                         let (mut rng, game_id) = seeded_game(seed);
                         let result =
                             create_initial_game(&mut rng, game_id, width, height, mode, &snakes);
-                        assert!(
-                            result.is_ok(),
-                            "{width}x{height} {count} snakes {mode:?} seed {seed}: \n{result:?}"
-                        );
+                        match result {
+                            Ok(game) => {
+                                for f in &game.board.food {
+                                    assert!(
+                                        f.x >= 0 && f.x < width && f.y >= 0 && f.y < height,
+                                        "{width}x{height} {count} snakes {mode:?} seed {seed}: \
+                                         food {f:?} out of bounds"
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                panic!(
+                                    "{width}x{height} {count} snakes {mode:?} seed {seed}: \n{error:?}"
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Snake counts `place_snakes_automatically` refuses are errors
-    /// through `create_initial_game` too — the engine-level backstop for
-    /// paths that skip CLI validation. The message is the eyre context
-    /// with the `RulesError` in Debug format (`TooManySnakes`); Go's exact
+    /// Snake counts the CLI pre-flight refuses are errors through
+    /// `create_initial_game` too (the engine-level backstop for paths
+    /// that skip CLI validation): more than 8 on square boards under 7
+    /// wide, and more than 16 on square boards 11 wide and up — both
+    /// `TooManySnakes` from the dispatch ladder. 7x7 with 9 or 17 no
+    /// longer errors here (random placement; the 16 cap's home is the
+    /// CLI pre-flight, matching Go's map layer). The message is the
+    /// eyre context with the `RulesError` in Debug format; Go's exact
     /// error text is the CLI pre-flight check's job, not the engine's.
     #[test]
     fn create_initial_game_refuses_unsupported_snake_counts() {
-        for &(width, count) in &[(7, 9usize), (7, 17), (11, 17), (19, 17)] {
+        for &(width, count) in &[(3, 9usize), (5, 9), (11, 17), (19, 17)] {
             let snakes: Vec<InitialSnake> = (0..count)
                 .map(|i| InitialSnake {
                     id: format!("s{i}"),
