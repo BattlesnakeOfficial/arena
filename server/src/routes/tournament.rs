@@ -22,7 +22,7 @@ use crate::{
     models::{
         battlesnake,
         game::{GameBoardSize, GameType},
-        leaderboard, session,
+        session,
         tournament::{
             self, BracketParticipant, CreateTournament, MatchGame, MatchStatus, MatchStyle,
             RegistrationStatus, Tournament, TournamentMatch, TournamentStatus,
@@ -36,12 +36,9 @@ use crate::{
     tournament_bracket::persist_bracket,
 };
 
-/// Cap for the leaderboard import qualifier flow.
-const MAX_IMPORT_COUNT: i64 = 32;
-
 /// Hard cap on total registrations per tournament. Bracket generation is
-/// property-tested up to 128 participants, so both register and import refuse
-/// to push a tournament past this. Keep in sync with
+/// property-tested up to 128 participants, so registration refuses to push
+/// a tournament past this. Keep in sync with
 /// `MAX_REQUIRED_PARTICIPANTS`.
 const MAX_TOTAL_REGISTRATIONS: i64 = 128;
 
@@ -187,45 +184,6 @@ fn parse_board_size(s: &str) -> Result<GameBoardSize, String> {
         Ok(GameBoardSize::Custom(_)) | Err(_) => Err(format!("Invalid board size: {s}")),
         Ok(board_size) => Ok(board_size),
     }
-}
-
-/// Select snakes to import from a leaderboard, walking down the rankings:
-/// skip snakes already registered, skip owners at the per-user cap, stop at
-/// the requested count, and never push total registrations past
-/// `MAX_TOTAL_REGISTRATIONS`. Returns `(battlesnake_id, user_id)` pairs in
-/// rank order. Pure — callers pass the in-transaction registration snapshot.
-fn select_import_candidates(
-    ranked: &[leaderboard::RankedEntry],
-    existing: &[tournament::TournamentRegistration],
-    max_snakes_per_user: i32,
-    requested: i64,
-) -> Vec<(Uuid, Uuid)> {
-    let mut registered_snakes: Vec<Uuid> = existing.iter().map(|r| r.battlesnake_id).collect();
-    let mut per_user_counts: HashMap<Uuid, i64> = HashMap::new();
-    for reg in existing {
-        *per_user_counts.entry(reg.user_id).or_insert(0) += 1;
-    }
-
-    let remaining_capacity = MAX_TOTAL_REGISTRATIONS - existing.len() as i64;
-    let target = requested.min(remaining_capacity).max(0);
-
-    let mut candidates: Vec<(Uuid, Uuid)> = Vec::new();
-    for entry in ranked {
-        if candidates.len() as i64 >= target {
-            break;
-        }
-        if registered_snakes.contains(&entry.battlesnake_id) {
-            continue;
-        }
-        let owner_count = per_user_counts.entry(entry.user_id).or_insert(0);
-        if *owner_count >= i64::from(max_snakes_per_user) {
-            continue;
-        }
-        *owner_count += 1;
-        registered_snakes.push(entry.battlesnake_id);
-        candidates.push((entry.battlesnake_id, entry.user_id));
-    }
-    candidates
 }
 
 // --- In-transaction helpers ---
@@ -782,12 +740,6 @@ pub struct StatusForm {
     pub action: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ImportLeaderboardForm {
-    pub leaderboard_id: Uuid,
-    pub count: i64,
-}
-
 // --- Handlers ---
 
 /// GET /tournaments — public tournaments plus the viewer's own.
@@ -1153,15 +1105,6 @@ pub async fn show_tournament(
         vec![]
     };
 
-    // Leaderboards for the owner's import form
-    let leaderboards = if is_owner && registrations_editable(t.status) {
-        leaderboard::get_active_public_leaderboards(&state.db)
-            .await
-            .wrap_err("Failed to fetch leaderboards")?
-    } else {
-        vec![]
-    };
-
     // Bracket data, only once a bracket exists (in_progress or completed).
     let bracket_data = if matches!(
         t.status,
@@ -1414,26 +1357,6 @@ pub async fn show_tournament(
                                         button type="submit" class="btn sm danger"
                                             data-confirm="Are you sure you want to cancel this tournament?" { "Cancel Tournament" }
                                     }
-                                }
-                            }
-                        }
-
-                        @if !leaderboards.is_empty() {
-                            div class="block" {
-                                h3 { "Import from Leaderboard" }
-                                p class="railp" {
-                                    "Register the top-ranked snakes from a leaderboard, seeded by rank. Private snakes and snakes whose owners opted out of imports are skipped."
-                                }
-                                form class="rail-form" action={"/tournaments/"(t.tournament_id)"/import-leaderboard"} method="post" {
-                                    select name="leaderboard_id" aria-label="Leaderboard" {
-                                        @for lb in &leaderboards {
-                                            option value=(lb.leaderboard_id) { (lb.name) }
-                                        }
-                                    }
-                                    label class="lbl" for="import_count" { "Top" }
-                                    input type="number" id="import_count" name="count"
-                                        min="1" max=(MAX_IMPORT_COUNT) value="8" {}
-                                    button type="submit" class="btn sm" { "Import" }
                                 }
                             }
                         }
@@ -2470,194 +2393,9 @@ pub async fn reset_tournament(
     .await
 }
 
-/// POST /tournaments/{id}/import-leaderboard — the "leaderboards feed
-/// tournaments" qualifier flow. Registers the top N ranked snakes that aren't
-/// already registered, respecting max_snakes_per_user, seeded in rank order
-/// after existing registrations.
-#[allow(clippy::too_many_lines)]
-pub async fn import_leaderboard(
-    State(state): State<AppState>,
-    CurrentUserWithSession { user, session }: CurrentUserWithSession,
-    Path(tournament_id): Path<Uuid>,
-    Form(form): Form<ImportLeaderboardForm>,
-) -> ServerResult<impl IntoResponse, StatusCode> {
-    let detail_url = format!("/tournaments/{tournament_id}");
-
-    // One transaction for the whole handler: lock the tournament row, then
-    // snapshot registrations, select candidates, and insert — all against the
-    // locked row so a racing self-registration can't collide with the import.
-    let mut tx = state
-        .db
-        .begin()
-        .await
-        .wrap_err("Failed to begin import transaction")?;
-
-    let t = tournament::get_tournament_for_update(&mut tx, tournament_id)
-        .await
-        .wrap_err("Failed to fetch tournament")?
-        .ok_or_else(|| "Tournament not found".to_string())
-        .with_status(StatusCode::NOT_FOUND)?;
-
-    if t.user_id != user.user_id {
-        // Hidden tournaments 404 for outsiders — a 403 here would confirm the
-        // tournament exists, distinguishing valid hidden UUIDs from noise.
-        if is_hidden_from(&t, user.user_id) {
-            return Err("Tournament not found".to_string()).with_status(StatusCode::NOT_FOUND);
-        }
-        return Err("Only the tournament owner can import from a leaderboard".to_string())
-            .with_status(StatusCode::FORBIDDEN);
-    }
-
-    // Import obeys the same registration matrix as manual registration by the
-    // owner: pre-start status only, and never when registration is closed.
-    if !registrations_editable(t.status) {
-        return flash_redirect(
-            &state,
-            session.session_id,
-            "Snakes can only be imported before the tournament starts".to_string(),
-            session::FLASH_TYPE_ERROR,
-            &detail_url,
-        )
-        .await;
-    }
-
-    if t.registration_status == RegistrationStatus::Closed {
-        return flash_redirect(
-            &state,
-            session.session_id,
-            "Registration is closed for this tournament".to_string(),
-            session::FLASH_TYPE_ERROR,
-            &detail_url,
-        )
-        .await;
-    }
-
-    // Private ladders are unlisted, so they can't be imported from: treat
-    // one like an unknown id rather than confirm it exists.
-    let Some(lb) = leaderboard::get_leaderboard_by_id(&state.db, form.leaderboard_id)
-        .await
-        .wrap_err("Failed to fetch leaderboard")?
-        .filter(|lb| lb.visibility == battlesnake::Visibility::Public)
-    else {
-        return flash_redirect(
-            &state,
-            session.session_id,
-            "Leaderboard not found".to_string(),
-            session::FLASH_TYPE_ERROR,
-            &detail_url,
-        )
-        .await;
-    };
-
-    if lb.disabled_at.is_some() {
-        return flash_redirect(
-            &state,
-            session.session_id,
-            format!("{} is disabled and cannot be imported from", lb.name),
-            session::FLASH_TYPE_ERROR,
-            &detail_url,
-        )
-        .await;
-    }
-
-    let count = form.count.clamp(1, MAX_IMPORT_COUNT);
-
-    // The ladder's default season (active, else the last ended — its
-    // frozen standings). Only future seasons: nothing to import, which takes
-    // the "No eligible snakes" path below.
-    let season_id =
-        match crate::models::leaderboard_season::select_season(&state.db, lb.leaderboard_id, None)
-            .await
-            .wrap_err("Failed to select leaderboard season")?
-        {
-            crate::models::leaderboard_season::SeasonLookup::Found(selection) => {
-                selection.selected.map(|info| info.season.season_id)
-            }
-            crate::models::leaderboard_season::SeasonLookup::Foreign => None,
-        };
-    let mut ranked = match season_id {
-        Some(season_id) => leaderboard::get_ranked_entries(
-            &state.db,
-            lb.leaderboard_id,
-            season_id,
-            leaderboard::LeaderboardSort::Rating,
-        )
-        .await
-        .wrap_err("Failed to fetch ranked leaderboard entries")?,
-        None => vec![],
-    };
-    // An ended season's frozen standings include snakes that have since left
-    // the league, been paused, retired or deleted. Import only current live
-    // members: leaving a ladder opts a snake out of its imports, and a dead
-    // snake can't be registered at all.
-    let live_members =
-        crate::models::leaderboard_registration::live_member_snake_ids(&mut tx, lb.leaderboard_id)
-            .await?;
-    ranked.retain(|entry| live_members.contains(&entry.battlesnake_id));
-
-    // The organizer may pull in their own snakes; another user's snake only
-    // if it's public and its owner hasn't opted out of imports.
-    let ranked_ids: Vec<Uuid> = ranked.iter().map(|e| e.battlesnake_id).collect();
-    let eligible = battlesnake::lock_importable_battlesnake_ids(&mut tx, user.user_id, &ranked_ids)
-        .await
-        .wrap_err("Failed to check imported snake eligibility")?;
-    ranked.retain(|entry| eligible.contains(&entry.battlesnake_id));
-
-    // Snapshot the registrations inside the locked transaction so duplicate
-    // skipping and the per-user/total caps are enforced against reality.
-    let existing = tournament::get_registrations_for_tournament(&mut *tx, tournament_id)
-        .await
-        .wrap_err("Failed to fetch existing registrations")?;
-
-    let candidates = select_import_candidates(&ranked, &existing, t.max_snakes_per_user, count);
-
-    if candidates.is_empty() {
-        return flash_redirect(
-            &state,
-            session.session_id,
-            format!("No eligible snakes to import from {}", lb.name),
-            session::FLASH_TYPE_INFO,
-            &detail_url,
-        )
-        .await;
-    }
-
-    // Register all selected snakes, appended after the existing registrations
-    // in rating-rank order.
-    let imported = candidates.len();
-    let mut seed = tournament::next_seed(&mut *tx, tournament_id)
-        .await
-        .wrap_err("Failed to compute seed during import")?;
-    for (battlesnake_id, owner_user_id) in candidates {
-        tournament::create_registration(
-            &mut *tx,
-            tournament_id,
-            battlesnake_id,
-            owner_user_id,
-            seed,
-        )
-        .await
-        .wrap_err("Failed to register imported snake")?;
-        seed += 1;
-    }
-    tx.commit()
-        .await
-        .wrap_err("Failed to commit import transaction")?;
-
-    flash_redirect(
-        &state,
-        session.session_id,
-        format!("Imported {imported} snake(s) from {}", lb.name),
-        session::FLASH_TYPE_SUCCESS,
-        &detail_url,
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::tournament::TournamentRegistration;
     use sqlx::PgPool;
 
     fn test_tournament(
@@ -2899,92 +2637,6 @@ mod tests {
         assert!(
             validate_tournament_params("Snake Cup", "", 2, MAX_SNAKES_PER_USER_LIMIT + 1).is_err()
         );
-    }
-
-    fn ranked_entry(battlesnake_id: Uuid, user_id: Uuid) -> leaderboard::RankedEntry {
-        leaderboard::RankedEntry {
-            leaderboard_entry_id: Uuid::new_v4(),
-            battlesnake_id,
-            user_id,
-            display_score: 25.0,
-            games_played: 50,
-            first_place_finishes: 10,
-            non_first_finishes: 40,
-            mu: 25.0,
-            sigma: 8.333,
-            snake_name: Some("ranked-snake".to_string()),
-            snake_color: Some("#888888".to_string()),
-            snake_head: Some(String::new()),
-            snake_tail: Some(String::new()),
-            owner_login: Some("ranked-owner".to_string()),
-            owner_name: Some("Ranked Owner".to_string()),
-            owner_country: Some(String::new()),
-            deleted: false,
-        }
-    }
-
-    fn registration(battlesnake_id: Uuid, user_id: Uuid, seed: i32) -> TournamentRegistration {
-        TournamentRegistration {
-            registration_id: Uuid::new_v4(),
-            tournament_id: Uuid::new_v4(),
-            battlesnake_id,
-            user_id,
-            seed,
-            registered_at: chrono::Utc::now(),
-        }
-    }
-
-    #[test]
-    fn import_candidates_skip_duplicates_and_capped_owners() {
-        let user_a = Uuid::new_v4();
-        let user_b = Uuid::new_v4();
-        let already_registered = Uuid::new_v4();
-        let a_snake_2 = Uuid::new_v4();
-        let b_snake = Uuid::new_v4();
-
-        let existing = vec![registration(already_registered, user_a, 1)];
-        let ranked = vec![
-            ranked_entry(already_registered, user_a), // dupe: skipped
-            ranked_entry(a_snake_2, user_a),          // user_a at cap 1: skipped
-            ranked_entry(b_snake, user_b),            // selected
-        ];
-
-        let candidates = select_import_candidates(&ranked, &existing, 1, 10);
-        assert_eq!(candidates, vec![(b_snake, user_b)]);
-    }
-
-    #[test]
-    fn import_candidates_stop_at_requested_count() {
-        let ranked: Vec<_> = (0..10)
-            .map(|_| ranked_entry(Uuid::new_v4(), Uuid::new_v4()))
-            .collect();
-
-        let candidates = select_import_candidates(&ranked, &[], 1, 3);
-        assert_eq!(candidates.len(), 3);
-        // Rank order preserved.
-        assert_eq!(candidates[0].0, ranked[0].battlesnake_id);
-        assert_eq!(candidates[2].0, ranked[2].battlesnake_id);
-    }
-
-    #[test]
-    fn import_candidates_never_exceed_total_registration_cap() {
-        // 126 existing registrations: only 2 slots left no matter the ask.
-        let existing: Vec<_> = (0..126)
-            .map(|i| registration(Uuid::new_v4(), Uuid::new_v4(), i + 1))
-            .collect();
-        let ranked: Vec<_> = (0..10)
-            .map(|_| ranked_entry(Uuid::new_v4(), Uuid::new_v4()))
-            .collect();
-
-        let candidates = select_import_candidates(&ranked, &existing, 1, 10);
-        assert_eq!(candidates.len(), 2);
-
-        // Already full: nothing to import.
-        let full: Vec<_> = (0..128)
-            .map(|i| registration(Uuid::new_v4(), Uuid::new_v4(), i + 1))
-            .collect();
-        let candidates = select_import_candidates(&ranked, &full, 1, 10);
-        assert!(candidates.is_empty());
     }
 
     #[test]
