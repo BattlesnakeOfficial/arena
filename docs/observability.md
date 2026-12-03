@@ -277,7 +277,8 @@ include failed attempts and are not proof that work entered the queue.
 
 ## Telemetry delivery
 
-Production uses `EYES_TRANSPORT=batching` with eyes-subscriber 0.8.1 or later.
+Production used `EYES_TRANSPORT=batching` with eyes-subscriber 0.8.1 or later
+until Eyes was turned off (2026-11-29); prod now runs with no `EYES_*` set.
 The serial HTTP default sends one event per request and fell roughly 35 minutes
 behind during live games even while process heartbeats remained fresh. Batches
 flush up to 500 events at a time or after one second, preserving buffered events
