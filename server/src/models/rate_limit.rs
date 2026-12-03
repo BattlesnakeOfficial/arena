@@ -77,6 +77,49 @@ pub async fn record_and_count_game_creation_attempts(
     count_recent_game_creation_attempts(pool, user_id, window_minutes).await
 }
 
+/// Seconds until the user's game-creation budget frees up enough for the
+/// next attempt: the expiry of the attempt whose expiration is the
+/// binding one. A retry succeeds only when the in-window count *before*
+/// recording is <= limit - 1; with `N` attempts in window (including the
+/// just-rejected one), the oldest `N - limit + 1` attempts must expire,
+/// so the binding row is the one at 0-based index `N - limit` in
+/// ascending `attempted_at` order. `excess` is that offset — the caller
+/// passes `attempts.saturating_sub(limit)` from the count it already
+/// has. With N=41/limit=40 that's the *second*-oldest attempt, not the
+/// oldest — a `MIN(attempted_at)` hint understates the wait whenever the
+/// window holds more than `limit` attempts.
+///
+/// Computed DB-side so app/DB clock skew can't mislead the hint. `None`
+/// when no such row exists (nothing in window, or the offset runs past
+/// the rows — e.g. pruned between count and hint); callers fall back to
+/// the window. Used only on the rate-limited path, for the "try again"
+/// message.
+pub async fn game_creation_retry_seconds(
+    pool: &PgPool,
+    user_id: Uuid,
+    window_minutes: i32,
+    excess: i64,
+) -> cja::Result<Option<i64>> {
+    let row = sqlx::query!(
+        r#"SELECT CEIL(EXTRACT(EPOCH FROM (
+                   attempted_at + make_interval(mins => $2) - NOW()
+               )))::bigint AS "retry_seconds?"
+           FROM game_creation_attempts
+           WHERE user_id = $1
+             AND attempted_at > NOW() - make_interval(mins => $2)
+           ORDER BY attempted_at ASC
+           OFFSET $3
+           LIMIT 1"#,
+        user_id,
+        window_minutes,
+        excess,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to compute game-creation retry hint")?;
+    Ok(row.and_then(|row| row.retry_seconds))
+}
+
 /// Retention for attempt rows, comfortably past any plausible window
 /// setting so the sliding-window counts are never affected.
 const PRUNE_RETENTION_HOURS: i32 = 24;
@@ -198,6 +241,76 @@ mod tests {
         // slid out of the window.
         let count = record_and_count_game_creation_attempts(&pool, user, "api", 10).await?;
         assert_eq!(count, 2);
+
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn game_creation_retry_seconds_returns_binding_attempt_expiry(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let user = create_user(&pool, 9006).await?;
+
+        // Staggered attempts in a 10-minute window: one at -8 min, two
+        // at -2 min. (Runtime form: test-only SQL doesn't add .sqlx
+        // cache entries.)
+        sqlx::query(
+            "INSERT INTO game_creation_attempts (user_id, source, attempted_at)
+             VALUES ($1, 'api', NOW() - INTERVAL '8 minutes'),
+                    ($1, 'web', NOW() - INTERVAL '2 minutes'),
+                    ($1, 'api', NOW() - INTERVAL '2 minutes')",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await?;
+
+        // excess = 0 -> the oldest (-8 min) is binding: its expiry is
+        // ~2 minutes away.
+        let retry = game_creation_retry_seconds(&pool, user, 10, 0)
+            .await?
+            .expect("binding row at offset 0");
+        assert!((60..=180).contains(&retry), "retry={retry}");
+
+        // excess = 1 -> the SECOND-oldest (-2 min): expiry ~8 minutes
+        // away. The discriminating case: a MIN(attempted_at) hint always
+        // returns the oldest (~2 min) and fails this assertion.
+        let retry = game_creation_retry_seconds(&pool, user, 10, 1)
+            .await?
+            .expect("binding row at offset 1");
+        assert!((7 * 60..=9 * 60).contains(&retry), "retry={retry}");
+
+        // Offset past the row count: None.
+        assert!(
+            game_creation_retry_seconds(&pool, user, 10, 5)
+                .await?
+                .is_none()
+        );
+
+        // No attempts at all: None.
+        let fresh = create_user(&pool, 9007).await?;
+        assert!(
+            game_creation_retry_seconds(&pool, fresh, 10, 0)
+                .await?
+                .is_none()
+        );
+
+        // A row outside the window is never selected: one in-window row
+        // with an out-of-window older row keeps offset 0 on the
+        // in-window one.
+        let other = create_user(&pool, 9008).await?;
+        // Runtime form — same no-cache-entry rule as above.
+        sqlx::query(
+            "INSERT INTO game_creation_attempts (user_id, source, attempted_at)
+             VALUES ($1, 'api', NOW() - INTERVAL '30 minutes'),
+                    ($1, 'api', NOW() - INTERVAL '2 minutes')",
+        )
+        .bind(other)
+        .execute(&pool)
+        .await?;
+        let retry = game_creation_retry_seconds(&pool, other, 10, 0)
+            .await?
+            .expect("in-window row only");
+        assert!((7 * 60..=9 * 60).contains(&retry), "retry={retry}");
 
         Ok(())
     }

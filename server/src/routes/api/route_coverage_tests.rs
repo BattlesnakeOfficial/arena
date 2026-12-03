@@ -217,6 +217,18 @@ fn routes() -> Vec<CoveredRoute> {
             false,
         ),
         covered(
+            "POST",
+            "/challenges/{slug}/start",
+            |s| {
+                Some(serde_json::json!({
+                    "snake": s.snake.to_string(),
+                    "tier": "base",
+                }))
+            },
+            Some(Permission::GamesCreate),
+            false,
+        ),
+        covered(
             "GET",
             "/admin/stats",
             no_body,
@@ -268,6 +280,10 @@ fn concrete_path(row: &CoveredRoute, s: &Setup) -> String {
         ("GET", "/snakes/{id}") | ("PUT", "/snakes/{id}") => format!("/api/snakes/{}", s.snake),
         // DELETE the throwaway snake.
         ("DELETE", "/snakes/{id}") => format!("/api/snakes/{}", s.throwaway_snake),
+        // A missing challenge slug: auth-first ordering means the
+        // zero-permission test sees 403 and the exactly-listed test gets
+        // the handler's 404 (exactly_listed only asserts not-401/403).
+        ("POST", "/challenges/{slug}/start") => "/api/challenges/missing-slug/start".to_string(),
         _ => format!("/api{substituted}"),
     }
 }

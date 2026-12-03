@@ -71,6 +71,12 @@ impl PageFactory {
             social_image: None,
             unread_count: self.unread_count,
             noindex: false,
+            // DEV-2118: the Challenges nav link appears at the first
+            // release_at with no deploy — release times are code
+            // constants, checked per request. In-memory, zero DB.
+            show_challenges_nav: crate::customizations::challenges::production_registry()
+                .iter()
+                .any(|def| def.release.live(chrono::Utc::now())),
         }
     }
 }

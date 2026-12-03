@@ -106,9 +106,8 @@ and stays off; setting an ID that isn't a UUID is a hard startup error, so a
 typo can't silently drop telemetry.
 
 `EYES_URL` overrides the ingest endpoint and defaults to
-`https://eyes.coreyja.com`. In production these are set on the Cloud Run
-service by the deploy workflow from the `EYES_ORG_ID` / `EYES_APP_ID` repo
-secrets.
+`https://eyes.coreyja.com`. Production runs without Eyes: eyes-server was
+turned off on 2026-11-29, and the deploy workflow no longer sets these.
 
 #### Optional: content moderation (Jev)
 

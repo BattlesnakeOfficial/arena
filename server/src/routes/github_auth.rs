@@ -340,7 +340,9 @@ pub async fn github_auth_callback(
     }
 
     // Resume a saved page: an OAuth consent flow parked by /oauth/authorize,
-    // /welcome-back, or an unlisted tournament's sign-in button. The allowlist is the second half of the open-redirect
+    // /welcome-back, an unlisted tournament's sign-in button, or a solo
+    // Challenge run page (a guest's sign-in CTA stores the canonical
+    // /challenges/{slug} path). The allowlist is the second half of the open-redirect
     // guard. CLI logins never get here (they returned above). Rotation
     // carried the saved path onto the new row; the take consumes it there.
     let resume = take_post_login_redirect(&state.db, new_session.session_id)
@@ -358,6 +360,7 @@ pub async fn github_auth_callback(
 /// Paths a login may return to from the session's saved post-login redirect.
 fn is_resumable_post_login_path(path: &str) -> bool {
     path.starts_with("/oauth/authorize")
+        || path.starts_with("/challenges/")
         || path == crate::routes::welcome_back::PATH
         || is_tournament_page_path(path)
 }
@@ -456,6 +459,22 @@ mod resume_path_tests {
             format!("//evil.example/tournaments/{id}"),
             "/tournaments".to_string(),
             "https://evil.example".to_string(),
+        ] {
+            assert!(!is_resumable_post_login_path(&path), "{path}");
+        }
+    }
+
+    #[test]
+    fn challenge_pages_are_resumable_but_nothing_else_under_challenges() {
+        // A guest's sign-in CTA stores the canonical registry slug
+        // (validated [a-z0-9_]+ by validate_registry), so the prefix
+        // allowlist can't become an open redirect.
+        assert!(is_resumable_post_login_path("/challenges/survive_box"));
+
+        for path in [
+            "/challenges".to_string(),
+            "//evil.com".to_string(),
+            "https://evil.com".to_string(),
         ] {
             assert!(!is_resumable_post_login_path(&path), "{path}");
         }

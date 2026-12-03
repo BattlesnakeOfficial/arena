@@ -90,6 +90,11 @@ pub struct Page {
     /// Ask search engines not to index this page (unlisted content that is
     /// shared by link, e.g. private leaderboards).
     pub noindex: bool,
+    /// The Challenges nav link renders only when a production challenge is
+    /// live (DEV-2118); computed by `PageFactory` per request, default off.
+    /// Nothing renders before the first release — the surface appears by
+    /// itself at the first `release_at` with no deploy.
+    pub show_challenges_nav: bool,
 }
 
 /// A page's social card (`og:image`), served by `routes::og`.
@@ -176,6 +181,7 @@ impl Page {
             social_image: None,
             unread_count: None,
             noindex: false,
+            show_challenges_nav: false,
         }
     }
 
@@ -261,8 +267,20 @@ impl Page {
     }
 
     fn nav_links(&self) -> Markup {
+        let mut links: Vec<(&str, &str, bool)> = NAV_LINKS.to_vec();
+        if self.show_challenges_nav {
+            // After "Rankings": the playing surfaces stay grouped. Nothing
+            // renders before the first release (DEV-2118 requirement 2) —
+            // the flag is per-request, so the link appears at the first
+            // release_at with no deploy.
+            let at = links
+                .iter()
+                .position(|(label, _, _)| *label == "Rankings")
+                .map_or(links.len(), |index| index + 1);
+            links.insert(at, ("Challenges", "/challenges", false));
+        }
         html! {
-            @for (label, href, authed_only) in NAV_LINKS {
+            @for (label, href, authed_only) in links {
                 @if !authed_only || self.user.is_some() {
                     a class=[self.is_active(href).then_some("active")] href=(href) { (label) }
                 }
@@ -668,6 +686,45 @@ mod tests {
             page.render()
                 .into_string()
                 .matches(r#"<a class="active" href="/rankings">Rankings</a>"#)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn challenges_nav_hidden_by_default() {
+        // The flag defaults off: with an empty/unreleased PRODUCTION the
+        // output is byte-identical to today — no Challenges link anywhere.
+        // valid only while PRODUCTION has nothing live; DEV-2742 must convert
+        let html = test_page().render().into_string();
+        assert_eq!(html.matches(r#"href="/challenges""#).count(), 0);
+        assert!(!html.contains(">Challenges</a>"));
+    }
+
+    #[test]
+    fn challenges_nav_renders_when_live() {
+        let mut page = test_page();
+        page.show_challenges_nav = true;
+        // Rendered twice: the desktop link row and the mobile menu sheet,
+        // inserted after "Rankings".
+        let html = page.render().into_string();
+        assert_eq!(
+            html.matches(r#"href="/challenges">Challenges</a>"#).count(),
+            2
+        );
+        let rankings = html
+            .find(r#"href="/rankings">Rankings</a>"#)
+            .expect("rankings");
+        let challenges = html
+            .find(r#"href="/challenges">Challenges</a>"#)
+            .expect("challenges");
+        assert!(rankings < challenges);
+
+        // Active on a challenge page (both navs).
+        page.current_path = "/challenges/survive-box".to_string();
+        let html = page.render().into_string();
+        assert_eq!(
+            html.matches(r#"<a class="active" href="/challenges">Challenges</a>"#)
                 .count(),
             2
         );
