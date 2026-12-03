@@ -114,6 +114,8 @@ pub enum GameMode {
     Constrictor,
     SnailMode,
     Solo,
+    Wrapped,
+    WrappedConstrictor,
 }
 
 /// Which game-over predicate ends this game. Recorded at creation so the
@@ -136,9 +138,12 @@ impl GameMode {
     pub fn default_game_over_rule(self) -> GameOverRule {
         match self {
             GameMode::Solo => GameOverRule::AllSnakesDead,
-            GameMode::Standard | GameMode::Royale | GameMode::Constrictor | GameMode::SnailMode => {
-                GameOverRule::LastSnakeStanding
-            }
+            GameMode::Standard
+            | GameMode::Royale
+            | GameMode::Constrictor
+            | GameMode::SnailMode
+            | GameMode::Wrapped
+            | GameMode::WrappedConstrictor => GameOverRule::LastSnakeStanding,
         }
     }
 }
@@ -259,6 +264,27 @@ pub fn mode_rules(mode: GameMode, game_id: Uuid) -> (StandardSettings, Option<Ro
             },
             None,
         ),
+        // Wrapped: standard settings — only the movement stage differs (see
+        // `apply_turn`). A 1-snake CLI game still flips to `AllSnakesDead`
+        // via `run_game`'s snake-count override.
+        GameMode::Wrapped => (
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 15,
+            },
+            None,
+        ),
+        // Wrapped constrictor: constrictor's settings (no food, inert hazard
+        // damage) with the wrapped movement stage.
+        GameMode::WrappedConstrictor => (
+            StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: 15,
+            },
+            None,
+        ),
     }
 }
 
@@ -291,11 +317,14 @@ pub fn create_initial_game(
     let (settings, royale) = mode_rules(mode, game_id);
 
     match mode {
-        GameMode::Constrictor => {
+        GameMode::Constrictor | GameMode::WrappedConstrictor => {
             // Match the Go engine's initialization pass (the constrictor
             // pipeline runs once with no moves at game start): strip all food
             // and pin snakes at max health. Initial bodies are stacked, so no
-            // growth happens here.
+            // growth happens here. `MoveSnakesWrapped` no-ops at
+            // initialization (turn 0, no moves), so wrapped_constrictor's
+            // initial board is constrictor's (Go `wrappedConstrictorRulesetStages`
+            // shares these stages).
             rules::constrictor::modify_initial_board(&mut board).map_err(|error| {
                 eyre!(
                     "constrictor initial board modification failed ({width}x{height}, {} snakes): {error:?}",
@@ -303,7 +332,11 @@ pub fn create_initial_game(
                 )
             })?;
         }
-        GameMode::Standard | GameMode::Royale | GameMode::SnailMode | GameMode::Solo => {}
+        GameMode::Standard
+        | GameMode::Royale
+        | GameMode::SnailMode
+        | GameMode::Solo
+        | GameMode::Wrapped => {}
     }
 
     Ok(EngineGame {
@@ -479,7 +512,12 @@ pub fn apply_turn(
 ) -> color_eyre::Result<Vec<String>> {
     let royale = match game.meta.mode {
         GameMode::Royale => Some(royale_settings(game)?),
-        GameMode::Standard | GameMode::Constrictor | GameMode::SnailMode | GameMode::Solo => None,
+        GameMode::Standard
+        | GameMode::Constrictor
+        | GameMode::SnailMode
+        | GameMode::Solo
+        | GameMode::Wrapped
+        | GameMode::WrappedConstrictor => None,
     };
     let snake_moves: Vec<SnakeMove> = moves
         .iter()
@@ -489,9 +527,23 @@ pub fn apply_turn(
         })
         .collect();
 
-    // Run the standard pipeline steps individually (so we can control turn increment)
-    rules::standard::move_snakes(&mut game.board, &snake_moves)
-        .map_err(|error| eyre!("move_snakes failed: {error:?}"))?;
+    // Movement: wrapped modes run the standard move then wrap the head back
+    // onto the board (Go's `StageMovementWrapBoundaries`, which wraps only
+    // the head of non-eliminated snakes); every other mode moves standard.
+    match game.meta.mode {
+        GameMode::Wrapped | GameMode::WrappedConstrictor => {
+            rules::wrapped::move_snakes_wrapped(&mut game.board, &snake_moves)
+                .map_err(|error| eyre!("move_snakes failed: {error:?}"))?;
+        }
+        GameMode::Standard
+        | GameMode::Royale
+        | GameMode::Constrictor
+        | GameMode::SnailMode
+        | GameMode::Solo => {
+            rules::standard::move_snakes(&mut game.board, &snake_moves)
+                .map_err(|error| eyre!("move_snakes failed: {error:?}"))?;
+        }
+    }
     rules::standard::reduce_snake_health(&mut game.board);
     rules::standard::damage_hazards(&mut game.board, &game.meta.settings);
     let fed = rules::standard::feed_snakes(&mut game.board);
@@ -526,8 +578,10 @@ pub fn apply_turn(
         }
         // Constrictor: clear all food and grow every snake (matches Go's
         // StageSpawnFoodNoFood + StageModifySnakesAlwaysGrow, which run after
-        // elimination).
-        GameMode::Constrictor => {
+        // elimination). Wrapped constrictor runs the same post-elimination
+        // stages (Go's `wrappedConstrictorRulesetStages` swaps only the
+        // movement stage).
+        GameMode::Constrictor | GameMode::WrappedConstrictor => {
             rules::constrictor::remove_food(&mut game.board);
             rules::constrictor::grow_snakes(&mut game.board)
                 .expect("constrictor growth failed: zero-length snake");
@@ -537,8 +591,9 @@ pub fn apply_turn(
         // ruleset stages).
         GameMode::SnailMode => rules::snail::post_update_board(&mut game.board),
         // Standard and Solo have no post-elimination stage: the standard
-        // pipeline above already covered them.
-        GameMode::Standard | GameMode::Solo => {}
+        // pipeline above already covered them. Wrapped likewise: its only
+        // difference from standard is the movement stage.
+        GameMode::Standard | GameMode::Solo | GameMode::Wrapped => {}
     }
 
     Ok(fed)
@@ -552,8 +607,12 @@ pub fn apply_turn(
 /// other modes use the standard chance/minimum settings.
 pub fn spawn_food(game: &mut EngineGame, rng: &mut impl Rng) {
     match game.meta.mode {
-        GameMode::Constrictor => {}
-        GameMode::Standard | GameMode::Royale | GameMode::SnailMode | GameMode::Solo => {
+        GameMode::Constrictor | GameMode::WrappedConstrictor => {}
+        GameMode::Standard
+        | GameMode::Royale
+        | GameMode::SnailMode
+        | GameMode::Solo
+        | GameMode::Wrapped => {
             rules::food::maybe_spawn_food(&mut *rng, &mut game.board, &game.meta.settings);
         }
     }
@@ -563,12 +622,14 @@ pub fn spawn_food(game: &mut EngineGame, rng: &mut impl Rng) {
 mod tests {
     use super::*;
 
-    const MODES: [GameMode; 5] = [
+    const MODES: [GameMode; 7] = [
         GameMode::Standard,
         GameMode::Royale,
         GameMode::Constrictor,
         GameMode::SnailMode,
         GameMode::Solo,
+        GameMode::Wrapped,
+        GameMode::WrappedConstrictor,
     ];
 
     /// Scripted moves cycle up/right/down/left — a stable 2x2 square walk.
@@ -909,6 +970,8 @@ mod tests {
             GameMode::Royale,
             GameMode::Constrictor,
             GameMode::SnailMode,
+            GameMode::Wrapped,
+            GameMode::WrappedConstrictor,
         ] {
             assert_eq!(
                 mode.default_game_over_rule(),
@@ -1037,6 +1100,147 @@ mod tests {
         assert!(!b.eliminated_cause.is_eliminated(), "b must survive");
     }
 
+    /// Production-path gate for wrapped movement: a walker stepping off
+    /// the top edge wraps to the bottom instead of wall-dying — one test,
+    /// both arms of `apply_turn`'s movement dispatch (the identical board
+    /// through Standard dies out of bounds).
+    #[test]
+    fn advance_turn_wraps_heads_instead_of_wall_death() {
+        let play = |mode: GameMode| {
+            let (mut rng, game_id) = seeded_game(0);
+            let mut game = create_initial_game(
+                &mut rng,
+                game_id,
+                11,
+                11,
+                mode,
+                &[
+                    InitialSnake {
+                        id: "walker".into(),
+                        name: "Walker".into(),
+                    },
+                    InitialSnake {
+                        id: "helper".into(),
+                        name: "Helper".into(),
+                    },
+                ],
+            )
+            .expect("valid initial game");
+            // Bodies are set explicitly so the snakes cannot interact and
+            // the outcome does not depend on which spawn cell the seed drew.
+            let walker = game
+                .board
+                .snakes
+                .iter_mut()
+                .find(|s| s.id == "walker")
+                .unwrap();
+            walker.body = vec![Point::new(5, 10), Point::new(5, 9), Point::new(5, 8)];
+            let helper = game
+                .board
+                .snakes
+                .iter_mut()
+                .find(|s| s.id == "helper")
+                .unwrap();
+            helper.body = vec![Point::new(8, 1), Point::new(8, 2), Point::new(8, 3)];
+            let moves = vec![
+                ("walker".to_string(), Direction::Up),
+                ("helper".to_string(), Direction::Right),
+            ];
+            advance_turn(&mut game, &moves, &mut rng).expect("valid turn");
+            game
+        };
+
+        let wrapped = play(GameMode::Wrapped);
+        let walker = wrapped
+            .board
+            .snakes
+            .iter()
+            .find(|s| s.id == "walker")
+            .unwrap();
+        assert_eq!(walker.head(), Point::new(5, 0), "top-edge Up wraps to y=0");
+        assert_eq!(
+            walker.eliminated_cause,
+            rules::EliminationCause::NotEliminated
+        );
+        assert_eq!(wrapped.board.turn, 1);
+
+        let standard = play(GameMode::Standard);
+        let walker = standard
+            .board
+            .snakes
+            .iter()
+            .find(|s| s.id == "walker")
+            .unwrap();
+        assert_eq!(
+            walker.eliminated_cause,
+            rules::EliminationCause::OutOfBounds,
+            "the same board through Standard wall-dies"
+        );
+    }
+
+    /// Production-path gate for `wrapped_constrictor`: constrictor's
+    /// initial-board arm (food stripped, health pinned), `apply_turn`'s
+    /// wrapped movement arm + post-elimination constrictor arm, and
+    /// `spawn_food`'s no-food arm, all in one turn loop. Growth follows
+    /// the stacked-tail skip: no growth on turn 1, one per turn from turn 2.
+    #[test]
+    fn wrapped_constrictor_advances_without_food() {
+        let mode = GameMode::WrappedConstrictor;
+        let (mut rng, game_id) = seeded_game(7);
+        let mut game = create_initial_game(&mut rng, game_id, 11, 11, mode, &initial_snakes(mode))
+            .expect("valid initial game");
+
+        // Turn 0: the constrictor init arm ran — no food, full health,
+        // three fully-stacked segments (no growth at init).
+        assert!(game.board.food.is_empty());
+        for snake in &game.board.snakes {
+            assert_eq!(snake.health, 100, "{}", snake.id);
+            assert_eq!(snake.body.len(), 3, "{}", snake.id);
+            assert_eq!(snake.body[1], snake.body[2], "{}", snake.id);
+        }
+
+        // Turn 1 (CYCLE: snake 0 Up, snake 1 Right): the head moves but
+        // the tail is still stacked, so grow_snakes pushes nothing.
+        let moves: Vec<(String, Direction)> = game
+            .board
+            .snakes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.clone(), CYCLE[(game.board.turn as usize + i) % 4]))
+            .collect();
+        advance_turn(&mut game, &moves, &mut rng).expect("valid turn");
+        assert_eq!(game.board.turn, 1);
+        assert!(game.board.food.is_empty(), "no food ever spawns");
+        for snake in &game.board.snakes {
+            assert_eq!(snake.health, 100, "{}", snake.id);
+            assert_eq!(snake.body.len(), 3, "{}: no growth on turn 1", snake.id);
+            assert_ne!(snake.body[0], snake.body[1], "{}: head moved", snake.id);
+            assert_eq!(
+                snake.body[1], snake.body[2],
+                "{}: tail still stacked",
+                snake.id
+            );
+            assert!(!snake.eliminated_cause.is_eliminated(), "{}", snake.id);
+        }
+
+        // Turn 2 (CYCLE: snake 0 Right, snake 1 Down): the tail unstacked,
+        // so grow_snakes pushes one — length 4.
+        let moves: Vec<(String, Direction)> = game
+            .board
+            .snakes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.clone(), CYCLE[(game.board.turn as usize + i) % 4]))
+            .collect();
+        advance_turn(&mut game, &moves, &mut rng).expect("valid turn");
+        assert!(game.board.food.is_empty(), "no food ever spawns");
+        for snake in &game.board.snakes {
+            assert_eq!(snake.health, 100, "{}", snake.id);
+            assert_eq!(snake.body.len(), 4, "{}", snake.id);
+            assert!(!snake.eliminated_cause.is_eliminated(), "{}", snake.id);
+        }
+    }
+
     #[test]
     fn apply_turn_propagates_move_snakes_no_move_found_error() {
         let mut game = game_with_snakes(GameMode::Standard, 2, 0);
@@ -1063,8 +1267,12 @@ mod tests {
     #[test]
     fn advance_turn_refills_minimum_food_from_empty_board() {
         for mode in MODES {
-            if mode == GameMode::Constrictor {
-                continue; // minimum_food = 0: no refill contract
+            // Constrictor and wrapped constrictor: minimum_food = 0, so
+            // there is no refill contract (and their boards are always
+            // foodless — remove_food runs every turn — so the
+            // `!board.food.is_empty()` invariant would fail).
+            if mode == GameMode::Constrictor || mode == GameMode::WrappedConstrictor {
+                continue;
             }
             for seed in 0..5u64 {
                 let (mut rng, game_id) = seeded_game(seed);
@@ -1091,8 +1299,10 @@ mod tests {
     #[test]
     fn scripted_games_maintain_minimum_food() {
         for mode in MODES {
-            if mode == GameMode::Constrictor {
-                continue; // minimum_food = 0
+            // Constrictor and wrapped constrictor: minimum_food = 0, so
+            // there is no minimum-food invariant at all.
+            if mode == GameMode::Constrictor || mode == GameMode::WrappedConstrictor {
+                continue;
             }
             for seed in 0..5u64 {
                 let boards = play_scripted_game(mode, seed);

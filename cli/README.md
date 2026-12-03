@@ -83,16 +83,16 @@ With `--browser`, Chrome and other Chromium browsers ask once: "board.battlesnak
 
 ## What this CLI runs today
 
-- Game types (`-g`): `standard`, `solo`, `royale`, `constrictor`, `snail_mode`
+- Game types (`-g`): `standard`, `solo`, `royale`, `constrictor`, `snail_mode`, `wrapped`, `wrapped_constrictor`
 - Board sizes: 7x7, 11x11, 19x19
 - Snakes: 1 to 16 (9 or more need an 11x11 or 19x19 board)
 - Maps (`-m`): `standard`, `royale`, `empty`, `snail_mode`
 
-Not ported yet: wrapped rulesets, board sizes other than the three above, 9-16 snakes on 7x7 boards (that needs random placement), and the remaining 21 maps from the Go CLI. More than 16 snakes isn't supported by the Go rules either. Until those land, the Go CLI ([`github.com/BattlesnakeOfficial/rules`](https://github.com/BattlesnakeOfficial/rules)) still runs them.
+Not ported yet: board sizes other than the three above, 9-16 snakes on 7x7 boards (that needs random placement), and the remaining 21 maps from the Go CLI. More than 16 snakes isn't supported by the Go rules either. Until those land, the Go CLI ([`github.com/BattlesnakeOfficial/rules`](https://github.com/BattlesnakeOfficial/rules)) still runs them.
 
 ### Go CLI compatibility
 
-Flag names and short forms match the Go CLI, so existing commands for the five game types above run unchanged. A few things behave differently on purpose, so local games match arena:
+Flag names and short forms match the Go CLI, so existing commands for the seven game types above run unchanged. A few things behave differently on purpose, so local games match arena:
 
 - A seed (`-r`) taken from the Go CLI will not reproduce the same game here: the engines use different RNGs.
 - `-g royale` always has hazards (the Go CLI needed `-m royale` for them).
@@ -100,6 +100,7 @@ Flag names and short forms match the Go CLI, so existing commands for the five g
 - An unknown `-g` value is an error that lists the valid game types — the Go CLI silently ran `standard`.
 - Board sizes other than 7x7/11x11/19x19 and maps outside the four above exit with an "isn't available yet" error naming what is valid; 9+ snakes on a 7x7 board and more than 16 snakes exit with the Go engine's `too many snakes for fixed start positions` error.
 - Snake connections are never reused — every `/start`, `/move` and `/end` request opens a fresh TCP connection. Snake servers that close connections between responses without a `Connection: close` header (Rocket's `keep_alive = 0`, i.e. the official Rust starter) silently kill pooled connections mid-game; the Go CLI survives the same servers because its transport evicts connections the server closed before reusing them; this CLI gets the same outcome by not pooling.
+- `-g wrapped` and `-g wrapped_constrictor` wrap the board edges, like Go.
 
 ## More
 

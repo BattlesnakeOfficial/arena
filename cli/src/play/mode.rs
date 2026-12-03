@@ -8,7 +8,7 @@
 //! rejection says the combination "isn't available yet" and lists the
 //! valid values — except the snake-count ceiling, which carries Go's own
 //! `ErrorTooManySnakes` text — the Go CLI silently fell back to standard;
-//! this CLI (which runs arena's five modes, not Go's full surface) refuses
+//! this CLI (which runs arena's seven modes, not Go's full surface) refuses
 //! instead.
 
 use color_eyre::eyre::{Result, eyre};
@@ -30,7 +30,8 @@ pub struct ResolvedGame {
     pub wire_map: String,
 }
 
-const VALID_GAMETYPES: &str = "standard, solo, royale, constrictor, snail_mode";
+const VALID_GAMETYPES: &str =
+    "standard, solo, royale, constrictor, snail_mode, wrapped, wrapped_constrictor";
 const VALID_SIZES: &str = "7x7, 11x11, 19x19";
 
 /// The registry's map IDs in display order — the "valid maps" listing
@@ -52,6 +53,8 @@ fn valid_maps() -> String {
 /// | `royale` | omitted / `royale` | Royale | `royale` | `royale` |
 /// | `standard` | `royale` | Royale | `standard` | `royale` |
 /// | `constrictor` | omitted / `empty` | Constrictor | `constrictor` | `empty` |
+/// | `wrapped` | omitted / `standard` | Wrapped | `wrapped` | `standard` |
+/// | `wrapped_constrictor` | omitted / `empty` | WrappedConstrictor | `wrapped_constrictor` | `empty` |
 /// | `standard` | `snail_mode` | SnailMode | `standard` | `snail_mode` |
 /// | `snail_mode` | omitted / `snail_mode` | SnailMode | `standard` | `snail_mode` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
@@ -116,6 +119,20 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "constrictor".into(),
             wire_map: "empty".into(),
         },
+        // Wrapped: the board edges wrap (Go's `wrapped` ruleset, the 2022
+        // tournament mode). Pairs with the standard map only.
+        ("wrapped", None) | ("wrapped", Some("standard")) => ResolvedGame {
+            mode: engine_core::GameMode::Wrapped,
+            wire_ruleset: "wrapped".into(),
+            wire_map: "standard".into(),
+        },
+        // Wrapped constrictor: wrapping edges plus constrictor's
+        // no-food/always-grow stages; the `empty` map, like constrictor.
+        ("wrapped_constrictor", None) | ("wrapped_constrictor", Some("empty")) => ResolvedGame {
+            mode: engine_core::GameMode::WrappedConstrictor,
+            wire_ruleset: "wrapped_constrictor".into(),
+            wire_map: "empty".into(),
+        },
         // Snail Mode was a community map on the standard ruleset, so it
         // announces itself as exactly that — both here and via -g snail_mode.
         ("snail_mode", None) | ("snail_mode", Some("snail_mode")) => ResolvedGame {
@@ -129,7 +146,16 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_map: "snail_mode".into(),
         },
         (g, Some(m))
-            if ["standard", "solo", "royale", "constrictor", "snail_mode"].contains(&g) =>
+            if [
+                "standard",
+                "solo",
+                "royale",
+                "constrictor",
+                "snail_mode",
+                "wrapped",
+                "wrapped_constrictor",
+            ]
+            .contains(&g) =>
         {
             return Err(invalid_pair(m));
         }
@@ -271,10 +297,32 @@ mod tests {
                 "standard",
                 "snail_mode",
             ),
+            ("wrapped", None, GameMode::Wrapped, "wrapped", "standard"),
+            (
+                "wrapped",
+                Some("standard"),
+                GameMode::Wrapped,
+                "wrapped",
+                "standard",
+            ),
+            (
+                "wrapped_constrictor",
+                None,
+                GameMode::WrappedConstrictor,
+                "wrapped_constrictor",
+                "empty",
+            ),
+            (
+                "wrapped_constrictor",
+                Some("empty"),
+                GameMode::WrappedConstrictor,
+                "wrapped_constrictor",
+                "empty",
+            ),
         ];
-        // 12 rows: the table in the plan counts `-m` omitted and the row
+        // 16 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 12);
+        assert_eq!(expected.len(), 16);
         for (g, m, mode, wire_ruleset, wire_map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -291,6 +339,9 @@ mod tests {
             ("constrictor", "standard"),
             ("snail_mode", "royale"),
             ("solo", "empty"),
+            ("wrapped", "royale"),
+            ("wrapped", "empty"),
+            ("wrapped_constrictor", "standard"),
         ] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
@@ -300,7 +351,10 @@ mod tests {
                 "{g} {m}: {err}"
             );
             assert!(
-                err.contains("valid game types: standard, solo, royale, constrictor, snail_mode"),
+                err.contains(
+                    "valid game types: standard, solo, royale, constrictor, snail_mode, \
+                     wrapped, wrapped_constrictor"
+                ),
                 "{g} {m}: {err}"
             );
             assert!(
@@ -314,14 +368,17 @@ mod tests {
     /// a silent standard fallback.
     #[test]
     fn unrun_go_gametypes_and_maps_are_rejected() {
-        for g in ["wrapped", "wrapped_constrictor", "hz_rings", "squad"] {
+        for g in ["hz_rings", "squad"] {
             let err = resolve_mode(g, None).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("game type '{g}' isn't available yet")),
                 "{g}: {err}"
             );
             assert!(
-                err.contains("valid game types: standard, solo, royale, constrictor, snail_mode"),
+                err.contains(
+                    "valid game types: standard, solo, royale, constrictor, snail_mode, \
+                     wrapped, wrapped_constrictor"
+                ),
                 "{g}: {err}"
             );
         }

@@ -1,7 +1,7 @@
 //! `battlesnake play`: run a complete Battlesnake game locally against
 //! snake URLs over HTTP — no arena account, no config file, no network
 //! beyond the snake URLs (ported from the Go CLI's `cli/commands/play.go`,
-//! running arena's five game modes through `engine-core`).
+//! running arena's seven game modes through `engine-core`).
 
 pub mod board_server;
 pub mod board_view;
