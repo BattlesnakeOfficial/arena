@@ -44,6 +44,7 @@ pub mod battlesnake;
 mod branding_tests;
 #[cfg(test)]
 mod challenge_leak_tests;
+pub mod challenges;
 pub mod claim;
 pub mod customizations;
 pub mod engine_host;
@@ -123,6 +124,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/games", get(api::games::list_games))
         .route("/games/{id}/details", get(api::games::show_game))
         .route("/games/status", post(api::games::batch_game_status))
+        // Solo Challenge start (DEV-2118) — same shared game-creation budget
+        .route(
+            "/challenges/{slug}/start",
+            post(api::challenges::start_challenge),
+        )
         .route("/admin/stats", get(admin::stats_json))
         .route("/stats", get(stats::stats_json))
         // Leaderboard API endpoints
@@ -372,6 +378,17 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             axum::routing::post(game::remove_battlesnake),
         )
         .route("/games/flow/{id}/search", get(game::search_battlesnakes))
+        // Solo Challenges (DEV-2118): public pages + one-click start. The
+        // listing, page, and start all 404 identically for unknown and
+        // unreleased slugs; with PRODUCTION empty nothing renders. The start
+        // route answers GET with the branded 404 (the router fallback's own
+        // handler) so method-probing sees nothing either — no bare 405.
+        .route("/challenges", get(challenges::list_challenges))
+        .route("/challenges/{slug}", get(challenges::show_challenge))
+        .route(
+            "/challenges/{slug}/start",
+            get(not_found_page).post(challenges::start_challenge),
+        )
         // Leaderboard routes
         .route("/leaderboards", get(leaderboard::list_leaderboards))
         .route("/leaderboards/{id}", get(leaderboard::show_leaderboard))

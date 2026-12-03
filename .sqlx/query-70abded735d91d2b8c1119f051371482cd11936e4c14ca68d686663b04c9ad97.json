@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO game_creation_attempts (user_id, source, attempted_at)\n             VALUES ($1, 'api', NOW() - INTERVAL '8 minutes'),\n                    ($1, 'web', NOW() - INTERVAL '2 minutes'),\n                    ($1, 'api', NOW() - INTERVAL '2 minutes')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70abded735d91d2b8c1119f051371482cd11936e4c14ca68d686663b04c9ad97"
+}

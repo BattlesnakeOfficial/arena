@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CEIL(EXTRACT(EPOCH FROM (\n                   attempted_at + make_interval(mins => $2) - NOW()\n               )))::bigint AS \"retry_seconds?\"\n           FROM game_creation_attempts\n           WHERE user_id = $1\n             AND attempted_at > NOW() - make_interval(mins => $2)\n           ORDER BY attempted_at ASC\n           OFFSET $3\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "retry_seconds?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c3085196b0bbf080f89c2435f6fd72420c5cef3e8ce3ea75b3d6fe9da00db445"
+}
