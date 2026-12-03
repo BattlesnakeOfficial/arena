@@ -52,7 +52,7 @@ pub fn place_food_randomly(rng: &mut impl Rng, board: &mut BoardState, n: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::make_board;
+    use crate::test_utils::{make_board, make_snake};
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
@@ -113,6 +113,72 @@ mod tests {
             board.food.len() >= 95,
             "expected >= 95 food spawns, got {}",
             board.food.len()
+        );
+    }
+
+    /// The food-spawn shuffle stream pin (row-major at this commit) —
+    /// NEVER hand-edited. One `maybe_spawn_food` call on 11x11 with two
+    /// fixed-position snakes (corners-first order, 3-segment bodies) and
+    /// `minimum_food: 3, chance: 0` pins the minimum-food branch's exact
+    /// positions: which cells the shuffled `get_unoccupied_points`
+    /// enumeration landed on, snake bodies and adjacency excluded.
+    /// DEV-2147's commit (c) re-captures this for the column-major flip
+    /// (the only sanctioned regeneration); anything else turning it red
+    /// means the food stream moved.
+    #[test]
+    fn food_spawn_positions_pinned() {
+        let settings = StandardSettings {
+            minimum_food: 3,
+            food_spawn_chance: 0,
+            ..StandardSettings::default()
+        };
+
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut board = make_board(
+            11,
+            11,
+            vec![
+                make_snake("a", &[(1, 1), (1, 1), (1, 1)], 100),
+                make_snake("b", &[(1, 9), (1, 9), (1, 9)], 100),
+            ],
+        );
+
+        maybe_spawn_food(&mut rng, &mut board, &settings);
+
+        let actual: Vec<(i32, i32)> = board.food.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(
+            actual.as_slice(),
+            [(5, 2), (10, 10), (2, 8)],
+            "the food spawn stream moved"
+        );
+    }
+
+    /// The food chance-roll stream pin (row-major at this commit) — the
+    /// roll + shuffle interleaving. `chance: 100` fires on every draw but
+    /// `gen_range(0..100) == 0`, so a 25x25 empty board's 30 calls spawn
+    /// 1 food almost every call, each at the shuffled unoccupied cell the
+    /// stream picks after the roll. The exact sequence pins both the roll
+    /// consumption and the shuffle's per-call position.
+    #[test]
+    fn food_chance_roll_pinned() {
+        let settings = StandardSettings {
+            food_spawn_chance: 100,
+            minimum_food: 0,
+            ..StandardSettings::default()
+        };
+
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut board = make_board(25, 25, vec![]);
+
+        for _ in 0..30 {
+            maybe_spawn_food(&mut rng, &mut board, &settings);
+        }
+
+        let actual: Vec<(i32, i32)> = board.food.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(
+            actual.as_slice(),
+            [(14, 10), (16, 7), (18, 1), (1, 8), (19, 20), (7, 22), (14, 13), (21, 12), (2, 9), (4, 20), (0, 18), (23, 20), (24, 13), (22, 22), (10, 8), (14, 6), (18, 12), (6, 12), (6, 8), (6, 5), (21, 17), (5, 1), (16, 18), (16, 8), (9, 1), (9, 15), (7, 2), (17, 7), (21, 19), (12, 2)],
+            "the food chance-roll stream moved"
         );
     }
 
