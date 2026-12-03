@@ -252,14 +252,15 @@ mod tests {
         let user = create_user(&pool, 9006).await?;
 
         // Staggered attempts in a 10-minute window: one at -8 min, two
-        // at -2 min.
-        sqlx::query!(
+        // at -2 min. (Runtime form: test-only SQL doesn't add .sqlx
+        // cache entries.)
+        sqlx::query(
             "INSERT INTO game_creation_attempts (user_id, source, attempted_at)
              VALUES ($1, 'api', NOW() - INTERVAL '8 minutes'),
                     ($1, 'web', NOW() - INTERVAL '2 minutes'),
                     ($1, 'api', NOW() - INTERVAL '2 minutes')",
-            user,
         )
+        .bind(user)
         .execute(&pool)
         .await?;
 
@@ -297,12 +298,13 @@ mod tests {
         // with an out-of-window older row keeps offset 0 on the
         // in-window one.
         let other = create_user(&pool, 9008).await?;
-        sqlx::query!(
+        // Runtime form — same no-cache-entry rule as above.
+        sqlx::query(
             "INSERT INTO game_creation_attempts (user_id, source, attempted_at)
              VALUES ($1, 'api', NOW() - INTERVAL '30 minutes'),
                     ($1, 'api', NOW() - INTERVAL '2 minutes')",
-            other,
         )
+        .bind(other)
         .execute(&pool)
         .await?;
         let retry = game_creation_retry_seconds(&pool, other, 10, 0)

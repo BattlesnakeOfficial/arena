@@ -658,6 +658,11 @@ pub(crate) fn challenges_listing_body(
     live: &[&ChallengeDef],
     cleared: Option<&HashMap<String, HashSet<String>>>,
 ) -> Markup {
+    // Fallback when a signed-in player has NOT cleared a given
+    // challenge: per-tier status is for every signed-in player (DD 8/10)
+    // — they still see "Locked" per tier, exactly as the run page shows
+    // them. Only guests see no badges.
+    let no_clears: HashSet<String> = HashSet::new();
     html! {
         section class="ch-section" {
             div class="page-head" {
@@ -688,9 +693,9 @@ pub(crate) fn challenges_listing_body(
                                 }
                             }
                         }
-                        @if let Some(cleared) = cleared.and_then(|map| map.get(def.slug)) {
+                        @if let Some(map) = cleared {
                             div class="ch-tier-badges" {
-                                (tier_badges(def, cleared))
+                                (tier_badges(def, map.get(def.slug).unwrap_or(&no_clears)))
                             }
                         }
                     }
@@ -701,14 +706,22 @@ pub(crate) fn challenges_listing_body(
 }
 
 /// Per-tier Unlocked/Locked badges — the copy rule: never Free/Paid/
-/// Owned/Arena. Rendered only for signed-in players.
+/// Owned/Arena. Rendered only for signed-in players. Each badge is
+/// labeled with its tier ("Base · Locked", "Hard · Unlocked") so a
+/// listing card never shows two anonymous badges.
 fn tier_badges(def: &ChallengeDef, cleared: &HashSet<String>) -> Markup {
     html! {
-        @if cleared.contains("base") { span class="badge ok" { "Unlocked" } }
-        @else { span class="badge" { "Locked" } }
-        @if def.hard.is_some() {
-            @if cleared.contains("hard") { span class="badge ok" { "Unlocked" } }
+        span class="ch-tier-badge" {
+            span class="ch-tier-label" { "Base" }
+            @if cleared.contains("base") { span class="badge ok" { "Unlocked" } }
             @else { span class="badge" { "Locked" } }
+        }
+        @if def.hard.is_some() {
+            span class="ch-tier-badge" {
+                span class="ch-tier-label" { "Hard" }
+                @if cleared.contains("hard") { span class="badge ok" { "Unlocked" } }
+                @else { span class="badge" { "Locked" } }
+            }
         }
     }
 }
@@ -738,7 +751,9 @@ pub(crate) fn challenge_page_body(
                     div class="ch-tier" {
                         div class="ch-tier-head" {
                             span class="ch-tier-name" { (tier_def.name) }
-                            span class="badge" { (tier_def.setup.board) }
+                            // Distinct from the Locked/Unlocked badge
+                            // styling: this is the board, not a status.
+                            span class="ch-board" { (tier_def.setup.board) }
                             @if signed_in {
                                 @if cleared.contains(*key) {
                                     span class="badge ok" { "Unlocked" }

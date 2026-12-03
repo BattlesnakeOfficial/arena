@@ -2068,12 +2068,17 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .ch-card:hover, .ch-card:focus-visible { border-color: var(--pink); }
 .ch-card h2 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
 .ch-card p { margin: 0; color: var(--muted); font-size: 15.5px; }
-.ch-tier-badges { display: flex; gap: 8px; margin-top: 4px; }
+.ch-tier-badges { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.ch-tier-badge { display: inline-flex; align-items: center; gap: 6px; }
+.ch-tier-label { color: var(--muted); font-size: 14.5px; }
 .ch-tiers { display: grid; gap: 12px; margin-top: 20px; }
 .ch-tier { border: 1px solid var(--hairline); border-radius: 14px; background: var(--card); padding: 18px; }
 .ch-tier-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ch-tier-name { font-weight: 700; font-size: 16px; }
 .ch-tier-rule { color: var(--muted); margin-top: 4px; font-size: 16px; }
+/* The board label on a tier card — deliberately distinct from the
+   Locked/Unlocked .badge styling: it is the board, not a status. */
+.ch-board { font-family: var(--mono); font-size: 14.5px; color: var(--muted); }
 .ch-start { border: 1px solid var(--hairline); border-radius: 14px; background: var(--card); padding: 18px; margin-top: 20px; }
 .ch-start fieldset { border: none; padding: 0; margin: 0 0 16px; }
 .ch-start legend { font-weight: 700; margin-bottom: 8px; font-size: 16px; }
