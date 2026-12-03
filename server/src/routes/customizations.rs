@@ -117,6 +117,7 @@ fn ladder_step(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn catalog_item(
     kind: &str,
     slug: &str,
@@ -125,9 +126,12 @@ fn catalog_item(
     granted: &HashSet<(String, String)>,
     signed_in: bool,
     balance: i64,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Markup {
     let unlocked = item_unlocked(def, kind, slug, granted);
-    let achievement = achievements::for_item(kind, slug);
+    // DEV-2119: a visible item's card must never print an unreleased
+    // achievement's name or rule.
+    let achievement = achievements::for_item_live(kind, slug, now);
 
     html! {
         div .cz-item .locked[!unlocked] {
@@ -166,6 +170,140 @@ pub async fn list_customizations(
     Ok(render_customizations_page(&state, user.as_ref(), page_factory, None).await?)
 }
 
+/// A released non-ladder achievement's card for the "More achievements"
+/// grid (DEV-2119): `ladder_step`'s card without the step marker/rail.
+fn released_card(
+    achievement: Achievement,
+    granted: &HashSet<(String, String)>,
+    share_href: Option<&str>,
+) -> Markup {
+    let def = achievement.def();
+    let unlocked = achievement_unlocked(achievement, granted);
+    html! {
+        div class="cz-item" {
+            div class="cz-step-heading" {
+                h3 { (def.name) }
+                span class=(if unlocked { "cz-step-state badge ok" } else { "cz-step-state badge" }) {
+                    @if unlocked { "Unlocked" } @else { "Locked" }
+                }
+                @if let Some(href) = share_href {
+                    a class="cz-share-link" href=(href) { "Share" }
+                }
+            }
+            p class="cz-step-description" { (def.description) }
+            div class="cz-step-rewards" {
+                (ladder_reward(Head::KIND, def.head.slug(), &def.head.image_url(), &def.head.def()))
+                @if let Some(tail) = def.tail {
+                    (ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+                }
+            }
+        }
+    }
+}
+
+/// The achievements page body (DEV-2119: extracted from the handler so
+/// tests can drive it with fixture registries and an injectable `now`).
+/// Order: head + tabs + guest note, the Getting Started ladder
+/// (byte-identical), a "More achievements" grid for released non-ladder
+/// achievements, then the "Coming soon" teaser section — the ONLY
+/// player-facing pre-release presence, carrying no name, slug, rule, or
+/// art: a CSS silhouette plus a countdown (server-rendered UTC fallback;
+/// achievement-teaser.js renders local time + remaining).
+fn achievements_body(
+    user: Option<&User>,
+    granted: &HashSet<(String, String)>,
+    earned: &HashSet<String>,
+    challenges: &[customizations::challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Markup {
+    let next_up = user.and_then(|_| {
+        Achievement::GETTING_STARTED
+            .iter()
+            .position(|achievement| !achievement_unlocked(*achievement, granted))
+    });
+    // Released non-ladder achievements (DEV-2742 fills this; empty today).
+    let more: Vec<Achievement> = Achievement::ALL
+        .iter()
+        .filter(|a| !Achievement::GETTING_STARTED.contains(a) && a.def().release.live(now))
+        .copied()
+        .collect();
+    // Teaser windows: release instants only — no names, no slugs.
+    let mut teaser_items: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
+    for achievement in Achievement::ALL {
+        let release = achievement.def().release;
+        if release.teaser(now)
+            && let Some(schedule) = release.schedule()
+        {
+            teaser_items.push(schedule.release_at);
+        }
+    }
+    for def in challenges {
+        if def.release.teaser(now)
+            && let Some(schedule) = def.release.schedule()
+        {
+            teaser_items.push(schedule.release_at);
+        }
+    }
+    html! {
+        div class="page-head" { h1 { "Achievements" } }
+        (customization_tabs(true))
+        @if user.is_none() { (guest_sign_in_note()) }
+        section class="cz-ladder-section" {
+            h2 { "Getting Started" }
+            ol class="cz-ladder" {
+                @for (index, achievement) in Achievement::GETTING_STARTED.into_iter().enumerate() {
+                    @let share_href = user.and_then(|u| {
+                        earned.contains(achievement.slug()).then(|| {
+                            format!("/achievements/{}/{}", achievement.slug(), u.user_id)
+                        })
+                    });
+                    (ladder_step(achievement, index, granted, next_up == Some(index), share_href.as_deref()))
+                }
+            }
+            div class="cz-ladder-foot" {
+                p { "To wear these rewards, have your snake declare them from its root endpoint." }
+                a class="cz-catalog-link" href="/customizations" { "Browse the full catalog" }
+            }
+        }
+        @if !more.is_empty() {
+            section class="cz-ladder-section" {
+                h2 { "More achievements" }
+                div class="cz-grid cz-more-grid" {
+                    @for achievement in more {
+                        @let share_href = user.and_then(|u| {
+                            earned.contains(achievement.slug()).then(|| {
+                                format!("/achievements/{}/{}", achievement.slug(), u.user_id)
+                            })
+                        });
+                        (released_card(achievement, granted, share_href.as_deref()))
+                    }
+                }
+            }
+        }
+        @if !teaser_items.is_empty() {
+            section class="cz-coming-section" {
+                h2 { "Coming soon" }
+                ul class="cz-coming-list" {
+                    @for release_at in teaser_items {
+                        li class="cz-coming-card" {
+                            div class="cz-coming-art" aria-hidden="true" { }
+                            span class="sr-only" { "A new unlock is coming to Battlesnake" }
+                            time class="cz-coming-countdown"
+                                datetime=(release_at.to_rfc3339())
+                                data-countdown-until=(release_at.timestamp()) {
+                                "Unlocks " (release_at.format("%Y-%m-%d %H:%M UTC"))
+                            }
+                        }
+                    }
+                }
+                // Rides inside the section so it loads only when a teaser
+                // exists. External script tag only — no inline JS.
+                script src=(crate::arena_assets::asset_url("achievement-teaser.js")) { }
+            }
+        }
+    }
+}
+
 /// GET /customizations/achievements — browse the Getting Started ladder.
 pub async fn achievements_page(
     State(state): State<AppState>,
@@ -186,36 +324,105 @@ pub async fn achievements_page(
             .wrap_err("Failed to fetch earned achievements")?,
         None => HashSet::new(),
     };
-    let next_up = user.as_ref().and_then(|_| {
-        Achievement::GETTING_STARTED
-            .iter()
-            .position(|achievement| !achievement_unlocked(*achievement, &granted))
-    });
     Ok(page_factory.create_page(
         "Achievements".to_string(),
-        Box::new(html! {
-            div class="page-head" { h1 { "Achievements" } }
-            (customization_tabs(true))
-            @if user.is_none() { (guest_sign_in_note()) }
-            section class="cz-ladder-section" {
-                h2 { "Getting Started" }
-                ol class="cz-ladder" {
-                    @for (index, achievement) in Achievement::GETTING_STARTED.into_iter().enumerate() {
-                        @let share_href = user.as_ref().and_then(|u| {
-                            earned.contains(achievement.slug()).then(|| {
-                                format!("/achievements/{}/{}", achievement.slug(), u.user_id)
-                            })
-                        });
-                        (ladder_step(achievement, index, &granted, next_up == Some(index), share_href.as_deref()))
-                    }
+        Box::new(achievements_body(
+            user.as_ref(),
+            &granted,
+            &earned,
+            customizations::challenges::production_registry(),
+            chrono::Utc::now(),
+        )),
+    ))
+}
+
+/// The catalog page body (DEV-2119: extracted from the handler so tests
+/// can drive it with fixture registries and an injectable `now`).
+fn catalog_body(
+    user: Option<&User>,
+    granted: &HashSet<(String, String)>,
+    balance: i64,
+    legacy_tokens: i64,
+    redeem_error: Option<&str>,
+    challenges: &[customizations::challenges::ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Markup {
+    html! {
+        div class="page-head" {
+            h1 { "Customizations" }
+            div class="sub" {
+                "Heads and tails your snakes can wear. A " (root_endpoint_note())
+                "; locked customizations fall back to the default."
+            }
+        }
+        (customization_tabs(false))
+
+        @if user.is_some() {
+            @if let Some(message) = redeem_error {
+                p role="alert" { (message) }
+            }
+            form class="form-stack cz-redeem" method="post" action="/customizations/redeem" {
+                div class="field" {
+                    label for="redeem-code" { "Redeem a code" }
+                    input id="redeem-code" type="text" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false";
                 }
-                div class="cz-ladder-foot" {
-                    p { "To wear these rewards, have your snake declare them from its root endpoint." }
-                    a class="cz-catalog-link" href="/customizations" { "Browse the full catalog" }
+                button type="submit" class="btn solid" { "Redeem" }
+            }
+            div class="cz-token-panel" aria-label="Token unlocks" {
+                h2 { "Token unlocks" }
+                p class="cz-note" { (balance) " unlock token(s) available" }
+                @if legacy_tokens > 0 {
+                    p class="cz-note" { "includes " (legacy_tokens) " token" @if legacy_tokens != 1 { "s" } " from your play points" }
+                }
+                p class="cz-note" { "1 token for every week your snakes play a game; each unlock uses 1 token." }
+                @if balance == 0 {
+                    p class="cz-note" { "To earn a token, one of your snakes needs to play a game this week." }
                 }
             }
-        }),
-    ))
+        }
+
+        @if user.is_none() {
+            (guest_sign_in_note())
+        }
+
+        @for group in Group::ALL {
+            {
+                // DEV-2119: an item rewarded only by unreleased defs must
+                // not appear in the catalog, grant holders included.
+                @let heads: Vec<_> = Head::ALL.iter().filter(|h| h.def().group == *group && (group.availability() != Availability::Hidden || granted.contains(&(Head::KIND.to_string(), h.slug().to_string()))) && customizations::release::item_live(challenges, Head::KIND, h.slug(), now)).collect();
+                @let tails: Vec<_> = Tail::ALL.iter().filter(|t| t.def().group == *group && (group.availability() != Availability::Hidden || granted.contains(&(Tail::KIND.to_string(), t.slug().to_string()))) && customizations::release::item_live(challenges, Tail::KIND, t.slug(), now)).collect();
+                @if !heads.is_empty() || !tails.is_empty() {
+                    section class="cz-group" {
+                        div class="cz-group-head" {
+                            h2 { (group.title()) }
+                            span class="cz-count" {
+                                (heads.len() + tails.len()) " items"
+                            }
+                            @if *group == Group::GettingStarted {
+                                a class="cz-ladder-link" href="/customizations/achievements" { "See the achievement ladder" }
+                            }
+                        }
+                        @if !heads.is_empty() {
+                            h3 class="cz-kind" { "Heads" }
+                            div class="cz-grid" {
+                                @for head in &heads {
+                                    (catalog_item(Head::KIND, head.slug(), &head.image_url(), &head.def(), granted, user.is_some(), balance, now))
+                                }
+                            }
+                        }
+                        @if !tails.is_empty() {
+                            h3 class="cz-kind" { "Tails" }
+                            div class="cz-grid" {
+                                @for tail in &tails {
+                                    (catalog_item(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def(), granted, user.is_some(), balance, now))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn render_customizations_page(
@@ -241,80 +448,15 @@ async fn render_customizations_page(
 
     Ok(page_factory.create_page(
         "Customizations".to_string(),
-        Box::new(html! {
-            div class="page-head" {
-                h1 { "Customizations" }
-                div class="sub" {
-                    "Heads and tails your snakes can wear. A " (root_endpoint_note())
-                    "; locked customizations fall back to the default."
-                }
-            }
-            (customization_tabs(false))
-
-            @if user.is_some() {
-                @if let Some(message) = redeem_error {
-                    p role="alert" { (message) }
-                }
-                form class="form-stack cz-redeem" method="post" action="/customizations/redeem" {
-                    div class="field" {
-                        label for="redeem-code" { "Redeem a code" }
-                        input id="redeem-code" type="text" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false";
-                    }
-                    button type="submit" class="btn solid" { "Redeem" }
-                }
-                div class="cz-token-panel" aria-label="Token unlocks" {
-                    h2 { "Token unlocks" }
-                    p class="cz-note" { (balance) " unlock token(s) available" }
-                    @if legacy_tokens > 0 {
-                        p class="cz-note" { "includes " (legacy_tokens) " token" @if legacy_tokens != 1 { "s" } " from your play points" }
-                    }
-                    p class="cz-note" { "1 token for every week your snakes play a game; each unlock uses 1 token." }
-                    @if balance == 0 {
-                        p class="cz-note" { "To earn a token, one of your snakes needs to play a game this week." }
-                    }
-                }
-            }
-
-            @if user.is_none() {
-                (guest_sign_in_note())
-            }
-
-            @for group in Group::ALL {
-                {
-                    @let heads: Vec<_> = Head::ALL.iter().filter(|h| h.def().group == *group && (group.availability() != Availability::Hidden || granted.contains(&(Head::KIND.to_string(), h.slug().to_string())))).collect();
-                    @let tails: Vec<_> = Tail::ALL.iter().filter(|t| t.def().group == *group && (group.availability() != Availability::Hidden || granted.contains(&(Tail::KIND.to_string(), t.slug().to_string())))).collect();
-                    @if !heads.is_empty() || !tails.is_empty() {
-                        section class="cz-group" {
-                            div class="cz-group-head" {
-                                h2 { (group.title()) }
-                                span class="cz-count" {
-                                    (heads.len() + tails.len()) " items"
-                                }
-                                @if *group == Group::GettingStarted {
-                                    a class="cz-ladder-link" href="/customizations/achievements" { "See the achievement ladder" }
-                                }
-                            }
-                            @if !heads.is_empty() {
-                                h3 class="cz-kind" { "Heads" }
-                                div class="cz-grid" {
-                                    @for head in &heads {
-                                        (catalog_item(Head::KIND, head.slug(), &head.image_url(), &head.def(), &granted, user.is_some(), balance))
-                                    }
-                                }
-                            }
-                            @if !tails.is_empty() {
-                                h3 class="cz-kind" { "Tails" }
-                                div class="cz-grid" {
-                                    @for tail in &tails {
-                                        (catalog_item(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def(), &granted, user.is_some(), balance))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }),
+        Box::new(catalog_body(
+            user,
+            &granted,
+            balance,
+            legacy_tokens,
+            redeem_error,
+            customizations::challenges::production_registry(),
+            chrono::Utc::now(),
+        )),
     ))
 }
 
@@ -330,7 +472,14 @@ pub async fn redeem_code(
     flasher: Flasher,
     Form(form): Form<RedeemCodeForm>,
 ) -> ServerResult<axum::response::Response, StatusCode> {
-    let outcome = codes::redeem(&state.db, user.user_id, &form.code).await?;
+    let outcome = codes::redeem(
+        &state.db,
+        user.user_id,
+        &form.code,
+        customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?;
     let (status, message) = match outcome {
         RedeemOutcome::Granted { name, kind, slug } => {
             if let Err(error) = flasher
@@ -350,6 +499,9 @@ pub async fn redeem_code(
             StatusCode::CONFLICT,
             "You already unlocked this item. The code wasn't used.",
         ),
+        // DEV-2119: generic on purpose — the item is not released yet, so
+        // the message must not name what the code unlocks.
+        RedeemOutcome::NotYetAvailable => (StatusCode::CONFLICT, "This code is not available yet"),
         RedeemOutcome::RateLimited => (
             StatusCode::TOO_MANY_REQUESTS,
             "Too many failed redemptions. Try again later",
@@ -374,7 +526,15 @@ pub async fn unlock_customization(
     flasher: Flasher,
     Form(form): Form<UnlockForm>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
-    match customizations::unlock_with_token(&state.db, user.user_id, &form.kind, &form.slug).await?
+    match customizations::unlock_with_token(
+        &state.db,
+        user.user_id,
+        &form.kind,
+        &form.slug,
+        customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+    )
+    .await?
     {
         UnlockOutcome::Unlocked(name) => {
             if let Err(error) = flasher.add_flash(format!("Unlocked {name}")).await {
@@ -878,8 +1038,10 @@ mod tests {
             )
         {
             let achievement = achievements::for_item(kind, slug).unwrap();
-            let guest = catalog_item(kind, slug, &url, &def, &owned, false, 0).into_string();
-            let locked = catalog_item(kind, slug, &url, &def, &owned, true, 4).into_string();
+            let guest = catalog_item(kind, slug, &url, &def, &owned, false, 0, chrono::Utc::now())
+                .into_string();
+            let locked = catalog_item(kind, slug, &url, &def, &owned, true, 4, chrono::Utc::now())
+                .into_string();
             for card in [&guest, &locked] {
                 assert!(card.contains(achievement.name));
                 assert!(card.contains(achievement.description));
@@ -895,7 +1057,9 @@ mod tests {
                 }
             }
             owned.insert((kind.to_string(), slug.to_string()));
-            let unlocked = catalog_item(kind, slug, &url, &def, &owned, true, 4).into_string();
+            let unlocked =
+                catalog_item(kind, slug, &url, &def, &owned, true, 4, chrono::Utc::now())
+                    .into_string();
             assert!(unlocked.contains("Unlocked"));
             assert!(!unlocked.contains("cz-unlock-form"));
         }
@@ -1015,5 +1179,207 @@ mod tests {
             .status(),
             StatusCode::CONFLICT
         );
+    }
+
+    // --- DEV-2119: release-gated rendering ---------------------------------
+
+    /// A test-only registry rewarding the antelope head with a schedule.
+    fn antelope_challenge(
+        teaser_at: Option<chrono::DateTime<chrono::Utc>>,
+        release_at: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<customizations::challenges::ChallengeDef> {
+        vec![customizations::challenges::ChallengeDef {
+            slug: "fixture_antelope",
+            name: "Fixture Antelope",
+            description: "Test-only fixture rewarding an antelope head.",
+            reward: Some(customizations::challenges::ChallengeReward {
+                head: Head::Antelope,
+                tail: None,
+            }),
+            set: None,
+            base: customizations::challenges::ChallengeTierDef {
+                name: "Base",
+                setup: customizations::challenges::SoloSetup { board: "7x7" },
+                check: customizations::challenges::ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+            release: customizations::release::Release::scheduled(teaser_at, release_at),
+        }]
+    }
+
+    #[test]
+    fn unreleased_reward_items_are_invisible() {
+        let now = chrono::Utc::now();
+        let future = now + chrono::Duration::hours(1);
+        let past = now - chrono::Duration::hours(1);
+
+        // Unreleased: the antelope HEAD (the fixture's reward) vanishes
+        // from the catalog — grant holders included. The antelope TAIL is
+        // unrewarded, so it stays visible (no over-hiding).
+        let hidden = catalog_body(
+            None,
+            &HashSet::new(),
+            0,
+            0,
+            None,
+            &antelope_challenge(None, future),
+            now,
+        )
+        .into_string();
+        assert!(!hidden.contains("head: antelope"), "unreleased head leaked");
+        assert!(!hidden.contains("snakes/heads/antelope.svg"));
+        assert!(
+            hidden.contains("tail: antelope"),
+            "the unrewarded tail stays visible"
+        );
+        // Sanity: the page itself still renders.
+        assert!(hidden.contains("<h1>Customizations</h1>"));
+        assert!(hidden.contains("head: default"));
+
+        // A grant holder sees the same hidden catalog (round-2 review):
+        // imported and admin-granted holders are in scope, and a
+        // regression like `item_live(...) || granted.contains(...)` would
+        // leak the head's slug, name, and art to them while the
+        // empty-granted render above still passes.
+        let mut holder = HashSet::new();
+        holder.insert((Head::KIND.to_string(), "antelope".to_string()));
+        let holder_hidden = catalog_body(
+            None,
+            &holder,
+            0,
+            0,
+            None,
+            &antelope_challenge(None, future),
+            now,
+        )
+        .into_string();
+        assert!(
+            !holder_hidden.contains("head: antelope"),
+            "unreleased head leaked to a grant holder"
+        );
+        assert!(!holder_hidden.contains("snakes/heads/antelope.svg"));
+        // The display name "Antelope" belongs to both the hidden head and
+        // the visible unrewarded tail; only the tail's card may print it
+        // (its title attribute and text node — two occurrences).
+        assert_eq!(hidden.matches("Antelope").count(), 2);
+        assert_eq!(holder_hidden.matches("Antelope").count(), 2);
+
+        // Released: it reappears, and a granted user sees the Unlocked
+        // badge on the now-visible card.
+        let mut granted = HashSet::new();
+        granted.insert((Head::KIND.to_string(), "antelope".to_string()));
+        let shown = catalog_body(
+            None,
+            &granted,
+            0,
+            0,
+            None,
+            &antelope_challenge(None, past),
+            now,
+        )
+        .into_string();
+        assert!(shown.contains("head: antelope"));
+        assert!(shown.contains("media.battlesnake.com/snakes/heads/antelope.svg"));
+        let antelope_card = shown
+            .split("head: antelope")
+            .next()
+            .and_then(|before| before.rfind("<div class=\"cz-item"))
+            .map(|start| &shown[start..])
+            .expect("antelope card");
+        assert!(antelope_card.contains("badge ok"));
+        assert!(antelope_card.contains("Unlocked"));
+
+        // Mirror for the achievements page's catalog-side sections: the
+        // unrewarded tail is absent there regardless (only ladder rewards
+        // render, and all five are live) — the ladder is untouched.
+        let achievements_hidden = achievements_body(
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            &antelope_challenge(None, future),
+            now,
+        )
+        .into_string();
+        assert!(!achievements_hidden.contains("head: antelope"));
+        assert!(!achievements_hidden.contains("snakes/heads/antelope.svg"));
+    }
+
+    #[test]
+    fn teaser_window_renders_silhouette_and_countdown_only() {
+        let now = chrono::Utc::now();
+        let release_at = now + chrono::Duration::hours(24);
+        let teaser_at = now - chrono::Duration::hours(1);
+        let registry = antelope_challenge(Some(teaser_at), release_at);
+
+        let page =
+            achievements_body(None, &HashSet::new(), &HashSet::new(), &registry, now).into_string();
+        assert!(page.contains("Coming soon"));
+        assert!(page.contains(&format!("datetime=\"{}\"", release_at.to_rfc3339())));
+        assert!(page.contains(&format!(
+            "data-countdown-until=\"{}\"",
+            release_at.timestamp()
+        )));
+        assert!(page.contains("A new unlock is coming to Battlesnake"));
+        assert!(page.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
+        // The no-leak rule, scoped to the teaser section: nothing there
+        // names, rules, or depicts the item. (The LIVE ladder's swatches
+        // legitimately carry media.battlesnake.com art URLs, so the
+        // forbidden-media assertion runs against the teaser section
+        // only.) The teaser item's identifiers are also absent from the
+        // whole page — nothing else on it names them.
+        let teaser_section = page
+            .split("cz-coming-section")
+            .nth(1)
+            .expect("teaser section")
+            .split("</section>")
+            .next()
+            .expect("teaser section end");
+        assert!(!teaser_section.contains("<img"));
+        assert!(!teaser_section.contains("media.battlesnake.com"));
+        for forbidden in [
+            "Fixture Antelope",
+            "fixture_antelope",
+            "Test-only fixture rewarding an antelope head",
+            "antelope",
+            "/og/customizations/",
+        ] {
+            assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+        }
+
+        // Before teaser_at: nothing at all.
+        let before = achievements_body(
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            &registry,
+            teaser_at - chrono::Duration::hours(1),
+        )
+        .into_string();
+        assert!(!before.contains("Coming soon"));
+        assert!(!before.contains("cz-coming"));
+        assert!(!before.contains("data-countdown-until"));
+        assert!(!before.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
+        assert!(!before.contains("Fixture Antelope"));
+
+        // After release: no silhouette; released challenges leave this
+        // page entirely (their home is DEV-2118's surface).
+        let after = achievements_body(
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            &registry,
+            release_at + chrono::Duration::hours(1),
+        )
+        .into_string();
+        assert!(!after.contains("Coming soon"));
+        assert!(!after.contains("cz-coming"));
+        assert!(!after.contains("Fixture Antelope"));
+        assert!(!after.contains("head: antelope"));
+        // The Getting Started ladder is untouched throughout.
+        for body in [&page, &before, &after] {
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(body.contains(achievement.def().name));
+            }
+        }
     }
 }

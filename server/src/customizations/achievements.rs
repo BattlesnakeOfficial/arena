@@ -7,6 +7,7 @@ use sqlx::{Connection as _, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{Head, Tail};
+use crate::customizations::release::Release;
 use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
 use crate::models::game::GameType;
 use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -20,12 +21,16 @@ pub enum Achievement {
     LadderRegular,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct AchievementDef {
     pub name: &'static str,
     pub description: &'static str,
     pub head: Head,
     pub tail: Option<Tail>,
+    /// DEV-2119: when this achievement becomes public. `Release::LIVE`
+    /// for the original five (all live now); `PRODUCTION` stays live-only
+    /// until DEV-2742 ships Season 1 definitions.
+    pub release: Release,
 }
 
 impl Achievement {
@@ -83,30 +88,35 @@ impl Achievement {
                 description: "Win a finished game with at least 2 snakes.",
                 head: Head::Frog,
                 tail: None,
+                release: Release::LIVE,
             },
             Self::SlowAndSteady => AchievementDef {
                 name: "Slow and Steady",
                 description: "Play 3,000 ladder games across your snakes (about a week with a snake on every ladder).",
                 head: Head::Turtle,
                 tail: Some(Tail::Turtle),
+                release: Release::LIVE,
             },
             Self::ConstrictorChamp => AchievementDef {
                 name: "Constrictor Champ",
                 description: "Win a finished Constrictor game with at least 2 snakes.",
                 head: Head::Subway,
                 tail: Some(Tail::Subway),
+                release: Release::LIVE,
             },
             Self::CrowdPleaser => AchievementDef {
                 name: "Crowd Pleaser",
                 description: "Win a finished game with at least 4 snakes.",
                 head: Head::Monkey,
                 tail: Some(Tail::Monkey),
+                release: Release::LIVE,
             },
             Self::LadderRegular => AchievementDef {
                 name: "Ladder Regular",
                 description: "Win 1,000 ladder games across your snakes (about a week for a snake that wins a third of its games).",
                 head: Head::Judge,
                 tail: Some(Tail::Judge),
+                release: Release::LIVE,
             },
         }
     }
@@ -116,6 +126,24 @@ pub fn for_item(kind: &str, slug: &str) -> Option<AchievementDef> {
     Achievement::ALL
         .into_iter()
         .map(Achievement::def)
+        .find(|def| {
+            (kind == Head::KIND && slug == def.head.slug())
+                || (kind == Tail::KIND && def.tail.is_some_and(|tail| slug == tail.slug()))
+        })
+}
+
+/// The first LIVE achievement rewarding this item — [`for_item`], filtered
+/// by release (DEV-2119): a card for a visible item must never print an
+/// unreleased achievement's name or rule.
+pub fn for_item_live(
+    kind: &str,
+    slug: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<AchievementDef> {
+    Achievement::ALL
+        .into_iter()
+        .map(Achievement::def)
+        .filter(|def| def.release.live(now))
         .find(|def| {
             (kind == Head::KIND && slug == def.head.slug())
                 || (kind == Tail::KIND && def.tail.is_some_and(|tail| slug == tail.slug()))
@@ -145,6 +173,7 @@ pub async fn earned_slugs(pool: &PgPool, user_id: Uuid) -> cja::Result<HashSet<S
 pub async fn earned_for_profile(
     pool: &PgPool,
     user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> cja::Result<Vec<(Achievement, chrono::DateTime<chrono::Utc>)>> {
     let rows = sqlx::query!(
         "SELECT achievement, earned_at FROM achievement_earns
@@ -160,18 +189,24 @@ pub async fn earned_for_profile(
         .filter_map(|row| {
             Achievement::from_slug(&row.achievement).map(|achievement| (achievement, row.earned_at))
         })
+        // DEV-2119: unreleased achievements have no earns through code
+        // paths; this filter is the profile page's share of the gate.
+        .filter(|(achievement, _)| achievement.def().release.live(now))
         .collect())
 }
 
 /// The game and snake that produced a rule fire, recorded on live earns.
 /// `battlesnake_id` is the winning/linked snake's id; the participants
 /// query inner-joins `battlesnakes` on the coalesced id, so it is never
-/// NULL at runtime.
+/// NULL at runtime. `started_at` is the game's `created_at` — load-bearing
+/// for DEV-2119's release gate: a game that started before an item's
+/// release never earns it, even if it finishes after.
 #[derive(Debug, Clone)]
 struct Provenance {
     game_id: Uuid,
     battlesnake_id: Uuid,
     snake_name: String,
+    started_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Default, Clone)]
@@ -526,6 +561,12 @@ async fn count_rule_satisfied(
     user_id: Uuid,
     achievement: Achievement,
 ) -> cja::Result<bool> {
+    // DEV-2119: fail closed. The shared count machinery counts unfiltered
+    // history; a scheduled count rule must ship its own release-filtered
+    // query (DEV-2742 handoff). Until then it simply never fires.
+    if achievement.def().release.is_scheduled() {
+        return Ok(false);
+    }
     let (cap, wins) = match achievement {
         Achievement::SlowAndSteady => (3_000, false),
         Achievement::LadderRegular => (1_000, true),
@@ -576,10 +617,42 @@ async fn verified_live_provenance(
     }
 }
 
-async fn award_owner(
+/// The production release lookup: each achievement's code-defined
+/// schedule. A parameter so tests can schedule a live-enum achievement
+/// (e.g. CrowdPleaser) without `#[cfg(test)]` variants.
+pub fn def_release(achievement: Achievement) -> Release {
+    achievement.def().release
+}
+
+/// DEV-2119's generic release gate, shared by [`award_owner`] and
+/// [`record_earns`]: whether this call may award or record `achievement`.
+/// Backfill (`live == None`) never touches scheduled achievements —
+/// "new achievements get no historical backfill" holds by construction.
+/// Live calls require the achievement's provenance game to have STARTED
+/// at/after release; an EMPTY provenance slot fails closed for scheduled
+/// achievements. [`WinFlags::provenance_for`] slots are `Some` exactly
+/// when the rule's flag gate passed, so this covers win- and count-family
+/// fires and the both-items-held verification path alike.
+fn released_for_call(
+    releases: &impl Fn(Achievement) -> Release,
+    live: Option<&WinFlags>,
+    achievement: Achievement,
+) -> bool {
+    let release = releases(achievement);
+    match live {
+        None => !release.is_scheduled(),
+        Some(flags) => match flags.provenance_for(achievement) {
+            Some(provenance) => release.earnable_by(provenance.started_at),
+            None => !release.is_scheduled(),
+        },
+    }
+}
+
+async fn award_owner<F: Fn(Achievement) -> Release>(
     conn: &mut PgConnection,
     user_id: Uuid,
     live: Option<WinFlags>,
+    releases: F,
 ) -> cja::Result<AwardResult> {
     let existing = sqlx::query_as!(
         ExistingGrant,
@@ -597,6 +670,12 @@ async fn award_owner(
     let mut fired: Vec<Achievement> = Vec::new();
     for achievement in Achievement::ALL {
         let def = achievement.def();
+        // DEV-2119: the generic release gate — ahead of the rule match so
+        // every current and future variant inherits it (see
+        // [`released_for_call`]).
+        if !released_for_call(&releases, live.as_ref(), achievement) {
+            continue;
+        }
         let head_owned = owned.contains(&(Head::KIND.to_string(), def.head.slug().to_string()));
         let tail_owned = def
             .tail
@@ -674,7 +753,16 @@ async fn award_owner(
         .begin()
         .await
         .wrap_err("Failed to open earn savepoint")?;
-    match record_earns(&mut savepoint, user_id, &existing, live.as_ref(), &fired).await {
+    match record_earns(
+        &mut savepoint,
+        user_id,
+        &existing,
+        live.as_ref(),
+        &fired,
+        &releases,
+    )
+    .await
+    {
         Ok(events) => {
             savepoint
                 .commit()
@@ -704,12 +792,13 @@ async fn award_owner(
 /// with no achievement-source grant gets a row only when a live call can
 /// verify the rule right now. Returns the live earns for post-commit
 /// events.
-async fn record_earns(
+async fn record_earns<F: Fn(Achievement) -> Release>(
     conn: &mut PgConnection,
     user_id: Uuid,
     existing: &[ExistingGrant],
     live: Option<&WinFlags>,
     fired: &[Achievement],
+    releases: &F,
 ) -> cja::Result<Vec<EarnedEvent>> {
     let mut events = Vec::new();
     let already_earned: HashSet<String> = sqlx::query!(
@@ -724,6 +813,13 @@ async fn record_earns(
     .collect();
     for achievement in Achievement::ALL {
         if already_earned.contains(achievement.slug()) {
+            continue;
+        }
+        // DEV-2119: same gate as [`award_owner`] — covers the both-items-held
+        // verification branch ([`verified_live_provenance`]) that the fire
+        // gate never sees; achievement-source grants cannot exist for
+        // unreleased defs.
+        if !released_for_call(releases, live, achievement) {
             continue;
         }
         let def = achievement.def();
@@ -820,13 +916,18 @@ fn emit_earned_event(user_id: Uuid, event: &EarnedEvent) {
     );
 }
 
-pub async fn award_for_game(pool: &PgPool, game_id: Uuid, base_url: &str) -> cja::Result<u64> {
+pub async fn award_for_game<F: Fn(Achievement) -> Release>(
+    pool: &PgPool,
+    game_id: Uuid,
+    base_url: &str,
+    releases: F,
+) -> cja::Result<u64> {
     let mut tx = pool
         .begin()
         .await
         .wrap_err("Failed to begin achievement award")?;
     let game = sqlx::query!(
-        "SELECT status, game_type FROM games WHERE game_id = $1",
+        r#"SELECT status, game_type, created_at AS "started_at!" FROM games WHERE game_id = $1"#,
         game_id
     )
     .fetch_optional(&mut *tx)
@@ -861,6 +962,7 @@ pub async fn award_for_game(pool: &PgPool, game_id: Uuid, base_url: &str) -> cja
                 game_id,
                 battlesnake_id: row.snake_id,
                 snake_name: row.snake_name,
+                started_at: game.started_at,
             },
         );
     }
@@ -868,7 +970,7 @@ pub async fn award_for_game(pool: &PgPool, game_id: Uuid, base_url: &str) -> cja
     let mut receipts = Vec::new();
     let mut earned_events: Vec<(Uuid, EarnedEvent)> = Vec::new();
     for (owner, flags) in owners {
-        let awarded = award_owner(&mut tx, owner, Some(flags)).await?;
+        let awarded = award_owner(&mut tx, owner, Some(flags), &releases).await?;
         inserted += awarded.inserted;
         earned_events.extend(
             awarded
@@ -944,7 +1046,10 @@ pub struct BackfillPage {
     pub complete: bool,
 }
 
-pub async fn backfill_achievement_page(pool: &PgPool) -> cja::Result<BackfillPage> {
+pub async fn backfill_achievement_page<F: Fn(Achievement) -> Release>(
+    pool: &PgPool,
+    releases: F,
+) -> cja::Result<BackfillPage> {
     let mut tx = pool
         .begin()
         .await
@@ -990,7 +1095,9 @@ pub async fn backfill_achievement_page(pool: &PgPool) -> cja::Result<BackfillPag
     let processed = users.len().min(25);
     let mut inserted = 0;
     for user in users.iter().take(25) {
-        inserted += award_owner(&mut tx, user.user_id, None).await?.inserted;
+        inserted += award_owner(&mut tx, user.user_id, None, &releases)
+            .await?
+            .inserted;
     }
     let last = users
         .get(processed.saturating_sub(1))
@@ -1017,11 +1124,19 @@ pub async fn backfill_achievement_page(pool: &PgPool) -> cja::Result<BackfillPag
 /// BackfillAchievementsJob every tick: idempotent (NOT EXISTS + unique
 /// conflict), silent (never notifies, never emits), and near-free once
 /// every holder has a row.
-pub async fn backfill_earns_from_grants(pool: &PgPool) -> cja::Result<u64> {
+pub async fn backfill_earns_from_grants<F: Fn(Achievement) -> Release>(
+    pool: &PgPool,
+    releases: F,
+) -> cja::Result<u64> {
     let mut kinds = Vec::with_capacity(9);
     let mut slugs = Vec::with_capacity(9);
     let mut achievements = Vec::with_capacity(9);
     for achievement in Achievement::ALL {
+        // Scheduled achievements get no historical backfill; their earns
+        // are written by the live path only (DEV-2119).
+        if releases(achievement).is_scheduled() {
+            continue;
+        }
         let def = achievement.def();
         kinds.push(Head::KIND.to_string());
         slugs.push(def.head.slug().to_string());
@@ -1057,13 +1172,16 @@ pub async fn backfill_earns_from_grants(pool: &PgPool) -> cja::Result<u64> {
     Ok(inserted)
 }
 
-pub async fn reconcile_recent_achievements(pool: &PgPool) -> cja::Result<u64> {
+pub async fn reconcile_recent_achievements<F: Fn(Achievement) -> Release>(
+    pool: &PgPool,
+    releases: F,
+) -> cja::Result<u64> {
     let mut tx = pool
         .begin()
         .await
         .wrap_err("Failed to begin achievement reconciliation")?;
     let rows = sqlx::query!(
-        r#"SELECT g.game_id, g.game_type, bs.user_id, bs.name AS snake_name, gb.placement, gb.leaderboard_entry_id,
+        r#"SELECT g.game_id, g.game_type, g.created_at AS "started_at!", bs.user_id, bs.name AS snake_name, gb.placement, gb.leaderboard_entry_id,
             COALESCE(gb.battlesnake_id, le.battlesnake_id) AS "snake_id!",
             (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id) AS "participants!",
             (SELECT COUNT(*) FROM game_battlesnakes peer WHERE peer.game_id = g.game_id AND peer.placement = 1) AS "first_places!"
@@ -1097,6 +1215,7 @@ pub async fn reconcile_recent_achievements(pool: &PgPool) -> cja::Result<u64> {
                 game_id: row.game_id,
                 battlesnake_id: row.snake_id,
                 snake_name: row.snake_name,
+                started_at: row.started_at,
             },
         );
     }
@@ -1104,7 +1223,7 @@ pub async fn reconcile_recent_achievements(pool: &PgPool) -> cja::Result<u64> {
     let mut inserted = 0;
     let mut earned_events: Vec<(Uuid, EarnedEvent)> = Vec::new();
     for (owner, flags) in owners {
-        let awarded = award_owner(&mut tx, owner, Some(flags)).await?;
+        let awarded = award_owner(&mut tx, owner, Some(flags), &releases).await?;
         inserted += awarded.inserted;
         earned_events.extend(
             awarded
@@ -1280,13 +1399,13 @@ mod tests {
         participant(&pool, first, winner, 1, None).await;
         participant(&pool, first, opponents[0], 2, None).await;
         assert_eq!(
-            award_for_game(&pool, first, "https://arena.example")
+            award_for_game(&pool, first, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
         );
         assert_eq!(
-            award_for_game(&pool, first, "https://arena.example")
+            award_for_game(&pool, first, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1311,7 +1430,7 @@ mod tests {
             participant(&pool, four, opponent, index as i32 + 2, None).await;
         }
         assert_eq!(
-            award_for_game(&pool, four, "https://arena.example")
+            award_for_game(&pool, four, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             3
@@ -1340,7 +1459,7 @@ mod tests {
         .unwrap();
         assert_eq!(delayed, 0);
         assert_eq!(
-            award_for_game(&pool, four, "https://arena.example")
+            award_for_game(&pool, four, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1370,7 +1489,7 @@ mod tests {
             owner,
         ).execute(&pool).await.unwrap();
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             2
@@ -1406,7 +1525,7 @@ mod tests {
         participant(&pool, game_id, winner, 1, None).await;
         participant(&pool, game_id, opponent, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1459,8 +1578,8 @@ mod tests {
         participant(&pool, game_id, winner, 1, None).await;
         participant(&pool, game_id, opponent, 2, None).await;
         let (one, two) = tokio::join!(
-            award_for_game(&pool, game_id, "https://arena.example"),
-            award_for_game(&pool, game_id, "https://arena.example"),
+            award_for_game(&pool, game_id, "https://arena.example", def_release),
+            award_for_game(&pool, game_id, "https://arena.example", def_release),
         );
         assert_eq!(one.unwrap() + two.unwrap(), 1);
         let count = sqlx::query_scalar!(
@@ -1485,7 +1604,7 @@ mod tests {
         let solo = game(&pool, "Standard", "finished", Some(0)).await;
         participant(&pool, solo, winner, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, solo, "https://arena.example")
+            award_for_game(&pool, solo, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1494,7 +1613,7 @@ mod tests {
         participant(&pool, waiting, winner, 1, None).await;
         participant(&pool, waiting, rival_snake, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, waiting, "https://arena.example")
+            award_for_game(&pool, waiting, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1503,7 +1622,7 @@ mod tests {
         participant(&pool, failed, winner, 1, None).await;
         participant(&pool, failed, rival_snake, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, failed, "https://arena.example")
+            award_for_game(&pool, failed, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1512,13 +1631,13 @@ mod tests {
         participant(&pool, two, winner, 1, None).await;
         participant(&pool, two, rival_snake, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, two, "https://arena.example")
+            award_for_game(&pool, two, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
         );
         assert_eq!(
-            award_for_game(&pool, two, "https://arena.example")
+            award_for_game(&pool, two, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1527,7 +1646,7 @@ mod tests {
         participant(&pool, lower, winner, 1, None).await;
         participant(&pool, lower, second, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, lower, "https://arena.example")
+            award_for_game(&pool, lower, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1537,7 +1656,7 @@ mod tests {
         participant(&pool, three, second, 2, None).await;
         participant(&pool, three, rival_snake, 3, None).await;
         assert_eq!(
-            award_for_game(&pool, three, "https://arena.example")
+            award_for_game(&pool, three, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1548,7 +1667,7 @@ mod tests {
         participant(&pool, four, rival_snake, 3, None).await;
         participant(&pool, four, fourth, 4, None).await;
         assert_eq!(
-            award_for_game(&pool, four, "https://arena.example")
+            award_for_game(&pool, four, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             4
@@ -1610,7 +1729,7 @@ mod tests {
         participant(&pool, almost_judge, first, 2, Some(first_entry)).await;
         participant(&pool, almost_judge, second, 2, Some(second_entry)).await;
         assert_eq!(
-            award_for_game(&pool, almost_judge, "https://arena.example")
+            award_for_game(&pool, almost_judge, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1620,7 +1739,7 @@ mod tests {
         participant(&pool, thousandth_win, first, 1, Some(first_entry)).await;
         participant(&pool, thousandth_win, rival, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, thousandth_win, "https://arena.example")
+            award_for_game(&pool, thousandth_win, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             2
@@ -1647,7 +1766,7 @@ mod tests {
         participant(&pool, last, first, 2, Some(first_entry)).await;
         participant(&pool, last, second, 1, Some(second_entry)).await;
         assert_eq!(
-            award_for_game(&pool, last, "https://arena.example")
+            award_for_game(&pool, last, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1674,7 +1793,7 @@ mod tests {
             "achievement".to_string()
         )));
         assert_eq!(
-            award_for_game(&pool, last, "https://arena.example")
+            award_for_game(&pool, last, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1685,7 +1804,7 @@ mod tests {
         sqlx::query("INSERT INTO game_battlesnakes (game_id, battlesnake_id, leaderboard_entry_id, placement) VALUES ($1, NULL, $2, 1)")
             .bind(fallback).bind(first_entry).execute(&pool).await.unwrap();
         assert_eq!(
-            award_for_game(&pool, fallback, "https://arena.example")
+            award_for_game(&pool, fallback, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1698,7 +1817,7 @@ mod tests {
             .bind(fallback_game).bind(fallback_entry).execute(&pool).await.unwrap();
         participant(&pool, fallback_game, first, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, fallback_game, "https://arena.example")
+            award_for_game(&pool, fallback_game, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1723,7 +1842,7 @@ mod tests {
         participant(&pool, non_ladder, a, 2, None).await;
         participant(&pool, non_ladder, b, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, non_ladder, "https://arena.example")
+            award_for_game(&pool, non_ladder, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1745,7 +1864,10 @@ mod tests {
             2_999
         );
         assert_eq!(
-            award_owner(&mut conn, owner, None).await.unwrap().inserted,
+            award_owner(&mut conn, owner, None, def_release)
+                .await
+                .unwrap()
+                .inserted,
             0
         );
         drop(conn);
@@ -1753,7 +1875,7 @@ mod tests {
         participant(&pool, ladder, a, 2, Some(a_entry)).await;
         participant(&pool, ladder, b, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, ladder, "https://arena.example")
+            award_for_game(&pool, ladder, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             2
@@ -1775,12 +1897,14 @@ mod tests {
 
         // Live award and the reconciler both read the recent draw.
         assert_eq!(
-            award_for_game(&pool, draw, "https://arena.example")
+            award_for_game(&pool, draw, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
         );
-        reconcile_recent_achievements(&pool).await.unwrap();
+        reconcile_recent_achievements(&pool, def_release)
+            .await
+            .unwrap();
         assert!(grants(&pool, owner).await.is_empty());
 
         // Backfill reads history, including the ladder-win count.
@@ -1823,7 +1947,7 @@ mod tests {
         participant(&pool, win_999, a, 1, Some(a_entry)).await;
         participant(&pool, win_999, b, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, win_999, "https://arena.example")
+            award_for_game(&pool, win_999, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1855,7 +1979,7 @@ mod tests {
         let other_entry = entry(&pool, other_owned).await;
         participant(&pool, mixed, other_owned, 2, Some(other_entry)).await;
         assert_eq!(
-            award_for_game(&pool, mixed, "https://arena.example")
+            award_for_game(&pool, mixed, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -1865,7 +1989,7 @@ mod tests {
         participant(&pool, win, a, 1, Some(a_entry)).await;
         participant(&pool, win, b, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, win, "https://arena.example")
+            award_for_game(&pool, win, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             2
@@ -1890,7 +2014,7 @@ mod tests {
         participant(&pool, nonqualifying, a, 2, None).await;
         participant(&pool, nonqualifying, b, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, nonqualifying, "https://arena.example")
+            award_for_game(&pool, nonqualifying, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -1908,7 +2032,12 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(reconcile_recent_achievements(&pool).await.unwrap(), 5);
+        assert_eq!(
+            reconcile_recent_achievements(&pool, def_release)
+                .await
+                .unwrap(),
+            5
+        );
         let after = grants(&pool, owner).await;
         assert!(has(&after, Head::KIND, "turtle"));
         assert!(has(&after, Tail::KIND, "turtle"));
@@ -1956,7 +2085,7 @@ mod tests {
         participant(&pool, partial_win, full_snake, 2, Some(full_entry)).await;
         let mut inserted = 0;
         for id in [full_win, partial_win] {
-            inserted += award_for_game(&pool, id, "https://arena.example")
+            inserted += award_for_game(&pool, id, "https://arena.example", def_release)
                 .await
                 .unwrap();
         }
@@ -1969,7 +2098,12 @@ mod tests {
         assert!(!has(&grants(&pool, partial).await, Tail::KIND, "judge"));
         sqlx::query("UPDATE achievement_backfill_cursor SET after_user_id = NULL, completed_at = NULL WHERE singleton = TRUE")
             .execute(&pool).await.unwrap();
-        assert!(backfill_achievement_page(&pool).await.unwrap().complete);
+        assert!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .complete
+        );
         let after_backfill: Vec<(Uuid, Uuid, String, String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
             "SELECT customization_grant_id, user_id, customization_type, slug, source, created_at FROM customization_grants WHERE user_id IN ($1, $2) AND slug IN ('turtle', 'judge') ORDER BY user_id, customization_type, slug"
         ).bind(full).bind(partial).fetch_all(&pool).await.unwrap();
@@ -2084,7 +2218,7 @@ mod tests {
             let mut conn = pool.acquire().await.unwrap();
             let start = Instant::now();
             assert_eq!(
-                award_owner(&mut conn, owner, Some(flags.clone()))
+                award_owner(&mut conn, owner, Some(flags.clone()), def_release)
                     .await
                     .unwrap()
                     .inserted,
@@ -2095,7 +2229,7 @@ mod tests {
             for _ in 0..20 {
                 let start = Instant::now();
                 assert_eq!(
-                    award_owner(&mut conn, owner, Some(flags.clone()))
+                    award_owner(&mut conn, owner, Some(flags.clone()), def_release)
                         .await
                         .unwrap()
                         .inserted,
@@ -2128,7 +2262,9 @@ mod tests {
             participant(&pool, recent, rival, 1, None).await;
         }
         let start = Instant::now();
-        reconcile_recent_achievements(&pool).await.unwrap();
+        reconcile_recent_achievements(&pool, def_release)
+            .await
+            .unwrap();
         println!("reconciliation_transaction={:?}", start.elapsed());
     }
 
@@ -2151,7 +2287,12 @@ mod tests {
         let legacy = game(&pool, "Standard", "finished", None).await;
         participant(&pool, legacy, a, 1, None).await;
         participant(&pool, legacy, b, 2, None).await;
-        assert_eq!(reconcile_recent_achievements(&pool).await.unwrap(), 1);
+        assert_eq!(
+            reconcile_recent_achievements(&pool, def_release)
+                .await
+                .unwrap(),
+            1
+        );
         assert!(!has(&grants(&pool, owner).await, Head::KIND, "subway"));
         let mut locked = pool.begin().await.unwrap();
         sqlx::query(
@@ -2161,7 +2302,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            backfill_achievement_page(&pool).await.unwrap(),
+            backfill_achievement_page(&pool, def_release).await.unwrap(),
             BackfillPage {
                 inserted: 0,
                 processed: 0,
@@ -2169,7 +2310,7 @@ mod tests {
             }
         );
         locked.rollback().await.unwrap();
-        let first = backfill_achievement_page(&pool).await.unwrap();
+        let first = backfill_achievement_page(&pool, def_release).await.unwrap();
         assert_eq!(first.processed, 25);
         assert!(!first.complete);
         let cursor: Option<Uuid> = sqlx::query_scalar(
@@ -2180,7 +2321,7 @@ mod tests {
         .unwrap();
         assert_eq!(cursor, Some(users[24]));
         assert!(has(&grants(&pool, owner).await, Head::KIND, "subway"));
-        let second = backfill_achievement_page(&pool).await.unwrap();
+        let second = backfill_achievement_page(&pool, def_release).await.unwrap();
         assert_eq!(second.processed, 2);
         assert!(second.complete);
         let silent_count = sqlx::query_scalar!(
@@ -2197,7 +2338,7 @@ mod tests {
                 .unwrap();
         assert_eq!(email_count, 0);
         assert_eq!(
-            backfill_achievement_page(&pool).await.unwrap(),
+            backfill_achievement_page(&pool, def_release).await.unwrap(),
             BackfillPage {
                 inserted: 0,
                 processed: 0,
@@ -2220,12 +2361,17 @@ mod tests {
         let solo = game(&pool, "Standard", "finished", None).await;
         participant(&pool, solo, winner, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, solo, "https://arena.example")
+            award_for_game(&pool, solo, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
         );
-        assert!(backfill_achievement_page(&pool).await.unwrap().complete);
+        assert!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .complete
+        );
         assert!(grants(&pool, owner).await.is_empty());
 
         let three = game(&pool, "Standard", "finished", None).await;
@@ -2233,7 +2379,7 @@ mod tests {
         participant(&pool, three, own_peer, 2, None).await;
         participant(&pool, three, rival, 3, None).await;
         assert_eq!(
-            award_for_game(&pool, three, "https://arena.example")
+            award_for_game(&pool, three, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -2244,7 +2390,7 @@ mod tests {
         participant(&pool, lower, winner, 1, None).await;
         participant(&pool, lower, rival, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, lower, "https://arena.example")
+            award_for_game(&pool, lower, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -2257,7 +2403,7 @@ mod tests {
         participant(&pool, waiting, rival, 3, None).await;
         participant(&pool, waiting, fourth, 4, None).await;
         assert_eq!(
-            award_for_game(&pool, waiting, "https://arena.example")
+            award_for_game(&pool, waiting, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -2267,7 +2413,7 @@ mod tests {
         participant(&pool, opponent_ladder, winner, 1, None).await;
         participant(&pool, opponent_ladder, rival, 2, Some(rival_entry)).await;
         assert_eq!(
-            award_for_game(&pool, opponent_ladder, "https://arena.example")
+            award_for_game(&pool, opponent_ladder, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -2281,7 +2427,12 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE achievement_backfill_cursor SET after_user_id = NULL, completed_at = NULL WHERE singleton = TRUE")
             .execute(&pool).await.unwrap();
-        assert!(backfill_achievement_page(&pool).await.unwrap().complete);
+        assert!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .complete
+        );
         assert_eq!(grants(&pool, owner).await, live_before_four);
 
         let four = game(&pool, GameType::Constrictor.as_str(), "finished", None).await;
@@ -2290,7 +2441,7 @@ mod tests {
         participant(&pool, four, rival, 3, None).await;
         participant(&pool, four, fourth, 4, None).await;
         assert_eq!(
-            award_for_game(&pool, four, "https://arena.example")
+            award_for_game(&pool, four, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             4
@@ -2310,7 +2461,7 @@ mod tests {
         participant(&pool, almost, winner, 2, Some(winner_entry)).await;
         participant(&pool, almost, own_peer, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, almost, "https://arena.example")
+            award_for_game(&pool, almost, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -2325,16 +2476,26 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE achievement_backfill_cursor SET after_user_id = NULL, completed_at = NULL WHERE singleton = TRUE")
             .execute(&pool).await.unwrap();
-        assert!(backfill_achievement_page(&pool).await.unwrap().complete);
+        assert!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .complete
+        );
         assert_eq!(grants(&pool, owner).await, live_2999);
 
         let three_thousandth = game(&pool, "Standard", "finished", None).await;
         participant(&pool, three_thousandth, winner, 2, Some(winner_entry)).await;
         participant(&pool, three_thousandth, own_peer, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, three_thousandth, "https://arena.example")
-                .await
-                .unwrap(),
+            award_for_game(
+                &pool,
+                three_thousandth,
+                "https://arena.example",
+                def_release
+            )
+            .await
+            .unwrap(),
             2
         );
         let live_3000 = grants(&pool, owner).await;
@@ -2347,7 +2508,12 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE achievement_backfill_cursor SET after_user_id = NULL, completed_at = NULL WHERE singleton = TRUE")
             .execute(&pool).await.unwrap();
-        assert!(backfill_achievement_page(&pool).await.unwrap().complete);
+        assert!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .complete
+        );
         assert_eq!(grants(&pool, owner).await, live_3000);
     }
 
@@ -2384,7 +2550,7 @@ mod tests {
             holder.commit().await.unwrap();
         };
         let (award, ()) = tokio::join!(
-            award_for_game(&pool, id, "https://arena.example"),
+            award_for_game(&pool, id, "https://arena.example", def_release),
             release_holder
         );
         assert_eq!(award.unwrap(), 0);
@@ -2399,7 +2565,7 @@ mod tests {
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TRIGGER reject_achievement_grant BEFORE INSERT ON customization_grants FOR EACH ROW EXECUTE FUNCTION reject_achievement_grant()")
             .execute(&pool).await.unwrap();
-        assert!(backfill_achievement_page(&pool).await.is_err());
+        assert!(backfill_achievement_page(&pool, def_release).await.is_err());
         let cursor: Option<Uuid> = sqlx::query_scalar(
             "SELECT after_user_id FROM achievement_backfill_cursor WHERE singleton = TRUE",
         )
@@ -2416,8 +2582,20 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(backfill_achievement_page(&pool).await.unwrap().inserted, 1);
-        assert_eq!(backfill_achievement_page(&pool).await.unwrap().inserted, 0);
+        assert_eq!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .inserted,
+            1
+        );
+        assert_eq!(
+            backfill_achievement_page(&pool, def_release)
+                .await
+                .unwrap()
+                .inserted,
+            0
+        );
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -2436,7 +2614,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -2470,7 +2648,7 @@ mod tests {
         assert_eq!(events[0]["game_id"], game_id.to_string());
         assert_eq!(events[0]["battlesnake_id"], winner.to_string());
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -2499,7 +2677,7 @@ mod tests {
         participant(&pool, one, first_snake, 1, None).await;
         participant(&pool, one, rival_snake, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, one, "https://arena.example")
+            award_for_game(&pool, one, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -2508,7 +2686,7 @@ mod tests {
         participant(&pool, two, second_snake, 1, None).await;
         participant(&pool, two, rival_snake, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, two, "https://arena.example")
+            award_for_game(&pool, two, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -2536,7 +2714,12 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 1);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            1
+        );
         let holder_row = sqlx::query!(
             "SELECT live, game_id, earned_at FROM achievement_earns WHERE user_id = $1",
             holder,
@@ -2552,7 +2735,7 @@ mod tests {
         participant(&pool, game_id, winner, 1, None).await;
         participant(&pool, game_id, opponent, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -2587,7 +2770,12 @@ mod tests {
         participant(&pool, four, second, 2, None).await;
         participant(&pool, four, third, 3, None).await;
         participant(&pool, four, fourth, 4, None).await;
-        assert_eq!(reconcile_recent_achievements(&pool).await.unwrap(), 5);
+        assert_eq!(
+            reconcile_recent_achievements(&pool, def_release)
+                .await
+                .unwrap(),
+            5
+        );
         let rows: Vec<(String, bool, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             "SELECT achievement, live, game_id, battlesnake_id FROM achievement_earns WHERE user_id = $1",
         )
@@ -2625,7 +2813,12 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 2);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            2
+        );
         let full_grant_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
             "SELECT MIN(created_at) FROM customization_grants WHERE user_id = $1 AND slug = 'turtle'",
         )
@@ -2679,7 +2872,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(side_effects, (0, 0, 0));
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 0);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            0
+        );
         let full_row_again = sqlx::query!(
             "SELECT live, game_id, earned_at FROM achievement_earns WHERE user_id = $1",
             full,
@@ -2771,13 +2969,18 @@ mod tests {
         participant(&pool, code_win, rival_three, 3, None).await;
         participant(&pool, code_win, rival_four, 4, None).await;
 
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 0);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            0
+        );
         sqlx::query("UPDATE achievement_backfill_cursor SET after_user_id = NULL, completed_at = NULL WHERE singleton = TRUE")
             .execute(&pool)
             .await
             .unwrap();
         loop {
-            let page = backfill_achievement_page(&pool).await.unwrap();
+            let page = backfill_achievement_page(&pool, def_release).await.unwrap();
             if page.complete {
                 break;
             }
@@ -2845,7 +3048,7 @@ mod tests {
             .await
             .unwrap();
         loop {
-            let page = backfill_achievement_page(&pool).await.unwrap();
+            let page = backfill_achievement_page(&pool, def_release).await.unwrap();
             if page.complete {
                 break;
             }
@@ -2902,12 +3105,17 @@ mod tests {
         );
         // Re-running both backfill paths leaves counts and earned_at unchanged.
         loop {
-            let page = backfill_achievement_page(&pool).await.unwrap();
+            let page = backfill_achievement_page(&pool, def_release).await.unwrap();
             if page.complete {
                 break;
             }
         }
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 0);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            0
+        );
         let rows_after: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
             "SELECT achievement, earned_at FROM achievement_earns WHERE user_id = $1 ORDER BY achievement",
         )
@@ -2944,7 +3152,7 @@ mod tests {
         participant(&pool, game_id, winner, 1, None).await;
         participant(&pool, game_id, opponent, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, game_id, "https://arena.example")
+            award_for_game(&pool, game_id, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -3011,7 +3219,7 @@ mod tests {
         participant(&pool, milestone, own, 2, Some(own_entry)).await;
         participant(&pool, milestone, peer, 1, None).await;
         assert_eq!(
-            award_for_game(&pool, milestone, "https://arena.example")
+            award_for_game(&pool, milestone, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             0
@@ -3075,7 +3283,12 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(reconcile_recent_achievements(&pool).await.unwrap(), 3);
+        assert_eq!(
+            reconcile_recent_achievements(&pool, def_release)
+                .await
+                .unwrap(),
+            3
+        );
         let row = sqlx::query!(
             "SELECT battlesnake_id, game_id, live FROM achievement_earns WHERE user_id = $1 AND achievement = 'slow_and_steady'",
             owner,
@@ -3160,7 +3373,7 @@ mod tests {
         participant(&pool, a_game, a_snake, 1, None).await;
         participant(&pool, a_game, rival_a, 2, None).await;
         assert_eq!(
-            award_for_game(&pool, a_game, "https://arena.example")
+            award_for_game(&pool, a_game, "https://arena.example", def_release)
                 .await
                 .unwrap(),
             1
@@ -3205,7 +3418,9 @@ mod tests {
         let b_game = game(&pool, "Standard", "finished", Some(1)).await;
         participant(&pool, b_game, b_snake, 1, None).await;
         participant(&pool, b_game, rival_b, 2, None).await;
-        reconcile_recent_achievements(&pool).await.unwrap();
+        reconcile_recent_achievements(&pool, def_release)
+            .await
+            .unwrap();
         assert!(has(&grants(&pool, b).await, Head::KIND, "frog"));
         assert!(has(&grants(&pool, a).await, Head::KIND, "frog"));
         let earns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM achievement_earns")
@@ -3253,7 +3468,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(backfill_earns_from_grants(&pool).await.unwrap(), 3);
+        assert_eq!(
+            backfill_earns_from_grants(&pool, def_release)
+                .await
+                .unwrap(),
+            3
+        );
         for owner in [a, b, c] {
             let row = sqlx::query!(
                 "SELECT game_id, turn_number, live, earned_at FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
@@ -3274,5 +3494,557 @@ mod tests {
             .unwrap();
             assert_eq!(row.earned_at, grant_at);
         }
+    }
+
+    // --- DEV-2119: scheduled release gates ---------------------------------
+
+    /// A game that STARTED before the achievement's release never earns it,
+    /// even if it finishes after — and the release passing does not
+    /// resurrect old games.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn scheduled_achievement_never_earns_from_pre_release_game(pool: PgPool) {
+        let owner = user(&pool, 1669601).await;
+        let winner = snake(&pool, owner, "pre release winner").await;
+        let rivals = [
+            snake(&pool, user(&pool, 1669602).await, "r1").await,
+            snake(&pool, user(&pool, 1669603).await, "r2").await,
+            snake(&pool, user(&pool, 1669604).await, "r3").await,
+        ];
+        let game_id = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        // Started 2 hours ago — before every release below.
+        sqlx::query("UPDATE games SET created_at = NOW() - INTERVAL '2 hours' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        participant(&pool, game_id, winner, 1, None).await;
+        for (index, rival) in rivals.iter().enumerate() {
+            participant(
+                &pool,
+                game_id,
+                *rival,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+
+        // Capture `now` AFTER seeding (fixture-clock rule (a)).
+        let now = chrono::Utc::now();
+        let schedules_crowd_pleaser = |release: super::Release| {
+            move |a: Achievement| {
+                if a == Achievement::CrowdPleaser {
+                    release.clone()
+                } else {
+                    super::Release::LIVE
+                }
+            }
+        };
+
+        let inserted = award_for_game(
+            &pool,
+            game_id,
+            "https://arena.example",
+            schedules_crowd_pleaser(super::Release::scheduled(
+                None,
+                now + chrono::Duration::hours(1),
+            )),
+        )
+        .await
+        .unwrap();
+        // FirstWin still grants (the gate is selective, not a blanket skip).
+        assert_eq!(inserted, 1);
+        assert!(has(&grants(&pool, owner).await, Head::KIND, "frog"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        // CrowdPleaser: no grants, no earn, no notification.
+        assert!(!has(&grants(&pool, owner).await, Head::KIND, "monkey"));
+        assert!(!has(&grants(&pool, owner).await, Tail::KIND, "monkey"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notifications WHERE user_id = $1",)
+                .bind(owner)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1,
+            "only the FirstWin notification"
+        );
+
+        // Release passing does not resurrect old games: the release is now
+        // in the past but still AFTER the game started.
+        award_for_game(
+            &pool,
+            game_id,
+            "https://arena.example",
+            schedules_crowd_pleaser(super::Release::scheduled(
+                None,
+                now - chrono::Duration::hours(1),
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(!has(&grants(&pool, owner).await, Head::KIND, "monkey"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+    }
+
+    /// The same code, only the clock relationship changed: a game that
+    /// started after release earns — the no-leak proof for the
+    /// achievement family ("at release time it appears and works without
+    /// a deploy").
+    #[sqlx::test(migrations = "../migrations")]
+    async fn scheduled_achievement_earns_from_post_release_game(pool: PgPool) {
+        let owner = user(&pool, 1669611).await;
+        let winner = snake(&pool, owner, "post release winner").await;
+        let rivals = [
+            snake(&pool, user(&pool, 1669612).await, "r1").await,
+            snake(&pool, user(&pool, 1669613).await, "r2").await,
+            snake(&pool, user(&pool, 1669614).await, "r3").await,
+        ];
+        let game_id = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        // Started 30 minutes ago — after the release below.
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, game_id, winner, 1, None).await;
+        for (index, rival) in rivals.iter().enumerate() {
+            participant(
+                &pool,
+                game_id,
+                *rival,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+
+        let inserted = award_for_game(&pool, game_id, "https://arena.example", |a| {
+            if a == Achievement::CrowdPleaser {
+                super::Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1))
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        // Monkey granted, crowd_pleaser earned (live, with provenance), one
+        // more notification (grouped in the same run as FirstWin).
+        assert_eq!(inserted, 3);
+        assert!(has(&grants(&pool, owner).await, Head::KIND, "monkey"));
+        assert!(has(&grants(&pool, owner).await, Tail::KIND, "monkey"));
+        let earn = sqlx::query!(
+            "SELECT live, game_id FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(earn.live);
+        assert_eq!(earn.game_id, Some(game_id));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notifications WHERE user_id = $1",)
+                .bind(owner)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1,
+            "one notification, grouped in the same run"
+        );
+    }
+
+    /// Backfill never touches scheduled achievements; the both-items-held
+    /// verification branch (record_earns) is gated too; an empty provenance
+    /// slot fails closed for scheduled achievements.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn backfill_and_held_items_respect_the_gate(pool: PgPool) {
+        // (a) Backfill: a user with a qualifying historical win (started
+        // before the schedule) gets nothing for the scheduled achievement,
+        // while live achievements backfill as today.
+        let backfill_owner = user(&pool, 1669621).await;
+        let backfill_snake = snake(&pool, backfill_owner, "backfill snake").await;
+        let historical = game(&pool, GameType::Standard.as_str(), "finished", Some(3)).await;
+        participant(&pool, historical, backfill_snake, 1, None).await;
+        let opponent = snake(&pool, user(&pool, 1669622).await, "backfill opponent").await;
+        participant(&pool, historical, opponent, 2, None).await;
+        let mut conn = pool.acquire().await.unwrap();
+        let schedule =
+            super::Release::scheduled(None, chrono::Utc::now() + chrono::Duration::hours(1));
+        award_owner(&mut conn, backfill_owner, None, |a| {
+            if a == Achievement::CrowdPleaser {
+                schedule.clone()
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        assert!(has(
+            &grants(&pool, backfill_owner).await,
+            Head::KIND,
+            "frog"
+        ));
+        assert!(!has(
+            &grants(&pool, backfill_owner).await,
+            Head::KIND,
+            "monkey"
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(backfill_owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+        drop(conn);
+
+        // (b) Both-items-held: a user holding BOTH monkey items from
+        // source = 'admin', no earn row, then a pre-release-started
+        // 4-snake win: no crowd_pleaser earn row appears (record_earns'
+        // gate — the branch the fire gate never sees). FirstWin behaves
+        // normally for a user not holding both frog items.
+        let holder = user(&pool, 1669623).await;
+        for (kind, slug) in [("head", "monkey"), ("tail", "monkey")] {
+            sqlx::query(
+                "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, $2, $3, 'admin') ON CONFLICT DO NOTHING",
+            )
+            .bind(holder)
+            .bind(kind)
+            .bind(slug)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let holder_snake = snake(&pool, holder, "both items held").await;
+        let pre_release = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        sqlx::query("UPDATE games SET created_at = NOW() - INTERVAL '2 hours' WHERE game_id = $1")
+            .bind(pre_release)
+            .execute(&pool)
+            .await
+            .unwrap();
+        participant(&pool, pre_release, holder_snake, 1, None).await;
+        for index in 0..3 {
+            let rival = snake(
+                &pool,
+                user(&pool, 1669624 + i64::from(index)).await,
+                &format!("held rival {index}"),
+            )
+            .await;
+            participant(&pool, pre_release, rival, 2 + index, None).await;
+        }
+        let schedule =
+            super::Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
+        award_for_game(&pool, pre_release, "https://arena.example", |a| {
+            if a == Achievement::CrowdPleaser {
+                schedule.clone()
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        assert!(has(&grants(&pool, holder).await, Head::KIND, "frog"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0,
+            "both-items-held branch gated: the slot game started pre-release"
+        );
+
+        // (c) Empty-slot fail-closed: a user holding an achievement-source
+        // grant for a future-scheduled achievement's reward WINS a 2-snake
+        // game. FirstWin fires (proving record_earns really ran for this
+        // owner), but CrowdPleaser's provenance slot stays empty (2 < 4
+        // participants), and the gate must refuse the
+        // achievement-source-grant branch of record_earns.
+        let grant_holder = user(&pool, 1669631).await;
+        sqlx::query(
+            "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, 'head', 'monkey', 'achievement') ON CONFLICT DO NOTHING",
+        )
+        .bind(grant_holder)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let grant_holder_snake = snake(&pool, grant_holder, "grant holder").await;
+        let fire = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        participant(&pool, fire, grant_holder_snake, 1, None).await;
+        let grant_rival = snake(&pool, user(&pool, 1669632).await, "grant holder rival").await;
+        participant(&pool, fire, grant_rival, 2, None).await;
+        let future = chrono::Utc::now() + chrono::Duration::hours(1);
+        award_for_game(&pool, fire, "https://arena.example", |a| {
+            if a == Achievement::CrowdPleaser {
+                super::Release::scheduled(None, future)
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        // The call really went through record_earns: FirstWin earned and
+        // granted for this owner.
+        assert!(has(&grants(&pool, grant_holder).await, Head::KIND, "frog"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
+            )
+            .bind(grant_holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "FirstWin earned: record_earns ran for the grant holder"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(grant_holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0,
+            "empty provenance slot fails closed for scheduled achievements"
+        );
+    }
+
+    /// Reconcile's 2-hour window straddles a release: only the
+    /// post-release-started game earns, and the pre-release one never
+    /// does — the documented self-heal at the reconcile seam.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn reconcile_straddle_only_post_release_game_earns(pool: PgPool) {
+        let early_owner = user(&pool, 1669641).await;
+        let late_owner = user(&pool, 1669642).await;
+        let early_snake = snake(&pool, early_owner, "early straddler").await;
+        let late_snake = snake(&pool, late_owner, "late straddler").await;
+        let rivals = [
+            user(&pool, 1669643).await,
+            user(&pool, 1669644).await,
+            user(&pool, 1669645).await,
+            user(&pool, 1669646).await,
+        ];
+        let mut rival_snakes = Vec::new();
+        for (index, rival) in rivals.iter().enumerate() {
+            rival_snakes.push(snake(&pool, *rival, &format!("straddle rival {index}")).await);
+        }
+
+        // Release falls between the two games' starts. Both qualify (4
+        // snakes, placement 1). Reconcile's window includes both.
+        let now = chrono::Utc::now();
+        let early = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '90 minutes' WHERE game_id = $1",
+        )
+        .bind(early)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, early, early_snake, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().take(3).enumerate() {
+            participant(
+                &pool,
+                early,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+        let late = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(late)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, late, late_snake, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().skip(1).take(3).enumerate() {
+            participant(
+                &pool,
+                late,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+
+        let schedule = super::Release::scheduled(None, now - chrono::Duration::hours(1));
+        reconcile_recent_achievements(&pool, |a| {
+            if a == Achievement::CrowdPleaser {
+                schedule.clone()
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        // The early owner's slot game is the pre-release one: gated.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(early_owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0,
+            "pre-release-started game never earns through reconcile"
+        );
+        // The late owner's slot game started post-release: earned.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(late_owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "post-release-started game earns through reconcile"
+        );
+    }
+
+    /// The same-user straddle: when a user's EARLIEST qualifying game in
+    /// reconcile's window started pre-release and a later one started
+    /// post-release, the provenance slot holds the pre-release game and
+    /// the earn is DEFERRED this tick (the documented self-heal: the
+    /// post-release game earns once the window slides or through its own
+    /// `AwardAchievementsForGameJob` run). The pre-release game never
+    /// earns either way.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn reconcile_straddle_same_user_defers_the_earn(pool: PgPool) {
+        let owner = user(&pool, 1669651).await;
+        let winner = snake(&pool, owner, "same-user straddler").await;
+        let rivals = [
+            user(&pool, 1669652).await,
+            user(&pool, 1669653).await,
+            user(&pool, 1669654).await,
+            user(&pool, 1669655).await,
+        ];
+        let mut rival_snakes = Vec::new();
+        for (index, rival) in rivals.iter().enumerate() {
+            rival_snakes.push(snake(&pool, *rival, &format!("same-user rival {index}")).await);
+        }
+
+        // Both games finish inside the 2-hour window and the user wins
+        // both outright with 4 snakes. The early game finishes FIRST (it
+        // fills the crowd slot); its start predates the release, the late
+        // game's start postdates it. Release falls between the two starts.
+        let early = game(&pool, GameType::Standard.as_str(), "finished", Some(1)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '90 minutes' WHERE game_id = $1",
+        )
+        .bind(early)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, early, winner, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().take(3).enumerate() {
+            participant(
+                &pool,
+                early,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+        let late = game(&pool, GameType::Standard.as_str(), "finished", Some(0)).await;
+        sqlx::query(
+            "UPDATE games SET created_at = NOW() - INTERVAL '30 minutes' WHERE game_id = $1",
+        )
+        .bind(late)
+        .execute(&pool)
+        .await
+        .unwrap();
+        participant(&pool, late, winner, 1, None).await;
+        for (index, snake_id) in rival_snakes.iter().skip(1).take(3).enumerate() {
+            participant(
+                &pool,
+                late,
+                *snake_id,
+                i32::try_from(index + 2).unwrap(),
+                None,
+            )
+            .await;
+        }
+
+        // Captured after seeding: DB-side NOW() rows land before this.
+        let now = chrono::Utc::now();
+        let schedule = super::Release::scheduled(None, now - chrono::Duration::minutes(45));
+        reconcile_recent_achievements(&pool, |a| {
+            if a == Achievement::CrowdPleaser {
+                schedule.clone()
+            } else {
+                super::Release::LIVE
+            }
+        })
+        .await
+        .unwrap();
+        // The slot holds the pre-release-started game, so no earn and no
+        // grant this tick — the deferral, not a leak.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'crowd_pleaser'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0,
+            "earliest-window slot is the pre-release game: the earn defers"
+        );
+        assert!(!has(&grants(&pool, owner).await, Head::KIND, "monkey"));
+        // FirstWin is LIVE, so the same call still earns it — the deferral
+        // is specific to the scheduled achievement.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'",
+            )
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1,
+            "live achievements are unaffected by the straddle"
+        );
     }
 }

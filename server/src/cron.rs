@@ -542,9 +542,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let page = crate::customizations::achievements::backfill_achievement_page(&pool)
-            .await
-            .unwrap();
+        let page = crate::customizations::achievements::backfill_achievement_page(
+            &pool,
+            crate::customizations::achievements::def_release,
+        )
+        .await
+        .unwrap();
         assert_eq!(page.processed, 25);
         assert!(!page.complete);
         backfill_achievements_callback(app.clone()).await.unwrap();

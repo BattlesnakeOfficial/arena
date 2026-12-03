@@ -54,8 +54,22 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
 
-      - name: Build Rust binaries
-        run: cargo build --workspace
+      # Prebuild exactly what the Playwright webServers run
+      # (e2e/playwright.config.ts: `cargo run -p mock-github-oauth` and
+      # `cargo run -p arena`). Two separate invocations on purpose: a
+      # combined `cargo build -p a -p b` (or `--workspace`) unifies
+      # features across both dependency graphs -- e.g. axum gains the "ws"
+      # feature only arena enables -- so the exact artifacts each
+      # `cargo run -p X` needs are missing and the webServers recompile
+      # inside their startup budget; on a cold cache that blew the 120s
+      # timeout (main run 43144233909).
+      - name: Build mock-github-oauth (webServer prebuild)
+        run: cargo build -p mock-github-oauth
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+
+      - name: Build arena (webServer prebuild)
+        run: cargo build -p arena
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
 
@@ -80,6 +94,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
           CI: true
+          E2E_WEB_SERVER_TIMEOUT_MS: '300000'
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4

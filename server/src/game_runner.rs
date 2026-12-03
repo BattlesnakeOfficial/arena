@@ -280,10 +280,22 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                         .map(|c| c.tail.clone())
                         .or_else(|| info.tail.clone())
                         .unwrap_or_default();
-                    let head =
-                        customizations::resolve_head(pool, bs.user_id, &declared_head).await?;
-                    let tail =
-                        customizations::resolve_tail(pool, bs.user_id, &declared_tail).await?;
+                    let head = customizations::resolve_head(
+                        pool,
+                        bs.user_id,
+                        &declared_head,
+                        customizations::challenges::production_registry(),
+                        chrono::Utc::now(),
+                    )
+                    .await?;
+                    let tail = customizations::resolve_tail(
+                        pool,
+                        bs.user_id,
+                        &declared_tail,
+                        customizations::challenges::production_registry(),
+                        chrono::Utc::now(),
+                    )
+                    .await?;
 
                     if let Err(e) = crate::models::battlesnake::update_battlesnake_customizations(
                         pool,
