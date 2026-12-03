@@ -1,7 +1,11 @@
 //! Resolving `-g`/`-m` flags to an arena game mode, plus `play`'s input
 //! validation (board size, snake count, name/URL pairing, numeric flags).
 //!
-//! Every rejection says the combination "isn't available yet" and lists the
+//! Maps resolve through `rules::maps` (DEV-2147): four registered maps
+//! (standard, royale, empty, snail_mode), and an unregistered map is a
+//! map error — `map 'X' isn't available yet` — not a pair error, so the
+//! message never blames a gametype the user didn't mispair. Every other
+//! rejection says the combination "isn't available yet" and lists the
 //! valid values — except the snake-count ceiling, which carries Go's own
 //! `ErrorTooManySnakes` text — the Go CLI silently fell back to standard;
 //! this CLI (which runs arena's five modes, not Go's full surface) refuses
@@ -27,8 +31,14 @@ pub struct ResolvedGame {
 }
 
 const VALID_GAMETYPES: &str = "standard, solo, royale, constrictor, snail_mode";
-const VALID_MAPS: &str = "standard, royale, empty, snail_mode";
 const VALID_SIZES: &str = "7x7, 11x11, 19x19";
+
+/// The registry's map IDs in display order — the "valid maps" listing
+/// every map error carries. Registry order keeps the string byte-
+/// identical to the pre-DEV-2147 `VALID_MAPS` const.
+fn valid_maps() -> String {
+    rules::maps::ids().join(", ")
+}
 
 /// Resolve the `-g`/`-m` flag pair to a mode + wire pair.
 ///
@@ -48,13 +58,26 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
     };
-    let unknown_map = |m: &str| eyre!("map '{m}' isn't available yet (valid maps: {VALID_MAPS})");
     let invalid_pair = |m: &str| {
         eyre!(
             "game type '{gametype}' with map '{m}' isn't available yet \
-             (valid game types: {VALID_GAMETYPES}; valid maps: {VALID_MAPS})"
+             (valid game types: {VALID_GAMETYPES}; valid maps: {})",
+            valid_maps()
         )
     };
+
+    // An unregistered map is a pure map error, checked before the pair
+    // logic — never the misleading "game type 'standard' with map 'X'"
+    // this used to print. Registered maps in invalid pairs keep the
+    // pair message (today's behavior).
+    if let Some(m) = map
+        && rules::maps::get_map(m).is_none()
+    {
+        return Err(eyre!(
+            "map '{m}' isn't available yet (valid maps: {})",
+            valid_maps()
+        ));
+    }
 
     let resolved = match (gametype, map) {
         ("standard", None) => ResolvedGame {
@@ -109,9 +132,6 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             if ["standard", "solo", "royale", "constrictor", "snail_mode"].contains(&g) =>
         {
             return Err(invalid_pair(m));
-        }
-        (_, Some(m)) if !["standard", "royale", "empty", "snail_mode"].contains(&m) => {
-            return Err(unknown_map(m));
         }
         (g, _) => return Err(unknown_gametype(g)),
     };
@@ -316,6 +336,40 @@ mod tests {
                 "{m}: {err}"
             );
         }
+    }
+
+    /// An unregistered map is a pure map error, never a pair error:
+    /// the message names the map, lists the valid maps, and never says
+    /// "game type" (both sides of that assertion).
+    #[test]
+    fn unregistered_map_is_a_map_error_not_a_pair_error() {
+        for (g, m) in [("standard", "hz_rings"), ("royale", "wrapped")] {
+            let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("map '{m}' isn't available yet")),
+                "{g} {m}: {err}"
+            );
+            assert!(
+                err.contains("valid maps: standard, royale, empty, snail_mode"),
+                "{g} {m}: {err}"
+            );
+            assert!(!err.contains("game type"), "{g} {m}: {err}");
+        }
+    }
+
+    /// The "valid maps" string is generated from the registry, and the
+    /// registry is exactly the four maps in display order, unique.
+    #[test]
+    fn valid_maps_string_matches_the_registry() {
+        assert_eq!(valid_maps(), "standard, royale, empty, snail_mode");
+        assert_eq!(valid_maps(), rules::maps::ids().join(", "));
+        let ids = rules::maps::ids();
+        assert_eq!(
+            ids.as_slice(),
+            ["standard", "royale", "empty", "snail_mode"]
+        );
+        let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "duplicate map IDs");
     }
 
     #[test]

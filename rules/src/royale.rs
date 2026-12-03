@@ -26,11 +26,16 @@
 //! as a reproducible, portable stream, which matters for the upcoming
 //! engine-verifier work (the arena engine passes a seed derived from the
 //! game UUID; a verifier with the same UUID recomputes identical hazards).
+//!
+//! # Hazard RNG injection
+//!
+//! `populate_hazards` takes its RNG by injection (`&mut dyn MapRng`): the
+//! engine's callers construct `ChaCha8Rng::seed_from_u64(settings.seed)` at
+//! the call site, map-layer callers derive it via
+//! `MapRand::Seeded(seed).rand_for(0)`. Either way the hazard sequence
+//! remains a pure function of `(seed, size, turn)`.
 
-use rand::Rng;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
-
+use crate::maps::MapRng;
 use crate::standard;
 use crate::types::*;
 
@@ -43,6 +48,9 @@ pub struct RoyaleSettings {
     pub shrink_every_n_turns: i32,
     /// Game seed for hazard placement. The engine derives this from the game
     /// UUID so replays are deterministic. See the module docs on determinism.
+    /// The stored-seed contract the engine consumes: callers construct the
+    /// hazard RNG from it at the call site — `populate_hazards` itself no
+    /// longer reads it.
     pub seed: u64,
 }
 
@@ -62,15 +70,18 @@ impl Default for RoyaleSettings {
 /// - Uses `board.turn + 1` (the turn currently being resolved), not the
 ///   previous turn stored in the board state.
 /// - Errors if `shrink_every_n_turns < 1`.
-/// - Replays `turn / shrink_every_n_turns` random edge choices from a fresh
-///   seed-derived RNG, shrinking the safe rectangle by one row/column per
+/// - Replays `turn / shrink_every_n_turns` random edge choices from the
+///   injected RNG, shrinking the safe rectangle by one row/column per
 ///   choice; everything outside the rectangle becomes hazard.
 ///
-/// Because the RNG is re-seeded identically each call, earlier draws repeat
-/// and the hazard region grows monotonically over the course of a game.
+/// The RNG is injected (see the module docs): the engine constructs
+/// `ChaCha8Rng::seed_from_u64(settings.seed)` at the call site, so each
+/// call replays identical draws and the hazard region grows monotonically
+/// over the course of a game.
 pub fn populate_hazards(
+    rng: &mut dyn MapRng,
     board: &mut BoardState,
-    settings: &RoyaleSettings,
+    shrink_every_n_turns: i32,
 ) -> Result<(), RulesError> {
     board.hazards.clear();
 
@@ -78,21 +89,19 @@ pub fn populate_hazards(
     // turn that's in the board state.
     let turn = board.turn + 1;
 
-    if settings.shrink_every_n_turns < 1 {
+    if shrink_every_n_turns < 1 {
         return Err(RulesError::InvalidShrinkFrequency);
     }
 
-    if turn < settings.shrink_every_n_turns {
+    if turn < shrink_every_n_turns {
         return Ok(());
     }
 
-    let mut rng = ChaCha8Rng::seed_from_u64(settings.seed);
-
-    let num_shrinks = turn / settings.shrink_every_n_turns;
+    let num_shrinks = turn / shrink_every_n_turns;
     let (mut min_x, mut max_x) = (0, board.width - 1);
     let (mut min_y, mut max_y) = (0, board.height - 1);
     for _ in 0..num_shrinks {
-        match rng.gen_range(0..4) {
+        match rng.intn(4) {
             0 => min_x += 1,
             1 => max_x -= 1,
             2 => min_y += 1,
@@ -138,6 +147,7 @@ pub fn execute_turn(
     moves: &[SnakeMove],
     settings: &StandardSettings,
     royale_settings: &RoyaleSettings,
+    rng: &mut dyn MapRng,
 ) -> Result<bool, RulesError> {
     if standard::is_game_over(board) {
         return Ok(true);
@@ -148,7 +158,7 @@ pub fn execute_turn(
     standard::damage_hazards(board, settings);
     standard::feed_snakes(board);
     standard::eliminate_snakes(board)?;
-    populate_hazards(board, royale_settings)?;
+    populate_hazards(rng, board, royale_settings.shrink_every_n_turns)?;
 
     board.turn += 1;
 
@@ -160,7 +170,16 @@ mod tests {
     use super::*;
     use crate::test_utils::{make_board, make_snake};
     use proptest::prelude::*;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
     use std::collections::HashSet;
+
+    /// The RNG a caller derives from the stored seed: the stream the
+    /// engine constructs (and the map layer derives via
+    /// `MapRand::Seeded(seed).rand_for(0)`).
+    fn seed_rng(s: &RoyaleSettings) -> ChaCha8Rng {
+        ChaCha8Rng::seed_from_u64(s.seed)
+    }
 
     fn settings(shrink: i32, seed: u64) -> RoyaleSettings {
         RoyaleSettings {
@@ -173,7 +192,8 @@ mod tests {
     fn hazards_at(width: i32, height: i32, board_turn: i32, s: &RoyaleSettings) -> Vec<Point> {
         let mut board = make_board(width, height, vec![]);
         board.turn = board_turn;
-        populate_hazards(&mut board, s).unwrap();
+        let mut rng = seed_rng(s);
+        populate_hazards(&mut rng, &mut board, s.shrink_every_n_turns).unwrap();
         board.hazards
     }
 
@@ -273,6 +293,433 @@ mod tests {
         }
     }
 
+    /// The live royale hazard stream pin — NEVER regenerated. Exact
+    /// hazard lists for seeds 7/42/1234 at the first four resolving turns
+    /// (25/50/75/100) on 11x11 with shrink 25, in `populate_hazards`'s
+    /// output order (x outer, y inner).
+    ///
+    /// This is the stored-seed, cross-process contract: a royale game
+    /// resumed in-flight (arena#316) recomputes identical hazards from
+    /// `(seed, size, turn)`, and any future verifier relies on the same
+    /// stream. A red test here means the hazard RNG stream moved — that
+    /// is a live-game regression, not a fixture problem.
+    ///
+    /// Anchors verified against the pre-change code (and against Go's
+    /// structure): seed 7 turn 25 is the 11-point `x = 10` column; seed 7
+    /// turn 50 is the `x = 0` column followed by the `x = 10` column (22
+    /// points); hazard counts run 11/22/33/41 for seed 7 and 11/21/31/41
+    /// for seeds 42 and 1234 at turns 25/50/75/100.
+    #[test]
+    fn royale_hazard_stream_pinned() {
+        /// (seed, [(resolving turn, exact hazard list)]) — the hazard list
+        /// in `populate_hazards`'s output order.
+        type Pin = (u64, &'static [(i32, &'static [(i32, i32)])]);
+        let cases: &[Pin] = &[
+            (
+                7,
+                &[
+                    (
+                        25,
+                        &[
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        50,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        75,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (1, 0),
+                            (1, 1),
+                            (1, 2),
+                            (1, 3),
+                            (1, 4),
+                            (1, 5),
+                            (1, 6),
+                            (1, 7),
+                            (1, 8),
+                            (1, 9),
+                            (1, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        100,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (1, 0),
+                            (1, 1),
+                            (1, 2),
+                            (1, 3),
+                            (1, 4),
+                            (1, 5),
+                            (1, 6),
+                            (1, 7),
+                            (1, 8),
+                            (1, 9),
+                            (1, 10),
+                            (2, 0),
+                            (3, 0),
+                            (4, 0),
+                            (5, 0),
+                            (6, 0),
+                            (7, 0),
+                            (8, 0),
+                            (9, 0),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                42,
+                &[
+                    (
+                        25,
+                        &[
+                            (0, 10),
+                            (1, 10),
+                            (2, 10),
+                            (3, 10),
+                            (4, 10),
+                            (5, 10),
+                            (6, 10),
+                            (7, 10),
+                            (8, 10),
+                            (9, 10),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        50,
+                        &[
+                            (0, 10),
+                            (1, 10),
+                            (2, 10),
+                            (3, 10),
+                            (4, 10),
+                            (5, 10),
+                            (6, 10),
+                            (7, 10),
+                            (8, 10),
+                            (9, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        75,
+                        &[
+                            (0, 10),
+                            (1, 10),
+                            (2, 10),
+                            (3, 10),
+                            (4, 10),
+                            (5, 10),
+                            (6, 10),
+                            (7, 10),
+                            (8, 10),
+                            (9, 0),
+                            (9, 1),
+                            (9, 2),
+                            (9, 3),
+                            (9, 4),
+                            (9, 5),
+                            (9, 6),
+                            (9, 7),
+                            (9, 8),
+                            (9, 9),
+                            (9, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        100,
+                        &[
+                            (0, 10),
+                            (1, 10),
+                            (2, 10),
+                            (3, 10),
+                            (4, 10),
+                            (5, 10),
+                            (6, 10),
+                            (7, 10),
+                            (8, 0),
+                            (8, 1),
+                            (8, 2),
+                            (8, 3),
+                            (8, 4),
+                            (8, 5),
+                            (8, 6),
+                            (8, 7),
+                            (8, 8),
+                            (8, 9),
+                            (8, 10),
+                            (9, 0),
+                            (9, 1),
+                            (9, 2),
+                            (9, 3),
+                            (9, 4),
+                            (9, 5),
+                            (9, 6),
+                            (9, 7),
+                            (9, 8),
+                            (9, 9),
+                            (9, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                1234,
+                &[
+                    (
+                        25,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                        ],
+                    ),
+                    (
+                        50,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (1, 0),
+                            (2, 0),
+                            (3, 0),
+                            (4, 0),
+                            (5, 0),
+                            (6, 0),
+                            (7, 0),
+                            (8, 0),
+                            (9, 0),
+                            (10, 0),
+                        ],
+                    ),
+                    (
+                        75,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (1, 0),
+                            (2, 0),
+                            (3, 0),
+                            (4, 0),
+                            (5, 0),
+                            (6, 0),
+                            (7, 0),
+                            (8, 0),
+                            (9, 0),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                    (
+                        100,
+                        &[
+                            (0, 0),
+                            (0, 1),
+                            (0, 2),
+                            (0, 3),
+                            (0, 4),
+                            (0, 5),
+                            (0, 6),
+                            (0, 7),
+                            (0, 8),
+                            (0, 9),
+                            (0, 10),
+                            (1, 0),
+                            (2, 0),
+                            (3, 0),
+                            (4, 0),
+                            (5, 0),
+                            (6, 0),
+                            (7, 0),
+                            (8, 0),
+                            (9, 0),
+                            (9, 1),
+                            (9, 2),
+                            (9, 3),
+                            (9, 4),
+                            (9, 5),
+                            (9, 6),
+                            (9, 7),
+                            (9, 8),
+                            (9, 9),
+                            (9, 10),
+                            (10, 0),
+                            (10, 1),
+                            (10, 2),
+                            (10, 3),
+                            (10, 4),
+                            (10, 5),
+                            (10, 6),
+                            (10, 7),
+                            (10, 8),
+                            (10, 9),
+                            (10, 10),
+                        ],
+                    ),
+                ],
+            ),
+        ];
+
+        for &(seed, pins) in cases {
+            for &(turn, expected) in pins {
+                let hazards = hazards_at(11, 11, turn - 1, &settings(25, seed));
+                let actual: Vec<(i32, i32)> = hazards.iter().map(|p| (p.x, p.y)).collect();
+                assert_eq!(
+                    actual.as_slice(),
+                    expected,
+                    "seed {seed} resolving turn {turn}: the hazard stream moved"
+                );
+            }
+        }
+    }
+
     #[test]
     fn different_seeds_diverge() {
         // Deterministic check: with several shrinks applied these two seeds
@@ -287,9 +734,11 @@ mod tests {
         let s = settings(25, 42);
         let mut board = make_board(11, 11, vec![]);
         board.turn = 24;
-        populate_hazards(&mut board, &s).unwrap();
+        let mut rng = seed_rng(&s);
+        populate_hazards(&mut rng, &mut board, s.shrink_every_n_turns).unwrap();
         let first = board.hazards.clone();
-        populate_hazards(&mut board, &s).unwrap();
+        let mut rng = seed_rng(&s);
+        populate_hazards(&mut rng, &mut board, s.shrink_every_n_turns).unwrap();
         assert_eq!(board.hazards, first, "repeated calls must not accumulate");
     }
 
@@ -299,19 +748,22 @@ mod tests {
         let s = settings(1, 42);
         let mut board = make_board(7, 7, vec![]);
         board.turn = 13; // resolving turn 14 = 14 shrinks >= 7 + 7
-        populate_hazards(&mut board, &s).unwrap();
+        let mut rng = seed_rng(&s);
+        populate_hazards(&mut rng, &mut board, s.shrink_every_n_turns).unwrap();
         assert_eq!(board.hazards.len(), 49);
     }
 
     #[test]
     fn shrink_frequency_below_one_is_error() {
         let mut board = make_board(11, 11, vec![]);
+        let mut rng = seed_rng(&settings(0, 42));
         assert_eq!(
-            populate_hazards(&mut board, &settings(0, 42)),
+            populate_hazards(&mut rng, &mut board, 0),
             Err(RulesError::InvalidShrinkFrequency)
         );
+        let mut rng = seed_rng(&settings(-3, 42));
         assert_eq!(
-            populate_hazards(&mut board, &settings(-3, 42)),
+            populate_hazards(&mut rng, &mut board, -3),
             Err(RulesError::InvalidShrinkFrequency)
         );
     }
@@ -340,7 +792,9 @@ mod tests {
             },
         ];
 
-        let game_over = execute_turn(&mut board, &moves, &std_settings, &s).unwrap();
+        let mut hazard_rng = seed_rng(&s);
+        let game_over =
+            execute_turn(&mut board, &moves, &std_settings, &s, &mut hazard_rng).unwrap();
         assert!(!game_over);
         assert_eq!(board.turn, 25);
         assert_eq!(board.hazards.len(), 11, "first shrink lands on turn 25");
@@ -375,7 +829,8 @@ mod tests {
                 direction: Direction::Down,
             },
         ];
-        execute_turn(&mut board, &moves, &std_settings, &s).unwrap();
+        let mut hazard_rng = seed_rng(&s);
+        execute_turn(&mut board, &moves, &std_settings, &s, &mut hazard_rng).unwrap();
 
         // 1 (starvation) + 14 (hazard) = 15 total damage.
         assert_eq!(board.snakes[0].health, 85);
@@ -419,7 +874,8 @@ mod tests {
                 direction: Direction::Down,
             },
         ];
-        execute_turn(&mut board, &moves, &std_settings, &s).unwrap();
+        let mut hazard_rng = seed_rng(&s);
+        execute_turn(&mut board, &moves, &std_settings, &s, &mut hazard_rng).unwrap();
 
         assert!(!board.snakes[0].eliminated_cause.is_eliminated());
         assert_eq!(board.snakes[0].health, SNAKE_MAX_HEALTH);

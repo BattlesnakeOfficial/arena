@@ -516,8 +516,13 @@ pub fn apply_turn(
             let Some(settings) = royale.as_ref() else {
                 unreachable!("royale settings were validated before turn application")
             };
-            rules::royale::populate_hazards(&mut game.board, settings)
-                .map_err(|error| eyre!("royale hazard population failed: {error:?}"))?;
+            let mut hazard_rng = ChaCha8Rng::seed_from_u64(settings.seed);
+            rules::royale::populate_hazards(
+                &mut hazard_rng,
+                &mut game.board,
+                settings.shrink_every_n_turns,
+            )
+            .map_err(|error| eyre!("royale hazard population failed: {error:?}"))?;
         }
         // Constrictor: clear all food and grow every snake (matches Go's
         // StageSpawnFoodNoFood + StageModifySnakesAlwaysGrow, which run after
@@ -784,6 +789,7 @@ mod tests {
         let rules_b = mode_rules(GameMode::Royale, id_b).1;
 
         let hazards = |rules: &Option<RoyaleSettings>| {
+            let settings = rules.as_ref().unwrap();
             let mut board = BoardState {
                 turn: PINNED_TURN,
                 width: 11,
@@ -792,7 +798,13 @@ mod tests {
                 snakes: vec![],
                 hazards: vec![],
             };
-            rules::royale::populate_hazards(&mut board, rules.as_ref().unwrap()).unwrap();
+            let mut hazard_rng = ChaCha8Rng::seed_from_u64(settings.seed);
+            rules::royale::populate_hazards(
+                &mut hazard_rng,
+                &mut board,
+                settings.shrink_every_n_turns,
+            )
+            .unwrap();
             board.hazards
         };
 
