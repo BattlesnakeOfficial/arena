@@ -41,6 +41,17 @@ pub struct PingInfo {
 /// Request bodies arrive pre-serialized (`&str`): the client has no
 /// `Result` return to propagate a serialization failure through, so the
 /// caller — which does — serializes.
+///
+/// Connections are never pooled (`pool_max_idle_per_host(0)`): a snake
+/// server that closes connections between responses WITHOUT a
+/// `Connection: close` header — Rocket's `keep_alive = 0`, i.e. the
+/// official Rust starter — leaves a pooled client writing `/move` on a
+/// dead connection (DEV-2786). reqwest only auto-retries requests
+/// canceled before the write, so a fresh TCP connection per request is
+/// the deterministic fix. It costs one TCP (and, for https snakes, TLS)
+/// handshake per request — sub-millisecond on localhost, where `play` is
+/// normally pointed. The Go CLI reaches the same outcome via its
+/// transport's idle-EOF eviction and nothing-written retry.
 pub struct SnakeHttpClient {
     /// `Err` carries the formatted construction error: every request then
     /// fails at "transport" with that text instead of panicking on a
@@ -55,6 +66,7 @@ impl SnakeHttpClient {
     pub fn new(timeout_ms: i64, verbose: bool) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(concat!("battlesnake-cli/", env!("CARGO_PKG_VERSION")))
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|err| err.to_string());
         Self {
@@ -662,5 +674,160 @@ mod tests {
             .await;
         assert!(client.start(&server.uri(), &body).await.is_none());
         assert!(client.end(&server.uri(), &body).await.is_none());
+    }
+
+    // ===== raw-TCP servers for the DEV-2786 failure class =====
+
+    /// Index of the end of a request's header block, once fully read.
+    fn header_end(buf: &[u8]) -> Option<usize> {
+        buf.windows(4).position(|w| w == b"\r\n\r\n")
+    }
+
+    /// A request's Content-Length (0 when absent).
+    fn content_length(headers: &str) -> usize {
+        headers
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+            .and_then(|l| l.split(':').nth(1))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Block until one whole request (headers plus Content-Length body) has
+    /// been read from `stream`. Returns false when the peer closed the
+    /// connection first.
+    fn read_one_request(stream: &mut std::net::TcpStream, buf: &mut Vec<u8>) -> bool {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(end) = header_end(buf) {
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                if buf.len() >= end + 4 + content_length(&headers) {
+                    return true;
+                }
+            }
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                return false;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    /// The DEV-2786 failure server: answers the FIRST request on each
+    /// connection, and when a client REUSES that connection for another
+    /// request, closes it without responding — the deterministic core of
+    /// "a /move sent on a connection the server closed" (Rocket with
+    /// `keep_alive = 0` closes after each response without
+    /// `Connection: close`; the raw race is sub-millisecond and
+    /// scheduler-dependent, so this test pins the causally-ordered
+    /// equivalent). Returns the server's base URL.
+    fn spawn_server_closing_reused_connections() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut first_request = true;
+                    loop {
+                        let mut buf = Vec::new();
+                        if !read_one_request(&mut stream, &mut buf) {
+                            return;
+                        }
+                        if !first_request {
+                            // Reused connection: close without responding.
+                            return;
+                        }
+                        first_request = false;
+                        let body = br#"{"move":"right"}"#;
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(body);
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// DEV-2786: no `/move` may be lost to a server that closes connections
+    /// between responses. Before the fix this fails deterministically at the
+    /// second request — the pooled connection's reuse — with
+    /// `MoveOutcome::Transport`, a `Request to <url>/move failed` warning and
+    /// a fallback move: the exact incident. With pooling disabled every
+    /// request opens a fresh connection, which this server answers.
+    #[tokio::test]
+    async fn move_requests_survive_servers_that_close_reused_connections() {
+        let url = spawn_server_closing_reused_connections();
+        let client = client(2000);
+        let body = body_for_move();
+
+        for i in 0..10 {
+            let (result, warning) = client
+                .request_move(&url, &body, "s1", Some(Direction::Left))
+                .await;
+            assert_eq!(
+                result.outcome,
+                MoveOutcome::Ok { status_code: 200 },
+                "request {i} must reach a fresh connection"
+            );
+            assert_eq!(result.direction, Direction::Right, "request {i}");
+            assert!(
+                warning.is_none(),
+                "request {i}: unexpected warning {warning:?}"
+            );
+        }
+    }
+
+    /// The `Connection: close` variant of the same failure server: a server
+    /// that ANNOUNCES the close is handled by reqwest itself (the connection
+    /// is never pooled), so every request succeeds regardless of the
+    /// client's pooling configuration. Documents why the fix only has to
+    /// target header-less closes.
+    #[tokio::test]
+    async fn move_requests_survive_announced_connection_close() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut buf = Vec::new();
+                    if !read_one_request(&mut stream, &mut buf) {
+                        return;
+                    }
+                    let body = br#"{"move":"right"}"#;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Connection: close\r\nContent-Length: {}\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                });
+            }
+        });
+
+        let client = client(2000);
+        let body = body_for_move();
+        for i in 0..10 {
+            let (result, warning) = client
+                .request_move(&url, &body, "s1", Some(Direction::Left))
+                .await;
+            assert_eq!(
+                result.outcome,
+                MoveOutcome::Ok { status_code: 200 },
+                "request {i} must succeed against an announced close"
+            );
+            assert!(
+                warning.is_none(),
+                "request {i}: unexpected warning {warning:?}"
+            );
+        }
     }
 }

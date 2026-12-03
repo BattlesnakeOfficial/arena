@@ -3,7 +3,7 @@ name = "battlesnake"
 # Own version, not the workspace's: `cli-v<semver>` tags release this crate
 # on its own cadence (DEV-2149); the workspace version keeps versioning the
 # server crates.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license = "MIT"
 description = "Battlesnake Arena CLI"

@@ -99,6 +99,7 @@ Flag names and short forms match the Go CLI, so existing commands for the five g
 - `-g constrictor` never spawns food.
 - An unknown `-g` value is an error that lists the valid game types — the Go CLI silently ran `standard`.
 - Board sizes other than 7x7/11x11/19x19 and maps outside the four above exit with an "isn't available yet" error naming what is valid; 9+ snakes on a 7x7 board and more than 16 snakes exit with the Go engine's `too many snakes for fixed start positions` error.
+- Snake connections are never reused — every `/start`, `/move` and `/end` request opens a fresh TCP connection. Snake servers that close connections between responses without a `Connection: close` header (Rocket's `keep_alive = 0`, i.e. the official Rust starter) silently kill pooled connections mid-game; the Go CLI survives the same servers because its transport evicts connections the server closed before reusing them; this CLI gets the same outcome by not pooling.
 
 ## More
 
