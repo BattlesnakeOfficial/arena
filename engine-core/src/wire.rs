@@ -158,7 +158,8 @@ impl From<&rules::Point> for Position {
 /// payloads, the engine-compatible game API) matches play.battlesnake.com
 /// exactly (play `ui/maps.py` + `leaderboards_setup.py`). Royale and Snail
 /// Mode were *maps* on the standard ruleset, and single-snake games were
-/// plain standard games, so only Constrictor has its own ruleset name.
+/// plain standard games, so only Constrictor and the wrapped pair have
+/// their own ruleset names.
 pub fn wire_ruleset_and_map(mode: GameMode) -> (&'static str, &'static str) {
     match mode {
         GameMode::Standard => ("standard", "standard"),
@@ -166,6 +167,8 @@ pub fn wire_ruleset_and_map(mode: GameMode) -> (&'static str, &'static str) {
         GameMode::SnailMode => ("standard", "snail_mode"),
         GameMode::Constrictor => ("constrictor", "empty"),
         GameMode::Solo => ("standard", "standard"),
+        GameMode::Wrapped => ("wrapped", "standard"),
+        GameMode::WrappedConstrictor => ("wrapped_constrictor", "empty"),
     }
 }
 
@@ -631,6 +634,8 @@ mod tests {
             (GameMode::SnailMode, "standard", "snail_mode"),
             (GameMode::Constrictor, "constrictor", "empty"),
             (GameMode::Solo, "standard", "standard"),
+            (GameMode::Wrapped, "wrapped", "standard"),
+            (GameMode::WrappedConstrictor, "wrapped_constrictor", "empty"),
         ] {
             let mut engine_game = create_test_engine_game();
             engine_game.meta.mode = mode;

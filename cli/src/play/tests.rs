@@ -415,6 +415,7 @@ fn snake_request_body_settings_variants_match_go_fixtures() {
         ("solo", "snake_request_body_solo.json"),
         ("royale", "snake_request_body_royale.json"),
         ("constrictor", "snake_request_body_constrictor.json"),
+        ("wrapped", "snake_request_body_wrapped.json"),
     ] {
         let game = go_fixture_game(settings.clone(), royale.clone());
         let resolved = ResolvedGame {
@@ -628,6 +629,20 @@ mod run_game_tests {
         cfg
     }
 
+    /// Parse a `play` JSONL output's per-turn board frames: skip line 1
+    /// (the game line — a bare `NestedGame` with no `you`), then keep the
+    /// lines that have a `board` field (the trailing result line has
+    /// none) — the same parse shape as `royale_alone_has_hazards`.
+    fn parse_play_frames(out: &[u8]) -> Vec<serde_json::Value> {
+        String::from_utf8(out.to_vec())
+            .unwrap()
+            .lines()
+            .skip(1)
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v.get("board").is_some())
+            .collect()
+    }
+
     async fn run_with_output(cfg: &PlayConfig) -> (Vec<u8>, Vec<u8>, super::super::GameOutcome) {
         let client = SnakeHttpClient::new(cfg.timeout_ms, false);
         let mut out = Vec::new();
@@ -649,6 +664,8 @@ mod run_game_tests {
             (("constrictor", None), 2, 25),
             (("snail_mode", None), 2, 25),
             (("solo", None), 1, 25),
+            (("wrapped", None), 2, 25),
+            (("wrapped_constrictor", None), 2, 25),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -743,6 +760,116 @@ mod run_game_tests {
                 );
             }
         }
+    }
+
+    /// `-g wrapped` wraps instead of wall-killing: an always-up snake's
+    /// head y-coordinate jumps from 10 (top edge) straight to 0 in
+    /// consecutive frames, and the game survives a 30-turn sweep (turn
+    /// cap, no death).
+    #[tokio::test]
+    async fn wrapped_game_wraps_the_head_instead_of_hitting_the_wall() {
+        let server = always_up_server().await;
+        let mut cfg = config_for_mode(("wrapped", None), &[server.uri()], &["A"]);
+        cfg.max_turns = Some(30);
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        // Liveness: hitting the turn cap proves the snake never died — an
+        // early death would mean the wrap failed.
+        assert!(
+            outcome.hit_turn_limit,
+            "game ended before the 30-turn cap: {outcome:?}"
+        );
+
+        let frames = parse_play_frames(&out);
+        assert!(!frames.is_empty(), "no board frames written");
+        let heads: Vec<i64> = frames
+            .iter()
+            .filter_map(|v| v["you"]["head"]["y"].as_i64())
+            .collect();
+        // 11x11: the wrap shows up as a consecutive 10 -> 0 head-y pair
+        // (the head leaving the top row reappearing on the bottom row).
+        let wrapped = heads.windows(2).any(|w| w[0] == 10 && w[1] == 0);
+        assert!(
+            wrapped,
+            "no consecutive 10 -> 0 head-y pair in {heads:?} — the head never wrapped"
+        );
+    }
+
+    /// `-g wrapped_constrictor`: no food ever appears on the board, bodies
+    /// grow each turn except while the tail is stacked (so the turn-1
+    /// frame does not grow — constrictor's stacked-tail skip), and the
+    /// wire pair stays (`wrapped_constrictor`, `empty`).
+    #[tokio::test]
+    async fn wrapped_constrictor_has_no_food_and_grows() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let cfg = config_for_mode(("wrapped_constrictor", None), &urls, &["A", "B"]);
+        let (out, _log, _outcome) = run_with_output(&cfg).await;
+
+        let text = String::from_utf8(out.to_vec()).unwrap();
+        let mut lines = text.lines();
+        let game_line: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        // Line 1 is the bare `NestedGame`: settings live directly under
+        // `ruleset`, with no `game` wrapper.
+        assert_eq!(game_line["ruleset"]["name"], "wrapped_constrictor");
+        assert_eq!(game_line["map"], "empty");
+
+        let frames = parse_play_frames(&out);
+
+        // 1. No food on any frame.
+        for frame in &frames {
+            assert!(
+                frame["board"]["food"].as_array().unwrap().is_empty(),
+                "wrapped_constrictor frame carried food: {}",
+                frame["board"]["food"]
+            );
+        }
+
+        // A frame is "live" when `you`'s id appears in that frame's
+        // `board.snakes` — eliminated snakes are filtered out of
+        // `board.snakes` while `you` itself is always serialized (see
+        // `wire.rs`), so `you`'s presence in `board.snakes` is the
+        // liveness signal.
+        let you_id = frames[0]["you"]["id"].as_str().unwrap().to_string();
+        let live: Vec<&serde_json::Value> = frames
+            .iter()
+            .filter(|v| {
+                v["board"]["snakes"]
+                    .as_array()
+                    .map(|snakes| {
+                        snakes
+                            .iter()
+                            .any(|s| s["id"].as_str() == Some(you_id.as_str()))
+                    })
+                    .unwrap_or(false)
+            })
+            .collect();
+        // 5. Pin the liveness: turns 0, 1, 2 at minimum. Both CYCLE-walk
+        // snakes die by self-collision around turn 4 (deterministic,
+        // seed-independent), so live frames are turns 0..=3.
+        assert!(
+            live.len() >= 3,
+            "you lived only {} frames — liveness not established",
+            live.len()
+        );
+
+        let lengths: Vec<i64> = live
+            .iter()
+            .filter_map(|v| v["you"]["length"].as_i64())
+            .collect();
+        // 2. Non-decreasing across all live frames.
+        assert!(
+            lengths.windows(2).all(|w| w[1] >= w[0]),
+            "length regressed: {lengths:?}"
+        );
+        // 3. No growth on turn 1 (the initial stacked tail).
+        assert_eq!(lengths[0], 3, "turn-0 length: {lengths:?}");
+        assert_eq!(lengths[1], 3, "no growth on turn 1: {lengths:?}");
+        // 4. Strict growth from the second frame (turn 1) onward.
+        assert!(
+            lengths[1..].windows(2).all(|w| w[1] > w[0]),
+            "length stalled after turn 1: {lengths:?}"
+        );
     }
 
     /// A single-snake `-g standard` game runs past turn 0 (the solo
@@ -945,6 +1072,8 @@ mod run_game_tests {
             ("royale", None),
             ("constrictor", None),
             ("snail_mode", None),
+            ("wrapped", None),
+            ("wrapped_constrictor", None),
         ] {
             let server = always_up_server().await;
             let cfg = config_for_mode(mode_args, &[server.uri()], &["A"]);
@@ -983,6 +1112,8 @@ mod run_game_tests {
                 ("royale", _) => ("royale", "royale"),
                 ("constrictor", _) => ("constrictor", "empty"),
                 ("snail_mode", _) => ("standard", "snail_mode"),
+                ("wrapped", _) => ("wrapped", "standard"),
+                ("wrapped_constrictor", _) => ("wrapped_constrictor", "empty"),
                 _ => ("standard", "standard"),
             };
             assert_eq!(game["ruleset"]["name"], want_ruleset, "{mode_args:?}");
