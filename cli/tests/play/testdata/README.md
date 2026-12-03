@@ -5,8 +5,8 @@ Golden fixtures for the `battlesnake play` tests.
 ## JSON files
 
 Verbatim copies of `BattlesnakeOfficial/rules@87e094e`
-`cli/commands/testdata/` — minus `snake_request_body_wrapped.json` and
-`snake_request_body_squad.json`, whose game types this CLI does not run:
+`cli/commands/testdata/` — minus `snake_request_body_squad.json`, whose
+game type this CLI does not run:
 
 - `snake_request_body*.json` — Go's `TestGetIndividualBoardStateForSnake` /
   `TestSettingsRequestSerialization` request bodies (rebuilt as engine state

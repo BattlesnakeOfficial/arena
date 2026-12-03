@@ -7,6 +7,7 @@ pub mod snail;
 pub mod solo;
 pub mod standard;
 pub mod types;
+pub mod wrapped;
 
 pub use royale::RoyaleSettings;
 pub use types::{

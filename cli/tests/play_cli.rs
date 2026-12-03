@@ -315,6 +315,85 @@ fn starter_readme_command_parses_and_runs() {
     );
 }
 
+/// A full `-g wrapped` game against the localhost MockSnake: exit 0, the
+/// `Ruleset: wrapped, Seed: 42` header line, and a completion line — plus
+/// a clean transport (zero `Request to` warnings, zero `Failed to decode
+/// JSON`), so the completion is real evidence and not fallback moves.
+#[test]
+fn wrapped_game_runs_to_completion() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-g",
+            "wrapped",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Ruleset: wrapped, Seed: 42"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Failed to decode JSON"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+}
+
+/// A full `-g wrapped_constrictor` game against the localhost MockSnake,
+/// same evidence shape as the wrapped run.
+#[test]
+fn wrapped_constrictor_game_runs_to_completion() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-g",
+            "wrapped_constrictor",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("Ruleset: wrapped_constrictor, Seed: 42"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Failed to decode JSON"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();
@@ -458,11 +537,10 @@ fn completion_scripts_mention_play() {
 
 #[test]
 fn unavailable_gametype_exits_1_with_plain_message() {
-    let out = run_play(&["play", "-g", "wrapped", "-u", "http://127.0.0.1:1"], &[]);
+    let out = run_play(&["play", "-g", "squad", "-u", "http://127.0.0.1:1"], &[]);
     assert_eq!(out.status, 1);
     assert!(
-        out.stderr
-            .contains("game type 'wrapped' isn't available yet"),
+        out.stderr.contains("game type 'squad' isn't available yet"),
         "{}",
         out.stderr
     );

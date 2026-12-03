@@ -190,7 +190,16 @@ fn engine_rules(
     ];
     match mode {
         GameMode::Constrictor => stages.push("modify_snakes.always_grow"),
-        GameMode::Standard | GameMode::Royale | GameMode::SnailMode | GameMode::Solo => {}
+        // Wrapped modes are CLI-only: arena's GameType has no wrapped
+        // variants, so game_mode() never produces them here. Explicit
+        // (not `_`) so a future server wiring must choose real stage
+        // names instead of silently inheriting these arms.
+        GameMode::Standard
+        | GameMode::Royale
+        | GameMode::SnailMode
+        | GameMode::Solo
+        | GameMode::Wrapped
+        | GameMode::WrappedConstrictor => {}
     }
     stages.push("elimination.standard");
 
