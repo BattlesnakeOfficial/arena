@@ -84,8 +84,13 @@ pub fn get_unoccupied_points(
     }
 
     let mut unoccupied = Vec::new();
-    for y in 0..board.height {
-        for x in 0..board.width {
+    // Column-major (x outer, y inner) — Go's `board.go::GetUnoccupiedPoints`
+    // enumeration order (DEV-2147 commit (c)). Callers that shuffle the
+    // result see the same distribution over a different cell mapping; the
+    // prod food RNG is `rand::thread_rng()` (server/src/engine/mod.rs),
+    // so no stored stream exists there to break.
+    for x in 0..board.width {
+        for y in 0..board.height {
             let p = Point::new(x, y);
             if !occupied.contains(&p) {
                 unoccupied.push(p);
@@ -583,6 +588,88 @@ mod tests {
         // include_possible_moves=false excludes squares adjacent to head
         let points = get_unoccupied_points(&board, false, false);
         assert_eq!(points.len(), 5);
+    }
+
+    /// Column-major flip proof (DEV-2147 commit (c)): the enumeration
+    /// ORDER changed (x outer), the SET must not. `get_unoccupied_points`'
+    /// output, as a set, equals an independent hand-rolled row-major
+    /// enumeration on several boards: empty; food+snakes+hazards; both
+    /// `include_possible_moves` values; non-square.
+    #[test]
+    fn unoccupied_points_column_major_set_equality() {
+        let board = |width: i32, height: i32, food: Vec<Point>, snakes: Vec<Snake>| BoardState {
+            turn: 0,
+            width,
+            height,
+            food,
+            snakes,
+            hazards: vec![Point::new(0, 0), Point::new(2, 1)],
+        };
+        let snake = |id: &str, body: &[(i32, i32)]| make_snake(id, body, 100);
+
+        let cases = vec![
+            board(3, 3, vec![], vec![]),
+            board(
+                5,
+                4,
+                vec![Point::new(1, 1), Point::new(3, 2)],
+                vec![snake("a", &[(2, 2), (2, 1), (2, 0)])],
+            ),
+            board(
+                7,
+                5,
+                vec![Point::new(0, 4)],
+                vec![
+                    snake("a", &[(1, 1), (1, 1), (1, 1)]),
+                    snake("b", &[(6, 3), (6, 4), (6, 4)]),
+                ],
+            ),
+        ];
+
+        for b in &cases {
+            for include_moves in [true, false] {
+                for include_hazards in [true, false] {
+                    let actual = get_unoccupied_points(b, include_moves, include_hazards);
+
+                    // Independent row-major enumeration (y outer, x inner).
+                    let mut occupied: HashSet<Point> = HashSet::new();
+                    for f in &b.food {
+                        occupied.insert(*f);
+                    }
+                    for s in &b.snakes {
+                        if s.eliminated_cause.is_eliminated() {
+                            continue;
+                        }
+                        for p in &s.body {
+                            occupied.insert(*p);
+                        }
+                        if !include_moves {
+                            let head = s.head();
+                            occupied.insert(Point::new(head.x, head.y + 1));
+                            occupied.insert(Point::new(head.x, head.y - 1));
+                            occupied.insert(Point::new(head.x - 1, head.y));
+                            occupied.insert(Point::new(head.x + 1, head.y));
+                        }
+                    }
+                    if include_hazards {
+                        for h in &b.hazards {
+                            occupied.insert(*h);
+                        }
+                    }
+                    let expected: HashSet<Point> = (0..b.height)
+                        .flat_map(|y| (0..b.width).map(move |x| Point::new(x, y)))
+                        .filter(|p| !occupied.contains(p))
+                        .collect();
+
+                    let actual_set: HashSet<Point> = actual.iter().copied().collect();
+                    assert_eq!(
+                        actual_set, expected,
+                        "board {}x{}, moves {include_moves}, hazards {include_hazards}",
+                        b.width, b.height
+                    );
+                }
+            }
+        }
     }
 
     #[test]

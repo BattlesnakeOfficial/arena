@@ -3,8 +3,8 @@
     "mode": "Standard",
     "seed": 0,
     "final_turn": 3,
-    "trace_fnv1a64": "c0094b76607826f8",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 5, y: 10 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [] }"
+    "trace_fnv1a64": "a03a2d895f683598",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 10, y: 5 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [] }"
   },
   {
     "mode": "Standard",
@@ -24,15 +24,15 @@
     "mode": "Standard",
     "seed": 3,
     "final_turn": 3,
-    "trace_fnv1a64": "ed88b711262cfddb",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 2, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
+    "trace_fnv1a64": "3a3d40e70a32cb14",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 1, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
   },
   {
     "mode": "Standard",
     "seed": 4,
     "final_turn": 12,
-    "trace_fnv1a64": "ea836e62a40e2353",
-    "final_board": "BoardState { turn: 12, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 9, y: 3 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 11 }, Point { x: 1, y: 10 }, Point { x: 1, y: 9 }], health: 88, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 12 }, Snake { id: \"snake-1\", body: [Point { x: 4, y: 0 }, Point { x: 4, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }], health: 100, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
+    "trace_fnv1a64": "107d4f42b1eb2436",
+    "final_board": "BoardState { turn: 12, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 3, y: 2 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 11 }, Point { x: 1, y: 10 }, Point { x: 1, y: 9 }], health: 88, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 12 }, Snake { id: \"snake-1\", body: [Point { x: 4, y: 0 }, Point { x: 4, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }], health: 100, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
   },
   {
     "mode": "Standard",
@@ -59,8 +59,8 @@
     "mode": "Royale",
     "seed": 0,
     "final_turn": 3,
-    "trace_fnv1a64": "c0094b76607826f8",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 5, y: 10 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [] }"
+    "trace_fnv1a64": "a03a2d895f683598",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 10, y: 5 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [] }"
   },
   {
     "mode": "Royale",
@@ -80,15 +80,15 @@
     "mode": "Royale",
     "seed": 3,
     "final_turn": 3,
-    "trace_fnv1a64": "ed88b711262cfddb",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 2, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
+    "trace_fnv1a64": "3a3d40e70a32cb14",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 1, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
   },
   {
     "mode": "Royale",
     "seed": 4,
     "final_turn": 12,
-    "trace_fnv1a64": "ea836e62a40e2353",
-    "final_board": "BoardState { turn: 12, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 9, y: 3 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 11 }, Point { x: 1, y: 10 }, Point { x: 1, y: 9 }], health: 88, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 12 }, Snake { id: \"snake-1\", body: [Point { x: 4, y: 0 }, Point { x: 4, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }], health: 100, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
+    "trace_fnv1a64": "107d4f42b1eb2436",
+    "final_board": "BoardState { turn: 12, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 3, y: 2 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 11 }, Point { x: 1, y: 10 }, Point { x: 1, y: 9 }], health: 88, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 12 }, Snake { id: \"snake-1\", body: [Point { x: 4, y: 0 }, Point { x: 4, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }], health: 100, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [] }"
   },
   {
     "mode": "Royale",
@@ -171,8 +171,8 @@
     "mode": "SnailMode",
     "seed": 0,
     "final_turn": 3,
-    "trace_fnv1a64": "525d39de0ebd03c3",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 5, y: 10 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [Point { x: 2, y: 12 }, Point { x: 2, y: 12 }, Point { x: 2, y: 12 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 9 }, Point { x: 1, y: 9 }, Point { x: 1, y: 9 }] }"
+    "trace_fnv1a64": "0c5221a45eeff2df",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 2, y: 0 }, Point { x: 0, y: 8 }, Point { x: 5, y: 5 }, Point { x: 10, y: 5 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 1, y: 2 }, Point { x: 2, y: 2 }, Point { x: 2, y: 1 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: -1, y: 10 }, Point { x: 0, y: 10 }, Point { x: 0, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }], hazards: [Point { x: 2, y: 12 }, Point { x: 2, y: 12 }, Point { x: 2, y: 12 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 9 }, Point { x: 1, y: 9 }, Point { x: 1, y: 9 }] }"
   },
   {
     "mode": "SnailMode",
@@ -192,15 +192,15 @@
     "mode": "SnailMode",
     "seed": 3,
     "final_turn": 3,
-    "trace_fnv1a64": "96be4412b7c18270",
-    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 2, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [Point { x: 1, y: 13 }, Point { x: 1, y: 13 }, Point { x: 1, y: 13 }, Point { x: 9, y: 9 }, Point { x: 9, y: 9 }, Point { x: 9, y: 9 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }] }"
+    "trace_fnv1a64": "d824c95e789c0ead",
+    "final_board": "BoardState { turn: 3, width: 11, height: 11, food: [Point { x: 8, y: 10 }, Point { x: 2, y: 0 }, Point { x: 5, y: 5 }, Point { x: 1, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 8 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 97, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 3 }, Snake { id: \"snake-1\", body: [Point { x: 2, y: 3 }, Point { x: 1, y: 3 }, Point { x: 1, y: 2 }], health: 97, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }], hazards: [Point { x: 1, y: 13 }, Point { x: 1, y: 13 }, Point { x: 1, y: 13 }, Point { x: 9, y: 9 }, Point { x: 9, y: 9 }, Point { x: 9, y: 9 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }, Point { x: 1, y: 1 }] }"
   },
   {
     "mode": "SnailMode",
     "seed": 4,
     "final_turn": 9,
-    "trace_fnv1a64": "3f12fc188cf074f8",
-    "final_board": "BoardState { turn: 9, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 4, y: 0 }, Point { x: 5, y: 5 }, Point { x: 9, y: 3 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 2, y: 9 }, Point { x: 2, y: 8 }, Point { x: 3, y: 8 }], health: 91, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: 5, y: 2 }, Point { x: 6, y: 2 }, Point { x: 6, y: 1 }], health: 0, eliminated_cause: Hazard, eliminated_by: \"\", eliminated_on_turn: 9 }], hazards: [Point { x: 5, y: 7 }, Point { x: 5, y: 3 }, Point { x: 4, y: 7 }, Point { x: 4, y: 7 }, Point { x: 5, y: 2 }, Point { x: 5, y: 2 }, Point { x: 3, y: 19 }, Point { x: 3, y: 19 }, Point { x: 3, y: 19 }, Point { x: 4, y: 8 }, Point { x: 4, y: 8 }, Point { x: 4, y: 8 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }] }"
+    "trace_fnv1a64": "9397afdcc33fd3a0",
+    "final_board": "BoardState { turn: 9, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 4, y: 0 }, Point { x: 5, y: 5 }, Point { x: 3, y: 2 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 2, y: 9 }, Point { x: 2, y: 8 }, Point { x: 3, y: 8 }], health: 91, eliminated_cause: NotEliminated, eliminated_by: \"\", eliminated_on_turn: 0 }, Snake { id: \"snake-1\", body: [Point { x: 5, y: 2 }, Point { x: 6, y: 2 }, Point { x: 6, y: 1 }], health: 0, eliminated_cause: Hazard, eliminated_by: \"\", eliminated_on_turn: 9 }], hazards: [Point { x: 5, y: 7 }, Point { x: 5, y: 3 }, Point { x: 4, y: 7 }, Point { x: 4, y: 7 }, Point { x: 5, y: 2 }, Point { x: 5, y: 2 }, Point { x: 3, y: 19 }, Point { x: 3, y: 19 }, Point { x: 3, y: 19 }, Point { x: 4, y: 8 }, Point { x: 4, y: 8 }, Point { x: 4, y: 8 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }, Point { x: 5, y: 1 }] }"
   },
   {
     "mode": "SnailMode",
@@ -227,15 +227,15 @@
     "mode": "Solo",
     "seed": 0,
     "final_turn": 7,
-    "trace_fnv1a64": "1bebd6528a67f464",
-    "final_board": "BoardState { turn: 7, width: 11, height: 11, food: [Point { x: 5, y: 5 }, Point { x: 5, y: 8 }, Point { x: 5, y: 4 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 0, y: -1 }, Point { x: 0, y: 0 }, Point { x: 1, y: 0 }, Point { x: 1, y: 1 }], health: 95, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 7 }], hazards: [] }"
+    "trace_fnv1a64": "3df9e325037433c4",
+    "final_board": "BoardState { turn: 7, width: 11, height: 11, food: [Point { x: 5, y: 5 }, Point { x: 8, y: 5 }, Point { x: 4, y: 5 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 0, y: -1 }, Point { x: 0, y: 0 }, Point { x: 1, y: 0 }, Point { x: 1, y: 1 }], health: 95, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 7 }], hazards: [] }"
   },
   {
     "mode": "Solo",
     "seed": 1,
     "final_turn": 10,
-    "trace_fnv1a64": "146aa793f84100da",
-    "final_board": "BoardState { turn: 10, width: 11, height: 11, food: [Point { x: 5, y: 5 }, Point { x: 5, y: 0 }, Point { x: 7, y: 8 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 7 }, Point { x: 10, y: 7 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }, Point { x: 9, y: 9 }], health: 95, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 10 }], hazards: [] }"
+    "trace_fnv1a64": "746fb84a9980ecc5",
+    "final_board": "BoardState { turn: 10, width: 11, height: 11, food: [Point { x: 5, y: 5 }, Point { x: 0, y: 5 }, Point { x: 10, y: 2 }, Point { x: 8, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 11, y: 7 }, Point { x: 10, y: 7 }, Point { x: 10, y: 8 }, Point { x: 10, y: 9 }], health: 92, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 10 }], hazards: [] }"
   },
   {
     "mode": "Solo",
@@ -255,22 +255,22 @@
     "mode": "Solo",
     "seed": 4,
     "final_turn": 9,
-    "trace_fnv1a64": "0e75fea73bd6f582",
-    "final_board": "BoardState { turn: 9, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 2, y: 0 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 4, y: 11 }, Point { x: 4, y: 10 }, Point { x: 4, y: 9 }], health: 91, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 9 }], hazards: [] }"
+    "trace_fnv1a64": "c8d12c71c88b29fa",
+    "final_board": "BoardState { turn: 9, width: 11, height: 11, food: [Point { x: 6, y: 10 }, Point { x: 5, y: 5 }, Point { x: 0, y: 2 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 4, y: 11 }, Point { x: 4, y: 10 }, Point { x: 4, y: 9 }], health: 91, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 9 }], hazards: [] }"
   },
   {
     "mode": "Solo",
     "seed": 5,
     "final_turn": 37,
-    "trace_fnv1a64": "fc41d5b0bd30ec08",
-    "final_board": "BoardState { turn: 37, width: 11, height: 11, food: [Point { x: 10, y: 4 }, Point { x: 5, y: 5 }, Point { x: 6, y: 0 }, Point { x: 10, y: 3 }, Point { x: 3, y: 0 }, Point { x: 7, y: 5 }, Point { x: 5, y: 0 }, Point { x: 3, y: 3 }, Point { x: 3, y: 4 }, Point { x: 7, y: 7 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 2, y: 11 }, Point { x: 2, y: 10 }, Point { x: 3, y: 10 }], health: 63, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 37 }], hazards: [] }"
+    "trace_fnv1a64": "47f68f16aa3a05c2",
+    "final_board": "BoardState { turn: 37, width: 11, height: 11, food: [Point { x: 10, y: 4 }, Point { x: 5, y: 5 }, Point { x: 0, y: 6 }, Point { x: 0, y: 3 }, Point { x: 6, y: 0 }, Point { x: 0, y: 5 }, Point { x: 3, y: 3 }, Point { x: 4, y: 3 }, Point { x: 8, y: 1 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: 2, y: 11 }, Point { x: 2, y: 10 }, Point { x: 3, y: 10 }, Point { x: 4, y: 10 }], health: 98, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 37 }], hazards: [] }"
   },
   {
     "mode": "Solo",
     "seed": 6,
     "final_turn": 4,
-    "trace_fnv1a64": "ea959550045f008b",
-    "final_board": "BoardState { turn: 4, width: 11, height: 11, food: [Point { x: 0, y: 2 }, Point { x: 5, y: 5 }, Point { x: 5, y: 10 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: -1, y: 3 }, Point { x: 0, y: 3 }, Point { x: 1, y: 3 }], health: 96, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 4 }], hazards: [] }"
+    "trace_fnv1a64": "9838e1d47c8e9437",
+    "final_board": "BoardState { turn: 4, width: 11, height: 11, food: [Point { x: 0, y: 2 }, Point { x: 5, y: 5 }, Point { x: 10, y: 5 }], snakes: [Snake { id: \"snake-0\", body: [Point { x: -1, y: 3 }, Point { x: 0, y: 3 }, Point { x: 1, y: 3 }], health: 96, eliminated_cause: OutOfBounds, eliminated_by: \"\", eliminated_on_turn: 4 }], hazards: [] }"
   },
   {
     "mode": "Solo",
