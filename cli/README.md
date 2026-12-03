@@ -106,3 +106,5 @@ Flag names and short forms match the Go CLI, so existing commands for the seven 
 
 - `battlesnake --help` — every subcommand
 - `battlesnake play --help` — the full `play` flag surface
+- `battlesnake map list` — every registered map ID, one per line
+- `battlesnake map info <id>` — a map's metadata; `-a`/`--all` for every map
