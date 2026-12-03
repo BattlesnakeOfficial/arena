@@ -1450,6 +1450,76 @@ mod tests {
         assert_eq!(attempts, 41);
     }
 
+    /// PR review round 2: pin the limit boundary from the allowed side.
+    /// The refusal test above seeds 40 and proves the 41st is refused;
+    /// the success test starts from an empty budget. Neither proves a
+    /// player with 39 in-window attempts can create the 40th game —
+    /// flipping the engine's guard from `attempts > limit` to
+    /// `attempts >= limit` would silently cut the live 40-game
+    /// allowance to 39 and leave both green. This test fails instead.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn start_succeeds_on_the_last_allowed_attempt(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let user = create_user(&db, 9921014, false).await;
+        let snake = owned_snake(&db, user, "challenge-boundary").await;
+        let registry = [survive_box(Release::LIVE)];
+
+        // 39 seeded (one at -8 min, 38 at -2 min, mixed sources); the
+        // engine's own record makes exactly 40 = the limit.
+        seed_attempts(&db, user, 38).await;
+
+        let outcome = start_challenge_run(
+            &state,
+            user,
+            &registry,
+            Utc::now(),
+            "survive_box",
+            None,
+            snake,
+            "web",
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, StartOutcome::Created { .. }),
+            "the 40th attempt is the last allowed one, got {outcome:?}"
+        );
+
+        // The 40th game exists, and the budget is exactly full.
+        let games: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM games WHERE created_by_user_id = $1")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(games, 1);
+        let attempts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM game_creation_attempts WHERE user_id = $1")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 40);
+
+        // The 41st start is refused: the boundary is inclusive.
+        let next = start_challenge_run(
+            &state,
+            user,
+            &registry,
+            Utc::now(),
+            "survive_box",
+            None,
+            snake,
+            "web",
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(next, StartOutcome::RateLimited { .. }),
+            "the 41st attempt must be refused, got {next:?}"
+        );
+    }
+
     #[sqlx::test(migrations = "../migrations")]
     async fn start_snake_unavailable_for_foreign_public_snake(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
@@ -1661,6 +1731,62 @@ mod tests {
         let after_body = response_body(after).await;
         assert!(after_body.contains("Survive the Box"));
         assert!(!after_body.contains("Occupy 4 Corners"));
+
+        // PR review round 2: per-tier status must flow through the
+        // response function, not just the pure renderer (the round-1 pin
+        // calls challenges_listing_body directly). A signed-in player
+        // with no clears sees a Locked badge per tier on the real page.
+        assert_eq!(
+            after_body
+                .matches(r#"<span class="badge">Locked</span>"#)
+                .count(),
+            2,
+            "signed-in no-clears listing should show a Locked badge per tier: {after_body}"
+        );
+
+        // Seed a base clear: the listing must show Base Unlocked / Hard
+        // Locked from challenge_clears (requirement 6 wiring).
+        sqlx::query(
+            "INSERT INTO challenge_clears (user_id, challenge, tier, earned_at) \
+             VALUES ($1, 'survive_box', 'base', NOW())",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        let user_model = crate::models::user::get_user_by_id(&state.db, user)
+            .await
+            .unwrap()
+            .expect("user");
+        let cleared = listing_response(
+            &state,
+            Some(user_model),
+            &released,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        let cleared_body = response_body(cleared).await;
+        assert_eq!(
+            cleared_body
+                .matches(
+                    r#"<span class="ch-tier-label">Base</span><span class="badge ok">Unlocked</span>"#
+                )
+                .count(),
+            1,
+            "cleared base tier should show Base Unlocked: {cleared_body}"
+        );
+        assert_eq!(
+            cleared_body
+                .matches(
+                    r#"<span class="ch-tier-label">Hard</span><span class="badge">Locked</span>"#
+                )
+                .count(),
+            1,
+            "uncleared hard tier should show Hard Locked: {cleared_body}"
+        );
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -1728,6 +1854,53 @@ mod tests {
         assert!(body.contains("Start run"));
         assert!(!body.contains(r#"name="tier""#));
         assert!(body.contains(&format!(r#"value="{}""#, snake)));
+
+        // PR review round 2: per-tier status must flow through the
+        // response function, not just the pure renderer (the body tests
+        // call challenge_page_body directly). No clears yet — both
+        // tiers show Locked on the real page.
+        assert_eq!(
+            body.matches(r#"<span class="badge">Locked</span>"#).count(),
+            2,
+            "signed-in no-clears page should show a Locked badge per tier: {body}"
+        );
+
+        // Seed a base clear: the run page must show the base tier
+        // Unlocked and the hard tier Locked from challenge_clears
+        // (requirement 6 wiring).
+        sqlx::query(
+            "INSERT INTO challenge_clears (user_id, challenge, tier, earned_at) \
+             VALUES ($1, 'survive_box', 'base', NOW())",
+        )
+        .bind(user.user_id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let cleared_page = challenge_page_response(
+            &state,
+            &session,
+            Some(user.clone()),
+            &released,
+            now,
+            "survive_box",
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared_page.status(), StatusCode::OK);
+        let cleared_body = response_body(cleared_page).await;
+        assert!(
+            cleared_body.contains(
+                r#"<span class="ch-tier-name">Survive 500</span><span class="ch-board">7x7</span><span class="badge ok">Unlocked</span>"#
+            ),
+            "cleared base tier should be Unlocked: {cleared_body}"
+        );
+        assert!(
+            cleared_body.contains(
+                r#"<span class="ch-tier-name">Survive 2,000</span><span class="ch-board">7x7</span><span class="badge">Locked</span>"#
+            ),
+            "uncleared hard tier should be Locked: {cleared_body}"
+        );
 
         // Guest (a session row with user_id = NULL): 200 with the
         // sign-in CTA, and the session row stores the canonical
