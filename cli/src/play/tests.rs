@@ -757,6 +757,74 @@ mod run_game_tests {
         assert!(log.contains("Turn: 1,"), "no turn-1 state line:\n{log}");
     }
 
+    /// 12 snakes at the default 11x11, through the real `validate()` (the
+    /// lifted gate): a full game with every snake placed on the 11x11
+    /// distributed candidate grid, and a clean transport — zero
+    /// `Request to` warnings (timeouts AND transport errors) and zero
+    /// `Failed to decode JSON` lines. A game that "completes" on
+    /// fallback moves still exits 0 and looks green; those two asserts
+    /// are what make the completion real evidence.
+    #[tokio::test]
+    async fn twelve_snakes_game_places_every_snake_and_completes() {
+        let server = always_up_server().await;
+        let urls: Vec<String> = (0..12).map(|_| server.uri()).collect();
+        let names: Vec<&str> = std::iter::once("A")
+            .chain(std::iter::repeat_n("B", 11))
+            .collect();
+        let cfg = config_for_mode(("standard", None), &urls, &names);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 1, "game never advanced a turn");
+        let log = String::from_utf8(log).unwrap();
+        let snake_id_lines = log.lines().filter(|l| l.starts_with("Snake ID:")).count();
+        assert_eq!(snake_id_lines, 12, "one ping log line per snake");
+
+        // Turn-0 frame (JSONL line 1; line 0 is the game object): every
+        // snake is alive, so the live-only listing has all 12, with
+        // distinct heads on the 11x11 candidate grid.
+        let out_text = String::from_utf8(out).unwrap();
+        let frame: serde_json::Value =
+            serde_json::from_str(out_text.lines().nth(1).unwrap()).unwrap();
+        let snakes = frame["board"]["snakes"].as_array().unwrap().clone();
+        assert_eq!(snakes.len(), 12, "every snake on the board at turn 0");
+        let heads: Vec<(i64, i64)> = snakes
+            .iter()
+            .map(|s| {
+                (
+                    s["head"]["x"].as_i64().unwrap(),
+                    s["head"]["y"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        let mut distinct_heads = heads.clone();
+        distinct_heads.sort();
+        distinct_heads.dedup();
+        assert_eq!(
+            distinct_heads.len(),
+            12,
+            "heads must be distinct: {heads:?}"
+        );
+        for (x, y) in &heads {
+            assert!(
+                [1, 4, 6, 9].contains(x),
+                "head x {x} off the grid: {heads:?}"
+            );
+            assert!(
+                [1, 4, 6, 9].contains(y),
+                "head y {y} off the grid: {heads:?}"
+            );
+        }
+
+        assert!(
+            !log.contains("Request to"),
+            "move-request warning (timeout or transport error):\n{log}"
+        );
+        assert!(
+            !log.contains("Failed to decode JSON"),
+            "decode failure:\n{log}"
+        );
+    }
+
     /// Turn limit with 2+ alive is a draw; the final log line is the
     /// turn-limit line.
     #[tokio::test]

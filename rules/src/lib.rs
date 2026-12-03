@@ -9,7 +9,7 @@ pub mod types;
 
 pub use royale::RoyaleSettings;
 pub use types::{
-    BOARD_SIZE_MEDIUM, BoardState, Direction, EliminationCause, Point, RulesError,
+    BOARD_SIZE_MEDIUM, BoardState, Direction, EliminationCause, MAX_SNAKES, Point, RulesError,
     SNAKE_MAX_HEALTH, SNAKE_START_SIZE, Snake, SnakeMove, StandardSettings,
 };
 

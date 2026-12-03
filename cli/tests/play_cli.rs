@@ -540,6 +540,159 @@ fn max_turns_flag_stops_the_game_at_n() {
     );
 }
 
+// --- C.8: snake-count ceiling (DEV-2788) ---
+
+/// 9-16 snakes need an 11x11 or 19x19 board; more than 8 on a 7x7 and
+/// more than 16 anywhere exit 1 with Go's exact `ErrorTooManySnakes`
+/// text. Validation precedes any HTTP — port 1 is never dialed.
+#[test]
+fn too_many_snakes_for_the_board_exits_1_with_go_error_text() {
+    for (width, count) in [(7, 9usize), (7, 16), (11, 17), (19, 17)] {
+        let mut args: Vec<String> = vec![
+            "play".into(),
+            "-W".into(),
+            width.to_string(),
+            "-H".into(),
+            width.to_string(),
+        ];
+        for _ in 0..count {
+            args.push("-u".into());
+            args.push("http://127.0.0.1:1".into());
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_play(&args, &[]);
+        assert_eq!(
+            out.status, 1,
+            "{width}x{width} {count} snakes: exit status\n{}",
+            out.stderr
+        );
+        assert!(
+            out.stderr
+                .contains("Error: too many snakes for fixed start positions"),
+            "{width}x{width} {count} snakes: stderr\n{}",
+            out.stderr
+        );
+    }
+}
+
+/// A full 12-snake game against one localhost MockSnake on 11x11: every
+/// snake placed (turn-0 frame carries all 12, live-only listing), the
+/// game completes, and the transport was clean — no fallback warnings.
+/// `assert_no_fallback_warnings` covers `Request to` (timeouts AND
+/// transport errors) and `Failed to decode JSON`: a game that
+/// "completes" on fallback moves still exits 0 and looks green.
+#[test]
+fn twelve_snakes_run_a_full_game_on_11x11() {
+    let snake = MockSnake::spawn();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let output = tmp.path().join("game.jsonl");
+    let mut args: Vec<String> = vec![
+        "play".into(),
+        "-W".into(),
+        "11".into(),
+        "-H".into(),
+        "11".into(),
+        "-r".into(),
+        "42".into(),
+        "-o".into(),
+        output.to_str().unwrap().into(),
+    ];
+    for _ in 0..12 {
+        args.push("-u".into());
+        args.push(snake.url());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_play(&args, &[]);
+
+    assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+    assert_no_fallback_warnings(&out.stderr);
+    let snake_id_lines = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("Snake ID:"))
+        .count();
+    assert_eq!(
+        snake_id_lines, 12,
+        "one ping line per snake:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    let frame: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&output)
+            .expect("game.jsonl written")
+            .lines()
+            .nth(1)
+            .expect("turn-0 frame"),
+    )
+    .unwrap();
+    assert_eq!(
+        frame["board"]["snakes"].as_array().map(Vec::len),
+        Some(12),
+        "every snake on the board at turn 0"
+    );
+}
+
+/// Same shape at the distributed-placement cap: 16 snakes on 19x19 run a
+/// full game with a clean transport.
+#[test]
+fn sixteen_snakes_run_a_full_game_on_19x19() {
+    let snake = MockSnake::spawn();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let output = tmp.path().join("game.jsonl");
+    let mut args: Vec<String> = vec![
+        "play".into(),
+        "-W".into(),
+        "19".into(),
+        "-H".into(),
+        "19".into(),
+        "-r".into(),
+        "42".into(),
+        "-o".into(),
+        output.to_str().unwrap().into(),
+    ];
+    for _ in 0..16 {
+        args.push("-u".into());
+        args.push(snake.url());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_play(&args, &[]);
+
+    assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+    assert_no_fallback_warnings(&out.stderr);
+    let snake_id_lines = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("Snake ID:"))
+        .count();
+    assert_eq!(
+        snake_id_lines, 16,
+        "one ping line per snake:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    let frame: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&output)
+            .expect("game.jsonl written")
+            .lines()
+            .nth(1)
+            .expect("turn-0 frame"),
+    )
+    .unwrap();
+    assert_eq!(
+        frame["board"]["snakes"].as_array().map(Vec::len),
+        Some(16),
+        "every snake on the board at turn 0"
+    );
+}
+
 /// A snake that plays the verified survivor policy (see
 /// `support/survivor_policy.rs`): MockSnake's exact transport shape, with
 /// `/move` calling `survivor_move`.

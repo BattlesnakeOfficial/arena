@@ -194,11 +194,19 @@ pub enum RulesError {
     /// Royale games can't shrink more frequently than every turn
     /// (`shrink_every_n_turns < 1`).
     InvalidShrinkFrequency,
+    /// Go's `ErrorTooManySnakes` ("too many snakes for fixed start
+    /// positions"): the snake count exceeds what the chosen placement
+    /// algorithm supports (8 fixed positions; 16 distributed; 8 on boards
+    /// where distributed placement doesn't apply).
+    TooManySnakes,
 }
 
 pub const SNAKE_MAX_HEALTH: i32 = 100;
 pub const SNAKE_START_SIZE: usize = 3;
 pub const BOARD_SIZE_MEDIUM: i32 = 11;
+/// Go's `PlaceManySnakesDistributed` cap: the largest snake count any
+/// placement algorithm supports.
+pub const MAX_SNAKES: usize = 16;
 
 #[cfg(test)]
 mod tests {

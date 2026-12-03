@@ -168,7 +168,7 @@ pub fn validate(args: &PlayArgs, verbose: bool) -> Result<PlayConfig> {
     let resolved = mode::resolve_mode(&args.gametype, args.map.as_deref())?;
     mode::validate_board_size(args.width, args.height)?;
     let snakes = mode::pair_snakes(&args.names, &args.urls, names::generate)?;
-    mode::validate_snake_count(&resolved, snakes.len())?;
+    mode::validate_snake_count(&resolved, args.width, snakes.len())?;
     if resolved.mode == GameMode::Royale && args.shrink_every_n_turns < 1 {
         return Err(eyre!(
             "shrinkEveryNTurns must be at least 1 in royale games (got {})",
