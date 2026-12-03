@@ -379,6 +379,18 @@ fn go_fixture_files_match_the_driver() {
             "standard_11x11_12snakes_min.json",
             "standard_11x11_max.json",
             "standard_11x11_min.json",
+            "standard_11x19_max.json",
+            "standard_11x19_min.json",
+            "standard_19x11_max.json",
+            "standard_19x11_min.json",
+            "standard_3x3_max.json",
+            "standard_3x3_min.json",
+            "standard_7x7_12snakes_max.json",
+            "standard_7x7_12snakes_min.json",
+            "standard_8x8_max.json",
+            "standard_8x8_min.json",
+            "standard_9x9_12snakes_max.json",
+            "standard_9x9_12snakes_min.json",
         ],
         "the fixture census changed — add/remove fixtures deliberately, and \
          update this list (and the README's regenerate commands)"
@@ -537,6 +549,57 @@ fn fixtures_cover_their_event_classes() {
         "snail: no off-board pending tail in any frame"
     );
     assert!(found_stack, "snail: no stacked hazard point in any frame");
+
+    // DEV-2789 event classes — the new board shapes carry the placement
+    // behaviors this task ported (Go's output is truth):
+    //
+    // 7x7 with 12 snakes: random placement (12 heads, all on even
+    // squares) + small-board fixed food (center only).
+    let seven = load_fixture(&dir.join("standard_7x7_12snakes_min.json"));
+    let frame0 = &seven.frames[0];
+    assert_eq!(frame0.snakes.len(), 12);
+    assert_eq!(frame0.food.len(), 1);
+    assert_eq!((frame0.food[0].x, frame0.food[0].y), (3, 3));
+    assert!(
+        frame0
+            .snakes
+            .iter()
+            .all(|s| (s.body[0].x + s.body[0].y) % 2 == 0)
+    );
+
+    // 3x3 with 2 snakes: random placement on the tiny board, random
+    // initial food, and the game ends (game_over) — not a turn limit.
+    let tiny = load_fixture(&dir.join("standard_3x3_min.json"));
+    assert_eq!(tiny.stopped, "game_over");
+    assert_eq!(tiny.frames[0].snakes.len(), 2);
+    assert!(!tiny.frames[0].food.is_empty());
+
+    // Non-square: the 19x11 and 11x19 fixtures carry width != height
+    // (and their frame-0 snake sets differ — the boards are genuinely
+    // different, not one shape rendered twice).
+    let w19 = load_fixture(&dir.join("standard_19x11_min.json"));
+    let h19 = load_fixture(&dir.join("standard_11x19_min.json"));
+    assert_ne!(w19.width, w19.height);
+    assert_ne!(h19.width, h19.height);
+    assert_eq!(w19.width, 19);
+    assert_eq!(w19.height, 11);
+    assert_eq!(h19.width, 11);
+    assert_eq!(h19.height, 19);
+
+    // 8x8 with 4 snakes: fixed placement + fixed food on an even-size
+    // square board (4 per-snake + center = 5 food, 4 distinct heads).
+    let even = load_fixture(&dir.join("standard_8x8_min.json"));
+    let frame0 = &even.frames[0];
+    assert_eq!(frame0.snakes.len(), 4);
+    assert_eq!(frame0.food.len(), 5);
+    let mut heads: Vec<(i32, i32)> = frame0
+        .snakes
+        .iter()
+        .map(|s| (s.body[0].x, s.body[0].y))
+        .collect();
+    heads.sort();
+    heads.dedup();
+    assert_eq!(heads.len(), 4);
 
     // Elimination coverage: the CYCLE script never eliminates under
     // standard/empty rules, so royale, snail and the 12-snake fixture

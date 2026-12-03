@@ -6,7 +6,7 @@ use crate::food;
 use crate::maps::meta::{BoardSizes, TAG_HAZARD_PLACEMENT};
 use crate::maps::{GameMap, MapMeta, MapSettings};
 use crate::royale;
-use crate::types::{BoardState, RulesError};
+use crate::types::{BoardState, MAX_SNAKES, RulesError};
 
 /// Port of Go's `maps.RoyaleHazardsMap`.
 pub struct RoyaleMap;
@@ -29,7 +29,8 @@ impl GameMap for RoyaleMap {
         }
     }
 
-    /// Go `SetupBoard`: delegates to `StandardMap`.
+    /// Go `SetupBoard`: delegates to `StandardMap` (its
+    /// `MaxPlayers = 16` refusal, then `CreateDefaultBoardState`).
     fn setup_board(
         &self,
         width: i32,
@@ -37,6 +38,9 @@ impl GameMap for RoyaleMap {
         snake_ids: &[String],
         settings: &MapSettings,
     ) -> Result<BoardState, RulesError> {
+        if snake_ids.len() > MAX_SNAKES {
+            return Err(RulesError::TooManySnakes);
+        }
         let mut rng = settings.rand_for(0);
         create_default_board_state(&mut *rng, width, height, snake_ids)
     }

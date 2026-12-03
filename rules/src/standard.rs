@@ -985,4 +985,55 @@ mod tests {
         );
         assert!(board.food.is_empty());
     }
+
+    /// A 19x11 board: the x bound comes from width (19) and the y bound
+    /// from height (11) — swapped axes would kill these snakes one turn
+    /// early or one turn late. Pins the axis assignment for non-square
+    /// boards. (The four snakes sit on separate rows/columns so no
+    /// collision interferes with the bounds outcome — `edge_w`'s
+    /// post-move body covers (18,5), so `in_w` must probe x=18 at a
+    /// different y.)
+    #[test]
+    fn non_square_bounds_use_width_for_x_and_height_for_y() {
+        let mut board = make_board(
+            19,
+            11,
+            vec![
+                make_snake("edge_w", &[(18, 5), (17, 5), (16, 5)], 100),
+                make_snake("edge_n", &[(5, 10), (5, 9), (5, 8)], 100),
+                make_snake("in_w", &[(17, 2), (16, 2), (15, 2)], 100),
+                make_snake("in_n", &[(2, 9), (2, 8), (2, 7)], 100),
+            ],
+        );
+        let moves = vec![
+            SnakeMove {
+                id: "edge_w".into(),
+                direction: Direction::Right,
+            },
+            SnakeMove {
+                id: "edge_n".into(),
+                direction: Direction::Up,
+            },
+            SnakeMove {
+                id: "in_w".into(),
+                direction: Direction::Right,
+            },
+            SnakeMove {
+                id: "in_n".into(),
+                direction: Direction::Up,
+            },
+        ];
+        move_snakes(&mut board, &moves).unwrap();
+        eliminate_snakes(&mut board).unwrap();
+        assert_eq!(
+            board.snakes[0].eliminated_cause,
+            EliminationCause::OutOfBounds // x=19 >= width 19
+        );
+        assert_eq!(
+            board.snakes[1].eliminated_cause,
+            EliminationCause::OutOfBounds // y=11 >= height 11
+        );
+        assert!(!board.snakes[2].eliminated_cause.is_eliminated()); // x=18 < 19
+        assert!(!board.snakes[3].eliminated_cause.is_eliminated()); // y=10 < 11
+    }
 }

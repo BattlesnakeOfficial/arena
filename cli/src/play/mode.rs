@@ -1,5 +1,5 @@
 //! Resolving `-g`/`-m` flags to an arena game mode, plus `play`'s input
-//! validation (board size, snake count, name/URL pairing, numeric flags).
+//! validation (snake count, name/URL pairing, numeric flags).
 //!
 //! Maps resolve through `rules::maps` (DEV-2147): four registered maps
 //! (standard, royale, empty, snail_mode), and an unregistered map is a
@@ -10,10 +10,14 @@
 //! `ErrorTooManySnakes` text — the Go CLI silently fell back to standard;
 //! this CLI (which runs arena's seven modes, not Go's full surface) refuses
 //! instead.
+//!
+//! Board sizes are NOT validated: the engine picks placement exactly as
+//! Go does (any `-W`/`-H`); only snake counts are pre-checked against the
+//! board shape.
 
 use color_eyre::eyre::{Result, eyre};
 
-use rules::{BOARD_SIZE_MEDIUM, MAX_SNAKES};
+use rules::{BOARD_SIZE_SMALL, MAX_SNAKES};
 
 use crate::play::SnakeSpec;
 
@@ -32,7 +36,6 @@ pub struct ResolvedGame {
 
 const VALID_GAMETYPES: &str =
     "standard, solo, royale, constrictor, snail_mode, wrapped, wrapped_constrictor";
-const VALID_SIZES: &str = "7x7, 11x11, 19x19";
 
 /// The registry's map IDs in display order — the "valid maps" listing
 /// every map error carries. Registry order keeps the string byte-
@@ -164,30 +167,31 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     Ok(resolved)
 }
 
-/// Validate a board size: arena runs 7x7, 11x11 and 19x19, square only.
-pub fn validate_board_size(width: i32, height: i32) -> Result<()> {
-    if width == height && [7, 11, 19].contains(&width) {
-        Ok(())
-    } else {
-        Err(eyre!(
-            "board size {width}x{height} isn't available yet (valid sizes: {VALID_SIZES})"
-        ))
-    }
-}
-
-/// Validate a resolved mode's snake count. Arena's limits: at least one
-/// snake, Solo takes exactly one, `place_snakes_fixed` handles at most 8,
-/// and 9-16 need a board at least 11 wide (Go's distributed placement).
-/// More than 16 (Go's own cap) and more than 8 on a 7x7 exit with Go's
-/// `ErrorTooManySnakes` text.
-pub fn validate_snake_count(resolved: &ResolvedGame, board_width: i32, count: usize) -> Result<()> {
+/// Validate a resolved mode's snake count against Go's limits: at least
+/// one snake, Solo takes exactly one, more than 16 anywhere is Go's
+/// `ErrorTooManySnakes` (the standard map's MaxPlayers=16 cap — Go's map
+/// layer, mirrored here), and more than 8 on square boards under
+/// [`BOARD_SIZE_SMALL`] wide is the same error (Go's
+/// `PlaceSnakesAutomatically`). Everything else passes validation;
+/// boards too small for the count fail at game creation with
+/// `NoRoomForSnake` (surfaced as the engine's context line — see the
+/// README's compatibility section).
+pub fn validate_snake_count(
+    resolved: &ResolvedGame,
+    board_width: i32,
+    board_height: i32,
+    count: usize,
+) -> Result<()> {
     match (count, resolved.mode) {
         (0, _) => Err(eyre!("At least one battlesnake is required for a game")),
         (1, _) => Ok(()),
         (n, engine_core::GameMode::Solo) if n > 1 => {
             Err(eyre!("Solo games require exactly one battlesnake"))
         }
-        (n, _) if n > MAX_SNAKES || (n > 8 && board_width < BOARD_SIZE_MEDIUM) => {
+        (n, _)
+            if n > MAX_SNAKES
+                || (n > 8 && board_width == board_height && board_width < BOARD_SIZE_SMALL) =>
+        {
             Err(eyre!("too many snakes for fixed start positions"))
         }
         _ => Ok(()),
@@ -430,70 +434,78 @@ mod tests {
     }
 
     #[test]
-    fn board_sizes() {
-        for s in [7, 11, 19] {
-            assert!(validate_board_size(s, s).is_ok(), "{s}x{s}");
-        }
-        for (w, h) in [
-            (7, 19),
-            (19, 7),
-            (9, 9),
-            (25, 25),
-            (3, 3),
-            (11, 9),
-            (-11, -11),
-            (0, 0),
-        ] {
-            let err = validate_board_size(w, h).unwrap_err().to_string();
-            assert!(
-                err.contains(&format!("board size {w}x{h} isn't available yet")),
-                "{w}x{h}: {err}"
-            );
-            assert!(
-                err.contains("valid sizes: 7x7, 11x11, 19x19"),
-                "{w}x{h}: {err}"
-            );
-        }
-    }
-
-    #[test]
     fn snake_counts() {
         let std = resolve("standard", None);
         let solo = resolve("solo", None);
         assert_eq!(
-            validate_snake_count(&std, 11, 0).unwrap_err().to_string(),
+            validate_snake_count(&std, 11, 11, 0)
+                .unwrap_err()
+                .to_string(),
             "At least one battlesnake is required for a game"
         );
-        // 1-8 ok at any width.
-        for width in [7, 11, 19] {
-            assert!(validate_snake_count(&std, width, 1).is_ok(), "{width}");
-            assert!(validate_snake_count(&std, width, 8).is_ok(), "{width}");
+        // 1-8 ok at any width, including sizes the old gate refused
+        // (3/5/9/25) and non-square boards.
+        for (w, h) in [
+            (7, 7),
+            (11, 11),
+            (19, 19),
+            (3, 3),
+            (5, 5),
+            (9, 9),
+            (25, 25),
+            (19, 11),
+        ] {
+            assert!(validate_snake_count(&std, w, h, 1).is_ok(), "{w}x{h}");
+            assert!(validate_snake_count(&std, w, h, 8).is_ok(), "{w}x{h}");
         }
-        // 9-16 ok on 11x11/19x19 only.
-        for width in [11, 19] {
+        // 9-16 ok on 7x7 and 9x9 (random placement — DEV-2789), on
+        // 11/19 (distributed), and on non-square boards (random).
+        for (w, h) in [(7, 7), (9, 9), (11, 11), (19, 19), (19, 11), (11, 19)] {
             for count in [9usize, 12, 16] {
                 assert!(
-                    validate_snake_count(&std, width, count).is_ok(),
-                    "{width}x{width} {count} snakes"
+                    validate_snake_count(&std, w, h, count).is_ok(),
+                    "{w}x{h} {count} snakes"
                 );
             }
         }
-        // Exactly Go's `ErrorTooManySnakes` text, byte for byte: more than
-        // 8 on a 7x7, and more than 16 anywhere.
-        for (width, count) in [(7, 9usize), (7, 16), (11, 17), (19, 17)] {
-            let err = validate_snake_count(&std, width, count)
+        // Exactly Go's `ErrorTooManySnakes` text, byte for byte: more
+        // than 16 anywhere, and more than 8 on square boards under 7
+        // wide. Non-square boards never hit the small-board row.
+        for (w, h, count) in [
+            (3, 3, 9usize),
+            (5, 5, 9),
+            (3, 3, 17),
+            (11, 11, 17),
+            (19, 19, 17),
+            (19, 11, 17),
+            (11, 19, 17),
+        ] {
+            let err = validate_snake_count(&std, w, h, count)
                 .unwrap_err()
                 .to_string();
             assert_eq!(
                 err, "too many snakes for fixed start positions",
-                "{width}x{width} {count} snakes: {err}"
+                "{w}x{h} {count} snakes: {err}"
             );
         }
+        // 9+ on non-square small boards is ok (random placement); 5
+        // snakes on 3x3 passes validation (5 <= 8) and only fails later
+        // at game creation with `NoRoomForSnake`.
+        assert!(
+            validate_snake_count(&std, 7, 11, 9).is_ok(),
+            "(7,11) non-square"
+        );
+        assert!(
+            validate_snake_count(&std, 3, 3, 5).is_ok(),
+            "capacity is not validation"
+        );
         assert_eq!(
-            validate_snake_count(&solo, 11, 2).unwrap_err().to_string(),
+            validate_snake_count(&solo, 11, 11, 2)
+                .unwrap_err()
+                .to_string(),
             "Solo games require exactly one battlesnake"
         );
-        assert!(validate_snake_count(&solo, 11, 1).is_ok());
+        assert!(validate_snake_count(&solo, 11, 11, 1).is_ok());
     }
 
     #[test]

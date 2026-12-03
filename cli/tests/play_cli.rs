@@ -618,14 +618,17 @@ fn max_turns_flag_stops_the_game_at_n() {
     );
 }
 
-// --- C.8: snake-count ceiling (DEV-2788) ---
+// --- C.8: snake-count ceiling (DEV-2788; limits re-based to Go's in DEV-2789) ---
 
-/// 9-16 snakes need an 11x11 or 19x19 board; more than 8 on a 7x7 and
-/// more than 16 anywhere exit 1 with Go's exact `ErrorTooManySnakes`
-/// text. Validation precedes any HTTP — port 1 is never dialed.
+/// The gate is Go's: more than 16 snakes anywhere, or more than 8 on
+/// square boards under 7 wide, exits 1 with Go's exact
+/// `ErrorTooManySnakes` text. Validation precedes any HTTP — port 1 is
+/// never dialed. (7x7 with 9 or 16 now PASSES validation — random
+/// placement — and runs a game; see
+/// `nine_snakes_run_a_full_game_on_7x7`.)
 #[test]
 fn too_many_snakes_for_the_board_exits_1_with_go_error_text() {
-    for (width, count) in [(7, 9usize), (7, 16), (11, 17), (19, 17)] {
+    for (width, count) in [(3, 9usize), (5, 9), (7, 17), (11, 17), (19, 17)] {
         let mut args: Vec<String> = vec![
             "play".into(),
             "-W".into(),
@@ -650,6 +653,264 @@ fn too_many_snakes_for_the_board_exits_1_with_go_error_text() {
             "{width}x{width} {count} snakes: stderr\n{}",
             out.stderr
         );
+        assert!(
+            !out.stderr.contains("Location:"),
+            "{width}x{width} {count} snakes: no color-eyre report\n{}",
+            out.stderr
+        );
+    }
+}
+
+/// DEV-2789: every board size the success criteria name runs a full
+/// game — 3x3, 5x5, 9x9, 25x25, and both 19x11/11x19 (the axis-swap
+/// pair). Two CYCLE snakes against one localhost MockSnake: exit 0,
+/// clean transport, a completion line, and a turn-0 frame with the exact
+/// requested dims and 2 distinct in-bounds heads. (Two CYCLE snakes on
+/// a big board starve around turn ~100 — same runtime class as the
+/// 11x11 tests; on 3x3 they wall-die in a few turns.)
+#[test]
+fn every_go_board_size_runs_a_full_game() {
+    for (w, h) in [(3, 3), (5, 5), (9, 9), (25, 25), (19, 11), (11, 19)] {
+        let snake = MockSnake::spawn();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let output = tmp.path().join("game.jsonl");
+        let mut args: Vec<String> = vec![
+            "play".into(),
+            "-W".into(),
+            w.to_string(),
+            "-H".into(),
+            h.to_string(),
+            "-r".into(),
+            "42".into(),
+            "-o".into(),
+            output.to_str().unwrap().into(),
+        ];
+        for _ in 0..2 {
+            args.push("-u".into());
+            args.push(snake.url());
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_play(&args, &[]);
+
+        assert_eq!(out.status, 0, "{w}x{h}: stderr:\n{}", out.stderr);
+        assert_no_fallback_warnings(&out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{w}x{h}: no completion line:\n{}",
+            out.stderr
+        );
+
+        let frame: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(&output)
+                .expect("game.jsonl written")
+                .lines()
+                .nth(1)
+                .expect("turn-0 frame"),
+        )
+        .unwrap();
+        assert_eq!(frame["board"]["width"], w, "{w}x{h}: width");
+        assert_eq!(frame["board"]["height"], h, "{w}x{h}: height");
+        let heads: Vec<(i64, i64)> = frame["board"]["snakes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["head"]["x"].as_i64().unwrap(),
+                    s["head"]["y"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(heads.len(), 2, "{w}x{h}: two snakes");
+        let mut distinct = heads.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 2, "{w}x{h}: distinct heads {heads:?}");
+        for (x, y) in &heads {
+            assert!(
+                *x >= 0 && *x < w && *y >= 0 && *y < h,
+                "{w}x{h}: head ({x},{y}) out of bounds"
+            );
+        }
+    }
+}
+
+/// The wire-level and movement-level non-square pins on 19x11: the
+/// turn-0 frame has `width == 19 && height == 11` (`wire.rs` serializes
+/// both from the board state), and EVERY frame's every body point
+/// stays within `0 <= x < 19 && 0 <= y < 11` — under a swapped axis
+/// snakes would live at y up to 18 and this sweep goes red.
+#[test]
+fn non_square_jsonl_pins_width_and_height() {
+    let snake = MockSnake::spawn();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let output = tmp.path().join("game.jsonl");
+    let mut args: Vec<String> = vec![
+        "play".into(),
+        "-W".into(),
+        "19".into(),
+        "-H".into(),
+        "11".into(),
+        "-r".into(),
+        "42".into(),
+        "-o".into(),
+        output.to_str().unwrap().into(),
+    ];
+    for _ in 0..2 {
+        args.push("-u".into());
+        args.push(snake.url());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_play(&args, &[]);
+    assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+
+    let text = std::fs::read_to_string(&output).expect("game.jsonl written");
+    let mut checked_frames = 0usize;
+    for (line_no, line) in text.lines().enumerate() {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(snakes) = frame["board"]["snakes"].as_array() else {
+            continue;
+        };
+        if line_no == 1 {
+            assert_eq!(frame["board"]["width"], 19, "line {line_no}: width");
+            assert_eq!(frame["board"]["height"], 11, "line {line_no}: height");
+        }
+        for s in snakes {
+            for p in s["body"].as_array().unwrap() {
+                let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
+                assert!(
+                    (0..19).contains(&x) && (0..11).contains(&y),
+                    "line {line_no}: body point ({x},{y}) outside 19x11"
+                );
+            }
+        }
+        checked_frames += 1;
+    }
+    assert!(checked_frames >= 2, "expected several board frames");
+}
+
+/// Boards too small for the requested snakes exit 1 at game creation
+/// — the same phase Go errors in (after output-file truncation, before
+/// any HTTP). The capacity error surfaces as the engine's context line
+/// with the variant's Debug name: `NoRoomForSnake` instead of Go's
+/// "not enough space to place snake" sentence is an accepted divergence
+/// (the engine Debug-formats all `RulesError` variants the same way);
+/// pinned here so it can't drift silently. No output-file asserts —
+/// the file is legitimately truncated first, like Go.
+#[test]
+fn tiny_boards_without_room_exit_1() {
+    // 1x1 with 1 snake: the only even point is also the center.
+    let out = run_play(
+        &["play", "-W", "1", "-H", "1", "-u", "http://127.0.0.1:1"],
+        &[],
+    );
+    assert_eq!(out.status, 1, "stderr:\n{}", out.stderr);
+    assert!(
+        out.stderr.contains("failed to create initial board state"),
+        "stderr:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("NoRoomForSnake"),
+        "stderr:\n{}",
+        out.stderr
+    );
+
+    // 2x2 with 2 snakes: capacity 1 (the center eats the only even cell
+    // on 2-wide boards).
+    let out = run_play(
+        &[
+            "play",
+            "-W",
+            "2",
+            "-H",
+            "2",
+            "-u",
+            "http://127.0.0.1:1",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "stderr:\n{}", out.stderr);
+    assert!(
+        out.stderr.contains("failed to create initial board state"),
+        "stderr:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("NoRoomForSnake"),
+        "stderr:\n{}",
+        out.stderr
+    );
+}
+
+/// DEV-2789 flipped DEV-2788's refusal into placement: 9 snakes on 7x7
+/// run a full game (random placement). Every snake on the turn-0 board
+/// with a distinct in-bounds head on an even square, clean transport,
+/// completion line.
+#[test]
+fn nine_snakes_run_a_full_game_on_7x7() {
+    let snake = MockSnake::spawn();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let output = tmp.path().join("game.jsonl");
+    let mut args: Vec<String> = vec![
+        "play".into(),
+        "-W".into(),
+        "7".into(),
+        "-H".into(),
+        "7".into(),
+        "-r".into(),
+        "42".into(),
+        "-o".into(),
+        output.to_str().unwrap().into(),
+    ];
+    for _ in 0..9 {
+        args.push("-u".into());
+        args.push(snake.url());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_play(&args, &[]);
+
+    assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+    assert_no_fallback_warnings(&out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+
+    let frame: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&output)
+            .expect("game.jsonl written")
+            .lines()
+            .nth(1)
+            .expect("turn-0 frame"),
+    )
+    .unwrap();
+    let snakes = frame["board"]["snakes"].as_array().unwrap().clone();
+    assert_eq!(snakes.len(), 9, "every snake on the board at turn 0");
+    let heads: Vec<(i64, i64)> = snakes
+        .iter()
+        .map(|s| {
+            (
+                s["head"]["x"].as_i64().unwrap(),
+                s["head"]["y"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let mut distinct = heads.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 9, "distinct heads: {heads:?}");
+    for (x, y) in &heads {
+        assert!(
+            *x >= 0 && *x < 7 && *y >= 0 && *y < 7,
+            "head ({x},{y}) off 7x7"
+        );
+        assert_eq!((x + y) % 2, 0, "random heads sit on even squares");
     }
 }
 

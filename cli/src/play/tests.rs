@@ -280,6 +280,55 @@ fn royale_with_zero_shrink_is_rejected_up_front() {
     assert!(validate(&args, false).is_ok());
 }
 
+/// DEV-2789: any board size passes validation — tiny, big, non-square.
+/// The size allow-list is gone; placement is the engine's call.
+#[test]
+fn any_board_size_passes_validation() {
+    for (w, h, names) in [
+        (3, 3, vec!["A", "B"]),
+        (19, 11, vec!["A", "B"]),
+        (25, 25, vec!["A", "B"]),
+        (1, 1, vec!["A"]),
+    ] {
+        let args = PlayArgs {
+            width: w,
+            height: h,
+            names: names.iter().map(|s| s.to_string()).collect(),
+            urls: names.iter().map(|_| "http://127.0.0.1:1".into()).collect(),
+            ..base_args()
+        };
+        // 1x1 passes VALIDATION too (one snake, count limits fine) — it
+        // fails later at game creation with NoRoomForSnake, not here.
+        let cfg = validate(&args, false).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
+        assert_eq!(cfg.width, w);
+        assert_eq!(cfg.height, h);
+    }
+}
+
+/// 12 snakes on a non-square 19x11 pass validation (random placement);
+/// 9 snakes on 3x3 (square, under 7 wide) exit with Go's exact error.
+#[test]
+fn snake_counts_on_new_sizes_follow_go_limits() {
+    let args = PlayArgs {
+        width: 19,
+        height: 11,
+        urls: vec!["http://127.0.0.1:1".into(); 12],
+        names: vec!["A".into(); 12],
+        ..base_args()
+    };
+    assert!(validate(&args, false).is_ok());
+
+    let args = PlayArgs {
+        width: 3,
+        height: 3,
+        urls: vec!["http://127.0.0.1:1".into(); 9],
+        names: vec!["A".into(); 9],
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert_eq!(err, "too many snakes for fixed start positions");
+}
+
 // ---------------------------------------------------------------------------
 // Golden request bodies vs Go's fixtures (rebuilt as engine state)
 // ---------------------------------------------------------------------------
@@ -950,6 +999,145 @@ mod run_game_tests {
             !log.contains("Failed to decode JSON"),
             "decode failure:\n{log}"
         );
+    }
+
+    /// A full 19x11 game (2 snakes, non-square — DEV-2789): completes,
+    /// clean transport, and the turn-0 JSONL frame carries
+    /// `board.width == 19 && board.height == 11` — the end-to-end
+    /// anti-swap pin — with 2 distinct heads, both in bounds and on
+    /// even squares (random placement).
+    #[tokio::test]
+    async fn non_square_19x11_game_completes_with_the_right_dims() {
+        let server = always_up_server().await;
+        let urls: Vec<String> = vec![server.uri(), server.uri()];
+        let args = PlayArgs {
+            width: 19,
+            height: 11,
+            urls,
+            names: vec!["A".into(), "B".into()],
+            seed: Some(42),
+            ..base_args()
+        };
+        let cfg = validate(&args, false).expect("valid config");
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 1, "game never advanced a turn");
+        let log = String::from_utf8(log).unwrap();
+        assert!(!log.contains("Request to"), "transport warning:\n{log}");
+        assert!(
+            !log.contains("Failed to decode JSON"),
+            "decode failure:\n{log}"
+        );
+
+        let out_text = String::from_utf8(out).unwrap();
+        let frame: serde_json::Value =
+            serde_json::from_str(out_text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(frame["board"]["width"], 19, "width must come from -W");
+        assert_eq!(frame["board"]["height"], 11, "height must come from -H");
+        let snakes = frame["board"]["snakes"].as_array().unwrap().clone();
+        assert_eq!(snakes.len(), 2);
+        let heads: Vec<(i64, i64)> = snakes
+            .iter()
+            .map(|s| {
+                (
+                    s["head"]["x"].as_i64().unwrap(),
+                    s["head"]["y"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        let mut distinct = heads.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 2, "heads must be distinct: {heads:?}");
+        for (x, y) in &heads {
+            assert!(
+                *x >= 0 && *x < 19 && *y >= 0 && *y < 11,
+                "head ({x},{y}) out of bounds on 19x11"
+            );
+            assert_eq!((x + y) % 2, 0, "random heads sit on even squares");
+        }
+    }
+
+    /// A full 3x3 game (2 snakes — DEV-2789): completes, frame dims
+    /// 3/3, 2 distinct heads within bounds. Random food is one per
+    /// snake; on 3x3 with 2 snakes there is always room, so 2 expected
+    /// — asserted `>= 1` to stay robust to the fixture's exact pick.
+    #[tokio::test]
+    async fn tiny_3x3_game_completes() {
+        let server = always_up_server().await;
+        let urls: Vec<String> = vec![server.uri(), server.uri()];
+        let args = PlayArgs {
+            width: 3,
+            height: 3,
+            urls,
+            names: vec!["A".into(), "B".into()],
+            seed: Some(42),
+            ..base_args()
+        };
+        let cfg = validate(&args, false).expect("valid config");
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 1, "game never advanced a turn");
+        let log = String::from_utf8(log).unwrap();
+        assert!(!log.contains("Request to"), "transport warning:\n{log}");
+        assert!(
+            !log.contains("Failed to decode JSON"),
+            "decode failure:\n{log}"
+        );
+
+        let out_text = String::from_utf8(out).unwrap();
+        let frame: serde_json::Value =
+            serde_json::from_str(out_text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(frame["board"]["width"], 3);
+        assert_eq!(frame["board"]["height"], 3);
+        let snakes = frame["board"]["snakes"].as_array().unwrap().clone();
+        assert_eq!(snakes.len(), 2);
+        let heads: Vec<(i64, i64)> = snakes
+            .iter()
+            .map(|s| {
+                (
+                    s["head"]["x"].as_i64().unwrap(),
+                    s["head"]["y"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        let mut distinct = heads.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 2, "heads must be distinct: {heads:?}");
+        for (x, y) in &heads {
+            assert!(
+                *x >= 0 && *x < 3 && *y >= 0 && *y < 3,
+                "head ({x},{y}) out of bounds"
+            );
+        }
+        assert!(
+            !frame["board"]["food"].as_array().unwrap().is_empty(),
+            "random food: at least one"
+        );
+    }
+
+    /// Same seed, same 19x11 game: byte-identical `--output` content
+    /// (mirrors `same_seed_replays_identically_in_every_mode` — the
+    /// non-square board doesn't disturb determinism).
+    #[tokio::test]
+    async fn same_seed_replays_identically_on_non_square_boards() {
+        let server = always_up_server().await;
+        let urls: Vec<String> = vec![server.uri(), server.uri()];
+        let args = PlayArgs {
+            width: 19,
+            height: 11,
+            urls,
+            names: vec!["A".into(), "B".into()],
+            seed: Some(42),
+            ..base_args()
+        };
+        let cfg = validate(&args, false).expect("valid config");
+        let (out1, _log1, o1) = run_with_output(&cfg).await;
+        let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+        assert_eq!(o1.final_turn, o2.final_turn);
+        assert_eq!(out1, out2, "same seed must replay byte-identically");
     }
 
     /// Turn limit with 2+ alive is a draw; the final log line is the

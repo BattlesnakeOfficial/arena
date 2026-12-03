@@ -1,0 +1,151 @@
+{
+  "map": "standard",
+  "width": 11,
+  "height": 19,
+  "snakes": [
+    "s0",
+    "s1"
+  ],
+  "rand": "max",
+  "turns": 30,
+  "settings": {
+    "foodSpawnChance": 15,
+    "minimumFood": 1,
+    "hazardDamagePerTurn": 14,
+    "shrinkEveryNTurns": 25
+  },
+  "frames": [
+    {
+      "turn": 0,
+      "moves": [],
+      "food": [
+        {
+          "x": 10,
+          "y": 14
+        },
+        {
+          "x": 10,
+          "y": 13
+        }
+      ],
+      "hazards": [],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 10,
+              "y": 18
+            },
+            {
+              "x": 10,
+              "y": 18
+            },
+            {
+              "x": 10,
+              "y": 18
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 10,
+              "y": 16
+            },
+            {
+              "x": 10,
+              "y": 16
+            },
+            {
+              "x": 10,
+              "y": 16
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 10,
+          "y": 14
+        },
+        {
+          "x": 10,
+          "y": 13
+        },
+        {
+          "x": 0,
+          "y": 1
+        }
+      ],
+      "hazards": [],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 10,
+              "y": 19
+            },
+            {
+              "x": 10,
+              "y": 18
+            },
+            {
+              "x": 10,
+              "y": 18
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "wall-collision",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 1
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 10,
+              "y": 16
+            },
+            {
+              "x": 10,
+              "y": 16
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "wall-collision",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 1
+        }
+      ]
+    }
+  ],
+  "stopped": "game_over"
+}

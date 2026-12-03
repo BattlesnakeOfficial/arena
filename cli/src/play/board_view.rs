@@ -343,6 +343,51 @@ mod tests {
         }
     }
 
+    /// A non-square 3x2 board: `render_map` must produce exactly 2 grid
+    /// rows of 3 cells — column=width, row=height, pinned. Rows print
+    /// top-down (y=1 first): top row `◦◦■` (the snake at (2,1)), bottom
+    /// row `⚕◦◦` (food at (0,0)). Asserted structurally AND by exact
+    /// block bytes — a swapped axis would render 3 rows of 2.
+    #[test]
+    fn non_square_viewmap_pins_columns_to_width_and_rows_to_height() {
+        // test_game hardcodes 11x11; a local sized copy for non-square
+        // boards.
+        fn test_game_sized(
+            width: i32,
+            height: i32,
+            snakes: Vec<rules::Snake>,
+            food: Vec<(i32, i32)>,
+        ) -> EngineGame {
+            let mut game = test_game(snakes, food, vec![]);
+            game.board.width = width;
+            game.board.height = height;
+            game
+        }
+        let game = test_game_sized(3, 2, vec![snake_at("s1", (2, 1), false)], vec![(0, 0)]);
+        let mut names = HashMap::new();
+        names.insert("s1".to_string(), "S1".to_string());
+        let mut chars = HashMap::new();
+        chars.insert("s1".to_string(), '■');
+        let colors = HashMap::new();
+
+        let rendered = render_map(&game, &names, &chars, &colors, false);
+
+        // Structural: after the Turn/Hazards/Food headers and the
+        // per-snake line, exactly 2 grid lines of 3 glyphs each.
+        let lines: Vec<&str> = rendered.lines().collect();
+        // Turn, Hazards, Food, one snake line, 2 grid rows, trailing
+        // blank line from Go's fmt.Println.
+        assert_eq!(lines.len(), 7, "full render:\n{rendered}");
+        assert_eq!(lines[4], "◦◦■", "top row (y=1): {rendered}");
+        assert_eq!(lines[5], "⚕◦◦", "bottom row (y=0): {rendered}");
+
+        // Exact block: headers + snake line + the two grid rows + the
+        // trailing blank line (Go's `fmt.Println` on the buffer).
+        let expected =
+            "Turn: 0\nHazards ░: []\nFood ⚕: [{0 0 0 0}]\nS1 ■: Health: 42\n◦◦■\n⚕◦◦\n\n";
+        assert_eq!(rendered, expected);
+    }
+
     pub(crate) fn test_game(
         snakes: Vec<rules::Snake>,
         food: Vec<(i32, i32)>,

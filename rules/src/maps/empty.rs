@@ -3,7 +3,7 @@
 use crate::board::place_snakes_automatically;
 use crate::maps::meta::BoardSizes;
 use crate::maps::{GameMap, MapMeta, MapSettings};
-use crate::types::{BoardState, RulesError};
+use crate::types::{BoardState, MAX_SNAKES, RulesError};
 
 /// Port of Go's `maps.EmptyMap`.
 pub struct EmptyMap;
@@ -28,7 +28,8 @@ impl GameMap for EmptyMap {
 
     /// Go `SetupBoard` = `NewBoardState` + `PlaceSnakesAutomatically` —
     /// the dispatch, so 9–16 snakes work through the layer — and NO
-    /// food.
+    /// food. More than `MaxPlayers` (16) snakes is Go's
+    /// `ErrorTooManySnakes`, checked before any RNG use.
     fn setup_board(
         &self,
         width: i32,
@@ -36,6 +37,9 @@ impl GameMap for EmptyMap {
         snake_ids: &[String],
         settings: &MapSettings,
     ) -> Result<BoardState, RulesError> {
+        if snake_ids.len() > MAX_SNAKES {
+            return Err(RulesError::TooManySnakes);
+        }
         let mut board = BoardState {
             turn: 0,
             width,

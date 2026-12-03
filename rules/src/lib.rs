@@ -11,8 +11,8 @@ pub mod wrapped;
 
 pub use royale::RoyaleSettings;
 pub use types::{
-    BOARD_SIZE_MEDIUM, BoardState, Direction, EliminationCause, MAX_SNAKES, Point, RulesError,
-    SNAKE_MAX_HEALTH, SNAKE_START_SIZE, Snake, SnakeMove, StandardSettings,
+    BOARD_SIZE_MEDIUM, BOARD_SIZE_SMALL, BoardState, Direction, EliminationCause, MAX_SNAKES,
+    Point, RulesError, SNAKE_MAX_HEALTH, SNAKE_START_SIZE, Snake, SnakeMove, StandardSettings,
 };
 
 #[cfg(test)]

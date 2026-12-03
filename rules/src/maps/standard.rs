@@ -5,7 +5,7 @@ use crate::board::create_default_board_state;
 use crate::food;
 use crate::maps::meta::BoardSizes;
 use crate::maps::{GameMap, MapMeta, MapSettings};
-use crate::types::{BoardState, RulesError};
+use crate::types::{BoardState, MAX_SNAKES, RulesError};
 
 /// Port of Go's `maps.StandardMap`.
 pub struct StandardMap;
@@ -30,7 +30,8 @@ impl GameMap for StandardMap {
 
     /// Go `SetupBoard`: `settings.GetRand(0)` then
     /// `CreateDefaultBoardState` (snakes through the placement dispatch,
-    /// then fixed food).
+    /// then automatic food). More than `MaxPlayers` (16) snakes is
+    /// Go's `ErrorTooManySnakes`, checked before any RNG use.
     fn setup_board(
         &self,
         width: i32,
@@ -38,6 +39,9 @@ impl GameMap for StandardMap {
         snake_ids: &[String],
         settings: &MapSettings,
     ) -> Result<BoardState, RulesError> {
+        if snake_ids.len() > MAX_SNAKES {
+            return Err(RulesError::TooManySnakes);
+        }
         let mut rng = settings.rand_for(0);
         create_default_board_state(&mut *rng, width, height, snake_ids)
     }

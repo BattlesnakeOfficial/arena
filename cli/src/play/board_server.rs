@@ -987,6 +987,28 @@ mod tests {
         }
     }
 
+    /// The board server's game JSON carries the config's width and height
+    /// separately — non-square boards must not collapse to a square. This
+    /// is the automated half of the `--browser` non-square criterion (the
+    /// serialized `GameInfoResponse` is what the board tab's /games/{id}
+    /// serves).
+    #[test]
+    fn board_game_serializes_non_square_width_and_height() {
+        let args = PlayArgs {
+            width: 19,
+            height: 11,
+            ..base_args()
+        };
+        let cfg = validate(&args, false).expect("valid config");
+        let json = serde_json::to_value(GameInfoResponse {
+            game: board_game(&cfg, "game-id"),
+        })
+        .unwrap();
+        let inner = &json["Game"];
+        assert_eq!(inner["Width"], 19);
+        assert_eq!(inner["Height"], 11);
+    }
+
     /// A3: frame JSON matches `board/api.go` (capitalized points, null vs
     /// `[]`, Death per EliminationCause).
     #[test]

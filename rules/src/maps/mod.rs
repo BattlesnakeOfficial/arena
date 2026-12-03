@@ -34,13 +34,14 @@
 //!
 //! # Parity domain
 //!
-//! Square odd 7–25 boards — 1–8 snakes fixed (byte-identical to Go),
-//! 9–16 distributed on square boards ≥ 11 wide (byte-identical to Go);
-//! 9–16 on narrower boards and > 16 error with `TooManySnakes` — a
-//! deliberate, documented divergence from Go, whose dispatch falls
-//! through to random placement there (DEV-2789's scope). Non-square
-//! boards are already rejected by CLI size validation before setup
-//! runs.
+//! Square odd 7–25 boards with up to 16 snakes are the exact-parity
+//! surface (1–8 fixed, 9–16 distributed on ≥ 11-wide, random 9–16 on
+//! 7-wide — all byte-identical to Go under Min/Max rand); any other
+//! board shape places snakes and food randomly, exactly as Go's
+//! dispatch does (DEV-2789). More than 16 snakes is `TooManySnakes`
+//! here (Go's map-layer `MaxPlayers`), while the rules level keeps no
+//! cap — 17 snakes on 7x7 succeed through
+//! `rules::board::create_default_board_state`.
 //!
 //! # Per-board map state
 //!
@@ -108,10 +109,12 @@ pub trait GameMap: Send + Sync {
     /// Non-functional metadata (Go `Metadata`).
     fn meta(&self) -> MapMeta;
     /// Generate the initial board: place all snakes, food and hazards
-    /// (Go `SetupBoard`). Snakes are placed through DEV-2788's
-    /// `place_snakes_automatically` dispatch (fixed ≤ 8, distributed
-    /// 9–16 on square ≥ 11-wide boards, `TooManySnakes` otherwise).
-    /// Derives the RNG via `settings.rand_for(0)`, Go's
+    /// (Go `SetupBoard`). Snakes are placed through Go's
+    /// `place_snakes_automatically` dispatch (fixed ≤ 8 on square
+    /// boards ≥ 7 wide, distributed 9–16 on square boards ≥ 11 wide,
+    /// random otherwise), and more than `MAX_SNAKES` (16) snakes —
+    /// Go's map-layer `MaxPlayers` — is `TooManySnakes` before any
+    /// RNG use. Derives the RNG via `settings.rand_for(0)`, Go's
     /// `settings.GetRand(0)`.
     fn setup_board(
         &self,
@@ -256,8 +259,9 @@ mod tests {
     }
 
     /// Dispatch through the layer: 12 snake IDs on 11x11 place all 12
-    /// (distributed path); 9–16 snake IDs on 7x7 error with
-    /// `TooManySnakes`.
+    /// (distributed path); 9–16 snake IDs on 7x7 place too (random
+    /// placement — DEV-2789 flipped the old refusal); 17 is the map
+    /// layer's `MaxPlayers` cap, `TooManySnakes`.
     #[test]
     fn setup_board_dispatches_through_the_layer() {
         let settings = MapSettings {
@@ -274,18 +278,58 @@ mod tests {
         assert_eq!(board.snakes.len(), 12);
 
         let ids: Vec<String> = (0..9).map(|i| format!("s{i}")).collect();
+        let board = get_map("standard")
+            .unwrap()
+            .setup_board(7, 7, &ids, &settings)
+            .unwrap();
+        assert_eq!(board.snakes.len(), 9);
+
+        let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
+        let board = get_map("empty")
+            .unwrap()
+            .setup_board(7, 7, &ids, &settings)
+            .unwrap();
+        assert_eq!(board.snakes.len(), 16);
+
+        let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
         let err = get_map("standard")
             .unwrap()
             .setup_board(7, 7, &ids, &settings)
             .unwrap_err();
         assert_eq!(err, crate::types::RulesError::TooManySnakes);
+    }
 
-        let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
-        let err = get_map("empty")
-            .unwrap()
-            .setup_board(7, 7, &ids, &settings)
-            .unwrap_err();
-        assert_eq!(err, crate::types::RulesError::TooManySnakes);
+    /// The map layer's 16 cap (Go's `MaxPlayers`): every registered map
+    /// refuses 17 snakes on 7x7 with `TooManySnakes` — while the rules
+    /// level, `create_default_board_state` with the same 17 on 7x7, is
+    /// `Ok` (random placement has no cap; capacity 24 ≥ 17). The two
+    /// layers must keep disagreeing: the cap belongs to the map/CLI,
+    /// not the rules.
+    #[test]
+    fn map_layer_caps_sixteen_but_rules_level_does_not() {
+        let settings = MapSettings {
+            standard: StandardSettings::default(),
+            shrink_every_n_turns: 25,
+            rand: MapRand::Min,
+        };
+        let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+
+        for map_id in crate::maps::ids() {
+            let err = get_map(map_id)
+                .unwrap()
+                .setup_board(7, 7, &ids, &settings)
+                .unwrap_err();
+            assert_eq!(
+                err,
+                crate::types::RulesError::TooManySnakes,
+                "{map_id}: 17 snakes on 7x7"
+            );
+        }
+
+        let mut rng = crate::maps::MinRand;
+        let board = crate::board::create_default_board_state(&mut rng, 7, 7, &ids)
+            .expect("rules level has no 16 cap");
+        assert_eq!(board.snakes.len(), 17);
     }
 
     /// The 12-snake distributed grid on 11x11: heads on Go's grid

@@ -52,6 +52,25 @@ go run . -map royale -width 11 -height 11 -snakes 2 -turns 60 -rand min -out ../
 go run . -map snail_mode -width 11 -height 11 -snakes 2 -turns 8 -rand min -out ../maps/snail_mode_11x11_min.json
 ```
 
+The DEV-2789 fixtures (random placement / random initial food /
+non-square boards, each under both RNG modes):
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map standard -width 19 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/standard_19x11_min.json
+go run . -map standard -width 19 -height 11 -snakes 2 -turns 30 -rand max -out ../maps/standard_19x11_max.json
+go run . -map standard -width 11 -height 19 -snakes 2 -turns 30 -rand min -out ../maps/standard_11x19_min.json
+go run . -map standard -width 11 -height 19 -snakes 2 -turns 30 -rand max -out ../maps/standard_11x19_max.json
+go run . -map standard -width 3 -height 3 -snakes 2 -turns 30 -rand min -out ../maps/standard_3x3_min.json
+go run . -map standard -width 3 -height 3 -snakes 2 -turns 30 -rand max -out ../maps/standard_3x3_max.json
+go run . -map standard -width 7 -height 7 -snakes 12 -turns 30 -rand min -out ../maps/standard_7x7_12snakes_min.json
+go run . -map standard -width 7 -height 7 -snakes 12 -turns 30 -rand max -out ../maps/standard_7x7_12snakes_max.json
+go run . -map standard -width 9 -height 9 -snakes 12 -turns 30 -rand min -out ../maps/standard_9x9_12snakes_min.json
+go run . -map standard -width 9 -height 9 -snakes 12 -turns 30 -rand max -out ../maps/standard_9x9_12snakes_max.json
+go run . -map standard -width 8 -height 8 -snakes 4 -turns 30 -rand min -out ../maps/standard_8x8_min.json
+go run . -map standard -width 8 -height 8 -snakes 4 -turns 30 -rand max -out ../maps/standard_8x8_max.json
+```
+
 Every later map card (DEV-2791+) adds its fixture the same way: generate
 with this tool, check it in, add the filename to the census in
 `rules/tests/map_fixtures.rs`.
