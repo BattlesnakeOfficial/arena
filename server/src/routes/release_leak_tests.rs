@@ -55,13 +55,15 @@ async fn body(response: Response) -> String {
 
 /// The strings only a scheduled (teaser or released) item could produce.
 /// None may appear on any player surface with the empty prod registry.
-const NEW_CONTENT: [&str; 6] = [
+const NEW_CONTENT: [&str; 8] = [
     "Coming soon",
     "cz-coming",
     "More achievements",
     "data-countdown-until",
     "challenge_attempt",
     "challenge_clears",
+    "Moments",
+    "cz-moments",
 ];
 
 fn assert_no_new_content(html: &str, path: &str) {

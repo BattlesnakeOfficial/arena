@@ -14,6 +14,7 @@ use crate::{
     customizations::{
         self, Availability, CustomizationDef, Group, Head, Tail, UnlockOutcome, achievements,
         achievements::Achievement,
+        moments::{MomentDef, MomentTier},
     },
     errors::{ServerResult, WithStatus},
     flasher::Flasher,
@@ -201,19 +202,90 @@ fn released_card(
     }
 }
 
+/// A Moment card for the Moments section (DEV-2819): the moment's name
+/// and rule, then one row per defined tier — the tier's name, its
+/// Unlocked/Locked state from the player's `moment_clears` rows, and
+/// that tier's reward art (base clears grant the head, hard clears the
+/// tail — the same split `moments::clear_and_grant` awards by). No
+/// share link: moments never write `achievement_earns`, so
+/// `/achievements/{slug}/{user_id}` would 404.
+fn moment_card(def: &MomentDef, cleared: &HashSet<(String, String)>) -> Markup {
+    let base_reward = def.reward.map(|reward| {
+        ladder_reward(
+            Head::KIND,
+            reward.head.slug(),
+            &reward.head.image_url(),
+            &reward.head.def(),
+        )
+    });
+    let hard_reward = def.reward.and_then(|reward| {
+        reward
+            .tail
+            .map(|tail| ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+    });
+    let base_unlocked =
+        cleared.contains(&(def.slug.to_string(), MomentTier::Base.key().to_string()));
+    let hard_unlocked =
+        cleared.contains(&(def.slug.to_string(), MomentTier::Hard.key().to_string()));
+    html! {
+        div class="cz-item cz-moment" {
+            div class="cz-step-heading" {
+                h3 { (def.name) }
+            }
+            p class="cz-step-description" { (def.description) }
+            div class="cz-moment-tiers" {
+                (moment_tier_row(&def.base, base_unlocked, base_reward))
+                @if let Some(hard) = &def.hard {
+                    (moment_tier_row(hard, hard_unlocked, hard_reward))
+                }
+            }
+        }
+    }
+}
+
+/// One tier row inside a Moment card: tier name (the def's threshold
+/// label, e.g. "15+"), the tier's Unlocked/Locked badge, and the item a
+/// clear of this tier grants (`ladder_reward` markup). Guests always
+/// see Locked — badges render for everyone on this page, exactly like
+/// the ladder's step states. State is rendered literally per tier: a
+/// base row is never inferred Unlocked from a hard clear.
+fn moment_tier_row(
+    tier: &customizations::moments::MomentTierDef,
+    unlocked: bool,
+    reward: Option<Markup>,
+) -> Markup {
+    html! {
+        div class="cz-moment-tier" {
+            div class="cz-moment-tier-head" {
+                span class="cz-moment-tier-name" { (tier.name) }
+                span class=(if unlocked { "badge ok" } else { "badge" }) {
+                    @if unlocked { "Unlocked" } @else { "Locked" }
+                }
+            }
+            @if let Some(reward) = reward {
+                (reward)
+            }
+        }
+    }
+}
+
 /// The achievements page body (DEV-2119: extracted from the handler so
 /// tests can drive it with fixture registries and an injectable `now`).
 /// Order: head + tabs + guest note, the Getting Started ladder
 /// (byte-identical), a "More achievements" grid for released non-ladder
-/// achievements, then the "Coming soon" teaser section — the ONLY
-/// player-facing pre-release presence, carrying no name, slug, rule, or
-/// art: a CSS silhouette plus a countdown (server-rendered UTC fallback;
+/// achievements, a Moments section for released moment definitions
+/// (DEV-2819; per-tier Unlocked/Locked from `moment_clears`), then the
+/// "Coming soon" teaser section — the ONLY player-facing pre-release
+/// presence, carrying no name, slug, rule, or art: a CSS silhouette
+/// plus a countdown (server-rendered UTC fallback;
 /// achievement-teaser.js renders local time + remaining).
 fn achievements_body(
     user: Option<&User>,
     granted: &HashSet<(String, String)>,
     earned: &HashSet<String>,
     challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+    moment_clears: &HashSet<(String, String)>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Markup {
     let next_up = user.and_then(|_| {
@@ -227,6 +299,10 @@ fn achievements_body(
         .filter(|a| !Achievement::GETTING_STARTED.contains(a) && a.def().release.live(now))
         .copied()
         .collect();
+    // Released moments (DEV-2819; DEV-2742 fills the registry — this list
+    // is registry-driven, so new definitions need no change here).
+    let live_moments: Vec<&MomentDef> =
+        moments.iter().filter(|def| def.release.live(now)).collect();
     // Teaser windows: release instants only — no names, no slugs.
     let mut teaser_items: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
     for achievement in Achievement::ALL {
@@ -244,6 +320,16 @@ fn achievements_body(
             teaser_items.push(schedule.release_at);
         }
     }
+    for def in moments {
+        if def.release.teaser(now)
+            && let Some(schedule) = def.release.schedule()
+        {
+            teaser_items.push(schedule.release_at);
+        }
+    }
+    // Countdowns render chronologically across families (achievements,
+    // challenges, moments); push order is family order.
+    teaser_items.sort_unstable();
     html! {
         div class="page-head" { h1 { "Achievements" } }
         (customization_tabs(true))
@@ -280,6 +366,19 @@ fn achievements_body(
                 }
             }
         }
+        @if !live_moments.is_empty() {
+            section class="cz-ladder-section" {
+                h2 { "Moments" }
+                p class="cz-moments-note" {
+                    "Earned in normal games — no run to start. Your snake just has to pull it off."
+                }
+                div class="cz-grid cz-moments-grid" {
+                    @for def in &live_moments {
+                        (moment_card(def, moment_clears))
+                    }
+                }
+            }
+        }
         @if !teaser_items.is_empty() {
             section class="cz-coming-section" {
                 h2 { "Coming soon" }
@@ -304,6 +403,23 @@ fn achievements_body(
     }
 }
 
+/// Tiers the player has cleared, as `(moment slug, tier key)` pairs —
+/// the Moments section's per-tier state (DEV-2819). Rows for defs no
+/// longer in the registry are harmless: only registry defs render.
+async fn cleared_moment_tiers(
+    pool: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+) -> cja::Result<HashSet<(String, String)>> {
+    let rows = sqlx::query!(
+        "SELECT moment, tier FROM moment_clears WHERE user_id = $1",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to load cleared moments")?;
+    Ok(rows.into_iter().map(|row| (row.moment, row.tier)).collect())
+}
+
 /// GET /customizations/achievements — browse the Getting Started ladder.
 pub async fn achievements_page(
     State(state): State<AppState>,
@@ -324,6 +440,12 @@ pub async fn achievements_page(
             .wrap_err("Failed to fetch earned achievements")?,
         None => HashSet::new(),
     };
+    let moment_clears: HashSet<(String, String)> = match &user {
+        Some(user) => cleared_moment_tiers(&state.db, user.user_id)
+            .await
+            .wrap_err("Failed to fetch cleared moments")?,
+        None => HashSet::new(),
+    };
     Ok(page_factory.create_page(
         "Achievements".to_string(),
         Box::new(achievements_body(
@@ -331,6 +453,8 @@ pub async fn achievements_page(
             &granted,
             &earned,
             customizations::challenges::production_registry(),
+            customizations::moments::production_registry(),
+            &moment_clears,
             chrono::Utc::now(),
         )),
     ))
@@ -1207,6 +1331,58 @@ mod tests {
         }]
     }
 
+    /// A test-only two-tier moment rewarding the antelope head (base) and
+    /// antelope tail (hard). Nothing live on the achievements page renders
+    /// antelope items, so its names/slugs/art are leak-detectable there.
+    /// (Do NOT reuse the turtle pair the DEV-2122 fixtures use: the ladder
+    /// legitimately renders turtle art.)
+    fn antelope_moment(
+        teaser_at: Option<chrono::DateTime<chrono::Utc>>,
+        release_at: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<customizations::moments::MomentDef> {
+        use crate::customizations::moments::{MomentCheck, MomentDef, MomentReward, MomentTierDef};
+        vec![MomentDef {
+            slug: "fixture_moment",
+            name: "Fixture Moment",
+            description: "Test-only moment fixture rewarding antelope items.",
+            reward: Some(MomentReward {
+                head: Head::Antelope,
+                tail: Some(Tail::Antelope),
+            }),
+            base: MomentTierDef {
+                name: "15+",
+                check: MomentCheck::GiantSlayer { min_advantage: 15 },
+            },
+            hard: Some(MomentTierDef {
+                name: "20+",
+                check: MomentCheck::GiantSlayer { min_advantage: 20 },
+            }),
+            release: customizations::release::Release::scheduled(teaser_at, release_at),
+        }]
+    }
+
+    /// A minimal in-memory user for signed-in body renders (the body only
+    /// reads `user_id` for share hrefs; every other field is inert here).
+    fn test_user() -> crate::models::user::User {
+        crate::models::user::User {
+            user_id: uuid::Uuid::new_v4(),
+            external_github_id: 0,
+            github_login: "fixture".to_string(),
+            github_avatar_url: None,
+            github_name: None,
+            github_email: None,
+            display_name: None,
+            pronouns: String::new(),
+            country: String::new(),
+            backstory: String::new(),
+            is_admin: false,
+            site_theme: String::new(),
+            theater_theme: String::new(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
     #[test]
     fn unreleased_reward_items_are_invisible() {
         let now = chrono::Utc::now();
@@ -1297,6 +1473,8 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &antelope_challenge(None, future),
+            &[],
+            &HashSet::new(),
             now,
         )
         .into_string();
@@ -1311,8 +1489,16 @@ mod tests {
         let teaser_at = now - chrono::Duration::hours(1);
         let registry = antelope_challenge(Some(teaser_at), release_at);
 
-        let page =
-            achievements_body(None, &HashSet::new(), &HashSet::new(), &registry, now).into_string();
+        let page = achievements_body(
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            &registry,
+            &[],
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
         assert!(page.contains("Coming soon"));
         assert!(page.contains(&format!("datetime=\"{}\"", release_at.to_rfc3339())));
         assert!(page.contains(&format!(
@@ -1352,6 +1538,8 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &registry,
+            &[],
+            &HashSet::new(),
             teaser_at - chrono::Duration::hours(1),
         )
         .into_string();
@@ -1368,6 +1556,8 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &registry,
+            &[],
+            &HashSet::new(),
             release_at + chrono::Duration::hours(1),
         )
         .into_string();
@@ -1381,5 +1571,291 @@ mod tests {
                 assert!(body.contains(achievement.def().name));
             }
         }
+    }
+
+    // --- DEV-2819: Moments section ------------------------------------------
+
+    /// Render the achievements body for the Moments tests: empty
+    /// `granted`/`earned` and no challenge registry, so only the moment
+    /// fixture and the viewer's clears vary.
+    fn render_moments_page(
+        user: Option<&crate::models::user::User>,
+        moments: &[MomentDef],
+        moment_clears: &HashSet<(String, String)>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        achievements_body(
+            user,
+            &HashSet::new(),
+            &HashSet::new(),
+            &[],
+            moments,
+            moment_clears,
+            now,
+        )
+        .into_string()
+    }
+
+    /// The Moments section's HTML, sliced from its heading to the
+    /// section close.
+    fn moments_section(page: &str) -> &str {
+        page.split("<h2>Moments</h2>")
+            .nth(1)
+            .expect("moments section")
+            .split("</section>")
+            .next()
+            .expect("moments section end")
+    }
+
+    /// One tier row's HTML, sliced from its threshold label to the next
+    /// tier's label (or the section end): the tier's name, badge, and
+    /// reward art.
+    fn tier_slice<'a>(section: &'a str, from: &str, to: Option<&str>) -> &'a str {
+        let start = section
+            .find(from)
+            .unwrap_or_else(|| panic!("{from:?} missing"));
+        let end = to.and_then(|to| section.find(to)).unwrap_or(section.len());
+        assert!(start < end, "{from:?} must come before {to:?}");
+        &section[start..end]
+    }
+
+    /// Teaser-phase assertions shared by the signed-out and signed-in
+    /// renders: the moment joined the "Coming soon" list (its countdown
+    /// instant is present) and the teaser section itself carries no art.
+    fn assert_moment_teaser_only(page: &str, release_at: chrono::DateTime<chrono::Utc>) {
+        assert!(page.contains("Coming soon"));
+        assert!(page.contains(&format!(
+            "data-countdown-until=\"{}\"",
+            release_at.timestamp()
+        )));
+        let teaser_section = page
+            .split("cz-coming-section")
+            .nth(1)
+            .expect("teaser section")
+            .split("</section>")
+            .next()
+            .expect("teaser section end");
+        assert!(!teaser_section.contains("<img"));
+    }
+
+    /// Page-wide no-leak assertions for pre-release renders: none of the
+    /// fixture moment's name, slug, rule, art, or the Moments section
+    /// itself may appear anywhere on the page (matching the route-level
+    /// `NEW_CONTENT` contract, which is also page-wide).
+    fn assert_no_moment_content(page: &str) {
+        for forbidden in [
+            "Fixture Moment",
+            "fixture_moment",
+            "Test-only moment fixture rewarding antelope items.",
+            "Antelope",
+            "antelope",
+            "snakes/heads/antelope.svg",
+            "snakes/tails/antelope.svg",
+            "head: antelope",
+            "tail: antelope",
+            "Moments",
+            "cz-moment",
+        ] {
+            assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+        }
+    }
+
+    /// Teaser window, signed out: a countdown card exists and nothing
+    /// else — no name, slug, rule, art, or Moments section. The ladder
+    /// still renders.
+    #[test]
+    fn moment_teaser_no_leak_signed_out() {
+        let now = chrono::Utc::now();
+        let teaser_at = now - chrono::Duration::hours(1);
+        let release_at = now + chrono::Duration::hours(24);
+        let moments = antelope_moment(Some(teaser_at), release_at);
+        let page = render_moments_page(None, &moments, &HashSet::new(), now);
+        assert_moment_teaser_only(&page, release_at);
+        assert_no_moment_content(&page);
+        for achievement in Achievement::GETTING_STARTED {
+            assert!(page.contains(achievement.def().name));
+        }
+    }
+
+    /// Teaser window, signed in, base tier already cleared: a cleared
+    /// player still sees nothing pre-release — the clear must not leak
+    /// the moment early.
+    #[test]
+    fn moment_teaser_no_leak_signed_in_with_clear() {
+        let now = chrono::Utc::now();
+        let teaser_at = now - chrono::Duration::hours(1);
+        let release_at = now + chrono::Duration::hours(24);
+        let moments = antelope_moment(Some(teaser_at), release_at);
+        let clears: HashSet<(String, String)> =
+            [("fixture_moment".to_string(), "base".to_string())].into();
+        let page = render_moments_page(Some(&test_user()), &moments, &clears, now);
+        assert_moment_teaser_only(&page, release_at);
+        assert_no_moment_content(&page);
+    }
+
+    /// Before `teaser_at`: nothing at all — no teaser card, no section.
+    #[test]
+    fn moment_hidden_before_teaser_window() {
+        let now = chrono::Utc::now();
+        let teaser_at = now + chrono::Duration::hours(1);
+        let release_at = now + chrono::Duration::hours(25);
+        let moments = antelope_moment(Some(teaser_at), release_at);
+        let page = render_moments_page(None, &moments, &HashSet::new(), now);
+        assert!(!page.contains("Coming soon"));
+        assert!(!page.contains("cz-coming"));
+        assert_no_moment_content(&page);
+    }
+
+    /// After release, signed in with the base tier cleared: the Moments
+    /// section shows the moment's name, rule, and both tiers' art; the
+    /// base tier reads Unlocked and the hard tier Locked, in that order.
+    #[test]
+    fn moment_released_renders_name_rule_art_and_tier_states() {
+        let now = chrono::Utc::now();
+        let teaser_at = now - chrono::Duration::hours(25);
+        let release_at = now - chrono::Duration::hours(1);
+        let moments = antelope_moment(Some(teaser_at), release_at);
+        let clears: HashSet<(String, String)> =
+            [("fixture_moment".to_string(), "base".to_string())].into();
+        let page = render_moments_page(Some(&test_user()), &moments, &clears, now);
+        assert!(!page.contains("Coming soon"));
+        assert!(page.contains("<h2>Moments</h2>"));
+        let section = moments_section(&page);
+        assert!(section.contains("Fixture Moment"));
+        assert!(section.contains("Test-only moment fixture rewarding antelope items."));
+        assert!(section.contains("snakes/heads/antelope.svg"));
+        assert!(section.contains("snakes/tails/antelope.svg"));
+        assert_eq!(
+            section
+                .matches("<span class=\"badge ok\">Unlocked</span>")
+                .count(),
+            1
+        );
+        assert_eq!(
+            section
+                .matches("<span class=\"badge\">Locked</span>")
+                .count(),
+            1
+        );
+        let base_at = section.find("15+").expect("base tier name");
+        let unlocked_at = section.find("Unlocked").expect("unlocked badge");
+        let hard_at = section.find("20+").expect("hard tier name");
+        assert!(base_at < unlocked_at && unlocked_at < hard_at);
+    }
+
+    /// A released moment renders both tiers' rewards and states: guests
+    /// see all Locked; both cleared reads all Unlocked; neither cleared
+    /// reads all Locked; hard-only reads the hard row Unlocked while the
+    /// base row stays Locked — rows render literally, never inferred
+    /// from a harder tier's clear (a hard clear grants the head item,
+    /// but the base tier row reports its own truth). No share links
+    /// anywhere in the section: moments never write `achievement_earns`.
+    #[test]
+    fn moments_section_released_renders_tiers_rewards_and_states() {
+        let now = chrono::Utc::now();
+        let moments = antelope_moment(None, now - chrono::Duration::hours(1));
+
+        // Guest: the list renders with every tier Locked and each tier's
+        // own reward art.
+        let guest = render_moments_page(None, &moments, &HashSet::new(), now);
+        let section = moments_section(&guest);
+        assert_eq!(section.matches("<div class=\"cz-moment-tier\">").count(), 2);
+        let base = tier_slice(section, "15+", Some("20+"));
+        let hard = tier_slice(section, "20+", None);
+        assert!(base.contains("head: antelope"));
+        assert!(base.contains("snakes/heads/antelope.svg"));
+        assert!(base.contains("<span class=\"badge\">Locked</span>"));
+        assert!(!base.contains("Unlocked"));
+        assert!(hard.contains("tail: antelope"));
+        assert!(hard.contains("snakes/tails/antelope.svg"));
+        assert!(hard.contains("<span class=\"badge\">Locked</span>"));
+        assert!(!hard.contains("Unlocked"));
+        assert!(!section.contains("/achievements/"));
+
+        // Signed in with both tiers cleared: everything Unlocked.
+        let both: HashSet<(String, String)> = [
+            ("fixture_moment".to_string(), "base".to_string()),
+            ("fixture_moment".to_string(), "hard".to_string()),
+        ]
+        .into();
+        let signed = render_moments_page(Some(&test_user()), &moments, &both, now);
+        let section = moments_section(&signed);
+        assert_eq!(
+            section
+                .matches("<span class=\"badge ok\">Unlocked</span>")
+                .count(),
+            2
+        );
+        assert_eq!(
+            section
+                .matches("<span class=\"badge\">Locked</span>")
+                .count(),
+            0
+        );
+
+        // Signed in with neither tier cleared: same as the guest render.
+        let neither = render_moments_page(Some(&test_user()), &moments, &HashSet::new(), now);
+        let section = moments_section(&neither);
+        assert_eq!(
+            section
+                .matches("<span class=\"badge\">Locked</span>")
+                .count(),
+            2
+        );
+        assert_eq!(
+            section
+                .matches("<span class=\"badge ok\">Unlocked</span>")
+                .count(),
+            0
+        );
+
+        // Hard tier only: the hard row reads Unlocked and the base row
+        // still reads Locked.
+        let hard_only: HashSet<(String, String)> =
+            [("fixture_moment".to_string(), "hard".to_string())].into();
+        let literal = render_moments_page(Some(&test_user()), &moments, &hard_only, now);
+        let section = moments_section(&literal);
+        let base = tier_slice(section, "15+", Some("20+"));
+        let hard = tier_slice(section, "20+", None);
+        assert!(base.contains("<span class=\"badge\">Locked</span>"));
+        assert!(!base.contains("Unlocked"));
+        assert!(hard.contains("<span class=\"badge ok\">Unlocked</span>"));
+    }
+
+    /// With an empty moment registry the page renders no Moments section
+    /// at all, while the ladder names still render.
+    #[test]
+    fn empty_moment_registry_renders_no_moments_section() {
+        let page = render_moments_page(None, &[], &HashSet::new(), chrono::Utc::now());
+        assert!(!page.contains("Moments"));
+        assert!(!page.contains("cz-moment"));
+        for achievement in Achievement::GETTING_STARTED {
+            assert!(page.contains(achievement.def().name));
+        }
+    }
+
+    /// `cleared_moment_tiers` reads the viewer's `moment_clears` rows as
+    /// `(moment slug, tier key)` pairs.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn cleared_moment_tiers_reads_pairs(db: sqlx::PgPool) {
+        let session = create_user_session(&db, 169301, false).await;
+        let user = session_user_id(&db, session).await;
+        for tier in ["base", "hard"] {
+            sqlx::query!(
+                "INSERT INTO moment_clears (user_id, moment, tier) VALUES ($1, 'fixture_moment', $2)",
+                user,
+                tier,
+            )
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let cleared = cleared_moment_tiers(&db, user).await.unwrap();
+        let expected: HashSet<(String, String)> = [
+            ("fixture_moment".to_string(), "base".to_string()),
+            ("fixture_moment".to_string(), "hard".to_string()),
+        ]
+        .into();
+        assert_eq!(cleared, expected);
     }
 }
