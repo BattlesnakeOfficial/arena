@@ -5171,7 +5171,7 @@ mod tests {
     /// path once the row is gone.
     #[sqlx::test(migrations = "../migrations")]
     async fn failed_retry_keeps_errored_attempt_for_out_of_window_game(pool: PgPool) {
-        let (game_id, seats, _winner) =
+        let (game_id, seats, winner) =
             qualifying_ladder_game(&pool, 2122390, &[1, 2], 5, 8, Some(180)).await;
         let original_frame: serde_json::Value = sqlx::query_scalar(
             "SELECT frame_data FROM turns WHERE game_id = $1 AND turn_number = $2",
@@ -5203,10 +5203,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(errored.errors, 4);
+        // Retry the WINNER's errored row: an unpinned `LIMIT 1` picks
+        // an arbitrary one of the four errored rows (user UUIDs are
+        // random, so the first in scan order is a per-run coin toss),
+        // and only the winner's re-score passes and reaches the clear
+        // insert — any other user's row makes the retry a no-op Ok.
         let base_attempt_id: Uuid = sqlx::query_scalar(
-            "SELECT moment_attempt_id FROM moment_attempts WHERE game_id = $1 AND tier = 'base' LIMIT 1",
+            "SELECT moment_attempt_id FROM moment_attempts \
+             WHERE game_id = $1 AND tier = 'base' AND user_id = $2 LIMIT 1",
         )
         .bind(game_id)
+        .bind(winner)
         .fetch_one(&pool)
         .await
         .unwrap();
