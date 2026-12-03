@@ -52,6 +52,11 @@ enum Commands {
         #[command(flatten)]
         args: battlesnake_cli::play::PlayArgs,
     },
+    /// Display map information
+    Map {
+        #[command(subcommand)]
+        command: Option<MapCommands>,
+    },
     /// Generate shell completion scripts.
     Completion { shell: clap_complete::Shell },
 }
@@ -251,6 +256,22 @@ enum SnakesCommands {
     },
 }
 
+/// Map commands — Go's `cli/commands/map.go`, `list.go`, `info.go`.
+#[derive(Subcommand)]
+enum MapCommands {
+    /// List available game maps
+    List,
+    /// Display metadata for given map(s)
+    Info {
+        /// Display information for all maps
+        #[arg(short = 'a', long)]
+        all: bool,
+        /// Map IDs to display
+        #[arg(value_name = "MAP_NAME")]
+        ids: Vec<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum GamesCommands {
     /// List your games
@@ -305,6 +326,7 @@ async fn main() -> color_eyre::Result<()> {
         Commands::Snakes { command } => handle_snakes_command(command, output_format).await?,
         Commands::Games { command } => handle_games_command(command).await?,
         Commands::Play { args } => battlesnake_cli::play::run_play(args, cli.verbose).await,
+        Commands::Map { command } => run_map(command),
         Commands::Completion { shell } => {
             use clap::CommandFactory as _;
             clap_complete::generate(
@@ -990,6 +1012,91 @@ async fn handle_games_command(command: GamesCommands) -> color_eyre::Result<()> 
     }
 
     Ok(())
+}
+
+/// `battlesnake map …` — Go's map commands as a read-only view over the
+/// `rules::maps` registry. Offline: no config load, no HTTP, no account.
+/// The global `--format` flag is deliberately ignored, like `play`.
+/// Failures print a plain one-line `Error: …` and exit 1 HERE — the
+/// error must never reach `main`'s `color_eyre::Result`, which renders
+/// a full multi-line report (Location, backtrace hints).
+fn run_map(command: Option<MapCommands>) {
+    if let Err(error) = handle_map_command(command) {
+        eprintln!("Error: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+/// The fallible body of `battlesnake map …`; errors flow to `run_map`.
+fn handle_map_command(command: Option<MapCommands>) -> color_eyre::Result<()> {
+    match command {
+        // Go's `map` parent Run prints the help and exits 0.
+        None => print_map_help()?,
+        Some(MapCommands::List) => {
+            for id in battlesnake_cli::map::sorted_map_ids() {
+                println!("{id}");
+            }
+        }
+        Some(MapCommands::Info { all, ids }) => {
+            if all {
+                // Go checks --all first: the flag wins over positional IDs.
+                print_info_blocks(&battlesnake_cli::map::sorted_map_ids())?;
+            } else if ids.is_empty() {
+                // Go's `map info` with no args prints its own help, exit 0.
+                print_map_info_help()?;
+            } else {
+                print_info_blocks(&ids)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Print map info blocks with a blank line BETWEEN blocks (Go's info
+/// Run: `display(m)` then `fmt.Print("\n")` for every map but the last —
+/// a single ID gets no trailing blank line, duplicates print twice).
+/// Every write ends in `\n` and stdout is a LineWriter, so blocks are
+/// flushed before any later `exit(1)` — never wrap stdout in a BufWriter.
+fn print_info_blocks(ids: &[impl AsRef<str>]) -> color_eyre::Result<()> {
+    for (i, id) in ids.iter().enumerate() {
+        battlesnake_cli::map::print_map_info(id.as_ref())?;
+        if i + 1 < ids.len() {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+/// Print clap's generated help for the `map` subcommand (stdout, exit 0 —
+/// Go's bare-`map` behavior). `root.build()` before `find_subcommand_mut`
+/// is REQUIRED: on an unbuilt tree the subcommand's help prints
+/// `Usage: map [COMMAND]` and omits the propagated `--format`/`--verbose`
+/// globals, because bin names and global args only propagate during a
+/// full build (`print_help` builds the subcommand alone). The
+/// `ok_or_else`s are exhaustiveness armor: the variant is declared, so
+/// they cannot fire.
+fn print_map_help() -> color_eyre::Result<()> {
+    use clap::CommandFactory as _;
+    let mut root = Cli::command();
+    root.build();
+    let map_cmd = root
+        .find_subcommand_mut("map")
+        .ok_or_else(|| eyre!("map subcommand missing from the CLI definition"))?;
+    map_cmd.print_help().wrap_err("Failed to print map help")
+}
+
+/// Same, for the nested `map info` subcommand.
+fn print_map_info_help() -> color_eyre::Result<()> {
+    use clap::CommandFactory as _;
+    let mut root = Cli::command();
+    root.build();
+    let info_cmd = root
+        .find_subcommand_mut("map")
+        .and_then(|m| m.find_subcommand_mut("info"))
+        .ok_or_else(|| eyre!("map info subcommand missing from the CLI definition"))?;
+    info_cmd
+        .print_help()
+        .wrap_err("Failed to print map info help")
 }
 
 #[cfg(test)]

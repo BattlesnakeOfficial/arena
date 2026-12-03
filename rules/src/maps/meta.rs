@@ -47,7 +47,7 @@ impl BoardSizes {
             BoardSizes::Any => true,
             BoardSizes::Fixed(list) => list.iter().any(|&(w, h)| w == width && h == height),
             BoardSizes::Odd { min, max } => {
-                width == height && width % 2 == 1 && (*min..=*max).contains(&width)
+                width == height && (*min..=*max).contains(&width) && (width - min) % 2 == 0
             }
         }
     }
@@ -152,6 +152,32 @@ mod tests {
         // Exactly at min and one outside on each side.
         assert!(odd.is_allowable(9, 9));
         assert!(!odd.is_allowable(5, 5));
+    }
+
+    /// Go's `OddSizes` enumerates `min, min+2, …` and `IsAllowable` matches
+    /// exactly that list, so with an even `min` the allowable sizes are even
+    /// and `is_allowable` must agree with `display_list` (arena#377 carry-over:
+    /// the old `width % 2 == 1` arm rejected the sizes `display_list` lists).
+    #[test]
+    fn is_allowable_odd_with_even_min_accepts_exactly_the_display_list() {
+        let odd = BoardSizes::Odd { min: 8, max: 12 };
+        let list = odd.display_list();
+        assert_eq!(list, ["8x8", "10x10", "12x12"]);
+        for size in &list {
+            let (w, h) = size.split_once('x').expect("WxH");
+            let (w, h): (i32, i32) = (w.parse().unwrap(), h.parse().unwrap());
+            assert!(odd.is_allowable(w, h), "{size} must be allowable");
+        }
+        // Odd sides inside the range are NOT in Go's enumeration — parity is
+        // relative to `min`, not absolute oddness.
+        assert!(!odd.is_allowable(9, 9));
+        assert!(!odd.is_allowable(11, 11));
+        // Boundaries: one below `min`, one above `max`.
+        assert!(!odd.is_allowable(7, 7));
+        assert!(!odd.is_allowable(13, 13));
+        // Non-square boards never pass.
+        assert!(!odd.is_allowable(8, 10));
+        assert!(!odd.is_allowable(10, 8));
     }
 
     #[test]
