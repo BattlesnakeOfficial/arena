@@ -1,9 +1,314 @@
-//! The map layer (DEV-2147). In this commit only the RNG contract lives
-//! here; the `GameMap` trait, registry and the four map impls land in the
-//! layer commit.
+//! The map layer (DEV-2147): a registry of game maps with Go's metadata
+//! and a hook protocol that runs in Go's per-turn order.
 //!
-//! See `rng.rs`'s module docs for the stream-preservation rules.
+//! A *map* is the board-shaping half of a game (initial layout +
+//! per-turn board changes); a *ruleset* is the turn-resolution half
+//! (movement, elimination, food eating). `engine_core::GameMode` stays
+//! the engine's turn-dispatch source; this registry is the map-ID →
+//! metadata + hooks source. The two concepts are orthogonal (a ruleset
+//! × a map), as in Go.
+//!
+//! # Go's per-turn order
+//!
+//! Go's CLI `createNextBoardState` runs, per turn:
+//! 1. map pre-update (`PreUpdateBoard`)
+//! 2. the ruleset stages (move/health/feed/eliminate)
+//! 3. map post-update (`PostUpdateBoard`)
+//! 4. `turn += 1`
+//!
+//! The [`GameMap`] hooks model exactly those three seams. The
+//! engine/CLI game loop does **not** run the four registered maps
+//! through the hooks — `engine_core::apply_turn`/`spawn_food` stay the
+//! production pipeline, byte-identical (pinned by the prod-mode game
+//! fixtures). Hooks are the extension point; the integration test
+//! `rules/tests/map_fixtures.rs` proves them against Go fixtures in
+//! Go's order, and a later map card (or an explicit future task) makes
+//! them live.
+//!
+//! # The RNG-source model
+//!
+//! Hooks model Go's RNG *source*, not a stream: [`MapSettings`] carries
+//! a [`MapRand`] and hooks derive per-call RNGs via `rand_for(turn)` —
+//! exactly Go's `settings.GetRand(turn)`. See `rng.rs` for the op-level
+//! contract and the stream-preservation rules.
+//!
+//! # Parity domain
+//!
+//! Square odd 7–25 boards — 1–8 snakes fixed (byte-identical to Go),
+//! 9–16 distributed on square boards ≥ 11 wide (byte-identical to Go);
+//! 9–16 on narrower boards and > 16 error with `TooManySnakes` — a
+//! deliberate, documented divergence from Go, whose dispatch falls
+//! through to random placement there (DEV-2789's scope). Non-square
+//! boards are already rejected by CLI size validation before setup
+//! runs.
+//!
+//! # Per-board map state
+//!
+//! Stacked hazards (the same point listed more than once in
+//! `hazards`) are supported natively — `hazards` is a `Vec<Point>`,
+//! duplicates preserved, and `damage_hazards` applies per entry.
+//! `hz_hazard_pits` and `sinkholes` need stacks. No current Go map uses
+//! the `Editor.GameState()`/`PointState()` per-board-state API; when a
+//! later map needs state beyond hazards, the sanctioned patterns are
+//! the snail precedent (bookkeeping as off-board points inside
+//! `hazards`, filtered by `BoardState::on_board_hazards`) or adding
+//! `map_state`/`point_state` fields to `BoardState` in that map's own
+//! task.
+//!
+//! # Go fixtures
+//!
+//! `testdata/go-fixtures/` (see its README) is a pinned Go program
+//! that runs any Go map for N turns and writes JSON; the integration
+//! test `rules/tests/map_fixtures.rs` drives this layer in Go's order
+//! against those fixtures.
 
+pub mod empty;
+pub mod meta;
 pub mod rng;
+pub mod royale;
+pub mod snail_mode;
+pub mod standard;
 
+// Re-exports so the layer's public surface is rules::maps::{GameMap,
+// MapMeta, BoardSizes, MapSettings, MapRng, MapRand, MinRand, MaxRand}.
+pub use meta::{
+    BoardSizes, MapMeta, TAG_EXPERIMENTAL, TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT,
+    TAG_SNAKE_PLACEMENT,
+};
 pub use rng::{MapRand, MapRng, MaxRand, MinRand, shuffle_slice};
+
+use crate::types::{BoardState, RulesError, StandardSettings};
+
+/// Parameters map hooks read — the Rust analogue of Go's `rules.Settings`
+/// bag for map-relevant values.
+#[derive(Debug, Clone)]
+pub struct MapSettings {
+    /// Food/hazard parameters, shared with the rules pipeline.
+    pub standard: StandardSettings,
+    /// Royale shrink cadence (Go `ParamShrinkEveryNTurns`; the CLI's
+    /// `--shrinkEveryNTurns` flag, default 25).
+    pub shrink_every_n_turns: i32,
+    /// RNG source for hook calls — Go's `Settings` rand/seed fields
+    /// (`WithRand` / `WithSeed`). Hooks derive per-call RNGs via
+    /// `rand_for` exactly as Go calls `settings.GetRand(turn)`.
+    pub rand: MapRand,
+}
+
+impl MapSettings {
+    /// Go's `Settings.GetRand(turn)`: the RNG a hook call at `turn` uses.
+    pub fn rand_for(&self, turn: i32) -> Box<dyn MapRng> {
+        self.rand.rand_for(turn)
+    }
+}
+
+/// A registered game map: Go's `maps.GameMap`.
+pub trait GameMap: Send + Sync {
+    /// Unique identifier — the `-m` value.
+    fn id(&self) -> &'static str;
+    /// Non-functional metadata (Go `Metadata`).
+    fn meta(&self) -> MapMeta;
+    /// Generate the initial board: place all snakes, food and hazards
+    /// (Go `SetupBoard`). Snakes are placed through DEV-2788's
+    /// `place_snakes_automatically` dispatch (fixed ≤ 8, distributed
+    /// 9–16 on square ≥ 11-wide boards, `TooManySnakes` otherwise).
+    /// Derives the RNG via `settings.rand_for(0)`, Go's
+    /// `settings.GetRand(0)`.
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError>;
+    /// Per-turn hook before the ruleset stages (Go `PreUpdateBoard`).
+    /// Default: no-op (Go's four maps are no-ops here too). Derives RNG
+    /// via `settings.rand_for(board.turn)` if a map needs it.
+    fn pre_update_board(
+        &self,
+        _board: &mut BoardState,
+        _settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        Ok(())
+    }
+    /// Per-turn hook after the ruleset stages, BEFORE `board.turn += 1`
+    /// (Go `PostUpdateBoard`). Default: no-op.
+    fn post_update_board(
+        &self,
+        _board: &mut BoardState,
+        _settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        Ok(())
+    }
+}
+
+/// All registered maps. Order is the CLI's "valid maps: …" listing
+/// order — byte-identical to the pre-DEV-2147 string.
+static REGISTRY: &[&dyn GameMap] = &[
+    &standard::StandardMap as &dyn GameMap,
+    &royale::RoyaleMap as &dyn GameMap,
+    &empty::EmptyMap as &dyn GameMap,
+    &snail_mode::SnailModeMap as &dyn GameMap,
+];
+
+/// Look up a registered map by ID (Go's `maps.GetMap`).
+pub fn get_map(id: &str) -> Option<&'static dyn GameMap> {
+    REGISTRY.iter().copied().find(|m| m.id() == id)
+}
+
+/// Registered map IDs, in registry (display) order.
+pub fn ids() -> Vec<&'static str> {
+    REGISTRY.iter().map(|m| m.id()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maps::meta::BoardSizes;
+
+    #[test]
+    fn registry_ids_in_display_order() {
+        let ids = ids();
+        assert_eq!(
+            ids.as_slice(),
+            ["standard", "royale", "empty", "snail_mode"]
+        );
+        // Unique.
+        let unique: std::collections::HashSet<&&str> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
+    fn get_map_round_trips_every_id() {
+        for id in ids() {
+            let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from registry"));
+            assert_eq!(map.id(), id);
+        }
+        assert!(get_map("hz_rings").is_none());
+        assert!(get_map("wrapped").is_none());
+        assert!(get_map("").is_none());
+    }
+
+    /// Each map's metadata matches Go's (name, author, description,
+    /// version, players, board sizes, tags) — a table test.
+    #[test]
+    fn map_metadata_matches_go() {
+        let expected = [
+            (
+                "standard",
+                "Standard",
+                "Battlesnake",
+                "Standard snake placement and food spawning",
+                2u32,
+                1usize,
+                16usize,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[][..] as &[&str],
+            ),
+            (
+                "royale",
+                "Royale",
+                "Battlesnake",
+                "A map where hazards are generated every N turns",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "empty",
+                "Empty",
+                "Battlesnake",
+                "Default snake placement with no food",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[] as &[&str],
+            ),
+            (
+                "snail_mode",
+                "Snail Mode",
+                "coreyja and jlafayette",
+                "Snakes leave behind a trail of hazards",
+                1,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_EXPERIMENTAL, meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+        ];
+
+        for (id, name, author, description, version, min_players, max_players, sizes, tags) in
+            expected
+        {
+            let map = get_map(id).unwrap();
+            let m = map.meta();
+            assert_eq!(m.name, name, "{id}: name");
+            assert_eq!(m.author, author, "{id}: author");
+            assert_eq!(m.description, description, "{id}: description");
+            assert_eq!(m.version, version, "{id}: version");
+            assert_eq!(m.min_players, min_players, "{id}: min_players");
+            assert_eq!(m.max_players, max_players, "{id}: max_players");
+            assert_eq!(m.board_sizes, sizes, "{id}: board_sizes");
+            assert_eq!(m.tags, tags, "{id}: tags");
+        }
+    }
+
+    /// Dispatch through the layer: 12 snake IDs on 11x11 place all 12
+    /// (distributed path); 9–16 snake IDs on 7x7 error with
+    /// `TooManySnakes`.
+    #[test]
+    fn setup_board_dispatches_through_the_layer() {
+        let settings = MapSettings {
+            standard: StandardSettings::default(),
+            shrink_every_n_turns: 25,
+            rand: MapRand::Min,
+        };
+
+        let ids: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+        let board = get_map("standard")
+            .unwrap()
+            .setup_board(11, 11, &ids, &settings)
+            .unwrap();
+        assert_eq!(board.snakes.len(), 12);
+
+        let ids: Vec<String> = (0..9).map(|i| format!("s{i}")).collect();
+        let err = get_map("standard")
+            .unwrap()
+            .setup_board(7, 7, &ids, &settings)
+            .unwrap_err();
+        assert_eq!(err, crate::types::RulesError::TooManySnakes);
+
+        let ids: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
+        let err = get_map("empty")
+            .unwrap()
+            .setup_board(7, 7, &ids, &settings)
+            .unwrap_err();
+        assert_eq!(err, crate::types::RulesError::TooManySnakes);
+    }
+
+    /// The 12-snake distributed grid on 11x11: heads on Go's grid
+    /// `{1, 4, 6, 9}` (h_offset = 5/3 = 1, quad_h_space - h_offset = 4;
+    /// mirrors give 6 and 9).
+    #[test]
+    fn twelve_snakes_land_on_go_grid() {
+        let settings = MapSettings {
+            standard: StandardSettings::default(),
+            shrink_every_n_turns: 25,
+            rand: MapRand::Min,
+        };
+        let ids: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+        let board = get_map("standard")
+            .unwrap()
+            .setup_board(11, 11, &ids, &settings)
+            .unwrap();
+
+        let grid: std::collections::BTreeSet<i32> =
+            board.snakes.iter().map(|s| s.head().x).collect();
+        assert_eq!(grid, [1, 4, 6, 9].into_iter().collect());
+        let grid: std::collections::BTreeSet<i32> =
+            board.snakes.iter().map(|s| s.head().y).collect();
+        assert_eq!(grid, [1, 4, 6, 9].into_iter().collect());
+    }
+}

@@ -479,8 +479,9 @@ pub async fn run_game(
         }
         // Other modes carry the flag for the wire `settings.royale` block
         // (Go shows the flag value even on standard games). The seed is
-        // only consumed by rules::royale::populate_hazards, which never
-        // runs outside the royale ruleset.
+        // consumed by engine-core's apply_turn royale arm, which
+        // constructs the hazard RNG from it — populate_hazards takes
+        // its RNG by injection and never runs outside the royale mode.
         None => RoyaleSettings {
             shrink_every_n_turns: cfg.royale_shrink,
             seed: 0,
