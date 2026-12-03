@@ -1113,8 +1113,9 @@ pub async fn retry_challenge_attempt(
 }
 
 /// GET /admin/releases — preview scheduled (unreleased or teaser-window)
-/// achievements and challenges with full details (DEV-2119). The one
-/// sanctioned place unreleased names, rules, and rewards are visible.
+/// achievements, challenges, and moments with full details (DEV-2119,
+/// DEV-2122). The one sanctioned place unreleased names, rules, and
+/// rewards are visible.
 pub async fn release_preview(
     State(_state): State<AppState>,
     AdminUser(_user): AdminUser,
@@ -1165,7 +1166,7 @@ pub async fn release_preview(
             div class="page-head" {
                 h1 { "Release preview" }
                 div class="sub" {
-                    "Scheduled achievements and challenges with full details. \
+                    "Scheduled achievements, challenges, and moments with full details. \
                      This is the only place unreleased names, rules, and rewards \
                      are visible before release. Times are UTC."
                 }

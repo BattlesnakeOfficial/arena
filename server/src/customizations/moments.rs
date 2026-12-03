@@ -4218,10 +4218,12 @@ mod tests {
         crate::test_capture::Capture::shared();
         let registry = [GIANT_SLAYER, DOUBLE_KILL, CLEAN_SWEEP];
 
-        // A solo game.
-        let solo = game(&pool, "11x11", GameType::Solo.as_str(), "finished", Some(0)).await;
-        let (_, solo_seats, solo_users) = seeded_game(&pool, 2122160, &[1, 2], 5, 8, None).await;
-        let _ = (solo_seats, solo_users);
+        // A solo game — a complete, qualifying roster and frames, so the
+        // game-type predicate is the ONLY thing excluding it (a seatless
+        // fixture would also be rejected by the <2-participants rule and
+        // would prove nothing about the Solo guard; the award job sees
+        // finished Solo games in normal use).
+        let (solo, _seats, _users) = seeded_game(&pool, 2122160, &[1, 2], 5, 8, Some(0)).await;
         sqlx::query("UPDATE games SET game_type = 'Solo' WHERE game_id = $1")
             .bind(solo)
             .execute(&pool)
@@ -4286,11 +4288,17 @@ mod tests {
             .await
             .unwrap();
 
-        // A waiting game.
-        let waiting = game(&pool, "11x11", GameType::Standard.as_str(), "waiting", None).await;
-        let waiting_owner = user(&pool, 2122205).await;
-        let waiting_snake = snake(&pool, waiting_owner, "moment waiting").await;
-        seat(&pool, waiting, waiting_snake, 1).await;
+        // A waiting game — same shape: a complete, qualifying roster and
+        // frames, so the finished-status predicate is the only thing
+        // excluding it (a one-seat fixture would also be rejected by the
+        // <2-participants rule). finished_at stays set from the seed, so
+        // flipping the status back is the ONLY change needed to score.
+        let (waiting, _seats, _users) = seeded_game(&pool, 2122205, &[1, 2], 5, 8, Some(0)).await;
+        sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
+            .bind(waiting)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         for game_id in [
             solo,
@@ -4349,6 +4357,48 @@ mod tests {
         assert_eq!(
             stats.attempts, 1,
             "a lowercase 'solo' row is not a Solo game"
+        );
+
+        // The Solo and waiting fixtures above prove their guards only if
+        // the same fixture scores when the one excluded predicate flips
+        // to its eligible value — otherwise those guards could be
+        // deleted and the zero-row loop would still pass via the
+        // <2-participants rule.
+        sqlx::query("UPDATE games SET game_type = 'Standard' WHERE game_id = $1")
+            .bind(solo)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            solo,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.attempts, 1, "the solo fixture scores once eligible");
+
+        sqlx::query("UPDATE games SET status = 'finished' WHERE game_id = $1")
+            .bind(waiting)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            waiting,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.attempts, 1,
+            "the waiting fixture scores once eligible"
         );
     }
 
