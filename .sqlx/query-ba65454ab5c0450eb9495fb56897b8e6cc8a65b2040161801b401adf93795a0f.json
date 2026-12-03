@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.turn_number,\n                  s->>'ID' AS seat,\n                  CASE WHEN jsonb_typeof(s->'Body') = 'array'\n                       THEN jsonb_array_length(s->'Body') END AS body_len,\n                  CASE WHEN (s->>'Health') ~ '^[0-9]{1,9}$'\n                       THEN (s->>'Health')::int4 END AS health,\n                  s->'Death'->>'Cause' AS cause,\n                  CASE WHEN (s->'Death'->>'Turn') ~ '^[0-9]{1,9}$'\n                       THEN (s->'Death'->>'Turn')::int4 END AS death_turn,\n                  s->'Death'->>'EliminatedBy' AS eliminated_by,\n                  CASE WHEN (s->>'StatusCode') ~ '^[0-9]{1,9}$'\n                       THEN (s->>'StatusCode')::int4 END AS status_code,\n                  s->>'Error' AS \"error\"\n           FROM turns t\n           CROSS JOIN LATERAL jsonb_array_elements(\n               CASE WHEN jsonb_typeof(t.frame_data->'Snakes') = 'array'\n                    THEN t.frame_data->'Snakes' END\n           ) s\n           WHERE t.game_id = $1 AND t.frame_data IS NOT NULL\n           ORDER BY t.turn_number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "turn_number",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "seat",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "body_len",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "health",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "cause",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "death_turn",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "eliminated_by",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "status_code",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "error",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ba65454ab5c0450eb9495fb56897b8e6cc8a65b2040161801b401adf93795a0f"
+}

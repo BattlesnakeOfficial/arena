@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, $2, $3, 'moment') ON CONFLICT (user_id, customization_type, slug) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3871ab8abe6c26a88a90f319e21c7f59f8477621948915ff3a9d08c7c788521c"
+}

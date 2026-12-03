@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT turn_number, battlesnake_id FROM moment_clears WHERE user_id = $1 AND tier = 'hard'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "turn_number",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "5edffe9a55606bb4acf28cebe7bd552669ea608cd2fb163e38b9e84476f55760"
+}

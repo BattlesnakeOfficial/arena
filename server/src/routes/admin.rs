@@ -242,6 +242,7 @@ pub async fn dashboard(
                     a href="/admin/play-notices" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Play shutdown notices" }
                     a href="/admin/highlights" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Highlights" }
                     a href="/admin/challenges" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Challenges" }
+                    a href="/admin/moments" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Moments" }
                     a href="/admin/releases" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:#666;color:white;text-decoration:none;border-radius:4px;box-sizing:border-box;" { "Release preview" }
                     a href="/admin/oauth-clients" style="display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding: 8px 16px; background: #666; color: white; text-decoration: none; border-radius: 4px;" { "OAuth clients" }
                     a href="/stats" style="display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding: 8px 16px; background: #666; color: white; text-decoration: none; border-radius: 4px;" { "Stats" }
@@ -915,6 +916,148 @@ struct ChallengeAttemptRow {
     evaluated_at: DateTime<Utc>,
 }
 
+/// GET /admin/moments — recent Moment scoring attempts, newest first,
+/// errored ones with their error text and a retry action (DEV-2122).
+/// Empty in production until DEV-2742 ships definitions.
+pub async fn list_moment_attempts(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let attempts = sqlx::query_as::<_, MomentAttemptRow>(
+        "SELECT moment_attempt_id, game_id, moment, tier, user_id, battlesnake_id, \
+         passed, cleared_turn, error, evaluated_at FROM moment_attempts \
+         ORDER BY evaluated_at DESC, moment_attempt_id LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(page_factory.create_page(
+        "Moment attempts".to_string(),
+        Box::new(html! {
+            div class="crumb" { a href="/admin" { "Admin" } " / Moment attempts" }
+            div class="page-head" {
+                h1 { "Moment attempts" }
+                div class="sub" {
+                    "Moment scoring records, newest first. Errored checks can be \
+                     re-scored; clean ones never re-run."
+                }
+            }
+            @if attempts.is_empty() {
+                p class="empty" { "No attempts recorded." }
+            } @else {
+                div style="overflow-x:auto" { table {
+                    thead { tr {
+                        th { "Moment" } th { "Tier" } th { "Game" }
+                        th { "User" } th { "Result" } th { "Evaluated" } th { "Retry" }
+                    } }
+                    tbody {
+                        @for attempt in &attempts {
+                            tr {
+                                td { (attempt.moment) }
+                                td { (attempt.tier) }
+                                td {
+                                    a href=(format!("/games/{}", attempt.game_id)) {
+                                        (attempt.game_id)
+                                    }
+                                }
+                                td { (attempt.user_id) }
+                                td {
+                                    @if let Some(error) = &attempt.error {
+                                        "Errored: " (error)
+                                    } @else if attempt.passed {
+                                        "Passed on turn "
+                                        (attempt.cleared_turn.map_or_else(|| "?".to_string(), |turn| turn.to_string()))
+                                    } @else {
+                                        "Failed"
+                                    }
+                                }
+                                td { (attempt.evaluated_at.to_rfc3339()) }
+                                td {
+                                    @if attempt.error.is_some() {
+                                        form method="post" action=(format!("/admin/moments/attempts/{}/retry", attempt.moment_attempt_id)) {
+                                            button type="submit" style="min-height:44px" { "Retry" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } }
+            }
+            a href="/admin" style="display:inline-flex;align-items:center;min-height:44px" { "← Back to Admin" }
+        }),
+    ))
+}
+
+#[derive(sqlx::FromRow)]
+struct MomentAttemptRow {
+    moment_attempt_id: Uuid,
+    game_id: Uuid,
+    moment: String,
+    tier: String,
+    user_id: Uuid,
+    battlesnake_id: Option<Uuid>,
+    passed: bool,
+    cleared_turn: Option<i32>,
+    error: Option<String>,
+    evaluated_at: DateTime<Utc>,
+}
+
+/// POST /admin/moments/attempts/{id}/retry — re-score the game behind
+/// one ERRORED moment attempt. Refuses unknown attempts (404),
+/// non-errored attempts (400 — only checks that errored are
+/// retryable), and attempts whose moment/tier is no longer defined
+/// (404). All checks run before any mutation, so refused retries leave
+/// the row untouched.
+pub async fn retry_moment_attempt(
+    State(state): State<AppState>,
+    AdminUser(_user): AdminUser,
+    Path(attempt_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let attempt = sqlx::query!(
+        "SELECT moment, tier, error FROM moment_attempts WHERE moment_attempt_id = $1",
+        attempt_id,
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(attempt) = attempt else {
+        return Err(ServerError(
+            eyre!("Unknown moment attempt"),
+            StatusCode::NOT_FOUND,
+        ));
+    };
+    if attempt.error.is_none() {
+        return Err(ServerError(
+            eyre!("Only errored attempts can be retried"),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let registry = crate::customizations::moments::production_registry();
+    let defined = registry
+        .iter()
+        .find(|def| def.slug == attempt.moment)
+        .is_some_and(|def| match attempt.tier.as_str() {
+            "base" => true,
+            "hard" => def.hard.is_some(),
+            _ => false,
+        });
+    if !defined {
+        return Err(ServerError(
+            eyre!("Moment {} is no longer defined", attempt.moment),
+            StatusCode::NOT_FOUND,
+        ));
+    }
+    crate::customizations::moments::retry_moment_attempt(
+        &state.db,
+        registry,
+        attempt_id,
+        &state.config.base_url,
+        &state.config.highlights_house(),
+    )
+    .await?;
+    Ok(Redirect::to("/admin/moments"))
+}
+
 /// POST /admin/challenges/attempts/{id}/retry — delete the recorded
 /// ERRORED attempt and re-score its game. Refuses unknown attempts
 /// (404), non-errored attempts (400 — only checks that errored are
@@ -970,8 +1113,9 @@ pub async fn retry_challenge_attempt(
 }
 
 /// GET /admin/releases — preview scheduled (unreleased or teaser-window)
-/// achievements and challenges with full details (DEV-2119). The one
-/// sanctioned place unreleased names, rules, and rewards are visible.
+/// achievements, challenges, and moments with full details (DEV-2119,
+/// DEV-2122). The one sanctioned place unreleased names, rules, and
+/// rewards are visible.
 pub async fn release_preview(
     State(_state): State<AppState>,
     AdminUser(_user): AdminUser,
@@ -999,6 +1143,11 @@ pub async fn release_preview(
             .iter()
             .collect();
     challenges.sort_by_key(|def| state_rank(&def.release));
+    let mut moments: Vec<&crate::customizations::moments::MomentDef> =
+        crate::customizations::moments::production_registry()
+            .iter()
+            .collect();
+    moments.sort_by_key(|def| state_rank(&def.release));
 
     let state_label = |release: &crate::customizations::release::Release| -> &'static str {
         if release.live(now) {
@@ -1017,12 +1166,12 @@ pub async fn release_preview(
             div class="page-head" {
                 h1 { "Release preview" }
                 div class="sub" {
-                    "Scheduled achievements and challenges with full details. \
+                    "Scheduled achievements, challenges, and moments with full details. \
                      This is the only place unreleased names, rules, and rewards \
                      are visible before release. Times are UTC."
                 }
             }
-            @if scheduled_achievements.is_empty() && challenges.is_empty() {
+            @if scheduled_achievements.is_empty() && challenges.is_empty() && moments.is_empty() {
                 p class="empty" { "No scheduled releases." }
             }
             @if !scheduled_achievements.is_empty() {
@@ -1065,6 +1214,39 @@ pub async fn release_preview(
                     } }
                     tbody {
                         @for def in challenges {
+                            tr {
+                                td { code { (def.slug) } }
+                                td { (def.name) }
+                                td { (def.description) }
+                                td {
+                                    @if let Some(reward) = def.reward {
+                                        code { (Head::KIND) ": " (reward.head.slug()) }
+                                        " — " (reward.head.def().display_name)
+                                        @if let Some(tail) = reward.tail {
+                                            " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                            " — " (tail.def().display_name)
+                                        }
+                                    } @else {
+                                        "—"
+                                    }
+                                }
+                                td { (def.release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (def.release.schedule().map_or_else(|| "live".to_string(), |s| s.release_at.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (state_label(&def.release)) }
+                            }
+                        }
+                    }
+                } }
+            }
+            @if !moments.is_empty() {
+                h2 { "Moments" }
+                div style="overflow-x:auto" { table {
+                    thead { tr {
+                        th { "Slug" } th { "Name" } th { "Rule" } th { "Rewards" }
+                        th { "Teaser" } th { "Release" } th { "State" }
+                    } }
+                    tbody {
+                        @for def in moments {
                             tr {
                                 td { code { (def.slug) } }
                                 td { (def.name) }

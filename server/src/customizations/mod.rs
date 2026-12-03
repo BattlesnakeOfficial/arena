@@ -8,6 +8,7 @@
 pub mod achievements;
 pub mod catalog;
 pub mod challenges;
+pub mod moments;
 pub mod release;
 
 use color_eyre::eyre::Context as _;
