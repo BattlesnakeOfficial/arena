@@ -1966,4 +1966,22 @@ mod tests {
                 .unwrap();
         assert_eq!(games, 0);
     }
+
+    /// PR review pin (round 1): the listing's per-tier status is for every
+    /// signed-in player (DD 8/10: "per-tier Unlocked/Locked badges for the
+    /// signed-in player"; only guests see none). A signed-in player who has
+    /// cleared nothing — `cleared` is `Some(empty map)` — must see "Locked"
+    /// for each tier, exactly as the run page shows them, not no badges.
+    #[test]
+    fn listing_shows_locked_badges_for_signed_in_player_with_no_clears() {
+        let registry = [survive_box(Release::LIVE)];
+        let live = live_challenges(&registry, Utc::now());
+        let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
+        let body = challenges_listing_body(&live, Some(&no_clears)).into_string();
+        assert_eq!(
+            body.matches(r#"<span class="badge">Locked</span>"#).count(),
+            2,
+            "signed-in player with no clears should see a Locked badge per tier: {body}"
+        );
+    }
 }
