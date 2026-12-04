@@ -1001,6 +1001,24 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
   .cz-coming-list { grid-template-columns: 1fr; }
 }
 
+/* --- page: achievements, Moments section (DEV-2819) ----------------------- */
+/* One card per released moment; one row per defined tier (tier name +
+   Unlocked/Locked .badge + that tier's reward art via .cz-step-reward).
+   Card rules mirror .cz-more-grid so the two grids stay independently
+   editable. Non-interactive; text >= 16px, fits 375px like the ladder. */
+.cz-moments-note { color: var(--muted); font-size: 16px; line-height: 1.55; margin: 0 0 22px; overflow-wrap: anywhere; }
+.cz-moments-grid { align-items: start; }
+.cz-moments-grid .cz-item { border: 1px solid var(--hairline-dark); border-radius: 16px; padding: 14px; min-width: 0; }
+.cz-moments-grid .cz-step-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.cz-moments-grid .cz-step-description { margin: 0 0 12px; }
+.cz-moment-tiers { display: grid; gap: 12px; min-width: 0; }
+.cz-moment-tier { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cz-moment-tier-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cz-moment-tier-name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .cz-moment-tiers { gap: 10px; }
+}
+
 /* --- page: achievement share page ------------------------------------------ */
 .ach-share { max-width: 680px; font-size: 16px; }
 .ach-share-head { display: flex; gap: 22px; align-items: flex-start; }

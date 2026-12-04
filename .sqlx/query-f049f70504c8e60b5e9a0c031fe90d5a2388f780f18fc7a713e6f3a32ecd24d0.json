@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO moment_clears (user_id, moment, tier) VALUES ($1, 'fixture_moment', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f049f70504c8e60b5e9a0c031fe90d5a2388f780f18fc7a713e6f3a32ecd24d0"
+}
