@@ -72,10 +72,10 @@ async fn arena_profile_path(state: &AppState, username: &str) -> cja::Result<Opt
     {
         return Ok(Some(format!("/users/{login}/{user_id}")));
     }
-    Ok(user::get_user_by_github_login(&state.db, username)
+    Ok(user::get_user_by_username(&state.db, username)
         .await
         .wrap_err("Failed to look up user for play profile link")?
-        .map(|user| format!("/users/{}/{}", user.github_login, user.user_id)))
+        .map(|user| format!("/users/{}/{}", user.username, user.user_id)))
 }
 
 #[cfg(test)]

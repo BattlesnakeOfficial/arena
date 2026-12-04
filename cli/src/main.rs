@@ -758,7 +758,7 @@ fn whoami_fields(me: &serde_json::Value) -> Vec<(&'static str, String)> {
     vec![
         (
             "Login",
-            me["github_login"].as_str().unwrap_or("").to_string(),
+            me["username"].as_str().unwrap_or("").to_string(),
         ),
         (
             "Display name",
@@ -846,7 +846,7 @@ async fn login() -> color_eyre::Result<()> {
     config.auth = Some(AuthConfig { token: Some(token) });
     config.save()?;
 
-    let login = me["github_login"].as_str().unwrap_or("unknown");
+    let login = me["username"].as_str().unwrap_or("unknown");
     println!("Logged in as {login}");
     println!("Token saved.");
     Ok(())
@@ -1121,7 +1121,10 @@ mod tests {
     fn me_body() -> serde_json::Value {
         serde_json::json!({
             "id": "4f0a3c2e-1111-4222-8333-444455556666",
-            "github_login": "gh-me",
+            "username": "gh-me",
+            // The linked GitHub account's current login — distinct from the
+            // arena username, so tests prove the CLI reads `username`.
+            "github_login": "gh-renamed",
             "display_name": "Display Person",
             "avatar_url": null,
             "pronouns": null,
@@ -1155,7 +1158,8 @@ mod tests {
             .await;
 
         let me = fetch_me(&server.uri(), "test-token").await.unwrap();
-        assert_eq!(me["github_login"], "gh-me");
+        assert_eq!(me["username"], "gh-me");
+        assert_eq!(me["github_login"], "gh-renamed");
         assert_eq!(me["display_name"], "Display Person");
         assert_eq!(me["id"], "4f0a3c2e-1111-4222-8333-444455556666");
     }

@@ -44,8 +44,9 @@ pub async fn resolved_recipient(
     user_id: Uuid,
 ) -> cja::Result<Option<String>> {
     let row = sqlx::query_scalar!(
-        r#"SELECT COALESCE(NULLIF(btrim(u.notification_email), ''), NULLIF(btrim(u.github_email), ''), ia.email) AS "email?"
+        r#"SELECT COALESCE(NULLIF(btrim(u.notification_email), ''), NULLIF(btrim(gi.github_email), ''), ia.email) AS "email?"
            FROM users u
+           LEFT JOIN github_identities gi ON gi.user_id = u.user_id
            LEFT JOIN LATERAL (
              SELECT email FROM imported_accounts
              WHERE claimed_by_user_id = u.user_id AND email IS NOT NULL AND btrim(email) <> ''

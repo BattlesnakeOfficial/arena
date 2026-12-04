@@ -81,7 +81,7 @@ pub async fn insert_flag(pool: &PgPool, flag: &NewModerationFlag<'_>) -> cja::Re
     Ok(())
 }
 
-/// A flag row joined with the owner's `github_login` for the admin list.
+/// A flag row joined with the owner's `username` for the admin list.
 pub struct ModerationFlagListing {
     pub moderation_flag_id: Uuid,
     pub field_kind: String,
@@ -103,14 +103,14 @@ pub struct ModerationFlagListing {
 }
 
 /// Unreviewed flags, newest first. INNER JOIN: `user_id` is NOT NULL with
-/// ON DELETE CASCADE and `users.github_login` is NOT NULL, so an unmatched
+/// ON DELETE CASCADE and `users.username` is NOT NULL, so an unmatched
 /// row is impossible and `user_login` is a plain `String`.
 pub async fn list_unreviewed(pool: &PgPool, limit: i64) -> cja::Result<Vec<ModerationFlagListing>> {
     let rows = sqlx::query_as!(
         ModerationFlagListing,
         r#"
         SELECT mf.moderation_flag_id, mf.field_kind, mf.text, mf.subject_id, mf.user_id,
-               u.github_login AS user_login, mf.decision,
+               u.username AS user_login, mf.decision,
                mf.hate_or_slur, mf.sexual_or_graphic, mf.harassment_or_threat,
                mf.impersonates_staff_or_platform, mf.disguised_evasion,
                mf.action_choice, mf.action_confidence, mf.action_block_mass,

@@ -55,9 +55,9 @@ fn format_score(value: f64) -> String {
 #[derive(Debug, Clone)]
 pub struct GlobalRankingEntry {
     pub score: GlobalPlayerScore,
-    pub github_login: String,
+    pub username: String,
     pub public_name: String,
-    pub github_avatar_url: Option<String>,
+    pub avatar_url: Option<String>,
     /// ISO-3166-1 alpha-2 country ('' when unset). Display-only.
     pub country: String,
 }
@@ -67,9 +67,9 @@ struct FlatRankingEntry {
     best_scores: Vec<f64>,
     total_score: f64,
     enabled_leaderboards: i64,
-    github_login: String,
+    username: String,
     public_name: String,
-    github_avatar_url: Option<String>,
+    avatar_url: Option<String>,
     country: String,
 }
 
@@ -82,9 +82,9 @@ impl From<FlatRankingEntry> for GlobalRankingEntry {
                 total_score: row.total_score,
                 enabled_leaderboards: row.enabled_leaderboards,
             },
-            github_login: row.github_login,
+            username: row.username,
             public_name: row.public_name,
-            github_avatar_url: row.github_avatar_url,
+            avatar_url: row.avatar_url,
             country: row.country,
         }
     }
@@ -109,13 +109,14 @@ pub async fn get_global_players_paginated(
         FlatRankingEntry,
         r#"SELECT g.user_id AS "user_id!", g.best_scores AS "best_scores!", g.total_score AS "total_score!",
                   g.enabled_leaderboards AS "enabled_leaderboards!",
-                  u.github_login, u.github_avatar_url, u.country,
-                  COALESCE(NULLIF(u.display_name, ''), u.github_login) AS "public_name!"
+                  u.username, gi.github_avatar_url AS "avatar_url?", u.country,
+                  COALESCE(NULLIF(u.display_name, ''), u.username) AS "public_name!"
            FROM global_player_scores($1) g
            JOIN users u ON u.user_id = g.user_id
+           LEFT JOIN github_identities gi ON gi.user_id = u.user_id
            ORDER BY g.total_score DESC,
-                    LOWER(COALESCE(NULLIF(u.display_name, ''), u.github_login)) ASC,
-                    LOWER(u.github_login) ASC, u.user_id ASC
+                    LOWER(COALESCE(NULLIF(u.display_name, ''), u.username)) ASC,
+                    LOWER(u.username) ASC, u.user_id ASC
            LIMIT $2 OFFSET $3"#,
         MIN_GAMES_FOR_RANKING,
         per_page,
@@ -529,7 +530,7 @@ mod tests {
             vec![c, first_bee, second_bee, a]
         );
         assert_eq!(page[0].public_name, "ace");
-        assert!(page.iter().all(|row| row.github_avatar_url.is_none()));
+        assert!(page.iter().all(|row| row.avatar_url.is_none()));
         Ok(())
     }
 

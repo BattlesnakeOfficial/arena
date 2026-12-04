@@ -774,7 +774,7 @@ async fn load_player_card(
     Ok(Some(ProfileCard {
         kicker: "Player".to_string(),
         title: user.public_name().to_string(),
-        subtitle: format!("@{}", user.github_login),
+        subtitle: format!("@{}", user.username),
         avatar: None,
         stats: vec![
             Stat::new("Snakes", comma_separate(snakes.len() as i64)),

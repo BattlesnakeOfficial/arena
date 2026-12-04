@@ -6,15 +6,25 @@ use crate::state::AppState;
 
 /// Insert a user; returns the user id.
 pub async fn create_user(db: &sqlx::PgPool, github_id: i64, is_admin: bool) -> Uuid {
-    sqlx::query_scalar(
+    let login = format!("test-user-{github_id}");
+    // The expand-phase fill trigger derives `username` from `github_login`.
+    let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (external_github_id, github_login, is_admin) VALUES ($1, $2, $3) RETURNING user_id",
     )
     .bind(github_id)
-    .bind(format!("test-user-{github_id}"))
+    .bind(&login)
     .bind(is_admin)
     .fetch_one(db)
     .await
-    .unwrap()
+    .unwrap();
+    sqlx::query("INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)")
+        .bind(user_id)
+        .bind(github_id)
+        .bind(&login)
+        .execute(db)
+        .await
+        .unwrap();
+    user_id
 }
 
 /// The real app router — cja's full stack (TraceLayer + CookieManagerLayer)

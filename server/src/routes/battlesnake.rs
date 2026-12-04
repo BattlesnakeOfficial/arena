@@ -763,7 +763,7 @@ pub async fn create_battlesnake(
             {
                 state
                     .discord
-                    .notify_snake_registered(&snake.name, &user.github_login);
+                    .notify_snake_registered(&snake.name, &user.username);
             }
             // Flash message for success and redirect
             let updated_session = session::set_flash_message(
@@ -1758,7 +1758,7 @@ pub async fn view_battlesnake_profile(
 
     let (owner_login, owner_name) = owner.as_ref().map_or_else(
         || ("Unknown User".to_string(), "Unknown User".to_string()),
-        |o| (o.github_login.clone(), o.public_name().to_string()),
+        |o| (o.username.clone(), o.public_name().to_string()),
     );
     let social_alt = format!("{}, a Battlesnake by {owner_name}", snake.name);
     let description = format!(
@@ -1780,7 +1780,7 @@ pub async fn view_battlesnake_profile(
         snake: &snake,
         owner_login: &owner_login,
         owner_name: &owner_name,
-        owner_avatar_url: owner.as_ref().and_then(|o| o.github_avatar_url.as_deref()),
+        owner_avatar_url: owner.as_ref().and_then(|o| o.avatar_url.as_deref()),
         owner_exists: owner.is_some(),
         owner_pronouns: &owner_pronouns,
         viewer,

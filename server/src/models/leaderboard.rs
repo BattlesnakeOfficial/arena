@@ -456,8 +456,8 @@ pub async fn get_ranked_entries(
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
                     CASE WHEN b.deleted_at IS NULL THEN b.head END AS "snake_head?",
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
                     CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
                  FROM leaderboard_entries le
                  JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
@@ -495,8 +495,8 @@ pub async fn get_ranked_entries(
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
                     CASE WHEN b.deleted_at IS NULL THEN b.head END AS "snake_head?",
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
                     CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
                  FROM leaderboard_entries le
                  JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
@@ -546,8 +546,8 @@ pub async fn get_placement_entries(
             CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
             CASE WHEN b.deleted_at IS NULL THEN b.head END AS "snake_head?",
             CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
-            CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+            CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
             CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
          FROM leaderboard_entries le
          JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
@@ -911,8 +911,8 @@ pub async fn get_ranked_entries_paginated(
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
                     CASE WHEN b.deleted_at IS NULL THEN b.head END AS "snake_head?",
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
                     CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
                  FROM leaderboard_entries le
                  JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
@@ -952,8 +952,8 @@ pub async fn get_ranked_entries_paginated(
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
                     CASE WHEN b.deleted_at IS NULL THEN b.head END AS "snake_head?",
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
                     CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
                  FROM leaderboard_entries le
                  JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
@@ -1254,8 +1254,8 @@ pub async fn get_activity_feed(
             (b.deleted_at IS NOT NULL) AS "deleted!",
             CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
             CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
-            CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+            CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
             lgr.leaderboard_entry_id,
             lgr.placement,
             lgr.placement = 1 AND EXISTS (
@@ -1420,8 +1420,8 @@ pub async fn get_top_eaters(
             (b.deleted_at IS NOT NULL) AS "deleted!",
             CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
             CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
-            CASE WHEN b.deleted_at IS NULL THEN u.github_login END AS "owner_login?",
-            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.github_login) END AS "owner_name?",
+            CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
+            CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
             CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
          FROM leaderboard_entries le
          JOIN food_eaten_stats fes ON le.leaderboard_entry_id = fes.leaderboard_entry_id

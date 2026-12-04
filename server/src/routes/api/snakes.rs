@@ -258,7 +258,7 @@ pub async fn create_snake(
     if snake.visibility == Visibility::Public && decision == crate::moderation::Decision::Allow {
         state
             .discord
-            .notify_snake_registered(&snake.name, &auth.github_login);
+            .notify_snake_registered(&snake.name, &auth.username);
     }
 
     Ok((StatusCode::CREATED, Json(SnakeResponse::new(&auth, snake))))

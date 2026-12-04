@@ -4,16 +4,20 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::github::auth::GitHubUser;
+use crate::models::github_identity::{self, GithubIdentity};
+use crate::tournament_match::is_unique_violation;
 
 // User model for our application
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct User {
     pub user_id: Uuid,
-    pub external_github_id: i64,
-    pub github_login: String,
-    pub github_avatar_url: Option<String>,
-    pub github_name: Option<String>,
-    pub github_email: Option<String>,
+    /// The arena-owned handle: unique case-insensitively
+    /// (`users_username_lower_unique`). Never follows GitHub renames.
+    pub username: String,
+    /// Effective avatar, LEFT JOINed from `github_identities`. `None`
+    /// renders the initial-letter fallback in
+    /// `components/avatar.rs::user_avatar`.
+    pub avatar_url: Option<String>,
     pub display_name: Option<String>,
     pub pronouns: String,
     pub country: String,
@@ -27,13 +31,13 @@ pub struct User {
 
 impl User {
     /// Name shown publicly: the chosen display name when set, otherwise the
-    /// GitHub login. SQL mirrors this with
-    /// `COALESCE(NULLIF(display_name, ''), github_login)`.
+    /// username. SQL mirrors this with
+    /// `COALESCE(NULLIF(display_name, ''), username)`.
     pub fn public_name(&self) -> &str {
         self.display_name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .unwrap_or(&self.github_login)
+            .unwrap_or(&self.username)
     }
 }
 
@@ -42,29 +46,30 @@ pub const SITE_THEMES: [&str; 3] = ["system", "light", "dark"];
 /// Valid values for `users.theater_theme` (mirrors the DB CHECK constraint).
 pub const THEATER_THEMES: [&str; 3] = ["match", "dark", "light"];
 
+/// Name of the case-insensitive unique index on `users.username`.
+pub(crate) const USERNAME_UNIQUE_INDEX: &str = "users_username_lower_unique";
+
 // Database functions for user management
 pub async fn get_user_by_id(pool: &PgPool, user_id: Uuid) -> cja::Result<Option<User>> {
     let user = sqlx::query_as!(
         User,
         r#"
         SELECT
-            user_id,
-            external_github_id,
-            github_login,
-            github_avatar_url,
-            github_name,
-            github_email,
-            display_name,
-            pronouns,
-            country,
-            backstory,
-            is_admin,
-            site_theme,
-            theater_theme,
-            created_at,
-            updated_at
-        FROM users
-        WHERE user_id = $1
+            u.user_id,
+            u.username,
+            gi.github_avatar_url AS "avatar_url?",
+            u.display_name,
+            u.pronouns,
+            u.country,
+            u.backstory,
+            u.is_admin,
+            u.site_theme,
+            u.theater_theme,
+            u.created_at,
+            u.updated_at
+        FROM users u
+        LEFT JOIN github_identities gi ON gi.user_id = u.user_id
+        WHERE u.user_id = $1
         "#,
         user_id
     )
@@ -75,49 +80,47 @@ pub async fn get_user_by_id(pool: &PgPool, user_id: Uuid) -> cja::Result<Option<
     Ok(user)
 }
 
-/// Look up a user for the public profile page. GitHub logins are
-/// case-insensitive, so match accordingly.
-pub async fn get_user_by_github_login(pool: &PgPool, login: &str) -> cja::Result<Option<User>> {
+/// Look up a user for the public profile page. Usernames are unique
+/// case-insensitively, so this matches at most one user.
+pub async fn get_user_by_username(pool: &PgPool, username: &str) -> cja::Result<Option<User>> {
     let user = sqlx::query_as!(
         User,
         r#"
         SELECT
-            user_id,
-            external_github_id,
-            github_login,
-            github_avatar_url,
-            github_name,
-            github_email,
-            display_name,
-            pronouns,
-            country,
-            backstory,
-            is_admin,
-            site_theme,
-            theater_theme,
-            created_at,
-            updated_at
-        FROM users
-        WHERE LOWER(github_login) = LOWER($1)
+            u.user_id,
+            u.username,
+            gi.github_avatar_url AS "avatar_url?",
+            u.display_name,
+            u.pronouns,
+            u.country,
+            u.backstory,
+            u.is_admin,
+            u.site_theme,
+            u.theater_theme,
+            u.created_at,
+            u.updated_at
+        FROM users u
+        LEFT JOIN github_identities gi ON gi.user_id = u.user_id
+        WHERE LOWER(u.username) = LOWER($1)
         "#,
-        login
+        username
     )
     .fetch_optional(pool)
     .await
-    .wrap_err("Failed to fetch user by login from database")?;
+    .wrap_err("Failed to fetch user by username from database")?;
 
     Ok(user)
 }
 
 /// One row of the public `/players` directory.
 ///
-/// `user_id` is carried alongside the login because `users.github_login` has
-/// no uniqueness constraint — the UUID is what makes a directory link resolve
-/// to exactly the player the row describes.
+/// Usernames are unique, but `user_id` stays in the row so directory links
+/// keep resolving to exactly the player the row describes (profile URLs are
+/// UUID-authoritative).
 #[derive(Debug)]
 pub struct PlayerDirectoryEntry {
     pub user_id: Uuid,
-    pub github_login: String,
+    pub username: String,
     pub public_name: String,
 }
 
@@ -148,7 +151,7 @@ pub async fn count_players(pool: &PgPool, active_only: bool, search: &str) -> cj
                 WHERE b.user_id = u.user_id
                   AND r.disabled_at IS NULL
             )
-            AND (strpos(lower(u.github_login), lower($1)) > 0
+            AND (strpos(lower(u.username), lower($1)) > 0
                  OR strpos(lower(COALESCE(u.display_name, '')), lower($1)) > 0)
             "#,
             search
@@ -160,7 +163,7 @@ pub async fn count_players(pool: &PgPool, active_only: bool, search: &str) -> cj
             r#"
             SELECT COUNT(*) AS "count!"
             FROM users u
-            WHERE strpos(lower(u.github_login), lower($1)) > 0
+            WHERE strpos(lower(u.username), lower($1)) > 0
                OR strpos(lower(COALESCE(u.display_name, '')), lower($1)) > 0
             "#,
             search
@@ -174,7 +177,7 @@ pub async fn count_players(pool: &PgPool, active_only: bool, search: &str) -> cj
 }
 
 /// One page of the player directory. Ordering is fixed (not user-facing sort):
-/// displayed name, then login, both case-insensitive, with `user_id` as the
+/// displayed name, then username, both case-insensitive, with `user_id` as the
 /// final tie-breaker so equal names can't shuffle rows between pages.
 ///
 /// Split by mode for the same planner reason as [`count_players`].
@@ -193,8 +196,8 @@ pub async fn get_players_paginated(
             r#"
             SELECT
                 u.user_id,
-                u.github_login,
-                COALESCE(NULLIF(u.display_name, ''), u.github_login) AS "public_name!"
+                u.username,
+                COALESCE(NULLIF(u.display_name, ''), u.username) AS "public_name!"
             FROM users u
             WHERE EXISTS (
                 SELECT 1
@@ -204,11 +207,11 @@ pub async fn get_players_paginated(
                 WHERE b.user_id = u.user_id
                   AND r.disabled_at IS NULL
             )
-            AND (strpos(lower(u.github_login), lower($3)) > 0
+            AND (strpos(lower(u.username), lower($3)) > 0
                  OR strpos(lower(COALESCE(u.display_name, '')), lower($3)) > 0)
             ORDER BY
-                LOWER(COALESCE(NULLIF(u.display_name, ''), u.github_login)) ASC,
-                LOWER(u.github_login) ASC,
+                LOWER(COALESCE(NULLIF(u.display_name, ''), u.username)) ASC,
+                LOWER(u.username) ASC,
                 u.user_id ASC
             LIMIT $1 OFFSET $2
             "#,
@@ -224,14 +227,14 @@ pub async fn get_players_paginated(
             r#"
             SELECT
                 u.user_id,
-                u.github_login,
-                COALESCE(NULLIF(u.display_name, ''), u.github_login) AS "public_name!"
+                u.username,
+                COALESCE(NULLIF(u.display_name, ''), u.username) AS "public_name!"
             FROM users u
-            WHERE (strpos(lower(u.github_login), lower($3)) > 0
+            WHERE (strpos(lower(u.username), lower($3)) > 0
                  OR strpos(lower(COALESCE(u.display_name, '')), lower($3)) > 0)
             ORDER BY
-                LOWER(COALESCE(NULLIF(u.display_name, ''), u.github_login)) ASC,
-                LOWER(u.github_login) ASC,
+                LOWER(COALESCE(NULLIF(u.display_name, ''), u.username)) ASC,
+                LOWER(u.username) ASC,
                 u.user_id ASC
             LIMIT $1 OFFSET $2
             "#,
@@ -247,47 +250,217 @@ pub async fn get_players_paginated(
     Ok(players)
 }
 
-pub async fn create_or_update_user(pool: &PgPool, github_user: GitHubUser) -> cja::Result<User> {
-    let user = sqlx::query_as!(
-        User,
-        r#"
-        INSERT INTO users (
-            external_github_id, github_login, github_avatar_url, github_name, github_email
+/// Outcome of a GitHub OAuth login.
+#[derive(Debug)]
+pub enum GithubLoginOutcome {
+    /// First login: user + identity created; username = GitHub login.
+    Created { user: User, identity: GithubIdentity },
+    /// Returning user: identity refreshed; username untouched (decision 5).
+    Existing { user: User, identity: GithubIdentity },
+    /// The GitHub login collides with an existing arena username.
+    UsernameTaken { login: String },
+}
+
+/// Unique constraints a concurrent first login can trip; the losing attempt
+/// rolls back and retries once, where the identity lookup finds the twin.
+const LOGIN_RACE_CONSTRAINTS: [&str; 4] = [
+    USERNAME_UNIQUE_INDEX,
+    "users_external_github_id_key",
+    "github_identities_github_id_key",
+    "github_identities_pkey",
+];
+
+fn is_login_race(err: &color_eyre::eyre::Report) -> bool {
+    LOGIN_RACE_CONSTRAINTS
+        .iter()
+        .any(|constraint| is_unique_violation(err, constraint))
+}
+
+/// Log a user in via GitHub: find (or create) the arena user linked to the
+/// GitHub account and refresh the identity's GitHub-owned profile data.
+///
+/// Each attempt is its own transaction. A unique violation aborts the
+/// transaction, so the loser of a concurrent first login rolls back and
+/// retries once from the top (where the identity lookup now finds the
+/// winner's row). A second violation is resolved by a fresh out-of-tx
+/// identity read — never a loop.
+pub async fn login_with_github(
+    pool: &PgPool,
+    github_user: GitHubUser,
+) -> cja::Result<GithubLoginOutcome> {
+    match login_with_github_attempt(pool, &github_user).await {
+        Ok(outcome) => return Ok(outcome),
+        Err(err) if is_login_race(&err) => {}
+        Err(err) => return Err(err),
+    }
+
+    match login_with_github_attempt(pool, &github_user).await {
+        Ok(outcome) => Ok(outcome),
+        Err(err) if is_login_race(&err) => {
+            if let Some(identity) = github_identity::get_by_github_id(pool, github_user.id).await? {
+                let user = get_user_by_id(pool, identity.user_id)
+                    .await?
+                    .ok_or_else(|| color_eyre::eyre::eyre!("identity's user vanished"))?;
+                return Ok(GithubLoginOutcome::Existing { user, identity });
+            }
+            if is_unique_violation(&err, USERNAME_UNIQUE_INDEX) {
+                return Ok(GithubLoginOutcome::UsernameTaken {
+                    login: github_user.login,
+                });
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Which branch of a login attempt committed.
+enum AttemptKind {
+    Created,
+    Existing,
+}
+
+async fn login_with_github_attempt(
+    pool: &PgPool,
+    github_user: &GitHubUser,
+) -> cja::Result<GithubLoginOutcome> {
+    let mut tx = pool.begin().await.wrap_err("Failed to begin login")?;
+
+    let identity_user_id = sqlx::query_scalar!(
+        "SELECT user_id FROM github_identities WHERE github_id = $1",
+        github_user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to look up GitHub identity")?;
+
+    let (user_id, kind) = if let Some(user_id) = identity_user_id {
+        sqlx::query!(
+            r#"
+            UPDATE github_identities
+            SET github_login = $2,
+                github_avatar_url = $3,
+                github_name = $4,
+                github_email = $5
+            WHERE github_id = $1
+            "#,
+            github_user.id,
+            github_user.login,
+            github_user.avatar_url,
+            github_user.name,
+            github_user.email
         )
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (external_github_id) DO UPDATE SET
-            github_login = $2,
-            github_avatar_url = $3,
-            github_name = $4,
-            github_email = $5
-        RETURNING
-            user_id,
-            external_github_id,
-            github_login,
-            github_avatar_url,
-            github_name,
-            github_email,
-            display_name,
-            pronouns,
-            country,
-            backstory,
-            is_admin,
-            site_theme,
-            theater_theme,
-            created_at,
-            updated_at
+        .execute(&mut *tx)
+        .await
+        .wrap_err("Failed to refresh GitHub identity")?;
+        dual_write_legacy_columns(&mut tx, user_id, github_user).await?;
+        (user_id, AttemptKind::Existing)
+    } else if let Some(user_id) = sqlx::query_scalar!(
+        // Expand-phase legacy match: a user the previous revision created
+        // during rollout has no identity row yet.
+        "SELECT user_id FROM users WHERE external_github_id = $1",
+        github_user.id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to look up legacy GitHub user")?
+    {
+        insert_identity(&mut tx, user_id, github_user).await?;
+        dual_write_legacy_columns(&mut tx, user_id, github_user).await?;
+        (user_id, AttemptKind::Existing)
+    } else {
+        // Expand phase: the legacy columns are still NOT NULL and the
+        // previous revision's `ON CONFLICT (external_github_id)` arbiter
+        // relies on them, so new users dual-write them.
+        let user_id = sqlx::query_scalar!(
+            r#"
+            INSERT INTO users (
+                username, external_github_id, github_login,
+                github_avatar_url, github_name, github_email
+            )
+            VALUES ($1, $2, $1, $3, $4, $5)
+            RETURNING user_id
+            "#,
+            github_user.login,
+            github_user.id,
+            github_user.avatar_url,
+            github_user.name,
+            github_user.email
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .wrap_err("Failed to create user")?;
+        insert_identity(&mut tx, user_id, github_user).await?;
+        (user_id, AttemptKind::Created)
+    };
+
+    tx.commit().await.wrap_err("Failed to commit login")?;
+
+    let user = get_user_by_id(pool, user_id)
+        .await?
+        .ok_or_else(|| color_eyre::eyre::eyre!("user {user_id} missing right after login"))?;
+    let identity = github_identity::get_by_user_id(pool, user_id)
+        .await?
+        .ok_or_else(|| color_eyre::eyre::eyre!("identity for {user_id} missing right after login"))?;
+
+    Ok(match kind {
+        AttemptKind::Created => GithubLoginOutcome::Created { user, identity },
+        AttemptKind::Existing => GithubLoginOutcome::Existing { user, identity },
+    })
+}
+
+async fn insert_identity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+    github_user: &GitHubUser,
+) -> cja::Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO github_identities (
+            user_id, github_id, github_login, github_avatar_url, github_name, github_email
+        )
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
+        user_id,
         github_user.id,
         github_user.login,
         github_user.avatar_url,
         github_user.name,
         github_user.email
     )
-    .fetch_one(pool)
+    .execute(&mut **tx)
     .await
-    .wrap_err("Failed to create or update user in database")?;
+    .wrap_err("Failed to link GitHub identity")?;
+    Ok(())
+}
 
-    Ok(user)
+/// Expand phase only: keep the legacy `users.github_*` columns fresh so the
+/// still-serving previous revision sees current GitHub data. Never touches
+/// `username` (decision 5).
+async fn dual_write_legacy_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: Uuid,
+    github_user: &GitHubUser,
+) -> cja::Result<()> {
+    sqlx::query!(
+        r#"
+        UPDATE users
+        SET github_login = $2,
+            github_avatar_url = $3,
+            github_name = $4,
+            github_email = $5
+        WHERE user_id = $1
+        "#,
+        user_id,
+        github_user.login,
+        github_user.avatar_url,
+        github_user.name,
+        github_user.email
+    )
+    .execute(&mut **tx)
+    .await
+    .wrap_err("Failed to dual-write legacy GitHub columns")?;
+    Ok(())
 }
 
 pub const MAX_DISPLAY_NAME_LEN: usize = 100;
@@ -479,7 +652,7 @@ mod tests {
         Ok(get_players_paginated(pool, active_only, "", 0, 50)
             .await?
             .into_iter()
-            .map(|p| p.github_login)
+            .map(|p| p.username)
             .collect())
     }
 
@@ -592,7 +765,7 @@ mod tests {
         let names: Vec<(String, String)> = get_players_paginated(&pool, false, "", 0, 50)
             .await?
             .into_iter()
-            .map(|p| (p.github_login, p.public_name))
+            .map(|p| (p.username, p.public_name))
             .collect();
 
         // "Aardvark" sorts ahead of the two logins it beats alphabetically.
@@ -621,7 +794,7 @@ mod tests {
         let logins = |players: Vec<PlayerDirectoryEntry>| {
             players
                 .into_iter()
-                .map(|p| p.github_login)
+                .map(|p| p.username)
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -647,28 +820,269 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn colliding_logins_keep_distinct_resolvable_identities(pool: PgPool) -> cja::Result<()> {
-        // `users.github_login` has no uniqueness constraint, and lookups by
-        // login are case-insensitive — so these three are indistinguishable by
-        // login alone but must stay distinct rows in the directory.
-        let first = create_named_user(&pool, 7501, "twin", Some("First Twin")).await?;
-        let second = create_named_user(&pool, 7502, "twin", Some("Second Twin")).await?;
-        let cased = create_named_user(&pool, 7503, "TWIN", Some("Third Twin")).await?;
+    async fn usernames_are_unique_case_insensitively(pool: PgPool) -> cja::Result<()> {
+        sqlx::query!(
+            "INSERT INTO users (username, external_github_id, github_login)
+             VALUES ('twin', 7501, 'twin')"
+        )
+        .execute(&pool)
+        .await?;
 
-        let players = get_players_paginated(&pool, false, "", 0, 50).await?;
-        let ids: Vec<Uuid> = players.iter().map(|p| p.user_id).collect();
-        assert_eq!(ids.len(), 3);
-        assert!(ids.contains(&first) && ids.contains(&second) && ids.contains(&cased));
+        let err = sqlx::query!(
+            "INSERT INTO users (username, external_github_id, github_login)
+             VALUES ('TWIN', 7502, 'TWIN')"
+        )
+        .execute(&pool)
+        .await
+        .expect_err("a case-insensitively equal username must be refused");
+        let report = color_eyre::eyre::Report::from(err);
+        assert!(is_unique_violation(&report, USERNAME_UNIQUE_INDEX));
 
-        // Each row's UUID resolves to the user that row describes.
-        for player in &players {
-            let user = get_user_by_id(&pool, player.user_id).await?.unwrap();
-            assert_eq!(
-                user.display_name.as_deref(),
-                Some(player.public_name.as_str())
-            );
+        // A distinct username is accepted.
+        sqlx::query!(
+            "INSERT INTO users (username, external_github_id, github_login)
+             VALUES ('twin-other', 7503, 'twin')"
+        )
+        .execute(&pool)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Replays the expand migration against pre-expand rows, loading the SQL
+    /// from the migration files themselves so the test cannot drift from what
+    /// runs in production.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn expand_migration_backfills_identities_and_dedupes_usernames(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let up = include_str!(
+            "../../../migrations/20261204133133_split_github_identity_expand.up.sql"
+        );
+        let down = include_str!(
+            "../../../migrations/20261204133133_split_github_identity_expand.down.sql"
+        );
+
+        // Rewind to the pre-expand shape.
+        sqlx::raw_sql(down).execute(&pool).await?;
+        let pre_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(!pre_columns.iter().any(|c| c == "username"));
+
+        // (github_id, login, created_at offset days, avatar, name, email)
+        let seeds: &[(i64, &str, i32, Option<&str>, Option<&str>, Option<&str>)] = &[
+            (8101, "twin", 0, Some("https://a/twin.png"), Some("Twin One"), Some("t1@example.com")),
+            (8102, "TWIN", 1, None, Some("Twin Two"), None),
+            (8103, "twin-2", 2, Some("https://a/t2.png"), None, Some("t2@example.com")),
+            (8104, "solo", 3, None, None, None),
+        ];
+        let mut ids = Vec::new();
+        for (github_id, login, days, avatar, name, email) in seeds {
+            let user_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO users (external_github_id, github_login, github_avatar_url,
+                                    github_name, github_email, created_at)
+                 VALUES ($1, $2, $3, $4, $5, '2020-01-01'::timestamptz + make_interval(days => $6))
+                 RETURNING user_id",
+            )
+            .bind(github_id)
+            .bind(login)
+            .bind(avatar)
+            .bind(name)
+            .bind(email)
+            .bind(days)
+            .fetch_one(&pool)
+            .await?;
+            ids.push(user_id);
         }
 
+        sqlx::raw_sql(up).execute(&pool).await?;
+
+        let username_of = |user_id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE user_id = $1")
+                    .bind(user_id)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        // Earliest `twin` keeps its login; later colliders are suffixed per
+        // iteration of the fixed-point loop (TWIN-2 is older than the organic
+        // twin-2, so the organic one becomes twin-2-2).
+        assert_eq!(username_of(ids[0]).await?, "twin");
+        assert_eq!(username_of(ids[1]).await?, "TWIN-2");
+        assert_eq!(username_of(ids[2]).await?, "twin-2-2");
+        assert_eq!(username_of(ids[3]).await?, "solo");
+
+        let distinct: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT LOWER(username)) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(distinct, 4);
+
+        // Every user got an identity carrying the copied GitHub data.
+        let identity_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM github_identities")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(identity_count, 4);
+        for ((github_id, login, _, avatar, name, email), user_id) in seeds.iter().zip(&ids) {
+            let identity = github_identity::get_by_user_id(&pool, *user_id)
+                .await?
+                .expect("backfilled identity");
+            assert_eq!(identity.github_id, *github_id);
+            assert_eq!(identity.github_login, *login);
+            assert_eq!(identity.github_avatar_url.as_deref(), *avatar);
+            assert_eq!(identity.github_name.as_deref(), *name);
+            assert_eq!(identity.github_email.as_deref(), *email);
+        }
+
+        // The fill trigger names rollout-window inserts with the same scheme.
+        let filled: String = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login) VALUES (8105, 'Twin')
+             RETURNING username",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(filled, "Twin-3");
+        let fresh: String = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login) VALUES (8106, 'fresh')
+             RETURNING username",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(fresh, "fresh");
+
+        Ok(())
+    }
+
+    fn github_user(id: i64, login: &str) -> GitHubUser {
+        GitHubUser {
+            id,
+            login: login.to_string(),
+            name: Some(format!("{login} name")),
+            email: Some(format!("{login}@example.com")),
+            avatar_url: format!("https://avatars.example/{login}.png"),
+        }
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn first_login_creates_user_and_identity_and_relogin_never_renames(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let GithubLoginOutcome::Created { user, identity } =
+            login_with_github(&pool, github_user(8201, "octo")).await?
+        else {
+            panic!("first login must create");
+        };
+        assert_eq!(user.username, "octo");
+        assert_eq!(user.avatar_url.as_deref(), Some("https://avatars.example/octo.png"));
+        assert_eq!(identity.github_id, 8201);
+        assert_eq!(identity.user_id, user.user_id);
+
+        let GithubLoginOutcome::Existing { user: again, identity } =
+            login_with_github(&pool, github_user(8201, "octo-renamed")).await?
+        else {
+            panic!("second login must be Existing");
+        };
+        assert_eq!(again.user_id, user.user_id);
+        assert_eq!(again.username, "octo", "a GitHub rename never renames the arena user");
+        assert_eq!(identity.github_login, "octo-renamed");
+        assert_eq!(identity.github_email.as_deref(), Some("octo-renamed@example.com"));
+        assert_eq!(
+            again.avatar_url.as_deref(),
+            Some("https://avatars.example/octo-renamed.png")
+        );
+
+        // Dual-write keeps the legacy columns fresh for the previous revision.
+        let legacy_login: String =
+            sqlx::query_scalar("SELECT github_login FROM users WHERE user_id = $1")
+                .bind(user.user_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(legacy_login, "octo-renamed");
+
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 1);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn login_links_a_legacy_user_without_an_identity(pool: PgPool) -> cja::Result<()> {
+        // A user the pre-expand revision created: legacy columns, trigger-filled
+        // username, no identity row.
+        let legacy_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login) VALUES (8301, 'legacy')
+             RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+
+        let GithubLoginOutcome::Existing { user, identity } =
+            login_with_github(&pool, github_user(8301, "legacy-now")).await?
+        else {
+            panic!("legacy user must log in as Existing");
+        };
+        assert_eq!(user.user_id, legacy_id);
+        assert_eq!(user.username, "legacy");
+        assert_eq!(identity.github_login, "legacy-now");
+
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 1);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn login_whose_username_is_taken_is_refused(pool: PgPool) -> cja::Result<()> {
+        create_named_user(&pool, 8401, "Taken", None).await?;
+
+        let outcome = login_with_github(&pool, github_user(8402, "taken")).await?;
+        let GithubLoginOutcome::UsernameTaken { login } = outcome else {
+            panic!("expected UsernameTaken, got {outcome:?}");
+        };
+        assert_eq!(login, "taken");
+
+        let identities: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM github_identities WHERE github_id = 8402")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(identities, 0);
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE external_github_id = 8402")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 0);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn concurrent_first_logins_create_exactly_one_user(pool: PgPool) -> cja::Result<()> {
+        let (a, b) = tokio::join!(
+            login_with_github(&pool, github_user(8501, "racer")),
+            login_with_github(&pool, github_user(8501, "racer")),
+        );
+        let outcomes = [a?, b?];
+        let created = outcomes
+            .iter()
+            .filter(|o| matches!(o, GithubLoginOutcome::Created { .. }))
+            .count();
+        let existing = outcomes
+            .iter()
+            .filter(|o| matches!(o, GithubLoginOutcome::Existing { .. }))
+            .count();
+        assert_eq!((created, existing), (1, 1));
+
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        let identities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM github_identities")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((users, identities), (1, 1));
         Ok(())
     }
 

@@ -82,8 +82,8 @@ pub async fn get_battlesnakes_by_game_id(
             b.color,
             b.head,
             b.tail,
-            u.github_login AS owner_login,
-            COALESCE(NULLIF(u.display_name, ''), u.github_login) AS owner_name
+            u.username AS owner_login,
+            COALESCE(NULLIF(u.display_name, ''), u.username) AS owner_name
         FROM game_battlesnakes gb
         LEFT JOIN leaderboard_entries le ON gb.leaderboard_entry_id = le.leaderboard_entry_id
         JOIN battlesnakes b
