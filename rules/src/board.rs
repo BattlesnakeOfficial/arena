@@ -257,10 +257,10 @@ fn place_many_snakes_distributed(
         )
     };
     let mut quads = [
-        RandomPositionBucket::filled(quad1),
-        RandomPositionBucket::filled(quad1.map(|p| mirror(p, true, false))),
-        RandomPositionBucket::filled(quad1.map(|p| mirror(p, false, true))),
-        RandomPositionBucket::filled(quad1.map(|p| mirror(p, true, true))),
+        RandomPositionBucket::filled(&quad1),
+        RandomPositionBucket::filled(&quad1.map(|p| mirror(p, true, false))),
+        RandomPositionBucket::filled(&quad1.map(|p| mirror(p, false, true))),
+        RandomPositionBucket::filled(&quad1.map(|p| mirror(p, true, true))),
     ];
 
     // Start in a random quadrant, then rotate: snakes are spread evenly
@@ -288,18 +288,21 @@ fn place_many_snakes_distributed(
 
 /// Port of Go's `RandomPositionBucket` (board.go): candidate spawn
 /// points; `take` removes and returns one chosen uniformly at random.
-struct RandomPositionBucket {
+/// `pub(crate)` so the map layer's quadrant placement (Go's
+/// `maps.PlaceSnakesInQuadrants`) can build buckets of any length; the
+/// op set and `Option` signature are DEV-2788 pin territory.
+pub(crate) struct RandomPositionBucket {
     positions: Vec<Point>,
 }
 
 impl RandomPositionBucket {
-    fn filled(points: [Point; 4]) -> Self {
+    pub(crate) fn filled(points: &[Point]) -> Self {
         Self {
             positions: points.to_vec(),
         }
     }
 
-    fn take(&mut self, rng: &mut dyn MapRng) -> Option<Point> {
+    pub(crate) fn take(&mut self, rng: &mut dyn MapRng) -> Option<Point> {
         if self.positions.is_empty() {
             return None;
         }
@@ -398,6 +401,53 @@ fn place_initial_food_randomly(rng: &mut dyn MapRng, board: &mut BoardState, n: 
 /// `contains` check for the center — so flipping the enumeration order of
 /// `get_unoccupied_points` (commit (c)) changes neither which cells are
 /// candidates nor the stream.
+/// Go's per-head fixed-food filter — the shared geometry of Go's
+/// deprecated `rules.PlaceFoodFixed` (ported as [`place_food_fixed`])
+/// and the map layer's `maps.PlaceFoodFixed`: the four diagonals of
+/// `head` in Go's order, dropping the centre, blocked points, points
+/// not away from the centre, and board corners. The two callers differ
+/// only in what "blocked" means — the rules version blocks on food,
+/// the maps version on food ∪ hazards ∪ snake bodies.
+pub(crate) fn fixed_food_candidates(
+    head: Point,
+    center: Point,
+    width: i32,
+    height: i32,
+    is_blocked: impl Fn(Point) -> bool,
+) -> Vec<Point> {
+    let diagonals = [
+        Point::new(head.x - 1, head.y - 1),
+        Point::new(head.x - 1, head.y + 1),
+        Point::new(head.x + 1, head.y - 1),
+        Point::new(head.x + 1, head.y + 1),
+    ];
+
+    diagonals
+        .into_iter()
+        .filter(|p| {
+            // Not the center
+            if *p == center {
+                return false;
+            }
+            // Not blocked (the caller's occupancy rule)
+            if is_blocked(*p) {
+                return false;
+            }
+            // "Away from center" on at least one axis (strict ordering)
+            let away = (p.x < head.x && head.x < center.x)
+                || (center.x < head.x && head.x < p.x)
+                || (p.y < head.y && head.y < center.y)
+                || (center.y < head.y && head.y < p.y);
+            if !away {
+                return false;
+            }
+            // Not a corner of the board
+            let is_corner = (p.x == 0 || p.x == width - 1) && (p.y == 0 || p.y == height - 1);
+            !is_corner
+        })
+        .collect()
+}
+
 fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), RulesError> {
     let num_snakes = board.snakes.len();
     let is_small_board = board.width * board.height < BOARD_SIZE_MEDIUM * BOARD_SIZE_MEDIUM;
@@ -405,43 +455,14 @@ fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), 
 
     // Phase 1: per-snake food
     if num_snakes <= 4 || !is_small_board {
-        // Collect snake heads first to avoid borrow issues
+        // Collect snake heads first to avoid borrow issues (the food
+        // pushes below mutate the board the filter reads).
         let snake_heads: Vec<Point> = board.snakes.iter().map(|s| s.head()).collect();
 
         for head in snake_heads {
-            let diagonals = [
-                Point::new(head.x - 1, head.y - 1),
-                Point::new(head.x - 1, head.y + 1),
-                Point::new(head.x + 1, head.y - 1),
-                Point::new(head.x + 1, head.y + 1),
-            ];
-
-            let valid: Vec<Point> = diagonals
-                .iter()
-                .filter(|p| {
-                    // Not the center
-                    if **p == center {
-                        return false;
-                    }
-                    // Not already food
-                    if board.food.contains(p) {
-                        return false;
-                    }
-                    // "Away from center" on at least one axis (strict ordering)
-                    let away = (p.x < head.x && head.x < center.x)
-                        || (center.x < head.x && head.x < p.x)
-                        || (p.y < head.y && head.y < center.y)
-                        || (center.y < head.y && head.y < p.y);
-                    if !away {
-                        return false;
-                    }
-                    // Not a corner of the board
-                    let is_corner = (p.x == 0 || p.x == board.width - 1)
-                        && (p.y == 0 || p.y == board.height - 1);
-                    !is_corner
-                })
-                .copied()
-                .collect();
+            let valid = fixed_food_candidates(head, center, board.width, board.height, |p| {
+                board.food.contains(&p)
+            });
 
             if valid.is_empty() {
                 return Err(RulesError::NoRoomForFood);

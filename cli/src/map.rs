@@ -145,6 +145,42 @@ Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
 Tags: hazard-placement
 ";
 
+    const GOLDEN_HZ_RIVERS_BRIDGES: &str = "\
+Name: hz_rivers_bridges
+Author: Battlesnake
+Description: Creates fixed maps that have a lake of hazard in the middle with rivers going in the cardinal directions.
+Each river has one or two 1-square \"bridges\" over them
+Version: 1
+Min Players: 1
+Max Players: 8
+Board Sizes (WxH): 11x11
+Tags: food-placement hazard-placement snake-placement
+";
+
+    const GOLDEN_HZ_RIVERS_BRIDGES_LG: &str = "\
+Name: hz_rivers_bridges_lg
+Author: Battlesnake
+Description: Creates fixed maps that have a lake of hazard in the middle with rivers going in the cardinal directions.
+Each river has one or two 1-square \"bridges\" over them
+Version: 1
+Min Players: 1
+Max Players: 12
+Board Sizes (WxH): 19x19
+Tags: food-placement hazard-placement snake-placement
+";
+
+    const GOLDEN_HZ_RIVERS_BRIDGES_XL: &str = "\
+Name: hz_rivers_bridges_xl
+Author: Battlesnake
+Description: Creates fixed maps that have a lake of hazard in the middle with rivers going in the cardinal directions.
+Each river has one or two 1-square \"bridges\" over them
+Version: 1
+Min Players: 1
+Max Players: 12
+Board Sizes (WxH): 25x25
+Tags: food-placement hazard-placement snake-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -159,6 +195,9 @@ Tags: hazard-placement
             "hz_inner_wall" => GOLDEN_HZ_INNER_WALL,
             "hz_rings" => GOLDEN_HZ_RINGS,
             "hz_columns" => GOLDEN_HZ_COLUMNS,
+            "hz_rivers_bridges" => GOLDEN_HZ_RIVERS_BRIDGES,
+            "hz_rivers_bridges_lg" => GOLDEN_HZ_RIVERS_BRIDGES_LG,
+            "hz_rivers_bridges_xl" => GOLDEN_HZ_RIVERS_BRIDGES_XL,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),

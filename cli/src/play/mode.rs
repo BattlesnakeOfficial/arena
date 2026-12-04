@@ -68,6 +68,9 @@ fn valid_maps() -> String {
 /// | `standard` | `hz_inner_wall` | Standard (map game) | `standard` | `hz_inner_wall` |
 /// | `standard` | `hz_rings` | Standard (map game) | `standard` | `hz_rings` |
 /// | `standard` | `hz_columns` | Standard (map game) | `standard` | `hz_columns` |
+/// | `standard` | `hz_rivers_bridges` | Standard (map game) | `standard` | `hz_rivers_bridges` |
+/// | `standard` | `hz_rivers_bridges_lg` | Standard (map game) | `standard` | `hz_rivers_bridges_lg` |
+/// | `standard` | `hz_rivers_bridges_xl` | Standard (map game) | `standard` | `hz_rivers_bridges_xl` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -189,6 +192,30 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "standard".into(),
             wire_map: "hz_columns".into(),
             map: Some("hz_columns"),
+        },
+        // The rivers-and-bridges fixed-layout maps (DEV-2797): same
+        // shape as the static hz rows — the standard ruleset with the
+        // map layer driving setup and per-turn food (never
+        // `spawn_food`). These maps own their size/player refusals
+        // (Go's `Meta().Validate`), so the CLI's snake-count pre-flight
+        // skips them (see `validate`).
+        ("standard", Some("hz_rivers_bridges")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_rivers_bridges".into(),
+            map: Some("hz_rivers_bridges"),
+        },
+        ("standard", Some("hz_rivers_bridges_lg")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_rivers_bridges_lg".into(),
+            map: Some("hz_rivers_bridges_lg"),
+        },
+        ("standard", Some("hz_rivers_bridges_xl")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_rivers_bridges_xl".into(),
+            map: Some("hz_rivers_bridges_xl"),
         },
         (g, Some(m))
             if [
@@ -423,10 +450,34 @@ mod tests {
                 "hz_columns",
                 Some("hz_columns"),
             ),
+            (
+                "standard",
+                Some("hz_rivers_bridges"),
+                GameMode::Standard,
+                "standard",
+                "hz_rivers_bridges",
+                Some("hz_rivers_bridges"),
+            ),
+            (
+                "standard",
+                Some("hz_rivers_bridges_lg"),
+                GameMode::Standard,
+                "standard",
+                "hz_rivers_bridges_lg",
+                Some("hz_rivers_bridges_lg"),
+            ),
+            (
+                "standard",
+                Some("hz_rivers_bridges_xl"),
+                GameMode::Standard,
+                "standard",
+                "hz_rivers_bridges_xl",
+                Some("hz_rivers_bridges_xl"),
+            ),
         ];
-        // 19 rows: the table in the plan counts `-m` omitted and the row
+        // 22 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 19);
+        assert_eq!(expected.len(), 22);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -449,6 +500,8 @@ mod tests {
             ("wrapped_constrictor", "standard"),
             ("solo", "hz_inner_wall"),
             ("royale", "hz_rings"),
+            ("royale", "hz_rivers_bridges"),
+            ("solo", "hz_rivers_bridges_xl"),
         ] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
@@ -467,7 +520,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns"
+                     hz_rings, hz_columns, hz_rivers_bridges, hz_rivers_bridges_lg, \
+                     hz_rivers_bridges_xl"
                 ),
                 "{g} {m}: {err}"
             );
@@ -502,7 +556,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns"
+                     hz_rings, hz_columns, hz_rivers_bridges, hz_rivers_bridges_lg, \
+                     hz_rivers_bridges_xl"
                 ),
                 "{m}: {err}"
             );
@@ -524,7 +579,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns"
+                     hz_rings, hz_columns, hz_rivers_bridges, hz_rivers_bridges_lg, \
+                     hz_rivers_bridges_xl"
                 ),
                 "{g} {m}: {err}"
             );
@@ -533,12 +589,13 @@ mod tests {
     }
 
     /// The "valid maps" string is generated from the registry, and the
-    /// registry is exactly the seven maps in display order, unique.
+    /// registry is exactly the ten maps in display order, unique.
     #[test]
     fn valid_maps_string_matches_the_registry() {
         assert_eq!(
             valid_maps(),
-            "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns"
+            "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns, \
+             hz_rivers_bridges, hz_rivers_bridges_lg, hz_rivers_bridges_xl"
         );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
         let ids = rules::maps::ids();
@@ -551,20 +608,30 @@ mod tests {
                 "snail_mode",
                 "hz_inner_wall",
                 "hz_rings",
-                "hz_columns"
+                "hz_columns",
+                "hz_rivers_bridges",
+                "hz_rivers_bridges_lg",
+                "hz_rivers_bridges_xl"
             ]
         );
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate map IDs");
     }
 
-    /// The three map-game rows' `map` values round-trip through the
+    /// The six map-game rows' `map` values round-trip through the
     /// registry: the row's literal can't be a typo'd id — `get_map`
     /// finds it and its own `id()` matches (pins the row literal at the
     /// unit level).
     #[test]
     fn resolved_map_ids_round_trip_through_the_registry() {
-        for id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+        for id in [
+            "hz_inner_wall",
+            "hz_rings",
+            "hz_columns",
+            "hz_rivers_bridges",
+            "hz_rivers_bridges_lg",
+            "hz_rivers_bridges_xl",
+        ] {
             let r = resolve("standard", Some(id));
             assert_eq!(r.map, Some(id), "{id}");
             let map = rules::maps::get_map(id)
