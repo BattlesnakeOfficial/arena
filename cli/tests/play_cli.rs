@@ -592,12 +592,12 @@ fn rivers_maps_complete_at_their_sizes() {
             out.stderr
         );
         assert!(
-            !out.stderr.contains("Request to"),
+            !out.stderr.to_lowercase().contains("request to"),
             "{map_id}: {}",
             out.stderr
         );
         assert!(
-            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
             out.stdout
         );
@@ -771,12 +771,12 @@ fn islands_maps_complete_at_their_sizes() {
             out.stderr
         );
         assert!(
-            !out.stderr.contains("Request to"),
+            !out.stderr.to_lowercase().contains("request to"),
             "{map_id}: {}",
             out.stderr
         );
         assert!(
-            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
             out.stdout
         );
@@ -907,6 +907,269 @@ fn islands_maps_refuse_what_go_refuses() {
             out.stderr
         );
     }
+}
+
+// --- DEV-2794: hz_hazard_pits ---
+
+/// A full `-m hz_hazard_pits` game against the localhost MockSnake
+/// (which answers CYCLE[turn % 4] for every snake, so both snakes
+/// square-walk from their map-placed starts): exit 0, a completion
+/// line, a clean transport, and a non-empty hazards point list in the
+/// `-v` viewmap (`Hazards ░: [{` — actual points, not bare glyph
+/// presence; shrink 3 makes the pits visible from turn 4).
+#[test]
+fn hazard_pits_map_game_completes_and_renders_hazards() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_hazard_pits",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-n",
+            "B",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+            "--shrinkEveryNTurns",
+            "3",
+            "--max-turns",
+            "8",
+            "-v",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("timed out"), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("Failed to decode JSON"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+    assert!(
+        out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+        "no non-empty hazards point list in the viewmap:\n{}",
+        out.stdout
+    );
+}
+
+/// DEV-2794: hz_hazard_pits refuses exactly what Go's `Meta().Validate`
+/// refuses, with Go's text, through `create_map_game`'s Display path —
+/// no `Ruleset(` debug leak, no arena pre-flight text, no
+/// "isn't available yet" (the map is registered). Unreachable URLs are
+/// fine: the board is built before any HTTP. The E6 row probes the
+/// exactly-max edge on the other side: 4 reachable snakes complete.
+#[test]
+fn hazard_pits_refuses_what_go_refuses() {
+    let urls = |count: usize| {
+        let mut args: Vec<&str> = Vec::new();
+        for _ in 0..count {
+            args.extend(["-u", "http://127.0.0.1:1"]);
+        }
+        args
+    };
+
+    let size_text = "This map can only be played on these board sizes: 11x11";
+    let players_text = "This map can only be played with 0-4 players";
+
+    let mut rows: Vec<(Vec<String>, &str)> = Vec::new();
+    for (w, h) in [("9", "9"), ("19", "19"), ("11", "19")] {
+        let mut args = vec!["play", "-m", "hz_hazard_pits", "-W", w, "-H", h];
+        args.extend(urls(2));
+        rows.push((args.iter().map(|s| s.to_string()).collect(), size_text));
+    }
+    {
+        // 5 snakes on 11x11: max+1.
+        let mut args = vec!["play", "-m", "hz_hazard_pits", "-W", "11", "-H", "11"];
+        args.extend(urls(5));
+        rows.push((args.iter().map(|s| s.to_string()).collect(), players_text));
+    }
+
+    for (args, text) in rows {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_play(&args, &[]);
+        assert_eq!(
+            out.status,
+            1,
+            "{}: exit status\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("Error: map 'hz_hazard_pits"),
+            "{}: the refusal wraps through create_map_game:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains(text),
+            "{}: Go's refusal text missing:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+        assert!(
+            !out.stderr
+                .contains("too many snakes for fixed start positions"),
+            "{}: no arena pre-flight text:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("isn't available yet"),
+            "{}",
+            out.stderr
+        );
+    }
+
+    // E6: exactly 4 snakes (the max) with reachable mocks complete at
+    // the turn cap — dead URLs work only for the refusal rows above.
+    let snake = MockSnake::spawn();
+    let snake_url = snake.url();
+    let mut args: Vec<&str> = vec![
+        "play",
+        "-m",
+        "hz_hazard_pits",
+        "--shrinkEveryNTurns",
+        "3",
+        "--max-turns",
+        "6",
+        "-r",
+        "42",
+    ];
+    for name in ["A", "B", "C", "D"] {
+        args.extend(["-n", name, "-u", &snake_url]);
+    }
+    let out = run_play(&args, &[]);
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "the exactly-max row: no completion line:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+}
+
+/// DEV-2794: `--shrinkEveryNTurns 0` is Go's integer-divide-by-zero
+/// panic, ported as an error with Go's panic text at the same point
+/// (the first post hook, after the move round — hence reachable
+/// mocks). Deliberate failure-mode divergence (error, not panic):
+/// stderr carries the merged wrapper + Go's text and never a Rust
+/// panic message.
+#[test]
+fn hazard_pits_shrink_zero_errors_with_go_panic_text() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_hazard_pits",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-n",
+            "B",
+            "-u",
+            &snake.url(),
+            "--shrinkEveryNTurns",
+            "0",
+            "--max-turns",
+            "3",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(
+            "Error post-updating board with game map: runtime error: integer divide by zero"
+        ),
+        "the merged wrapper + Go's panic text:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("panicked at"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+}
+
+/// Same `-r` replays byte-identically for a hazard_pits map game
+/// (DEV-2794): two binary runs with the pit cycle live (shrink 3,
+/// 12 turns), comparing the JSONL output with the measured `latency`
+/// masked (wall-clock, not a function of the seed). Zero
+/// fallback-warning lines on both sides — one fallback move would
+/// break determinism while everything else looks clean.
+#[test]
+fn hazard_pits_same_seed_plays_identically() {
+    let snake = MockSnake::spawn();
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let run = |tag: &str| -> String {
+        let output = tmp.path().join(format!("game-{tag}.jsonl"));
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                "hz_hazard_pits",
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--shrinkEveryNTurns",
+                "3",
+                "--max-turns",
+                "12",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+        assert_no_fallback_warnings(&out.stderr);
+        std::fs::read_to_string(&output).unwrap()
+    };
+
+    let first = run("first");
+    let second = run("second");
+
+    // Mask the measured latency in `you` and every `board.snakes[]`
+    // entry, line by line (the same strip as the in-process replay
+    // test).
+    let mask_latency = |text: &str| -> String {
+        text.lines()
+            .map(|l| {
+                let Ok(mut v) = serde_json::from_str::<serde_json::Value>(l) else {
+                    return l.to_string();
+                };
+                if let Some(you) = v.get_mut("you") {
+                    you["latency"] = serde_json::json!("x");
+                }
+                if let Some(snakes) = v["board"].get_mut("snakes").and_then(|s| s.as_array_mut()) {
+                    for snake in snakes {
+                        snake["latency"] = serde_json::json!("x");
+                    }
+                }
+                serde_json::to_string(&v).unwrap()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    assert_eq!(mask_latency(&first), mask_latency(&second));
 }
 
 #[test]

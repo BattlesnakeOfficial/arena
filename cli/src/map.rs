@@ -203,6 +203,17 @@ Board Sizes (WxH): 19x19
 Tags: food-placement hazard-placement snake-placement
 ";
 
+    const GOLDEN_HZ_HAZARD_PITS: &str = "\
+Name: hz_hazard_pits
+Author: Battlesnake
+Description: A map that that fills in grid-like pattern of squares with pits filled with hazard sauce. Every N turns the pits will fill with another layer of sauce up to a maximum of 4 layers which last a few cycles, then the pits drain and the pattern repeats
+Version: 1
+Min Players: 0
+Max Players: 4
+Board Sizes (WxH): 11x11
+Tags: food-placement hazard-placement snake-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -222,6 +233,7 @@ Tags: food-placement hazard-placement snake-placement
             "hz_rivers_bridges_xl" => GOLDEN_HZ_RIVERS_BRIDGES_XL,
             "hz_islands_bridges" => GOLDEN_HZ_ISLANDS_BRIDGES,
             "hz_islands_bridges_lg" => GOLDEN_HZ_ISLANDS_BRIDGES_LG,
+            "hz_hazard_pits" => GOLDEN_HZ_HAZARD_PITS,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),

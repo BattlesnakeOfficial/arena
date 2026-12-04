@@ -854,6 +854,48 @@ mod run_game_tests {
                 "{mode_args:?}: replay diverged"
             );
         }
+
+        // The hazard-pits row (DEV-2794): the table above walks
+        // always-up, which dies at the top wall long before the map's
+        // first fill — this row square-walks with a row-local
+        // `max_turns = 27` so the run crosses `post(25)` (frame 26,
+        // exactly 21 hazards) and the replay comparison covers the pit
+        // cycle, not just the setup. Row-local only: the table rows
+        // above keep their uncapped always-up behavior byte-identical.
+        {
+            let mode_args = ("standard", Some("hz_hazard_pits"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = HAZARD_PITS_SEED;
+            cfg.royale_shrink = 25;
+            cfg.max_turns = Some(27);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the replayed game reached the first fill
+            // (frame 26, 21 hazards) — the identity above is not a
+            // vacuous comparison of two early deaths.
+            assert_eq!(o1.final_turn, 27, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let frame26 = frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(26))
+                .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn 26"));
+            assert_eq!(
+                frame26["board"]["hazards"].as_array().unwrap().len(),
+                21,
+                "{mode_args:?} frame 26: the first pit fill"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -873,6 +915,13 @@ mod run_game_tests {
         Direction::Down,
         Direction::Left,
     ];
+
+    /// The hazard-pits rows' shared seed (§3b, §4 and the wire test
+    /// below): the map seed is drawn from the game stream, so one
+    /// const keeps every hz_hazard_pits row on the same game. If a
+    /// rules change ever makes this seed die before the rows' event
+    /// frames, re-pin it — never drop the event asserts.
+    const HAZARD_PITS_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1366,6 +1415,7 @@ mod run_game_tests {
             let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &names);
             cfg.width = 19;
             cfg.height = 19;
+            cfg.timeout_ms = 2000; // 16 concurrent move connections under load
             cfg.max_turns = Some(25);
             let (out, log, outcome) = run_with_output(&cfg).await;
 
@@ -1383,6 +1433,52 @@ mod run_game_tests {
             )
             .expect("independent loop runs");
             assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The hazard-pits map (DEV-2794) at 11x11 through the real
+        // `run_game` path: `max_turns` 27 crosses the first pit fill at
+        // `post(25)` (frame 26 carries exactly 21 hazards — asserted
+        // below, scoped to this row; a run that stops earlier fails
+        // loudly instead of passing vacuously).
+        {
+            let map_id = "hz_hazard_pits";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.seed = HAZARD_PITS_SEED;
+            cfg.max_turns = Some(27);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            let frames = parse_play_frames(&out);
+            let frame26 = frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(26))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{map_id}: no frame at turn 26 — the run stopped early \
+                         (final turn {})",
+                        outcome.final_turn
+                    )
+                });
+            assert_eq!(
+                frame26["board"]["hazards"].as_array().unwrap().len(),
+                21,
+                "{map_id} frame 26: the first pit fill"
+            );
         }
 
         // The probe row through the private seam (an unregistered map).
@@ -1710,6 +1806,85 @@ mod run_game_tests {
             .unwrap()
             .len();
         assert!(last_food > 2, "no post-hook food spawned in 25 turns");
+    }
+
+    /// A hazard-pits map game's wire (DEV-2794): `game.map` and the
+    /// ruleset pair on every frame, and the pit CYCLE rides the board —
+    /// empty hazards at turn 3, exactly 21 at turn 4 (the first fill,
+    /// `post(3)` under shrink 3), 0 at turn 22 (the drain), with every
+    /// filled frame's hazard multiset uniformly stacked (every distinct
+    /// cell the same number of times). `final_turn == 26` pins that the
+    /// run covered a fill, the cap, a drain and the wrap.
+    #[tokio::test]
+    async fn hz_hazard_pits_sends_the_pit_cycle_on_the_wire() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_hazard_pits")), &urls, &["A", "B"]);
+        cfg.seed = HAZARD_PITS_SEED;
+        cfg.royale_shrink = 3;
+        cfg.max_turns = Some(26);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+        assert_no_client_warnings(&log, "hazard_pits wire");
+
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_hazard_pits", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["version"], "cli", "frame {i}");
+        }
+
+        let hazards = |frame: &serde_json::Value| -> Vec<(i64, i64)> {
+            frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect()
+        };
+        let frame_at = |turn: i64| -> serde_json::Value {
+            frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn))
+                .unwrap_or_else(|| panic!("no frame at turn {turn} (final {})", outcome.final_turn))
+                .clone()
+        };
+
+        // The first fill: empty through turn 3, 21 at turn 4.
+        assert!(
+            hazards(&frame_at(3)).is_empty(),
+            "turn 3: pits not yet filled"
+        );
+        assert_eq!(hazards(&frame_at(4)).len(), 21, "turn 4: the first fill");
+        // The drain: 0 at turn 22.
+        assert!(hazards(&frame_at(22)).is_empty(), "turn 22: the drain");
+
+        // Uniform stacking: in every filled frame, each distinct cell
+        // appears the same number of times (1-4 layers, never mixed).
+        for (i, frame) in frames.iter().enumerate() {
+            let cells = hazards(frame);
+            if cells.is_empty() {
+                continue;
+            }
+            let mut counts: std::collections::BTreeMap<(i64, i64), usize> =
+                std::collections::BTreeMap::new();
+            for c in &cells {
+                *counts.entry(*c).or_insert(0) += 1;
+            }
+            let layers = *counts.values().next().unwrap();
+            assert_eq!(
+                cells.len(),
+                21 * layers,
+                "frame {i}: {layers}-layer uniform stack over 21 cells"
+            );
+            assert!(
+                counts.values().all(|&c| c == layers),
+                "frame {i}: non-uniform stacking {counts:?}"
+            );
+        }
+
+        // The run covered the whole cycle shape, not just the fill.
+        assert_eq!(outcome.final_turn, 26, "{outcome:?}");
     }
 
     /// 16 snakes on the islands lg map (DEV-2798, the player ceiling):
