@@ -49,6 +49,7 @@ mod og;
 mod placement;
 mod play_import;
 mod play_shutdown_notices;
+mod proxy_connect_telemetry;
 mod routes;
 mod scoring;
 mod secrets;
