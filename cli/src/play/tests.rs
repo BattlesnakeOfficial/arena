@@ -709,6 +709,34 @@ mod run_game_tests {
         (out, log, outcome)
     }
 
+    /// Parse a `play` JSONL output for replay comparison: skip line 1
+    /// (the game line), parse each remaining line as JSON, and mask the
+    /// measured wall-clock `latency` in `you` and every
+    /// `board.snakes[]` entry — latency is timing against the snake
+    /// server, not a function of the seed, so two runs of the same seed
+    /// can measure different values (the DEV-2846 CI flake).
+    fn strip_latency(out: &[u8]) -> Vec<serde_json::Value> {
+        String::from_utf8(out.to_vec())
+            .unwrap()
+            .lines()
+            .skip(1) // game line (contains the seed-derived game id)
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|mut v| {
+                // Latency is measured wall-clock, not a function of
+                // the seed: mask it in you AND board.snakes.
+                if let Some(you) = v.get_mut("you") {
+                    you["latency"] = json!("x");
+                }
+                if let Some(snakes) = v["board"].get_mut("snakes").and_then(|s| s.as_array_mut()) {
+                    for snake in snakes {
+                        snake["latency"] = json!("x");
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
     /// Running twice with the same seed produces identical boards per turn
     /// (per-mode; the latency field is NOT compared — it is measured).
     #[tokio::test]
@@ -743,30 +771,11 @@ mod run_game_tests {
             let (out2, _log2, o2) = run_with_output(&cfg).await;
 
             assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
-            let strip = |out: &[u8]| -> Vec<serde_json::Value> {
-                String::from_utf8(out.to_vec())
-                    .unwrap()
-                    .lines()
-                    .skip(1) // game line (contains the seed-derived game id)
-                    .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-                    .map(|mut v| {
-                        // Latency is measured wall-clock, not a function of
-                        // the seed: mask it in you AND board.snakes.
-                        if let Some(you) = v.get_mut("you") {
-                            you["latency"] = json!("x");
-                        }
-                        if let Some(snakes) =
-                            v["board"].get_mut("snakes").and_then(|s| s.as_array_mut())
-                        {
-                            for snake in snakes {
-                                snake["latency"] = json!("x");
-                            }
-                        }
-                        v
-                    })
-                    .collect()
-            };
-            assert_eq!(strip(&out1), strip(&out2), "{mode_args:?}: replay diverged");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
         }
     }
 
@@ -1719,9 +1728,10 @@ mod run_game_tests {
         );
     }
 
-    /// Same seed, same 19x11 game: byte-identical `--output` content
-    /// (mirrors `same_seed_replays_identically_in_every_mode` — the
-    /// non-square board doesn't disturb determinism).
+    /// Same seed, same 19x11 game: identical `--output` content except
+    /// the measured `latency` (mirrors
+    /// `same_seed_replays_identically_in_every_mode` — the non-square
+    /// board doesn't disturb determinism).
     #[tokio::test]
     async fn same_seed_replays_identically_on_non_square_boards() {
         let server = always_up_server().await;
@@ -1739,7 +1749,54 @@ mod run_game_tests {
         let (out2, _log2, o2) = run_with_output(&cfg).await;
 
         assert_eq!(o1.final_turn, o2.final_turn);
-        assert_eq!(out1, out2, "same seed must replay byte-identically");
+        assert_eq!(
+            strip_latency(&out1),
+            strip_latency(&out2),
+            "same seed must replay identically (latency masked)"
+        );
+    }
+
+    /// The latency mask is load-bearing: two outputs that differ ONLY in
+    /// their measured `latency` fields (the 1ms-vs-2ms pair CI saw on
+    /// arena#385) compare equal after masking, while their raw bytes
+    /// differ — exactly the pair the old raw `assert_eq!` flaked on
+    /// (DEV-2846).
+    #[test]
+    fn strip_latency_absorbs_latency_only_differences() {
+        let build = |a_latency: &str, b_latency: &str| -> Vec<u8> {
+            let frame = json!({
+                "turn": 1,
+                "you": { "id": "A", "latency": a_latency },
+                "board": { "snakes": [
+                    { "id": "A", "latency": a_latency },
+                    { "id": "B", "latency": b_latency },
+                ] },
+            });
+            [
+                r#"{"id":"game-1","ruleset":{"name":"standard"}}"#.to_string(),
+                serde_json::to_string(&frame).unwrap(),
+                r#"{"winnerId":"","winnerName":"","isDraw":true}"#.to_string(),
+            ]
+            .join("\n")
+            .into_bytes()
+        };
+
+        let out1 = build("2", "1");
+        let out2 = build("1", "2");
+
+        // Raw bytes differ — the pre-fix raw comparison fails on this pair.
+        assert_ne!(out1, out2);
+        // Masked: identical, line for line.
+        assert_eq!(strip_latency(&out1), strip_latency(&out2));
+
+        // The mask really masked (and kept everything else): game line
+        // skipped, frame + result line kept, latencies replaced.
+        let masked = strip_latency(&out1);
+        assert_eq!(masked.len(), 2);
+        assert_eq!(masked[0]["you"]["id"], "A");
+        assert_eq!(masked[0]["you"]["latency"], "x");
+        assert_eq!(masked[0]["board"]["snakes"][1]["latency"], "x");
+        assert_eq!(masked[1]["isDraw"], true);
     }
 
     /// Turn limit with 2+ alive is a draw; the final log line is the
