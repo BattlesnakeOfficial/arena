@@ -14,6 +14,7 @@ pub mod wire;
 
 pub use game::{
     EngineGame, GameMeta, GameMode, GameOverRule, GameResult, GameSource, InitialSnake, MAX_TURNS,
-    MOVE_TIMEOUT_MS, StopReason, advance_turn, apply_turn, create_initial_game, create_map_game,
-    is_game_over, mode_rules, run_game_with_random_moves, seeded_game, spawn_food, stop_reason,
+    MOVE_TIMEOUT_MS, StopReason, advance_map_turn, advance_turn, apply_turn, create_initial_game,
+    create_map_game, is_game_over, mode_rules, pre_update_map_turn, run_game_with_random_moves,
+    seeded_game, spawn_food, stop_reason,
 };

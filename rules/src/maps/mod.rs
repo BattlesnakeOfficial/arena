@@ -16,14 +16,19 @@
 //! 3. map post-update (`PostUpdateBoard`)
 //! 4. `turn += 1`
 //!
-//! The [`GameMap`] hooks model exactly those three seams. The
-//! engine/CLI game loop does **not** run the four registered maps
-//! through the hooks — `engine_core::apply_turn`/`spawn_food` stay the
-//! production pipeline, byte-identical (pinned by the prod-mode game
-//! fixtures). Hooks are the extension point; the integration test
-//! `rules/tests/map_fixtures.rs` proves them against Go fixtures in
-//! Go's order, and a later map card (or an explicit future task) makes
-//! them live.
+//! The [`GameMap`] hooks model exactly those three seams. For
+//! `battlesnake play` games whose map comes from the layer
+//! (`ResolvedGame.map == Some`, currently the hz maps), all three hooks
+//! are live, in Go's `createNextBoardState` order, via
+//! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
+//! The four legacy maps (standard, royale, empty, snail_mode) still run
+//! as engine `GameMode`s (their hook impls are fixture-proven only) —
+//! the engine's `apply_turn`/`spawn_food` stay the production pipeline,
+//! byte-identical (pinned by the prod-mode game fixtures). Arena's
+//! server never runs the hooks; the registered maps
+//! (`battlesnake map list`) it serves take the engine pipeline only.
+//! The integration test `rules/tests/map_fixtures.rs` proves the hooks
+//! against Go fixtures in Go's order.
 //!
 //! # The RNG-source model
 //!
