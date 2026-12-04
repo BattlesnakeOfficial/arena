@@ -2256,17 +2256,28 @@ mod tests {
         assert!(body.contains("/media/customizations/heads/survive-box.svg"));
         assert!(body.contains("/media/customizations/tails/survive-box.svg"));
         // The starter members carry no reward of their own: no art, no
-        // reward section on their cards.
-        let starter_card = body
-            .split("href=\"/challenges/avoid_walls\"")
-            .next()
-            .and_then(|before| before.rfind("ch-card"))
-            .map(|start| &body[start..])
-            .unwrap_or_default();
-        let starter_card = &starter_card[..starter_card.len().min(1_500)];
+        // reward section on their cards. Scope the card exactly — from
+        // its `ch-card` up to the NEXT card's — the old 1_500-char
+        // window overran into the survive_box card and tripped on its
+        // rewards (that assertion sat after the round-1 failure and
+        // first ran in CI round 2).
+        let starter_card_start = body
+            .find("href=\"/challenges/avoid_walls\"")
+            .and_then(|href_at| body[..href_at].rfind("ch-card"))
+            .expect("the avoid_walls card opens with ch-card");
+        let starter_card_end = body[starter_card_start + 1..]
+            .find("ch-card")
+            .map(|offset| starter_card_start + 1 + offset)
+            .unwrap_or(body.len());
+        let starter_card = &body[starter_card_start..starter_card_end];
+        assert!(starter_card.contains("Avoid Walls"));
         assert!(
             !starter_card.contains("ch-rewards"),
             "starter card has no rewards"
+        );
+        assert!(
+            !starter_card.contains("<img"),
+            "starter card has no reward art"
         );
 
         // The run page carries the tier names the listing omits.
