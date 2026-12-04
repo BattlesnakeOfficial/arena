@@ -394,6 +394,129 @@ fn wrapped_constrictor_game_runs_to_completion() {
     assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
 }
 
+/// DEV-2791: each static hazard map runs a full game through the real
+/// binary against the localhost MockSnake, `-v` viewmap on. The viewmap
+/// must carry a non-empty hazards point list (`Hazards ░: [{` — a list
+/// with actual points in Go's `{x y z w}` point format, not bare glyph
+/// presence); `--max-turns 6` bounds the run (MockSnake is hazard-blind;
+/// these games otherwise end by hazard death around turn 9).
+#[test]
+fn hazard_map_games_complete_and_render_hazards() {
+    for map_id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
+/// DEV-2791 / E3: the hazard maps run on any board size Go runs —
+/// hz_columns on 8x8 and hz_rings on a non-square 19x11 complete with
+/// a non-empty hazards list; hz_inner_wall on 9x3 is exactly Go's
+/// `drawRing` refusal, printed once with Go's text in `Display` form
+/// (no `Ruleset(` Debug leak), exit 1 — and it fails at game creation,
+/// before any HTTP (port 1 is never dialed).
+#[test]
+fn hazard_map_any_size_games_and_the_go_refusal() {
+    for (map_id, width, height) in [("hz_columns", "8", "8"), ("hz_rings", "19", "11")] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(
+            out.status, 0,
+            "{map_id} {width}x{height}: exit status\n{}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id} {width}x{height}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id} {width}x{height}: no non-empty hazards point list:\n{}",
+            out.stdout
+        );
+    }
+
+    // Go's `drawRing` refusal, exactly once, Display form only.
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_inner_wall",
+            "-W",
+            "9",
+            "-H",
+            "3",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "exit status\n{}", out.stderr);
+    assert_eq!(
+        out.stderr.matches("vertical offset too large").count(),
+        1,
+        "the refusal must appear exactly once:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("Error: map 'hz_inner_wall' setup failed (9x3, 1 snakes)"),
+        "{}",
+        out.stderr
+    );
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();

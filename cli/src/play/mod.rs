@@ -456,14 +456,41 @@ pub async fn run_game(
             name: spec.name.clone(),
         })
         .collect();
-    let mut game = engine_core::create_initial_game(
-        &mut rng,
-        game_id,
-        cfg.width,
-        cfg.height,
-        cfg.resolved.mode,
-        &initial_snakes,
-    )?;
+    let mut game = match cfg.resolved.map {
+        Some(map_id) => {
+            let map = rules::maps::get_map(map_id)
+                .ok_or_else(|| eyre!("map '{map_id}' isn't available yet"))?;
+            // The map's setup RNG: a seed drawn from the game stream after
+            // the game and snake IDs (arena's seeded_game model — the whole
+            // game stays a pure function of `-r`). Go derives its map RNG
+            // from the CLI seed directly (`Settings.GetRand(0)`); arena's
+            // ChaCha8 stream is already the documented divergence, so this
+            // keeps the property Go guarantees — same seed, same game —
+            // without replaying the game-ID bytes.
+            let map_seed = rng.next_u64();
+            let map_settings = rules::maps::MapSettings {
+                standard: cfg.settings.clone(),
+                shrink_every_n_turns: cfg.royale_shrink,
+                rand: rules::maps::MapRand::Seeded(map_seed),
+            };
+            engine_core::create_map_game(
+                game_id,
+                cfg.width,
+                cfg.height,
+                map,
+                &map_settings,
+                &initial_snakes,
+            )?
+        }
+        None => engine_core::create_initial_game(
+            &mut rng,
+            game_id,
+            cfg.width,
+            cfg.height,
+            cfg.resolved.mode,
+            &initial_snakes,
+        )?,
+    };
 
     // 2. Flag-driven metadata. meta.source is already Custom (the default)
     //    -> wire game.source = "custom".
