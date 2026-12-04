@@ -148,3 +148,40 @@ iteration in `SnakeBodies`), so regenerating can reorder `food`. The
 harness compares it as a multiset. Every command above was run twice
 and diffed when the fixtures were captured; the only raw difference was
 `food` order (13 of 25 files).
+
+## DEV-2798: the islands and bridges maps
+
+The setup sweep (each map at its own size, both RNG modes, zero turns —
+the count axes are the player-capacity edges 1/2/4 for medium and
+1/4/16 for lg, 16 being the lg ceiling and full quadrant use), and the
+four game fixtures:
+
+```sh
+cd rules/testdata/go-fixtures
+for rand in min max; do
+  for n in 1 2 4; do
+    go run . -map hz_islands_bridges -width 11 -height 11 -snakes $n -turns 0 -rand $rand -out ../maps/hz_islands_bridges_11x11_${n}snakes_setup_${rand}.json
+  done
+  for n in 1 4 16; do
+    go run . -map hz_islands_bridges_lg -width 19 -height 19 -snakes $n -turns 0 -rand $rand -out ../maps/hz_islands_bridges_lg_19x19_${n}snakes_setup_${rand}.json
+  done
+done
+
+go run . -map hz_islands_bridges -width 11 -height 11 -snakes 2 -turns 30 -rand max -out ../maps/hz_islands_bridges_11x11_2snakes_max.json
+go run . -map hz_islands_bridges -width 11 -height 11 -snakes 4 -turns 150 -rand min -out ../maps/hz_islands_bridges_11x11_4snakes_min.json
+go run . -map hz_islands_bridges_lg -width 19 -height 19 -snakes 16 -turns 150 -rand min -out ../maps/hz_islands_bridges_lg_19x19_16snakes_min.json
+go run . -map hz_islands_bridges_lg -width 19 -height 19 -snakes 4 -turns 30 -rand max -out ../maps/hz_islands_bridges_lg_19x19_4snakes_max.json
+```
+
+The `2snakes_max` fixture records chance spawning every turn (100 − 99
+< 15) onto the hazard-excluding unoccupied set (food grows 2 → 23 before
+a hazard death ends the game at turn 22), and both `min` game fixtures
+end `game_over` (101 frames, hazard eliminations from ~turn 22) — raise
+their `-turns` if a regeneration ever records `turn_limit`.
+
+Islands fixtures: Go randomizes initial food order (Go map iteration in
+`SnakeBodies`), so regenerating can reorder `food`; the harness compares
+it as a multiset. Every command above was run twice and diffed when the
+fixtures were captured; the only raw differences were `food` order (5 of
+the 12 setup files, food-only field diffs in the game files — never
+hazards, snakes or moves).

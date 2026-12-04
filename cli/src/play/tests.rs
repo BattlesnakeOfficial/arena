@@ -364,6 +364,35 @@ fn rivers_maps_skip_the_snake_count_pre_flight() {
     assert_eq!(err, "too many snakes for fixed start positions");
 }
 
+/// The islands maps skip the snake-count pre-flight like the rivers
+/// maps (DEV-2798): 5 snakes on the medium map (its cap is 4) pass
+/// `validate` — the refusal is the map's own `Meta().Validate`, at
+/// game creation — while 17 on any map without the flag keeps the
+/// pre-flight's `ErrorTooManySnakes` text (both sides of the guard).
+#[test]
+fn islands_maps_skip_the_snake_count_pre_flight() {
+    let args = PlayArgs {
+        width: 11,
+        height: 11,
+        map: Some("hz_islands_bridges".into()),
+        urls: vec!["http://127.0.0.1:1".into(); 5],
+        names: vec!["A".into(); 5],
+        ..base_args()
+    };
+    let cfg =
+        validate(&args, false).expect("the map's own refusal fires at game creation, not here");
+    assert_eq!(cfg.resolved.map, Some("hz_islands_bridges"));
+
+    // Control: every other map keeps the pre-flight.
+    let args = PlayArgs {
+        urls: vec!["http://127.0.0.1:1".into(); 17],
+        names: vec!["A".into(); 17],
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert_eq!(err, "too many snakes for fixed start positions");
+}
+
 // ---------------------------------------------------------------------------
 // Golden request bodies vs Go's fixtures (rebuilt as engine state)
 // ---------------------------------------------------------------------------
@@ -646,6 +675,11 @@ mod run_game_tests {
     const METADATA: &str = r##"{"apiversion":"1","color":"#888800","head":"safe","tail":"bolt"}"##;
     /// 2x2 square walk keyed off the request's turn (Up,Right,Down,Left).
     const CYCLE: [&str; 4] = ["up", "right", "down", "left"];
+    /// Sixteen distinct snake names for the full-quadrant games (the
+    /// 16-player islands lg ceiling).
+    const BOXED_NAMES: [&str; 16] = [
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
+    ];
 
     async fn square_walk_server() -> MockServer {
         let server = MockServer::start().await;
@@ -774,25 +808,28 @@ mod run_game_tests {
     /// (per-mode; the latency field is NOT compared — it is measured).
     #[tokio::test]
     async fn same_seed_replays_identically_in_every_mode() {
-        for (mode_args, snake_count, extra) in [
-            (("standard", None), 2, 25),
-            (("royale", None), 2, 3), // hazards visible before wall deaths
-            (("constrictor", None), 2, 25),
-            (("snail_mode", None), 2, 25),
-            (("solo", None), 1, 25),
-            (("wrapped", None), 2, 25),
-            (("wrapped_constrictor", None), 2, 25),
+        for (mode_args, snake_count, extra, size) in [
+            (("standard", None), 2, 25, 11),
+            (("royale", None), 2, 3, 11), // hazards visible before wall deaths
+            (("constrictor", None), 2, 25, 11),
+            (("snail_mode", None), 2, 25, 11),
+            (("solo", None), 1, 25, 11),
+            (("wrapped", None), 2, 25, 11),
+            (("wrapped_constrictor", None), 2, 25, 11),
             // The map games (DEV-2791): two runs draw the same map seed
             // from the same stream state, so the whole game — map-built
             // board included — replays identically.
-            (("standard", Some("hz_inner_wall")), 2, 25),
-            (("standard", Some("hz_rings")), 2, 25),
-            (("standard", Some("hz_columns")), 2, 25),
-            // The rivers map games (DEV-2797) — the medium map only,
-            // because this table has no size field (config_for_mode
-            // pins 11x11); the lg/xl sizes are covered by the hook-loop
-            // and binary tests.
-            (("standard", Some("hz_rivers_bridges")), 2, 25),
+            (("standard", Some("hz_inner_wall")), 2, 25, 11),
+            (("standard", Some("hz_rings")), 2, 25, 11),
+            (("standard", Some("hz_columns")), 2, 25, 11),
+            // The rivers map games (DEV-2797) — the medium map only; the
+            // lg/xl sizes are covered by the hook-loop and binary tests.
+            (("standard", Some("hz_rivers_bridges")), 2, 25, 11),
+            // The islands map games (DEV-2798) at their own sizes — the
+            // lg map only runs at 19x19, so the size field is load-bearing
+            // here.
+            (("standard", Some("hz_islands_bridges")), 2, 25, 11),
+            (("standard", Some("hz_islands_bridges_lg")), 2, 25, 19),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -804,6 +841,8 @@ mod run_game_tests {
                 .collect();
             let mut cfg = config_for_mode(mode_args, &urls, &names);
             cfg.royale_shrink = extra;
+            cfg.width = size;
+            cfg.height = size;
 
             let (out1, _log1, o1) = run_with_output(&cfg).await;
             let (out2, _log2, o2) = run_with_output(&cfg).await;
@@ -1265,6 +1304,7 @@ mod run_game_tests {
             "hz_rings",
             "hz_columns",
             "hz_rivers_bridges",
+            "hz_islands_bridges",
         ] {
             let server = square_walk_server().await;
             let urls = vec![server.uri(), server.uri()];
@@ -1304,6 +1344,36 @@ mod run_game_tests {
             let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
                 .expect("reconstruction builds");
             let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The islands lg map at its own size with a full 16-snake game —
+        // the player-ceiling case through the real `run_game` path (the
+        // map's own start positions, the post hook's food).
+        {
+            let map_id = "hz_islands_bridges_lg";
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..16).map(|_| server.uri()).collect();
+            let names: Vec<&str> = (0..16).map(|i| BOXED_NAMES[i]).collect();
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &names);
+            cfg.width = 19;
+            cfg.height = 19;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &names).expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            assert_eq!(snake_ids.len(), 16);
             let driven = drive_hook_loop_independently(
                 &mut game,
                 map,
@@ -1537,6 +1607,180 @@ mod run_game_tests {
             .unwrap()
             .len();
         assert!(last_food > 2, "no post-hook food spawned in 25 turns");
+    }
+
+    /// An islands map game's wire (DEV-2798): `game.map` is the map id on
+    /// every frame, every frame's `board.hazards` equals Go's 37-point
+    /// medium list **in order** (the wire order is Go's listed order),
+    /// static end-to-end, and no frame's `board.food` intersects
+    /// `board.hazards` — the proof that the CLI runs islands food through
+    /// the post hook and not through the engine's `spawn_food` (whose
+    /// food lands on the edge rivers/centre lake).
+    #[tokio::test]
+    async fn islands_map_games_send_the_map_and_hazards_on_the_wire() {
+        // Go's `islandsAndBridgesMediumHazards`, in listed order.
+        const GO_ISLANDS_MEDIUM_HAZARDS: [(i64, i64); 37] = [
+            (5, 10),
+            (5, 9),
+            (5, 7),
+            (5, 6),
+            (5, 5),
+            (5, 4),
+            (5, 3),
+            (5, 0),
+            (5, 1),
+            (6, 5),
+            (7, 5),
+            (9, 5),
+            (10, 5),
+            (4, 5),
+            (3, 5),
+            (1, 5),
+            (0, 5),
+            (1, 10),
+            (9, 10),
+            (1, 0),
+            (9, 0),
+            (10, 1),
+            (10, 0),
+            (10, 10),
+            (10, 9),
+            (0, 10),
+            (0, 9),
+            (0, 1),
+            (0, 0),
+            (0, 6),
+            (0, 4),
+            (10, 6),
+            (10, 4),
+            (6, 10),
+            (4, 10),
+            (6, 0),
+            (4, 0),
+        ];
+
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        // Chance 100: a spawn attempt every turn — any `spawn_food` leak
+        // would put food on a river within 25 turns.
+        let mut cfg = config_for_mode(("standard", Some("hz_islands_bridges")), &urls, &["A", "B"]);
+        cfg.settings = StandardSettings {
+            food_spawn_chance: 100,
+            minimum_food: 0,
+            hazard_damage_per_turn: 0,
+        };
+        cfg.max_turns = Some(25);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+        assert_no_client_warnings(&log, "islands wire");
+        assert!(outcome.final_turn >= 1, "{outcome:?}");
+
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_islands_bridges", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+
+            let hazards: Vec<(i64, i64)> = frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect();
+            assert_eq!(hazards.as_slice(), &GO_ISLANDS_MEDIUM_HAZARDS, "frame {i}");
+
+            let food: Vec<(i64, i64)> = frame["board"]["food"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect();
+            for p in &food {
+                assert!(
+                    !GO_ISLANDS_MEDIUM_HAZARDS.contains(p),
+                    "frame {i}: food {p:?} spawned on a hazard — the engine's \
+                     spawn_food ran instead of the map hook"
+                );
+            }
+        }
+
+        // Non-vacuity: the run actually spawned post-hook food (the
+        // hazard-excluding spawns accumulate under chance 100).
+        let last_food = frames.last().unwrap()["board"]["food"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert!(last_food > 2, "no post-hook food spawned in 25 turns");
+    }
+
+    /// 16 snakes on the islands lg map (DEV-2798, the player ceiling):
+    /// frame 0 carries exactly 16 snakes with distinct heads in the
+    /// map's 16 start positions (the map's own starts, never general
+    /// placement), the game completes, and the transport is clean.
+    #[tokio::test]
+    async fn sixteen_snakes_islands_lg_game_places_every_snake_in_start_positions() {
+        // Go's `islandsAndBridgesLargeStartPositions`, the 16-point union.
+        const GO_ISLANDS_LARGE_STARTS: [(i64, i64); 16] = [
+            (2, 2),
+            (2, 6),
+            (6, 2),
+            (6, 6),
+            (12, 2),
+            (16, 2),
+            (16, 6),
+            (12, 6),
+            (16, 16),
+            (16, 12),
+            (12, 12),
+            (12, 16),
+            (2, 16),
+            (6, 16),
+            (6, 12),
+            (2, 12),
+        ];
+
+        let server = always_up_server().await;
+        let urls: Vec<String> = (0..16).map(|_| server.uri()).collect();
+        let names: Vec<&str> = BOXED_NAMES.to_vec();
+        let mut cfg = config_for_mode(("standard", Some("hz_islands_bridges_lg")), &urls, &names);
+        cfg.width = 19;
+        cfg.height = 19;
+        cfg.timeout_ms = 2000; // 16 concurrent move connections under load
+        cfg.max_turns = Some(25);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 1, "{outcome:?}");
+        assert_no_client_warnings(&log, "islands 16-snake");
+
+        // Turn-0 frame (JSONL line 1; line 0 is the game object): all 16
+        // snakes placed, distinct heads, every head a start position.
+        let out_text = String::from_utf8(out).unwrap();
+        let frame: serde_json::Value =
+            serde_json::from_str(out_text.lines().nth(1).unwrap()).unwrap();
+        let snakes = frame["board"]["snakes"].as_array().unwrap().clone();
+        assert_eq!(snakes.len(), 16, "every snake on the board at turn 0");
+        let heads: Vec<(i64, i64)> = snakes
+            .iter()
+            .map(|s| {
+                (
+                    s["head"]["x"].as_i64().unwrap(),
+                    s["head"]["y"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        let mut distinct_heads = heads.clone();
+        distinct_heads.sort();
+        distinct_heads.dedup();
+        assert_eq!(
+            distinct_heads.len(),
+            16,
+            "heads must be distinct: {heads:?}"
+        );
+        for head in &heads {
+            assert!(
+                GO_ISLANDS_LARGE_STARTS.contains(head),
+                "head {head:?} not a start position: {heads:?}"
+            );
+        }
     }
 
     /// Royale on its own has hazards (arena always does; Go's didn't because
