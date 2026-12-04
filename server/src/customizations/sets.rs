@@ -897,6 +897,54 @@ mod tests {
             Ok(())
         );
 
+        // A LIVE set with a scheduled MOMENT member: the moment arm of
+        // the same fail-closed rule — a live set's card and reward line
+        // render member names and counts immediately, so a scheduled
+        // member would leak whichever family it belongs to.
+        let scheduled_moment = MomentDef {
+            slug: "scheduled_moment",
+            name: "Scheduled moment member",
+            description: "Releases with the set.",
+            reward: None,
+            base: MomentTierDef {
+                name: "Base",
+                check: MomentCheck::GiantSlayer { min_advantage: 1 },
+            },
+            hard: None,
+            release: Release::scheduled(None, utc(1_800_000_000)),
+        };
+        let live_with_scheduled_moment = fixture_set(
+            "live_with_scheduled_moment",
+            vec![SetMember {
+                family: SetFamily::Moment,
+                slug: "scheduled_moment",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert!(
+            validate_registry(&[live_with_scheduled_moment], &[], &[scheduled_moment])
+                .unwrap_err()
+                .contains(
+                    "live_with_scheduled_moment is live but member moment scheduled_moment is scheduled"
+                )
+        );
+        // The positive shape: a LIVE set over a LIVE moment member
+        // validates too.
+        let live_over_live_moment = fixture_set(
+            "live_over_live_moment",
+            vec![SetMember {
+                family: SetFamily::Moment,
+                slug: "m1",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert_eq!(
+            validate_registry(&[live_over_live_moment], &[], &[member_moment("m1")]),
+            Ok(())
+        );
+
         // A scheduled set with no scheduled member: rejected.
         let no_scheduled_members = fixture_set(
             "no_scheduled_members",

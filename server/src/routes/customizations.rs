@@ -1611,10 +1611,13 @@ mod tests {
         }
     }
 
-    /// A set-member moment fixture (DEV-2126): LIVE and reward-less, so
-    /// its own Moments card renders its name but no art — the set
-    /// card's antelope needles stay unique to the set card.
-    fn set_member_moment() -> MomentDef {
+    /// A set-member moment fixture (DEV-2126): reward-less, so its own
+    /// Moments card renders its name but no art — the set card's
+    /// antelope needles stay unique to the set card. Release-
+    /// parameterized (the `set_member_challenge` convention): LIVE in
+    /// every Sets test except the moment-member-unreleased one, which
+    /// passes a scheduled release.
+    fn set_member_moment(release: crate::customizations::release::Release) -> MomentDef {
         use crate::customizations::moments::{MomentCheck, MomentTierDef};
         MomentDef {
             slug: "fixture_set_moment",
@@ -1626,7 +1629,7 @@ mod tests {
                 check: MomentCheck::GiantSlayer { min_advantage: 15 },
             },
             hard: None,
-            release: crate::customizations::release::Release::LIVE,
+            release,
         }
     }
 
@@ -2887,11 +2890,31 @@ mod tests {
             .expect("sets section end")
     }
 
+    /// The set-card needles that must be absent whenever a set is not
+    /// fully live (per test: member names vary — the scheduled
+    /// member's name is absent everywhere, while a live member may
+    /// render its own family card).
+    fn assert_no_set_content(page: &str) {
+        for forbidden in [
+            "<h2>Sets</h2>",
+            "cz-set",
+            "Fixture Season",
+            "Fixture season description.",
+            "Antelope",
+            "head: antelope",
+            "snakes/heads/antelope.svg",
+            "cz-set-progress",
+            " cleared",
+        ] {
+            assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+        }
+    }
+
     /// One member row's HTML, sliced from the member's name to the next
     /// `cz-set-member` boundary or the reward grid — structural
     /// markers, not byte counts, so a later member's (or the set's own)
     /// badge can never satisfy an earlier row's assertion.
-    fn set_member_row<'a>(section: &'a str, name: &str) -> &'a str {
+    fn member_row_html<'a>(section: &'a str, name: &str) -> &'a str {
         let name_at = section
             .find(name)
             .unwrap_or_else(|| panic!("{name:?} member row missing"));
@@ -2922,7 +2945,9 @@ mod tests {
         let challenges = [set_member_challenge(
             crate::customizations::release::Release::LIVE,
         )];
-        let moments = [set_member_moment()];
+        let moments = [set_member_moment(
+            crate::customizations::release::Release::LIVE,
+        )];
         achievements_body(
             user,
             granted,
@@ -2947,7 +2972,7 @@ mod tests {
         use crate::customizations::release::Release;
         let now = chrono::Utc::now();
         let challenges = [set_member_challenge(Release::LIVE)];
-        let moments = [set_member_moment()];
+        let moments = [set_member_moment(Release::LIVE)];
         let sets = [fixture_set(
             Release::scheduled(None, now + chrono::Duration::hours(24)),
             None,
@@ -2986,20 +3011,10 @@ mod tests {
         )
         .into_string();
         for page in [&guest, &signed] {
-            for forbidden in [
-                "Fixture Season",
-                "Fixture season description.",
-                "Fixture Set Member",
-                "cz-set",
-                "<h2>Sets</h2>",
-                "Antelope",
-                "head: antelope",
-                "snakes/heads/antelope.svg",
-                "cz-set-progress",
-                " cleared",
-            ] {
-                assert!(!page.contains(forbidden), "leaked {forbidden:?}");
-            }
+            assert_no_set_content(page);
+            // The member challenge's name has no surface on this page
+            // outside the set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
             for achievement in Achievement::GETTING_STARTED {
                 assert!(page.contains(achievement.def().name));
             }
@@ -3020,7 +3035,7 @@ mod tests {
             None,
             now + chrono::Duration::hours(24),
         ))];
-        let moments = [set_member_moment()];
+        let moments = [set_member_moment(Release::LIVE)];
         let sets = [fixture_set(Release::LIVE, None)];
         let no_grants: HashSet<(String, String)> = HashSet::new();
         let no_earns: HashSet<String> = HashSet::new();
@@ -3053,24 +3068,146 @@ mod tests {
         )
         .into_string();
         for page in [&guest, &signed] {
-            for forbidden in [
-                "<h2>Sets</h2>",
-                "cz-set",
-                "Fixture Season",
-                "Fixture season description.",
-                "Fixture Set Member",
-                "Antelope",
-                "head: antelope",
-                "snakes/heads/antelope.svg",
-                "cz-set-progress",
-                " cleared",
-            ] {
-                assert!(!page.contains(forbidden), "leaked {forbidden:?}");
-            }
+            assert_no_set_content(page);
+            // The scheduled challenge member's name is absent everywhere
+            // here: no teaser, no Moments card, no set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
             for achievement in Achievement::GETTING_STARTED {
                 assert!(page.contains(achievement.def().name));
             }
             assert!(page.contains("Fixture Set Moment"), "own Moments card");
+        }
+    }
+
+    /// The fail-closed gate's moment arm (the mirror of the
+    /// challenge-member case): a LIVE set whose MOMENT member is
+    /// scheduled — a registry shape `validate_registry` likewise
+    /// rejects — renders nothing, even for a player with a base clear
+    /// on the LIVE challenge member. The scheduled moment has no
+    /// teaser, so its name is absent everywhere.
+    #[test]
+    fn sets_section_hidden_while_moment_member_unreleased() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moments = [set_member_moment(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(24),
+        ))];
+        let sets = [fixture_set(Release::LIVE, None)];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        // A base clear on the LIVE challenge member must not drag the
+        // card out.
+        let mut challenge_clears = HashSet::new();
+        challenge_clears.insert("fixture_set_member".to_string());
+
+        let guest = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        let signed = achievements_body(
+            Some(&test_user()),
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &challenge_clears,
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        for page in [&guest, &signed] {
+            assert_no_set_content(page);
+            // Neither member name renders: the scheduled moment has no
+            // teaser and no Moments card, and a LIVE challenge has no
+            // surface on this page outside the set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
+            assert!(!page.contains("Fixture Set Moment"), "leaked member name");
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
+        }
+    }
+
+    /// The fail-closed gate's resolution clauses (registry drift): a
+    /// member whose slug is absent from its family's registry fails the
+    /// whole card — the challenge arm and the moment arm each — with
+    /// no partial rows or count. `validate_registry` rejects the shape
+    /// in production; the renderer hides it regardless.
+    #[test]
+    fn sets_section_hidden_while_member_unresolved() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let sets = [fixture_set(Release::LIVE, None)];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+
+        // Challenge arm: the moment member resolves and is live, the
+        // challenge member's slug is absent from the challenge registry.
+        // The live moment still renders its own Moments card.
+        let moments = [set_member_moment(Release::LIVE)];
+        let challenge_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &[],
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&challenge_drift);
+        assert!(
+            !challenge_drift.contains("Fixture Set Member"),
+            "member row"
+        );
+        assert!(
+            challenge_drift.contains("Fixture Set Moment"),
+            "own Moments card"
+        );
+
+        // Moment arm: the challenge member resolves and is live, the
+        // moment member's slug is absent from the moment registry. The
+        // live challenge has no surface of its own on this page.
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moment_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &[],
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&moment_drift);
+        assert!(
+            !moment_drift.contains("Fixture Set Member"),
+            "no other surface"
+        );
+        assert!(
+            !moment_drift.contains("Fixture Set Moment"),
+            "no registry entry"
+        );
+
+        for page in [&challenge_drift, &moment_drift] {
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
         }
     }
 
@@ -3106,9 +3243,9 @@ mod tests {
         assert!(section.contains("Fixture Season"));
         assert!(section.contains("Fixture season description."));
         assert!(section.contains("1 of 2 cleared"));
-        let challenge_row = set_member_row(section, "Fixture Set Member");
+        let challenge_row = member_row_html(section, "Fixture Set Member");
         assert!(challenge_row.contains("badge ok\">Unlocked"));
-        let moment_row = set_member_row(section, "Fixture Set Moment");
+        let moment_row = member_row_html(section, "Fixture Set Moment");
         assert!(moment_row.contains("badge\">Locked"));
         assert!(
             section.find("Fixture Set Member") < section.find("Fixture Set Moment"),
@@ -3141,9 +3278,9 @@ mod tests {
         assert!(granted_section.contains("cz-step-state badge ok\">Unlocked"));
         assert!(granted_section.contains("1 of 2 cleared"));
         assert!(
-            set_member_row(granted_section, "Fixture Set Member").contains("badge ok\">Unlocked")
+            member_row_html(granted_section, "Fixture Set Member").contains("badge ok\">Unlocked")
         );
-        assert!(set_member_row(granted_section, "Fixture Set Moment").contains("badge\">Locked"));
+        assert!(member_row_html(granted_section, "Fixture Set Moment").contains("badge\">Locked"));
 
         // Guest: the card renders with both member rows Locked and NO
         // progress count (a guest's "0 of 6" is noise).
@@ -3159,8 +3296,8 @@ mod tests {
         assert!(guest_section.contains("Fixture Season"));
         assert!(!guest_section.contains("cz-set-progress"));
         assert!(!guest_section.contains(" cleared"));
-        assert!(set_member_row(guest_section, "Fixture Set Member").contains("badge\">Locked"));
-        assert!(set_member_row(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Member").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
 
         // A tail reward: the tail swatch, code line, and art render too.
         let tail_sets = [fixture_set(Release::LIVE, Some(Tail::Antelope))];
@@ -3395,7 +3532,7 @@ mod tests {
         let state = AppState::test_from_pool(db.clone());
         let now = chrono::Utc::now();
         let challenges = [set_member_challenge(Release::LIVE)];
-        let moments = [set_member_moment()];
+        let moments = [set_member_moment(Release::LIVE)];
         let sets = [fixture_set(
             Release::scheduled(None, now + chrono::Duration::hours(24)),
             None,
@@ -3470,7 +3607,7 @@ mod tests {
         let state = AppState::test_from_pool(db.clone());
         let now = chrono::Utc::now();
         let challenges = [set_member_challenge(Release::LIVE)];
-        let moments = [set_member_moment()];
+        let moments = [set_member_moment(Release::LIVE)];
         let sets = [fixture_set(Release::LIVE, None)];
 
         let user = create_user(&db, 169331, false).await;
@@ -3517,8 +3654,8 @@ mod tests {
         assert!(signed_page.contains("Fixture Season"));
         let section = sets_section(&signed_page);
         assert!(section.contains("1 of 2 cleared"));
-        assert!(set_member_row(section, "Fixture Set Member").contains("badge ok\">Unlocked"));
-        assert!(set_member_row(section, "Fixture Set Moment").contains("badge\">Locked"));
+        assert!(member_row_html(section, "Fixture Set Member").contains("badge ok\">Unlocked"));
+        assert!(member_row_html(section, "Fixture Set Moment").contains("badge\">Locked"));
         assert!(section.contains("head: antelope"));
         assert!(section.contains("snakes/heads/antelope.svg"));
         assert!(section.contains("cz-step-state badge ok\">Unlocked"));
@@ -3540,7 +3677,7 @@ mod tests {
         let guest_section = sets_section(&guest_page);
         assert!(guest_section.contains("Fixture Season"));
         assert!(!guest_section.contains("cz-set-progress"));
-        assert!(set_member_row(guest_section, "Fixture Set Member").contains("badge\">Locked"));
-        assert!(set_member_row(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Member").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
     }
 }

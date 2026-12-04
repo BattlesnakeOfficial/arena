@@ -128,14 +128,17 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9970001, false).await;
 
-    // `/customizations` is out: post-release the catalog legitimately
-    // prints the 2027 Collection item display names (which equal the
-    // drop names) and `code`-line slugs. The pure per-item
-    // pre/post-release matrix lives in `routes::customizations` tests
-    // (`season1_items_hidden_until_release_and_visible_after`).
+    // `/customizations` and `/customizations/achievements` are out:
+    // post-release the catalog legitimately prints the 2027 Collection
+    // item display names (which equal the drop names) and `code`-line
+    // slugs, and the achievements page's Sets card (DEV-2126) prints the
+    // member challenge names once each set is fully live (the Starter
+    // Ladder's from 2027-01-01T17:00Z). Both surfaces' pre-release
+    // absence is pinned at the pure level in `routes::customizations`
+    // tests: the per-item release matrix and the sets-section release
+    // gate (`season1_sets_section_follows_set_release`).
     let anonymous_paths = [
         "/",
-        "/customizations/achievements",
         "/customizations/studio",
         "/leaderboards",
         "/players",
@@ -177,12 +180,18 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     }
 
     // The achievements page still renders every Getting Started
-    // achievement name and only those: challenge names never render
-    // here at any wall clock (released challenges live on DEV-2118's
-    // `/challenges` surface; the teaser carries no names). The nav-link
-    // and Challenges-heading absence moved to the pure `achievements_body`
-    // level (the body excludes the nav shell) in `routes::customizations`
-    // tests.
+    // achievement name. Challenge names render there legitimately once
+    // their set is fully live (DEV-2126's Sets card member rows — the
+    // Starter Ladder's from 2027-01-01T17:00Z, Season One's from
+    // 2027-02-05T17:00Z; released challenges otherwise live on
+    // DEV-2118's `/challenges` surface and the teaser carries no
+    // names), so the name/slug absence moved to the pure
+    // `achievements_body` level with injected pre-release `now`s in
+    // `routes::customizations` tests (the season1 teaser countdown
+    // test's `forbidden_at` gate and the sets-section release gate),
+    // as did the nav-link and Challenges-heading absences (the body
+    // excludes the nav shell). What stays true at every wall clock:
+    // the internal table/event identifiers never render.
     let html = get_ok(&state, None, "/customizations/achievements").await;
     for achievement in Achievement::GETTING_STARTED {
         assert!(
@@ -191,7 +200,10 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
             achievement.def().name
         );
     }
-    assert_no_challenge_content(&html, "/customizations/achievements");
+    assert!(
+        !html.contains("challenge_clears") && !html.contains("challenge_attempt"),
+        "/customizations/achievements leaks internal identifiers"
+    );
 
     // OG cards: a non-Achievement slug never resolves — a challenge slug
     // can never render a card.
