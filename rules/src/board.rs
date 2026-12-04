@@ -460,10 +460,9 @@ fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), 
         let snake_heads: Vec<Point> = board.snakes.iter().map(|s| s.head()).collect();
 
         for head in snake_heads {
-            let valid =
-                fixed_food_candidates(head, center, board.width, board.height, |p| {
-                    board.food.contains(&p)
-                });
+            let valid = fixed_food_candidates(head, center, board.width, board.height, |p| {
+                board.food.contains(&p)
+            });
 
             if valid.is_empty() {
                 return Err(RulesError::NoRoomForFood);

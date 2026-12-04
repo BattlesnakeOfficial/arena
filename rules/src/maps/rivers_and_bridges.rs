@@ -19,7 +19,9 @@
 use crate::board::get_unoccupied_points;
 use crate::food;
 use crate::maps::helpers;
-use crate::maps::meta::{BoardSizes, TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT};
+use crate::maps::meta::{
+    BoardSizes, TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT,
+};
 use crate::maps::{GameMap, MapMeta, MapSettings};
 use crate::types::{BoardState, Point, RulesError};
 
@@ -102,8 +104,23 @@ const MEDIUM_START_POSITIONS: [&[Point]; 4] = [
 /// .....#.....
 /// ```
 const MEDIUM_HAZARDS: &[Point] = &[
-    p(5, 10), p(5, 9), p(5, 7), p(5, 6), p(5, 5), p(5, 4), p(5, 3), p(5, 0), p(5, 1), p(6, 5),
-    p(7, 5), p(9, 5), p(10, 5), p(4, 5), p(3, 5), p(1, 5), p(0, 5),
+    p(5, 10),
+    p(5, 9),
+    p(5, 7),
+    p(5, 6),
+    p(5, 5),
+    p(5, 4),
+    p(5, 3),
+    p(5, 0),
+    p(5, 1),
+    p(6, 5),
+    p(7, 5),
+    p(9, 5),
+    p(10, 5),
+    p(4, 5),
+    p(3, 5),
+    p(1, 5),
+    p(0, 5),
 ];
 
 /// Go's `riversAndBridgesLargeStartPositions` — the 19x19 quadrant
@@ -140,10 +157,43 @@ const LARGE_START_POSITIONS: [&[Point]; 4] = [
 /// .........#.........
 /// ```
 const LARGE_HAZARDS: &[Point] = &[
-    p(9, 0), p(9, 1), p(9, 2), p(9, 5), p(9, 6), p(9, 7), p(9, 9), p(9, 8), p(9, 10), p(9, 12),
-    p(9, 11), p(9, 13), p(9, 14), p(9, 16), p(9, 17), p(9, 18), p(0, 9), p(2, 9), p(1, 9),
-    p(3, 9), p(5, 9), p(6, 9), p(7, 9), p(8, 9), p(10, 9), p(13, 9), p(12, 9), p(11, 9), p(15, 9),
-    p(16, 9), p(17, 9), p(18, 9), p(9, 4), p(8, 10), p(8, 8), p(10, 8), p(10, 10),
+    p(9, 0),
+    p(9, 1),
+    p(9, 2),
+    p(9, 5),
+    p(9, 6),
+    p(9, 7),
+    p(9, 9),
+    p(9, 8),
+    p(9, 10),
+    p(9, 12),
+    p(9, 11),
+    p(9, 13),
+    p(9, 14),
+    p(9, 16),
+    p(9, 17),
+    p(9, 18),
+    p(0, 9),
+    p(2, 9),
+    p(1, 9),
+    p(3, 9),
+    p(5, 9),
+    p(6, 9),
+    p(7, 9),
+    p(8, 9),
+    p(10, 9),
+    p(13, 9),
+    p(12, 9),
+    p(11, 9),
+    p(15, 9),
+    p(16, 9),
+    p(17, 9),
+    p(18, 9),
+    p(9, 4),
+    p(8, 10),
+    p(8, 8),
+    p(10, 8),
+    p(10, 10),
 ];
 
 /// Go's `riversAndBridgesExtraLargeStartPositions` — the 25x25 quadrant
@@ -187,13 +237,59 @@ const EXTRA_LARGE_START_POSITIONS: [&[Point]; 4] = [
 /// ............#............
 /// ```
 const EXTRA_LARGE_HAZARDS: &[Point] = &[
-    p(12, 24), p(12, 21), p(12, 20), p(12, 19), p(12, 18), p(12, 15), p(12, 14), p(12, 13),
-    p(12, 12), p(12, 11), p(12, 10), p(12, 9), p(12, 5), p(12, 4), p(12, 3), p(12, 0), p(0, 12),
-    p(3, 12), p(4, 12), p(5, 12), p(6, 12), p(9, 12), p(10, 12), p(11, 12), p(13, 12), p(14, 12),
-    p(15, 12), p(18, 12), p(20, 12), p(19, 12), p(21, 12), p(24, 12), p(11, 14), p(10, 13),
-    p(11, 13), p(10, 11), p(11, 11), p(11, 10), p(13, 10), p(14, 11), p(13, 11), p(13, 13),
-    p(14, 13), p(13, 14), p(12, 6), p(12, 2), p(2, 12), p(22, 12), p(12, 22), p(16, 12), p(12, 8),
-    p(8, 12), p(12, 16),
+    p(12, 24),
+    p(12, 21),
+    p(12, 20),
+    p(12, 19),
+    p(12, 18),
+    p(12, 15),
+    p(12, 14),
+    p(12, 13),
+    p(12, 12),
+    p(12, 11),
+    p(12, 10),
+    p(12, 9),
+    p(12, 5),
+    p(12, 4),
+    p(12, 3),
+    p(12, 0),
+    p(0, 12),
+    p(3, 12),
+    p(4, 12),
+    p(5, 12),
+    p(6, 12),
+    p(9, 12),
+    p(10, 12),
+    p(11, 12),
+    p(13, 12),
+    p(14, 12),
+    p(15, 12),
+    p(18, 12),
+    p(20, 12),
+    p(19, 12),
+    p(21, 12),
+    p(24, 12),
+    p(11, 14),
+    p(10, 13),
+    p(11, 13),
+    p(10, 11),
+    p(11, 11),
+    p(11, 10),
+    p(13, 10),
+    p(14, 11),
+    p(13, 11),
+    p(13, 13),
+    p(14, 13),
+    p(13, 14),
+    p(12, 6),
+    p(12, 2),
+    p(2, 12),
+    p(22, 12),
+    p(12, 22),
+    p(16, 12),
+    p(12, 8),
+    p(8, 12),
+    p(12, 16),
 ];
 
 /// Go's `RiverAndBridgesMediumHazardsMap` — `hz_rivers_bridges`.
@@ -221,7 +317,11 @@ impl GameMap for RiverAndBridgesMediumHazardsMap {
             min_players: 1,
             max_players: 8,
             board_sizes: BoardSizes::Fixed(&[(11, 11)]),
-            tags: &[TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT],
+            tags: &[
+                TAG_FOOD_PLACEMENT,
+                TAG_HAZARD_PLACEMENT,
+                TAG_SNAKE_PLACEMENT,
+            ],
         }
     }
 
@@ -278,7 +378,11 @@ impl GameMap for RiverAndBridgesLargeHazardsMap {
             min_players: 1,
             max_players: 12,
             board_sizes: BoardSizes::Fixed(&[(19, 19)]),
-            tags: &[TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT],
+            tags: &[
+                TAG_FOOD_PLACEMENT,
+                TAG_HAZARD_PLACEMENT,
+                TAG_SNAKE_PLACEMENT,
+            ],
         }
     }
 
@@ -335,7 +439,11 @@ impl GameMap for RiverAndBridgesExtraLargeHazardsMap {
             min_players: 1,
             max_players: 12,
             board_sizes: BoardSizes::Fixed(&[(25, 25)]),
-            tags: &[TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT],
+            tags: &[
+                TAG_FOOD_PLACEMENT,
+                TAG_HAZARD_PLACEMENT,
+                TAG_SNAKE_PLACEMENT,
+            ],
         }
     }
 
@@ -379,10 +487,8 @@ impl GameMap for RiverAndBridgesExtraLargeHazardsMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps::{get_map, MapRand, MapSettings};
-    use crate::types::{
-        SNAKE_MAX_HEALTH, SNAKE_START_SIZE, StandardSettings,
-    };
+    use crate::maps::{MapRand, MapSettings, get_map};
+    use crate::types::{SNAKE_MAX_HEALTH, SNAKE_START_SIZE, StandardSettings};
     use std::collections::HashSet;
 
     fn settings(rand: MapRand) -> MapSettings {
@@ -532,12 +638,18 @@ mod tests {
         let err = RiverAndBridgesMediumHazardsMap
             .setup_board(11, 11, &ids(9), &s)
             .unwrap_err();
-        assert_eq!(err.to_string(), "This map can only be played with 1-8 players");
+        assert_eq!(
+            err.to_string(),
+            "This map can only be played with 1-8 players"
+        );
 
         let err = RiverAndBridgesMediumHazardsMap
             .setup_board(11, 11, &ids(0), &s)
             .unwrap_err();
-        assert_eq!(err.to_string(), "This map can only be played with 1-8 players");
+        assert_eq!(
+            err.to_string(),
+            "This map can only be played with 1-8 players"
+        );
 
         for count in [13usize, 17] {
             let err = RiverAndBridgesExtraLargeHazardsMap
@@ -568,9 +680,24 @@ mod tests {
             rivers going in the cardinal directions.\nEach river has one or two 1-square \
             \"bridges\" over them";
         for (map, id, max_players, size) in [
-            (&RiverAndBridgesMediumHazardsMap as &dyn GameMap, "hz_rivers_bridges", 8usize, (11, 11)),
-            (&RiverAndBridgesLargeHazardsMap as &dyn GameMap, "hz_rivers_bridges_lg", 12, (19, 19)),
-            (&RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap, "hz_rivers_bridges_xl", 12, (25, 25)),
+            (
+                &RiverAndBridgesMediumHazardsMap as &dyn GameMap,
+                "hz_rivers_bridges",
+                8usize,
+                (11, 11),
+            ),
+            (
+                &RiverAndBridgesLargeHazardsMap as &dyn GameMap,
+                "hz_rivers_bridges_lg",
+                12,
+                (19, 19),
+            ),
+            (
+                &RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap,
+                "hz_rivers_bridges_xl",
+                12,
+                (25, 25),
+            ),
         ] {
             let m = map.meta();
             assert_eq!(map.id(), id);
@@ -588,7 +715,11 @@ mod tests {
             assert!(m.board_sizes.is_allowable(size.0, size.1), "{id}");
             assert_eq!(
                 m.tags,
-                &[TAG_FOOD_PLACEMENT, TAG_HAZARD_PLACEMENT, TAG_SNAKE_PLACEMENT]
+                &[
+                    TAG_FOOD_PLACEMENT,
+                    TAG_HAZARD_PLACEMENT,
+                    TAG_SNAKE_PLACEMENT
+                ]
             );
             assert!(map.owns_player_and_size_refusals(), "{id}");
             assert_eq!(get_map(id).unwrap().id(), id, "{id}: registry");
@@ -670,7 +801,11 @@ mod tests {
             let mut out = String::new();
             for y in (0..height).rev() {
                 for x in 0..width {
-                    out.push(if hazards.contains(&Point::new(x, y)) { '#' } else { '.' });
+                    out.push(if hazards.contains(&Point::new(x, y)) {
+                        '#'
+                    } else {
+                        '.'
+                    });
                 }
                 out.push('\n');
             }
@@ -680,14 +815,22 @@ mod tests {
         for (hazards, width, height, expected, count) in [
             (MEDIUM_HAZARDS, 11, 11, EXPECTED_MEDIUM_PICTURE, 17usize),
             (LARGE_HAZARDS, 19, 19, EXPECTED_LARGE_PICTURE, 37),
-            (EXTRA_LARGE_HAZARDS, 25, 25, EXPECTED_EXTRA_LARGE_PICTURE, 53),
+            (
+                EXTRA_LARGE_HAZARDS,
+                25,
+                25,
+                EXPECTED_EXTRA_LARGE_PICTURE,
+                53,
+            ),
         ] {
             assert_eq!(render(hazards, width, height), expected);
             assert_eq!(hazards.len(), count);
             let unique: HashSet<(i32, i32)> = hazards.iter().map(|p| (p.x, p.y)).collect();
             assert_eq!(unique.len(), count, "duplicates in the hazard table");
             assert!(
-                hazards.iter().all(|p| p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
+                hazards
+                    .iter()
+                    .all(|p| p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
                 "off-board point in the hazard table"
             );
         }
@@ -771,7 +914,10 @@ mod tests {
             "the engine rule must place food here (on the hazards)"
         );
         assert!(
-            engine_side.food.iter().any(|f| engine_side.hazards.contains(f)),
+            engine_side
+                .food
+                .iter()
+                .any(|f| engine_side.hazards.contains(f)),
             "the engine rule's food landed on a hazard — the control discriminates"
         );
     }

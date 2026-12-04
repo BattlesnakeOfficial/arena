@@ -587,7 +587,11 @@ fn rivers_maps_complete_at_their_sizes() {
             "{map_id}: no completion line:\n{}",
             out.stderr
         );
-        assert!(!out.stderr.contains("Request to"), "{map_id}: {}", out.stderr);
+        assert!(
+            !out.stderr.contains("Request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
         assert!(
             out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
@@ -616,8 +620,16 @@ fn rivers_maps_refuse_what_go_refuses() {
     // (args, expected Go text) — every row must exit 1.
     let mut rows: Vec<(Vec<String>, &str)> = Vec::new();
     for (w, h, text) in [
-        ("9", "9", "This map can only be played on these board sizes: 11x11"),
-        ("19", "19", "This map can only be played on these board sizes: 11x11"),
+        (
+            "9",
+            "9",
+            "This map can only be played on these board sizes: 11x11",
+        ),
+        (
+            "19",
+            "19",
+            "This map can only be played on these board sizes: 11x11",
+        ),
     ] {
         let mut args = vec!["play", "-m", "hz_rivers_bridges", "-W", w, "-H", h];
         args.extend(urls(1));
@@ -672,9 +684,16 @@ fn rivers_maps_refuse_what_go_refuses() {
     for (args, text) in rows {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = run_play(&args, &[]);
-        assert_eq!(out.status, 1, "{}: exit status\n{}", args.join(" "), out.stderr);
+        assert_eq!(
+            out.status,
+            1,
+            "{}: exit status\n{}",
+            args.join(" "),
+            out.stderr
+        );
         assert!(
-            out.stderr.contains(&format!("Error: map 'hz_rivers_bridges")),
+            out.stderr
+                .contains(&format!("Error: map 'hz_rivers_bridges")),
             "{}: the refusal wraps through create_map_game:\n{}",
             args.join(" "),
             out.stderr
@@ -692,7 +711,8 @@ fn rivers_maps_refuse_what_go_refuses() {
             out.stderr
         );
         assert!(
-            !out.stderr.contains("too many snakes for fixed start positions"),
+            !out.stderr
+                .contains("too many snakes for fixed start positions"),
             "{}: no arena pre-flight text:\n{}",
             args.join(" "),
             out.stderr

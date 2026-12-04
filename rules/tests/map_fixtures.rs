@@ -382,7 +382,13 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     }
     let order = food_order(&fixture.map);
     for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
-        mismatches.extend(compare_frame(i, &frame.board, &frame.moves, expected, order));
+        mismatches.extend(compare_frame(
+            i,
+            &frame.board,
+            &frame.moves,
+            expected,
+            order,
+        ));
     }
 
     // The rivers maps' hazard lists are static and laid in Go's listed
@@ -390,10 +396,8 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     // it exactly, not just as a multiset.
     if order == FoodOrder::Multiset {
         for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
-            let actual: Vec<(i32, i32)> =
-                frame.board.hazards.iter().map(|p| (p.x, p.y)).collect();
-            let expected: Vec<(i32, i32)> =
-                expected.hazards.iter().map(|p| (p.x, p.y)).collect();
+            let actual: Vec<(i32, i32)> = frame.board.hazards.iter().map(|p| (p.x, p.y)).collect();
+            let expected: Vec<(i32, i32)> = expected.hazards.iter().map(|p| (p.x, p.y)).collect();
             if actual != expected {
                 mismatches.push(format!(
                     "frame {i}: hazards (order) {actual:?} != {expected:?}"
@@ -514,7 +518,6 @@ fn go_fixture_files_match_the_driver() {
             "standard_8x8_min.json",
             "standard_9x9_12snakes_max.json",
             "standard_9x9_12snakes_min.json"
-
         ],
         "the fixture census changed — add/remove fixtures deliberately, and \
          update this list (and the README's regenerate commands)"
@@ -606,7 +609,10 @@ fn fixture_comparator_discriminates() {
     // (a) Reversing a frame's food passes (the multiset rule).
     let mut fixture = load_fixture(&dir.join(name));
     let frame = &mut fixture.frames[0];
-    assert!(frame.food.len() > 1, "the fixture must have food to reverse");
+    assert!(
+        frame.food.len() > 1,
+        "the fixture must have food to reverse"
+    );
     frame.food.reverse();
     assert!(
         driver_matches_fixture(&fixture).is_empty(),

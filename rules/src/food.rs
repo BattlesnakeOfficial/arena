@@ -38,9 +38,7 @@ pub fn food_needed(rng: &mut dyn MapRng, board: &BoardState, settings: &Standard
     if current_food < settings.minimum_food {
         return (settings.minimum_food - current_food) as usize;
     }
-    if settings.food_spawn_chance > 0
-        && (100 - rng.intn(100) as i32) < settings.food_spawn_chance
-    {
+    if settings.food_spawn_chance > 0 && (100 - rng.intn(100) as i32) < settings.food_spawn_chance {
         return 1;
     }
     0
@@ -292,8 +290,8 @@ mod tests {
         }
 
         let food_count = board.food.len();
-        assert!
-            ((350..=650).contains(&food_count),
+        assert!(
+            (350..=650).contains(&food_count),
             "expected ~490 food spawns from 1000 iterations, got {food_count}"
         );
     }
@@ -313,7 +311,11 @@ mod tests {
         let boards = || {
             vec![
                 make_board(11, 11, vec![]),
-                make_board(11, 11, vec![make_snake("a", &[(1, 1), (1, 1), (1, 1)], 100)]),
+                make_board(
+                    11,
+                    11,
+                    vec![make_snake("a", &[(1, 1), (1, 1), (1, 1)], 100)],
+                ),
                 make_board(
                     11,
                     11,

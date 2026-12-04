@@ -349,8 +349,8 @@ fn rivers_maps_skip_the_snake_count_pre_flight() {
         names: vec!["A".into(); 17],
         ..base_args()
     };
-    let cfg = validate(&args, false)
-        .expect("the map's own refusal fires at game creation, not here");
+    let cfg =
+        validate(&args, false).expect("the map's own refusal fires at game creation, not here");
     assert_eq!(cfg.resolved.map, Some("hz_rivers_bridges_xl"));
 
     // Control: every other map keeps the pre-flight (both sides of the
@@ -1009,13 +1009,11 @@ mod run_game_tests {
         //    would have failed HERE with the clear message instead.
         for frame in &frames {
             let turn = frame["turn"].as_i64().expect("turn field");
-            for snake in frame["board"]["snakes"]
-                .as_array()
-                .expect("snakes array")
-            {
+            for snake in frame["board"]["snakes"].as_array().expect("snakes array") {
                 let len = snake["body"].as_array().expect("body array").len();
                 assert_eq!(
-                    len, 3,
+                    len,
+                    3,
                     "frame {turn}: snake {} grew to {len} — it ate food, so the \
                      food set below is wrong for a different reason than a spawn \
                      geometry change",
@@ -1262,7 +1260,12 @@ mod run_game_tests {
     /// resolution included).
     #[tokio::test]
     async fn cli_map_frames_match_independently_driven_hook_loop() {
-        for map_id in ["hz_inner_wall", "hz_rings", "hz_columns", "hz_rivers_bridges"] {
+        for map_id in [
+            "hz_inner_wall",
+            "hz_rings",
+            "hz_columns",
+            "hz_rivers_bridges",
+        ] {
             let server = square_walk_server().await;
             let urls = vec![server.uri(), server.uri()];
             let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
@@ -1529,9 +1532,7 @@ mod run_game_tests {
 
         // Non-vacuity: the run actually spawned post-hook food (the
         // hazard-excluding spawns accumulate under chance 100).
-        let last_food = frames
-            .last()
-            .unwrap()["board"]["food"]
+        let last_food = frames.last().unwrap()["board"]["food"]
             .as_array()
             .unwrap()
             .len();

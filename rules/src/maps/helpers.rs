@@ -11,8 +11,8 @@
 //! `rules::board::fixed_food_candidates`; only the occupancy rule and the
 //! centre behaviour differ.
 
-use crate::board::fixed_food_candidates;
 use crate::board::RandomPositionBucket;
+use crate::board::fixed_food_candidates;
 use crate::maps::MapRng;
 use crate::types::*;
 
@@ -99,7 +99,10 @@ pub(crate) fn place_snakes_in_quadrants(
 /// is randomized every run — this port visits `board.snakes` in order;
 /// the resulting food *multiset* is identical (the rivers fixtures
 /// compare it as a multiset for exactly this reason).
-pub(crate) fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), RulesError> {
+pub(crate) fn place_food_fixed(
+    rng: &mut dyn MapRng,
+    board: &mut BoardState,
+) -> Result<(), RulesError> {
     let width = board.width;
     let height = board.height;
     let center = Point::new((width - 1) / 2, (height - 1) / 2);
@@ -111,12 +114,11 @@ pub(crate) fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> 
     if board.snakes.len() <= 4 || !is_small_board {
         let heads: Vec<Point> = board.snakes.iter().map(|s| s.head()).collect();
         for head in heads {
-            let candidates =
-                fixed_food_candidates(head, center, width, height, |p| {
-                    board.food.contains(&p)
-                        || board.hazards.contains(&p)
-                        || board.snakes.iter().any(|s| s.body.contains(&p))
-                });
+            let candidates = fixed_food_candidates(head, center, width, height, |p| {
+                board.food.contains(&p)
+                    || board.hazards.contains(&p)
+                    || board.snakes.iter().any(|s| s.body.contains(&p))
+            });
 
             if candidates.is_empty() {
                 return Err(RulesError::NoRoomForFood);
@@ -149,12 +151,7 @@ mod tests {
     /// Go's medium start positions (rivers_and_bridges.go) — the
     /// reference quadrant set for the placement tests.
     fn medium_quadrants() -> Vec<&'static [Point]> {
-        vec![
-            MEDIUM_QUAD_0,
-            MEDIUM_QUAD_1,
-            MEDIUM_QUAD_2,
-            MEDIUM_QUAD_3,
-        ]
+        vec![MEDIUM_QUAD_0, MEDIUM_QUAD_1, MEDIUM_QUAD_2, MEDIUM_QUAD_3]
     }
 
     static MEDIUM_QUAD_0: &[Point] = &[Point { x: 1, y: 1 }, Point { x: 3, y: 3 }];
@@ -251,8 +248,7 @@ mod tests {
         let ids: Vec<String> = (0..8).map(|i| format!("s{i}")).collect();
 
         let mut min_board = make_board(11, 11, vec![]);
-        place_snakes_in_quadrants(&mut MinRand, &mut min_board, &ids, &medium_quadrants())
-            .unwrap();
+        place_snakes_in_quadrants(&mut MinRand, &mut min_board, &ids, &medium_quadrants()).unwrap();
         let min_heads: Vec<(i32, i32)> = min_board
             .snakes
             .iter()
@@ -273,8 +269,7 @@ mod tests {
         );
 
         let mut max_board = make_board(11, 11, vec![]);
-        place_snakes_in_quadrants(&mut MaxRand, &mut max_board, &ids, &medium_quadrants())
-            .unwrap();
+        place_snakes_in_quadrants(&mut MaxRand, &mut max_board, &ids, &medium_quadrants()).unwrap();
         let max_heads: Vec<(i32, i32)> = max_board
             .snakes
             .iter()
@@ -314,7 +309,11 @@ mod tests {
     /// counts (3,4) as a candidate and would accept the board.
     #[test]
     fn place_food_fixed_treats_hazards_and_bodies_as_occupied() {
-        let mut board = make_board(11, 11, vec![make_snake("s0", &[(4, 5), (4, 5), (4, 5)], 100)]);
+        let mut board = make_board(
+            11,
+            11,
+            vec![make_snake("s0", &[(4, 5), (4, 5), (4, 5)], 100)],
+        );
         for p in [(3, 6), (5, 4), (5, 6)] {
             board.hazards.push(Point::new(p.0, p.1));
         }
@@ -324,14 +323,15 @@ mod tests {
             .push(make_snake("s1", &[(3, 4), (3, 4), (3, 4)], 100));
 
         // Control: the rules version's food-only rule accepts (3,4).
-        let control = make_board(11, 11, vec![make_snake("s0", &[(4, 5), (4, 5), (4, 5)], 100)]);
-        let control_candidates = crate::board::fixed_food_candidates(
-            Point::new(4, 5),
-            Point::new(5, 5),
+        let control = make_board(
             11,
             11,
-            |p| control.food.contains(&p),
+            vec![make_snake("s0", &[(4, 5), (4, 5), (4, 5)], 100)],
         );
+        let control_candidates =
+            crate::board::fixed_food_candidates(Point::new(4, 5), Point::new(5, 5), 11, 11, |p| {
+                control.food.contains(&p)
+            });
         assert!(
             control_candidates.contains(&Point::new(3, 4)),
             "control: the rules version's food-only rule accepts (3,4)"
@@ -348,7 +348,11 @@ mod tests {
     fn place_food_fixed_skips_occupied_center_without_error() {
         // Centre occupied by a hazard: no centre food, Ok — and the
         // per-snake food still lands (head (1,1) → away diagonal).
-        let mut board = make_board(11, 11, vec![make_snake("s0", &[(1, 1), (1, 1), (1, 1)], 100)]);
+        let mut board = make_board(
+            11,
+            11,
+            vec![make_snake("s0", &[(1, 1), (1, 1), (1, 1)], 100)],
+        );
         board.hazards.push(Point::new(5, 5));
         let mut rng = MinRand;
         place_food_fixed(&mut rng, &mut board).expect("an occupied centre is never an error");
@@ -356,7 +360,11 @@ mod tests {
         assert_eq!(board.food.len(), 1, "the per-snake food still lands");
 
         // Free centre: appended last.
-        let mut board = make_board(11, 11, vec![make_snake("s0", &[(1, 1), (1, 1), (1, 1)], 100)]);
+        let mut board = make_board(
+            11,
+            11,
+            vec![make_snake("s0", &[(1, 1), (1, 1), (1, 1)], 100)],
+        );
         let mut rng = MinRand;
         place_food_fixed(&mut rng, &mut board).unwrap();
         assert_eq!(board.food.last(), Some(&Point::new(5, 5)));
@@ -379,7 +387,10 @@ mod tests {
             food
         };
 
-        for rng_place in [&mut MinRand as &mut dyn MapRng, &mut MaxRand as &mut dyn MapRng] {
+        for rng_place in [
+            &mut MinRand as &mut dyn MapRng,
+            &mut MaxRand as &mut dyn MapRng,
+        ] {
             let mut placed = make_board(11, 11, vec![]);
             place_snakes_in_quadrants(rng_place, &mut placed, &ids, &medium_quadrants()).unwrap();
 

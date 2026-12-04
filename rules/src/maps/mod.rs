@@ -73,8 +73,8 @@ pub mod empty;
 pub mod hazards;
 pub mod helpers;
 pub mod meta;
-pub mod rng;
 pub mod rivers_and_bridges;
+pub mod rng;
 pub mod royale;
 pub mod snail_mode;
 pub mod standard;
@@ -397,9 +397,7 @@ mod tests {
                 let size = (3..=27)
                     .find(|&s| map.meta().validate(s, s, 1).is_ok())
                     .expect("every registered map supports a square size");
-                let err = map
-                    .setup_board(size, size, &ids, &settings)
-                    .unwrap_err();
+                let err = map.setup_board(size, size, &ids, &settings).unwrap_err();
                 assert_eq!(
                     err.to_string(),
                     format!(
