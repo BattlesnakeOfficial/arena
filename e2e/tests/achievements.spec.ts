@@ -70,7 +70,7 @@ test('desktop ladder has a connector rail', async ({ page }) => {
 });
 
 test('signed-in Frog reward unlocks only the first step', async ({ authenticatedPage, mockUser }) => {
-  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [mockUser.login]);
+  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
   await query("INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, 'head', 'frog', 'achievement')", [user.user_id]);
   await authenticatedPage.goto(ACHIEVEMENTS);
   const steps = authenticatedPage.locator('ol.cz-ladder li.cz-step');

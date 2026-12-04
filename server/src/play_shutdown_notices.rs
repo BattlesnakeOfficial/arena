@@ -1015,13 +1015,12 @@ mod tests {
         .await
         .unwrap();
         let by_email = crate::routes::test_support::create_user(&pool, 77003, false).await;
-        sqlx::query(
-            "UPDATE users SET github_email = 'ARENA-BY-EMAIL@example.com' WHERE user_id = $1",
+        crate::routes::test_support::set_github_email(
+            &pool,
+            by_email,
+            Some("ARENA-BY-EMAIL@example.com"),
         )
-        .bind(by_email)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let server = mailgun().await;
         let state = mailgun_state(&pool, &server, 5, reqwest::Client::new()).await;

@@ -811,13 +811,8 @@ async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) 
 #[sqlx::test(migrations = "../migrations")]
 async fn email_read_checked_grants_email(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
-    sqlx::query!(
-        "UPDATE users SET github_email = 'dev1766@example.com' WHERE user_id = $1",
-        fx.user_id
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    crate::routes::test_support::set_github_email(&pool, fx.user_id, Some("dev1766@example.com"))
+        .await;
     let (verifier, challenge) = make_verifier_pair();
 
     // email.read left CHECKED: it is granted, and /api/me returns the email.
@@ -3158,7 +3153,7 @@ async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     .unwrap();
     assert_eq!(count, 0, "non-ASCII domain must be rejected");
     let admin_session_id = sqlx::query_scalar!(
-        "SELECT session_id FROM sessions WHERE user_id = (SELECT user_id FROM users WHERE external_github_id = 9922013)"
+        "SELECT session_id FROM sessions WHERE user_id = (SELECT user_id FROM github_identities WHERE github_id = 9922013)"
     )
     .fetch_one(&pool)
     .await
@@ -3200,7 +3195,7 @@ async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     .unwrap();
     assert_eq!(count, 0, "IP-shaped domain must be rejected");
     let admin_session_id = sqlx::query_scalar!(
-        "SELECT session_id FROM sessions WHERE user_id = (SELECT user_id FROM users WHERE external_github_id = 9922013)"
+        "SELECT session_id FROM sessions WHERE user_id = (SELECT user_id FROM github_identities WHERE github_id = 9922013)"
     )
     .fetch_one(&pool)
     .await
@@ -3508,8 +3503,8 @@ mod resume {
                 // regardless of surviving rows).
                 self.session_id = sqlx::query_scalar!(
                     "SELECT s.session_id FROM sessions s
-                     JOIN users u ON u.user_id = s.user_id
-                     WHERE u.external_github_id = $1
+                     JOIN github_identities u ON u.user_id = s.user_id
+                     WHERE u.github_id = $1
                      ORDER BY s.created_at DESC
                      LIMIT 1",
                     424299_i64

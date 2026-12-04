@@ -15,7 +15,7 @@ test.describe('Snake Tags', () => {
 
     // The authenticatedPage fixture logged mockUser in via mock OAuth.
     const users = await query<{ user_id: string }>(
-      'SELECT user_id FROM users WHERE github_login = $1',
+      'SELECT user_id FROM users WHERE username = $1',
       [mockUser.login]
     );
     expect(users.length).toBe(1);
@@ -100,10 +100,10 @@ test.describe('Snake Tags', () => {
     } finally {
       // Sessions reference users without ON DELETE CASCADE, so clear those first.
       await query(
-        'DELETE FROM sessions WHERE user_id IN (SELECT user_id FROM users WHERE github_login = $1)',
+        'DELETE FROM sessions WHERE user_id IN (SELECT user_id FROM users WHERE username = $1)',
         [mockUser.login]
       );
-      await query('DELETE FROM users WHERE github_login = $1', [mockUser.login]);
+      await query('DELETE FROM users WHERE username = $1', [mockUser.login]);
     }
   });
 });

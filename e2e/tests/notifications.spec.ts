@@ -3,7 +3,7 @@ import { query } from '../fixtures/db';
 
 test('drawer, focus, badge polling, and responsive themes', async ({ authenticatedPage, mockUser }) => {
   const page = authenticatedPage;
-  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [mockUser.login]);
+  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
   await query(`
     INSERT INTO notifications (user_id, kind, title, body, link, in_app_visible, created_at, read_at)
     SELECT $1, 'snake_matchmaking_paused', 'Sample alert ' || n,
@@ -105,7 +105,7 @@ test('drawer, focus, badge polling, and responsive themes', async ({ authenticat
 
 test('empty drawer at mobile width', async ({ authenticatedPage, mockUser }) => {
   const page = authenticatedPage;
-  await query('UPDATE users SET site_theme = $1 WHERE github_login = $2', ['light', mockUser.login]);
+  await query('UPDATE users SET site_theme = $1 WHERE username = $2', ['light', mockUser.login]);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/notifications');
   await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'light');

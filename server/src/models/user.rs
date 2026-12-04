@@ -254,9 +254,15 @@ pub async fn get_players_paginated(
 #[derive(Debug)]
 pub enum GithubLoginOutcome {
     /// First login: user + identity created; username = GitHub login.
-    Created { user: User, identity: GithubIdentity },
+    Created {
+        user: User,
+        identity: GithubIdentity,
+    },
     /// Returning user: identity refreshed; username untouched (decision 5).
-    Existing { user: User, identity: GithubIdentity },
+    Existing {
+        user: User,
+        identity: GithubIdentity,
+    },
     /// The GitHub login collides with an existing arena username.
     UsernameTaken { login: String },
 }
@@ -401,7 +407,9 @@ async fn login_with_github_attempt(
         .ok_or_else(|| color_eyre::eyre::eyre!("user {user_id} missing right after login"))?;
     let identity = github_identity::get_by_user_id(pool, user_id)
         .await?
-        .ok_or_else(|| color_eyre::eyre::eyre!("identity for {user_id} missing right after login"))?;
+        .ok_or_else(|| {
+            color_eyre::eyre::eyre!("identity for {user_id} missing right after login")
+        })?;
 
     Ok(match kind {
         AttemptKind::Created => GithubLoginOutcome::Created { user, identity },
@@ -792,10 +800,7 @@ mod tests {
         assert_eq!(count_players(&pool, false, "").await?, 5);
 
         let logins = |players: Vec<PlayerDirectoryEntry>| {
-            players
-                .into_iter()
-                .map(|p| p.username)
-                .collect::<Vec<_>>()
+            players.into_iter().map(|p| p.username).collect::<Vec<_>>()
         };
         assert_eq!(
             logins(get_players_paginated(&pool, false, "", 0, 2).await?),
@@ -856,9 +861,8 @@ mod tests {
     async fn expand_migration_backfills_identities_and_dedupes_usernames(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let up = include_str!(
-            "../../../migrations/20261204133133_split_github_identity_expand.up.sql"
-        );
+        let up =
+            include_str!("../../../migrations/20261204133133_split_github_identity_expand.up.sql");
         let down = include_str!(
             "../../../migrations/20261204133133_split_github_identity_expand.down.sql"
         );
@@ -873,10 +877,32 @@ mod tests {
         assert!(!pre_columns.iter().any(|c| c == "username"));
 
         // (github_id, login, created_at offset days, avatar, name, email)
-        let seeds: &[(i64, &str, i32, Option<&str>, Option<&str>, Option<&str>)] = &[
-            (8101, "twin", 0, Some("https://a/twin.png"), Some("Twin One"), Some("t1@example.com")),
+        type Seed = (
+            i64,
+            &'static str,
+            i32,
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let seeds: &[Seed] = &[
+            (
+                8101,
+                "twin",
+                0,
+                Some("https://a/twin.png"),
+                Some("Twin One"),
+                Some("t1@example.com"),
+            ),
             (8102, "TWIN", 1, None, Some("Twin Two"), None),
-            (8103, "twin-2", 2, Some("https://a/t2.png"), None, Some("t2@example.com")),
+            (
+                8103,
+                "twin-2",
+                2,
+                Some("https://a/t2.png"),
+                None,
+                Some("t2@example.com"),
+            ),
             (8104, "solo", 3, None, None, None),
         ];
         let mut ids = Vec::new();
@@ -977,19 +1003,30 @@ mod tests {
             panic!("first login must create");
         };
         assert_eq!(user.username, "octo");
-        assert_eq!(user.avatar_url.as_deref(), Some("https://avatars.example/octo.png"));
+        assert_eq!(
+            user.avatar_url.as_deref(),
+            Some("https://avatars.example/octo.png")
+        );
         assert_eq!(identity.github_id, 8201);
         assert_eq!(identity.user_id, user.user_id);
 
-        let GithubLoginOutcome::Existing { user: again, identity } =
-            login_with_github(&pool, github_user(8201, "octo-renamed")).await?
+        let GithubLoginOutcome::Existing {
+            user: again,
+            identity,
+        } = login_with_github(&pool, github_user(8201, "octo-renamed")).await?
         else {
             panic!("second login must be Existing");
         };
         assert_eq!(again.user_id, user.user_id);
-        assert_eq!(again.username, "octo", "a GitHub rename never renames the arena user");
+        assert_eq!(
+            again.username, "octo",
+            "a GitHub rename never renames the arena user"
+        );
         assert_eq!(identity.github_login, "octo-renamed");
-        assert_eq!(identity.github_email.as_deref(), Some("octo-renamed@example.com"));
+        assert_eq!(
+            identity.github_email.as_deref(),
+            Some("octo-renamed@example.com")
+        );
         assert_eq!(
             again.avatar_url.as_deref(),
             Some("https://avatars.example/octo-renamed.png")
@@ -1052,9 +1089,10 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(identities, 0);
-        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE external_github_id = 8402")
-            .fetch_one(&pool)
-            .await?;
+        let users: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE external_github_id = 8402")
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(users, 0);
         Ok(())
     }

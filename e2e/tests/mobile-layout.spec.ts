@@ -19,7 +19,7 @@ test.describe('Mobile layout (375px)', () => {
     const [snake] = await query<{ battlesnake_id: string }>(
       `INSERT INTO battlesnakes (user_id, name, url, visibility)
        SELECT user_id, 'Mobile target test', 'https://example.com/mobile', 'private'
-       FROM users WHERE github_login = $1 RETURNING battlesnake_id`,
+       FROM users WHERE username = $1 RETURNING battlesnake_id`,
       [mockUser.login],
     );
     await authenticatedPage.setViewportSize(PHONE);
@@ -83,7 +83,7 @@ test.describe('Mobile layout (375px)', () => {
     const user = createMockUser('owner');
     user.login = `o${Date.now().toString(36)}`.padEnd(39, 'x');
     await loginAsUser(page, user);
-    const [owner] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [user.login]);
+    const [owner] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [user.login]);
     const snakeIds: string[] = [];
     for (const [name, url] of [
       ['Phone table snake', 'http://127.0.0.1:9/unreachable'],
@@ -158,7 +158,7 @@ test.describe('Mobile layout (375px)', () => {
       const [snake] = await query<{ battlesnake_id: string }>(
         `INSERT INTO battlesnakes (user_id, name, url)
          SELECT user_id, 'Mobile table snake', 'https://example.com/mobile-table'
-         FROM users WHERE github_login = $1 RETURNING battlesnake_id`,
+         FROM users WHERE username = $1 RETURNING battlesnake_id`,
         [mockUser.login],
       );
       await query(

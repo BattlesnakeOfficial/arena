@@ -446,7 +446,7 @@ async fn private_leaderboards_are_unlisted(pool: PgPool) {
     let lb_id = lb.to_string();
     let public = fx.first_public_leaderboard().await;
     let member_login = sqlx::query_scalar!(
-        "SELECT github_login FROM users WHERE user_id = $1",
+        "SELECT username FROM users WHERE user_id = $1",
         fx.member_id
     )
     .fetch_one(fx.db())

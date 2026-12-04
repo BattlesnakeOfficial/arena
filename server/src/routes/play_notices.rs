@@ -261,14 +261,8 @@ mod tests {
         let mut state = AppState::test_from_pool(pool.clone());
         let session = create_user_session(&pool, 77201, true).await;
         let user_id = session_user_id(&pool, session).await;
-        // Byte-identical to admin.rs::email_tests' query so the offline
-        // .sqlx cache entry is reused (CI clippy compiles offline).
-        sqlx::query!(
-            "UPDATE users SET github_email = 'admin@example.com' WHERE user_id = $1",
-            user_id
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_id, Some("admin@example.com"))
+            .await;
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))

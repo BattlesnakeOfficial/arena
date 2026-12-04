@@ -756,10 +756,7 @@ async fn fetch_me(base_url: &str, token: &str) -> Result<serde_json::Value, Fetc
 /// The label/value rows `whoami` prints.
 fn whoami_fields(me: &serde_json::Value) -> Vec<(&'static str, String)> {
     vec![
-        (
-            "Login",
-            me["username"].as_str().unwrap_or("").to_string(),
-        ),
+        ("Login", me["username"].as_str().unwrap_or("").to_string()),
         (
             "Display name",
             me["display_name"].as_str().unwrap_or("").to_string(),

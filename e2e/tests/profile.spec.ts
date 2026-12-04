@@ -83,7 +83,7 @@ test.describe('Profile Page', () => {
 
   test('notification email controls fit a 375px viewport with pending and no-recipient states', async ({ authenticatedPage, mockUser }) => {
     await authenticatedPage.setViewportSize({ width: 375, height: 812 });
-    await query('UPDATE users SET github_email = NULL WHERE github_login = $1', [mockUser.login]);
+    await query('UPDATE github_identities SET github_email = NULL WHERE user_id = (SELECT user_id FROM users WHERE username = $1)', [mockUser.login]);
     await authenticatedPage.goto('/me');
     const input = authenticatedPage.getByRole('textbox', { name: 'Notification email' });
     await expect(input).toBeVisible();
@@ -130,7 +130,7 @@ test.describe('Country picker', () => {
     await expect(authenticatedPage).toHaveURL('/me');
 
     const [row] = await query<{ country: string }>(
-      'SELECT country FROM users WHERE github_login = $1',
+      'SELECT country FROM users WHERE username = $1',
       [mockUser.login],
     );
     expect(row.country).toBe('CA');
@@ -185,7 +185,7 @@ test.describe('Country picker', () => {
     await authenticatedPage.getByRole('button', { name: 'Save Changes' }).click();
     await expect(authenticatedPage).toHaveURL('/me');
     const [row] = await query<{ country: string }>(
-      'SELECT country FROM users WHERE github_login = $1',
+      'SELECT country FROM users WHERE username = $1',
       [mockUser.login],
     );
     expect(row.country).toBe('GB');
@@ -212,14 +212,14 @@ test.describe('Country picker', () => {
     await authenticatedPage.getByRole('button', { name: 'Save Changes' }).click();
     await expect(authenticatedPage).toHaveURL('/me');
     const [row] = await query<{ country: string }>(
-      'SELECT country FROM users WHERE github_login = $1',
+      'SELECT country FROM users WHERE username = $1',
       [mockUser.login],
     );
     expect(row.country).toBe('CA');
   });
 
   test('public profile shows the owner flag and country name', async ({ authenticatedPage, mockUser }) => {
-    await query("UPDATE users SET country = 'CA' WHERE github_login = $1", [mockUser.login]);
+    await query("UPDATE users SET country = 'CA' WHERE username = $1", [mockUser.login]);
 
     await authenticatedPage.goto(`/users/${mockUser.login}`);
     await expect(authenticatedPage.locator('.profile-head img.flag')).toHaveAttribute('alt', 'Canada flag');
