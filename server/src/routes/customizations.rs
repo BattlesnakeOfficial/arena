@@ -2,7 +2,7 @@ use axum::{
     Form,
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Redirect},
+    response::{IntoResponse, Redirect, Response},
 };
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
@@ -15,6 +15,7 @@ use crate::{
         self, Availability, CustomizationDef, Group, Head, Tail, UnlockOutcome, achievements,
         achievements::Achievement,
         moments::{MomentDef, MomentTier},
+        sets::{SetDef, SetFamily},
     },
     errors::{ServerResult, WithStatus},
     flasher::Flasher,
@@ -269,22 +270,180 @@ fn moment_tier_row(
     }
 }
 
+/// A set card renders only when the set AND every member def are live
+/// at `now` and every member resolves in the passed registries —
+/// fail-closed (DEV-2126 hard rule). `sets::validate_registry`
+/// already rejects a live set with scheduled members, but that check is
+/// CI-enforced, not boot-enforced, so this is the renderer's own gate:
+/// a drifted or invalid registry shape renders NO card (no partial
+/// rows, no partial count) rather than leaking a hidden member's name
+/// or inflating the "N of M" count. The gate is `live`, never a teaser
+/// predicate — a set's teaser instant deliberately reveals nothing.
+fn set_fully_live(
+    def: &SetDef,
+    challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    def.release.live(now)
+        && def.members.iter().all(|member| match member.family {
+            SetFamily::Challenge => challenges
+                .iter()
+                .find(|challenge| challenge.slug == member.slug)
+                .is_some_and(|challenge| challenge.release.live(now)),
+            SetFamily::Moment => moments
+                .iter()
+                .find(|moment| moment.slug == member.slug)
+                .is_some_and(|moment| moment.release.live(now)),
+        })
+}
+
+/// The reward items of a set are all owned (grant-based, the page-wide
+/// convention: `achievement_unlocked`/`moment_card`'s rows) — the
+/// set-level Unlocked/Locked badge.
+fn set_reward_unlocked(def: &SetDef, granted: &HashSet<(String, String)>) -> bool {
+    item_unlocked(
+        &def.reward.head.def(),
+        Head::KIND,
+        def.reward.head.slug(),
+        granted,
+    ) && def
+        .reward
+        .tail
+        .is_none_or(|tail| item_unlocked(&tail.def(), Tail::KIND, tail.slug(), granted))
+}
+
+/// A member's display name, resolved against the family registries.
+/// `sets::validate_registry` guarantees resolution in production, and
+/// the `set_fully_live` gate requires it before any card renders, so
+/// the `None` arm is unreachable belt-and-braces — it renders nothing,
+/// never a slug.
+fn member_name(
+    member: &customizations::sets::SetMember,
+    challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+) -> Option<&'static str> {
+    match member.family {
+        SetFamily::Challenge => challenges
+            .iter()
+            .find(|def| def.slug == member.slug)
+            .map(|def| def.name),
+        SetFamily::Moment => moments
+            .iter()
+            .find(|def| def.slug == member.slug)
+            .map(|def| def.name),
+    }
+}
+
+/// Whether a member's BASE tier is cleared — the exact predicate
+/// `award_completed_sets_in_tx` uses (sets.rs:437-452), so display and
+/// awarding cannot disagree. Hard-only clears render Locked (literal
+/// state).
+fn member_cleared(
+    member: &customizations::sets::SetMember,
+    challenge_clears: &HashSet<String>,
+    moment_clears: &HashSet<(String, String)>,
+) -> bool {
+    match member.family {
+        SetFamily::Challenge => challenge_clears.contains(member.slug),
+        SetFamily::Moment => {
+            moment_clears.contains(&(member.slug.to_string(), MomentTier::Base.key().to_string()))
+        }
+    }
+}
+
+/// One member row: member name + Unlocked/Locked badge. Plain text, no
+/// links (sets never write `achievement_earns`, so no share page
+/// exists; challenges live one nav away).
+fn set_member_row(name: &str, unlocked: bool) -> Markup {
+    html! {
+        div class="cz-set-member" {
+            span class="cz-set-member-name" { (name) }
+            span class=(if unlocked { "badge ok" } else { "badge" }) {
+                @if unlocked { "Unlocked" } @else { "Locked" }
+            }
+        }
+    }
+}
+
+/// A fully-live set's card (DEV-2126): name + set-reward badge, the
+/// set's description, the "{n} of {total} cleared" progress line
+/// (signed-in only), one member row per member (Unlocked only for a
+/// signed-in player with a base clear — a guest always sees Locked,
+/// whatever facts were threaded, matching the response seam's empty
+/// guest facts), then the reward swatches via `ladder_reward` (same as
+/// `moment_card`'s tier rewards).
+/// Seven parameters — at clippy's default `too_many_arguments`
+/// threshold, not over it, so no allow attribute.
+fn set_card(
+    def: &SetDef,
+    challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+    challenge_clears: &HashSet<String>,
+    moment_clears: &HashSet<(String, String)>,
+    granted: &HashSet<(String, String)>,
+    signed_in: bool,
+) -> Markup {
+    let cleared = def
+        .members
+        .iter()
+        .filter(|member| member_cleared(member, challenge_clears, moment_clears))
+        .count();
+    let total = def.members.len();
+    let unlocked = set_reward_unlocked(def, granted);
+    html! {
+        div class="cz-item cz-set" {
+            div class="cz-step-heading" {
+                h3 { (def.name) }
+                span class=(if unlocked { "cz-step-state badge ok" } else { "cz-step-state badge" }) {
+                    @if unlocked { "Unlocked" } @else { "Locked" }
+                }
+            }
+            p class="cz-step-description" { (def.description) }
+            @if signed_in {
+                p class="cz-set-progress" { (cleared) " of " (total) " cleared" }
+            }
+            div class="cz-set-members" {
+                @for member in def.members {
+                    @if let Some(name) = member_name(member, challenges, moments) {
+                        (set_member_row(
+                            name,
+                            signed_in && member_cleared(member, challenge_clears, moment_clears),
+                        ))
+                    }
+                }
+            }
+            div class="cz-step-rewards" {
+                (ladder_reward(Head::KIND, def.reward.head.slug(), &def.reward.head.image_url(), &def.reward.head.def()))
+                @if let Some(tail) = def.reward.tail {
+                    (ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+                }
+            }
+        }
+    }
+}
+
 /// The achievements page body (DEV-2119: extracted from the handler so
 /// tests can drive it with fixture registries and an injectable `now`).
 /// Order: head + tabs + guest note, the Getting Started ladder
 /// (byte-identical), a "More achievements" grid for released non-ladder
 /// achievements, a Moments section for released moment definitions
-/// (DEV-2819; per-tier Unlocked/Locked from `moment_clears`), then the
+/// (DEV-2819; per-tier Unlocked/Locked from `moment_clears`), a Sets
+/// section for fully-live set definitions (DEV-2126; per-member
+/// Unlocked/Locked from base-tier clears), then the
 /// "Coming soon" teaser section — the ONLY player-facing pre-release
 /// presence, carrying no name, slug, rule, or art: a CSS silhouette
 /// plus a countdown (server-rendered UTC fallback;
 /// achievement-teaser.js renders local time + remaining).
+#[allow(clippy::too_many_arguments)] // registry + per-user facts threaded for test injection
 fn achievements_body(
     user: Option<&User>,
     granted: &HashSet<(String, String)>,
     earned: &HashSet<String>,
     challenges: &[customizations::challenges::ChallengeDef],
     moments: &[MomentDef],
+    sets: &[SetDef],
+    challenge_clears: &HashSet<String>,
     moment_clears: &HashSet<(String, String)>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Markup {
@@ -303,6 +462,16 @@ fn achievements_body(
     // is registry-driven, so new definitions need no change here).
     let live_moments: Vec<&MomentDef> =
         moments.iter().filter(|def| def.release.live(now)).collect();
+    // Released sets (DEV-2126): one progress card per fully-live set,
+    // registry order — future seasons need no change here. The gate is
+    // the set's OWN release AND every member's (`set_fully_live`,
+    // fail-closed), never a teaser predicate: a set's teaser instant
+    // deliberately reveals nothing here (sets never join the teaser
+    // list).
+    let live_sets: Vec<&SetDef> = sets
+        .iter()
+        .filter(|def| set_fully_live(def, challenges, moments, now))
+        .collect();
     // Teaser windows: release instants only — no names, no slugs.
     let mut teaser_items: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
     for achievement in Achievement::ALL {
@@ -379,6 +548,16 @@ fn achievements_body(
                 }
             }
         }
+        @if !live_sets.is_empty() {
+            section class="cz-ladder-section" {
+                h2 { "Sets" }
+                div class="cz-grid cz-sets-grid" {
+                    @for def in &live_sets {
+                        (set_card(def, challenges, moments, challenge_clears, moment_clears, granted, user.is_some()))
+                    }
+                }
+            }
+        }
         @if !teaser_items.is_empty() {
             section class="cz-coming-section" {
                 h2 { "Coming soon" }
@@ -420,12 +599,36 @@ async fn cleared_moment_tiers(
     Ok(rows.into_iter().map(|row| (row.moment, row.tier)).collect())
 }
 
-/// GET /customizations/achievements — browse the Getting Started ladder.
-pub async fn achievements_page(
-    State(state): State<AppState>,
-    OptionalUser(user): OptionalUser,
+/// Base-tier challenge clears as slugs — the Sets section's member
+/// state (DEV-2126), the challenge-family twin of
+/// `cleared_moment_tiers`. Rows for defs no longer in the registry are
+/// harmless: only registry defs render.
+async fn cleared_challenge_bases(
+    pool: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+) -> cja::Result<HashSet<String>> {
+    let rows = sqlx::query!(
+        "SELECT challenge FROM challenge_clears WHERE user_id = $1 AND tier = 'base'",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to load cleared challenges")?;
+    Ok(rows.into_iter().map(|row| row.challenge).collect())
+}
+
+/// The achievements page response (DEV-2126: extracted so tests can
+/// drive it with fixture registries and an injectable `now` — the
+/// DEV-2841 `listing_response` pattern).
+pub(crate) async fn achievements_page_response(
+    state: &AppState,
+    user: Option<User>,
+    challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+    sets: &[SetDef],
+    now: chrono::DateTime<chrono::Utc>,
     page_factory: PageFactory,
-) -> ServerResult<impl IntoResponse, StatusCode> {
+) -> ServerResult<Response, StatusCode> {
     let granted = match &user {
         Some(user) => customizations::get_granted_slugs(&state.db, user.user_id)
             .await
@@ -446,18 +649,46 @@ pub async fn achievements_page(
             .wrap_err("Failed to fetch cleared moments")?,
         None => HashSet::new(),
     };
-    Ok(page_factory.create_page(
-        "Achievements".to_string(),
-        Box::new(achievements_body(
-            user.as_ref(),
-            &granted,
-            &earned,
-            customizations::challenges::production_registry(),
-            customizations::moments::production_registry(),
-            &moment_clears,
-            chrono::Utc::now(),
-        )),
-    ))
+    let challenge_clears: HashSet<String> = match &user {
+        Some(user) => cleared_challenge_bases(&state.db, user.user_id)
+            .await
+            .wrap_err("Failed to fetch cleared challenges")?,
+        None => HashSet::new(),
+    };
+    Ok(page_factory
+        .create_page(
+            "Achievements".to_string(),
+            Box::new(achievements_body(
+                user.as_ref(),
+                &granted,
+                &earned,
+                challenges,
+                moments,
+                sets,
+                &challenge_clears,
+                &moment_clears,
+                now,
+            )),
+        )
+        .into_response())
+}
+
+/// GET /customizations/achievements — browse the Getting Started ladder.
+pub async fn achievements_page(
+    State(state): State<AppState>,
+    OptionalUser(user): OptionalUser,
+    page_factory: PageFactory,
+) -> ServerResult<Response, StatusCode> {
+    achievements_page_response(
+        &state,
+        user,
+        customizations::challenges::production_registry(),
+        customizations::moments::production_registry(),
+        customizations::sets::production_registry(),
+        chrono::Utc::now(),
+        page_factory,
+    )
+    .await
 }
 
 /// The catalog page body (DEV-2119: extracted from the handler so tests
@@ -686,7 +917,7 @@ pub async fn unlock_customization(
 mod tests {
     use super::*;
     use crate::routes::test_support::{
-        create_user_session, session_user_id, signed_session_cookie,
+        create_user, create_user_session, session_user_id, signed_session_cookie,
     };
     use axum::{
         body::{Body, to_bytes},
@@ -1361,6 +1592,86 @@ mod tests {
         }]
     }
 
+    /// A set-member challenge fixture (DEV-2126): starter shape — no
+    /// reward of its own, tagged with the `fixture_set` set. Release-
+    /// parameterized (the `antelope_challenge` convention): LIVE in
+    /// every Sets test except the member-unreleased one, which passes
+    /// a scheduled release.
+    fn set_member_challenge(
+        release: crate::customizations::release::Release,
+    ) -> customizations::challenges::ChallengeDef {
+        use crate::customizations::challenges::{ChallengeCheck, ChallengeTierDef, SoloSetup};
+        customizations::challenges::ChallengeDef {
+            slug: "fixture_set_member",
+            name: "Fixture Set Member",
+            description: "Set-member challenge fixture.",
+            reward: None,
+            set: Some("fixture_set"),
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+            release,
+        }
+    }
+
+    /// A set-member moment fixture (DEV-2126): reward-less, so its own
+    /// Moments card renders its name but no art — the set card's
+    /// antelope needles stay unique to the set card. Release-
+    /// parameterized (the `set_member_challenge` convention): LIVE in
+    /// every Sets test except the moment-member-unreleased one, which
+    /// passes a scheduled release.
+    fn set_member_moment(release: crate::customizations::release::Release) -> MomentDef {
+        use crate::customizations::moments::{MomentCheck, MomentTierDef};
+        MomentDef {
+            slug: "fixture_set_moment",
+            name: "Fixture Set Moment",
+            description: "Set-member moment fixture.",
+            reward: None,
+            base: MomentTierDef {
+                name: "Base",
+                check: MomentCheck::GiantSlayer { min_advantage: 15 },
+            },
+            hard: None,
+            release,
+        }
+    }
+
+    /// A runtime-constructible two-member set (DEV-2126) over the
+    /// member fixtures, rewarding the antelope head (optionally the
+    /// tail) — the file's established achievements-page leak needle
+    /// (no ladder achievement or live surface renders it there). The
+    /// name "Fixture Season" never substring-collides with the member
+    /// names "Fixture Set Member"/"Fixture Set Moment".
+    fn fixture_set(release: crate::customizations::release::Release, tail: Option<Tail>) -> SetDef {
+        use crate::customizations::sets::{SetMember, SetReward};
+        SetDef {
+            slug: "fixture_set",
+            name: "Fixture Season",
+            description: "Fixture season description.",
+            members: Box::leak(
+                vec![
+                    SetMember {
+                        family: SetFamily::Challenge,
+                        slug: "fixture_set_member",
+                    },
+                    SetMember {
+                        family: SetFamily::Moment,
+                        slug: "fixture_set_moment",
+                    },
+                ]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Antelope,
+                tail,
+            },
+            release,
+        }
+    }
+
     /// A minimal in-memory user for signed-in body renders (the body only
     /// reads `user_id` for share hrefs; every other field is inert here).
     fn test_user() -> crate::models::user::User {
@@ -1471,6 +1782,8 @@ mod tests {
             &HashSet::new(),
             &antelope_challenge(None, future),
             &[],
+            &[],
+            &HashSet::new(),
             &HashSet::new(),
             now,
         )
@@ -1492,6 +1805,8 @@ mod tests {
             &HashSet::new(),
             &registry,
             &[],
+            &[],
+            &HashSet::new(),
             &HashSet::new(),
             now,
         )
@@ -1536,6 +1851,8 @@ mod tests {
             &HashSet::new(),
             &registry,
             &[],
+            &[],
+            &HashSet::new(),
             &HashSet::new(),
             teaser_at - chrono::Duration::hours(1),
         )
@@ -1554,6 +1871,8 @@ mod tests {
             &HashSet::new(),
             &registry,
             &[],
+            &[],
+            &HashSet::new(),
             &HashSet::new(),
             release_at + chrono::Duration::hours(1),
         )
@@ -1587,6 +1906,8 @@ mod tests {
             &HashSet::new(),
             &[],
             moments,
+            &[],
+            &HashSet::new(),
             moment_clears,
             now,
         )
@@ -2152,17 +2473,19 @@ mod tests {
     /// 4 countdown cards in the Dec 28 → Jan 1 window (the four Jan-1
     /// challenge defs), 1 each in the Jan 15 / Jan 29 / Jan 8 / Jan 22 /
     /// Feb 5 windows — sets never join the teaser list. Forbidden
-    /// strings are PER WINDOW (CI round 1): challenges never render on
-    /// this page, released or not (they live on DEV-2118's surface),
-    /// and a moment not yet live at `now` is hidden everywhere — but a
-    /// RELEASED moment legitimately renders in DEV-2819's Moments
-    /// section (name, description, tiers, reward art via the gated
-    /// route), so only the unreleased ones are forbidden. Review round
-    /// 2 extended the per-window list to each UNRELEASED Season 1
-    /// item's art path, code line, hyphenated slug, and display name,
-    /// and to each unreleased set's name and slug, so the art-path
-    /// leak checks survive the first moment going live (Jan 8), when
-    /// the blanket art-route needle must drop. No "Coming
+    /// strings are PER WINDOW (CI round 1): challenges render on this
+    /// page only as member rows of fully-live sets (names only);
+    /// everything else challenge-related stays off this page
+    /// (DEV-2118's surface), and a moment not yet live at `now` is
+    /// hidden everywhere — but a RELEASED moment legitimately renders
+    /// in DEV-2819's Moments section (name, description, tiers, reward
+    /// art via the gated route), so only the unreleased ones are
+    /// forbidden. Review round 2 extended the per-window list to each
+    /// UNRELEASED Season 1 item's art path, code line, hyphenated slug,
+    /// and display name, and to each unreleased set's name, slug, and
+    /// description, so the art-path leak checks survive the first
+    /// moment going live (Jan 8), when the blanket art-route needle
+    /// must drop. No "Coming
     /// soon" outside a window. The pure body excludes the nav shell, so
     /// this is also where the no-"Challenges"-heading and
     /// no-"Moments"-heading absence checks live (moved off the route
@@ -2171,45 +2494,55 @@ mod tests {
     fn season1_teasers_render_countdowns_only() {
         let challenges = season1_challenges();
         let moments = season1_moments();
+        let sets = crate::customizations::sets::production_registry();
         let no_grants: HashSet<(String, String)> = HashSet::new();
         let no_earns: HashSet<String> = HashSet::new();
         let no_clears: HashSet<(String, String)> = HashSet::new();
+        let no_challenge_clears: HashSet<String> = HashSet::new();
 
         // Forbidden strings computed per `now` from the REAL registries:
-        // every challenge (never on this page), every moment not yet
-        // live at `now`, and — only while no moment is live — the gated
-        // art-route blanket (a released moment prints its reward swatch
-        // from it). Once any moment is live that blanket must drop, so
-        // the per-item needles carry the art check instead: every
-        // Season 1 item still unreleased at `now` (`release > now`)
-        // forbids its art path, its `"{kind}: {slug}"` code line, its
-        // bare hyphenated slug (moment def slugs are snake_case, so
-        // the moment-name needles never cover the hyphenated art-file
-        // names), and its catalog display name. Sets never join this
-        // page either (their drops ride the members' teasers): an
-        // unreleased set's name and slug must not leak. Released items
-        // are NOT forbidden — a live moment's reward swatch
-        // legitimately renders all of these for its own items.
+        // every challenge unless a fully-live set lists it as a member
+        // (a fully-live set's member rows render the member's name),
+        // every moment not yet live at `now`, and — only while no moment
+        // and no set is live (a released moment or a live set prints its
+        // reward swatch from it) — the gated art-route blanket. Once any
+        // moment is live that blanket must drop, so the per-item needles
+        // carry the art check instead: every Season 1 item still
+        // unreleased at `now` (`release > now`) forbids its art path, its
+        // `"{kind}: {slug}"` code line, its bare hyphenated slug
+        // (moment def slugs are snake_case, so the moment-name needles
+        // never cover the hyphenated art-file names), and its catalog
+        // display name. Sets join the page only once fully live
+        // (DEV-2126): a set that is unreleased or not fully live must
+        // not leak its name, slug, or description. Released items are
+        // NOT forbidden — a live moment's reward swatch legitimately
+        // renders all of these for its own items.
         // Derived from the registries so future defs are covered
         // automatically.
         let forbidden_at = |now: chrono::DateTime<chrono::Utc>| -> Vec<String> {
-            let mut forbidden: Vec<String> = challenges
-                .iter()
-                .flat_map(|def| [def.name, def.slug, def.description])
-                .map(String::from)
-                .collect();
+            let mut forbidden: Vec<String> = Vec::new();
+            for def in challenges {
+                let in_live_set = sets.iter().any(|set| {
+                    set_fully_live(set, challenges, moments, now)
+                        && set.members.iter().any(|member| {
+                            member.family == SetFamily::Challenge && member.slug == def.slug
+                        })
+                });
+                if !in_live_set {
+                    forbidden.extend([def.name, def.slug, def.description].map(String::from));
+                }
+            }
             for def in moments {
                 if !def.release.live(now) {
                     forbidden.extend([def.name, def.slug, def.description].map(String::from));
                 }
             }
-            // Sets never join this page (their drops ride the members'
-            // teasers): the set description never renders at any wall
-            // clock, and an unreleased set's name/slug must not leak.
-            forbidden.push("Clear the base tier of all six Season 1 drops.".to_string());
-            for def in crate::customizations::sets::production_registry() {
-                if !def.release.live(now) {
-                    forbidden.extend([def.name, def.slug].map(String::from));
+            // Sets join the page only once fully live (DEV-2126): a set
+            // that is unreleased or not fully live must not leak its
+            // name, slug, or description.
+            for def in sets {
+                if !set_fully_live(def, challenges, moments, now) {
+                    forbidden.extend([def.name, def.slug, def.description].map(String::from));
                 }
             }
             for (kind, slug, release, art, _description) in season1_items() {
@@ -2220,7 +2553,14 @@ mod tests {
                     forbidden.push(season1_display_name(kind, slug).to_string());
                 }
             }
-            if !moments.iter().any(|def| def.release.live(now)) {
+            // The blanket fires only while no moment AND no fully-live set
+            // prints gated art (a released moment or a live set's reward
+            // swatch does).
+            if !moments.iter().any(|def| def.release.live(now))
+                && !sets
+                    .iter()
+                    .any(|def| set_fully_live(def, challenges, moments, now))
+            {
                 forbidden.push("/media/customizations/".to_string());
             }
             forbidden
@@ -2228,7 +2568,15 @@ mod tests {
 
         // Pre-teaser (Dec 15): nothing at all — no teaser, no Moments.
         let before = achievements_body(
-            None, &no_grants, &no_earns, challenges, moments, &no_clears, PRE_SEASON,
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            PRE_SEASON,
         )
         .into_string();
         assert!(!before.contains("Coming soon"));
@@ -2251,7 +2599,15 @@ mod tests {
         // starter set's teaser is its members').
         let dec_29 = crate::customizations::release::utc(1_798_500_000);
         let window = achievements_body(
-            None, &no_grants, &no_earns, challenges, moments, &no_clears, dec_29,
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            dec_29,
         )
         .into_string();
         assert!(window.contains("Coming soon"));
@@ -2306,7 +2662,15 @@ mod tests {
             ),
         ] {
             let page = achievements_body(
-                None, &no_grants, &no_earns, challenges, moments, &no_clears, now,
+                None,
+                &no_grants,
+                &no_earns,
+                challenges,
+                moments,
+                sets,
+                &no_challenge_clears,
+                &no_clears,
+                now,
             )
             .into_string();
             assert_eq!(
@@ -2334,7 +2698,15 @@ mod tests {
         // still-unreleased drop's art file stays absent.
         let jan_12 = crate::customizations::season1::TEASER_JAN_11 + one_day;
         let giant_slayer_live = achievements_body(
-            None, &no_grants, &no_earns, challenges, moments, &no_clears, jan_12,
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            jan_12,
         )
         .into_string();
         assert!(
@@ -2369,7 +2741,15 @@ mod tests {
         // forbidden here.
         let jan_2 = crate::customizations::release::utc(1_798_900_000);
         let after = achievements_body(
-            None, &no_grants, &no_earns, challenges, moments, &no_clears, jan_2,
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            jan_2,
         )
         .into_string();
         assert!(!after.contains("Coming soon"));
@@ -2387,6 +2767,23 @@ mod tests {
         for achievement in Achievement::GETTING_STARTED {
             assert!(after.contains(achievement.def().name));
         }
+
+        // The Starter Ladder set went fully live Jan 1 17:00Z (all three
+        // starter members release with it), so Jan 2 renders its Sets
+        // card: the section heading, the set's name, its three member
+        // names, its description, its code line, and its gated reward
+        // art (the head's `image_override`). Season One stays hidden —
+        // `forbidden_at(jan_2)` covers its needles, and survive_box is
+        // live as a challenge but challenges render only inside live
+        // sets (the conditional above skips exactly these three).
+        assert!(after.contains("<h2>Sets</h2>"), "Sets section at Jan 2");
+        assert!(after.contains("Starter Ladder"));
+        for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
+            assert!(after.contains(member_name), "{member_name} member row");
+        }
+        assert!(after.contains("Finish the three starter challenges."));
+        assert!(after.contains("head: starter-ladder"));
+        assert!(after.contains("/media/customizations/heads/starter-ladder.svg"));
     }
 
     /// DEV-2819's teaser list is family-ordered before its
@@ -2447,6 +2844,8 @@ mod tests {
             &no_earns,
             &challenges,
             &moments,
+            &[],
+            &HashSet::new(),
             &no_clears,
             now,
         )
@@ -2479,5 +2878,850 @@ mod tests {
         ] {
             assert!(!page.contains(forbidden), "leaked {forbidden:?}");
         }
+    }
+
+    // --- DEV-2126: Sets section -----------------------------------------------
+
+    /// The Sets section's HTML, sliced from its heading to the section
+    /// close (the `moments_section` pattern).
+    fn sets_section(page: &str) -> &str {
+        page.split("<h2>Sets</h2>")
+            .nth(1)
+            .expect("sets section")
+            .split("</section>")
+            .next()
+            .expect("sets section end")
+    }
+
+    /// The set-card needles that must be absent whenever a set is not
+    /// fully live (per test: member names vary — the scheduled
+    /// member's name is absent everywhere, while a live member may
+    /// render its own family card).
+    fn assert_no_set_content(page: &str) {
+        for forbidden in [
+            "<h2>Sets</h2>",
+            "cz-set",
+            "Fixture Season",
+            "Fixture season description.",
+            "Antelope",
+            "head: antelope",
+            "snakes/heads/antelope.svg",
+            "cz-set-progress",
+            " cleared",
+        ] {
+            assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+        }
+    }
+
+    /// One member row's HTML, sliced from the member's name to the next
+    /// `cz-set-member` boundary or the reward grid — structural
+    /// markers, not byte counts, so a later member's (or the set's own)
+    /// badge can never satisfy an earlier row's assertion.
+    fn member_row_html<'a>(section: &'a str, name: &str) -> &'a str {
+        let name_at = section
+            .find(name)
+            .unwrap_or_else(|| panic!("{name:?} member row missing"));
+        let row_at = section[..name_at]
+            .rfind("cz-set-member")
+            .expect("member row open");
+        let after = &section[name_at..];
+        let end = ["cz-set-member", "cz-step-rewards"]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .map(|offset| name_at + offset)
+            .unwrap_or(section.len());
+        &section[row_at..end]
+    }
+
+    /// One set card's HTML, sliced from the card open before the set's
+    /// name to the next card open (or the section end) — structural
+    /// markers, so one card's count or member row can never satisfy
+    /// another card's assertion.
+    fn set_card_html<'a>(section: &'a str, name: &str) -> &'a str {
+        let name_at = section
+            .find(name)
+            .unwrap_or_else(|| panic!("{name:?} set card missing"));
+        let card_at = section[..name_at]
+            .rfind("cz-item cz-set")
+            .expect("set card open");
+        let end = section[name_at..]
+            .find("cz-item cz-set")
+            .map(|offset| name_at + offset)
+            .unwrap_or(section.len());
+        &section[card_at..end]
+    }
+
+    /// Render the achievements body over the set-member fixtures with a
+    /// LIVE set (the DEV-2841 `render_moments_page` pattern): only the
+    /// viewer facts vary.
+    fn render_sets_body(
+        user: Option<&crate::models::user::User>,
+        granted: &HashSet<(String, String)>,
+        sets: &[SetDef],
+        challenge_clears: &HashSet<String>,
+        moment_clears: &HashSet<(String, String)>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let challenges = [set_member_challenge(
+            crate::customizations::release::Release::LIVE,
+        )];
+        let moments = [set_member_moment(
+            crate::customizations::release::Release::LIVE,
+        )];
+        achievements_body(
+            user,
+            granted,
+            &HashSet::new(),
+            &challenges,
+            &moments,
+            sets,
+            challenge_clears,
+            moment_clears,
+            now,
+        )
+        .into_string()
+    }
+
+    /// Before a set's own release, NOTHING about it renders — for
+    /// guests AND for a player who already cleared both members (the
+    /// strict hide-until-release hard rule). The member moment's own
+    /// Moments card and the ladder still render: member surfaces are
+    /// their own business; the set card is what must not exist.
+    #[test]
+    fn sets_section_hidden_before_set_release_guest_and_signed_in() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moments = [set_member_moment(Release::LIVE)];
+        let sets = [fixture_set(
+            Release::scheduled(None, now + chrono::Duration::hours(24)),
+            None,
+        )];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        // A player who already cleared BOTH members must not leak the
+        // set early.
+        let mut challenge_clears = HashSet::new();
+        challenge_clears.insert("fixture_set_member".to_string());
+        let mut moment_clears = HashSet::new();
+        moment_clears.insert(("fixture_set_moment".to_string(), "base".to_string()));
+
+        let guest = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        let signed = achievements_body(
+            Some(&test_user()),
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        )
+        .into_string();
+        for page in [&guest, &signed] {
+            assert_no_set_content(page);
+            // The member challenge's name has no surface on this page
+            // outside the set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
+            assert!(page.contains("Fixture Set Moment"), "own Moments card");
+        }
+    }
+
+    /// The fail-closed gate: a LIVE set whose challenge member is
+    /// scheduled — the registry shape `sets::validate_registry` now
+    /// rejects, rendered anyway to prove the renderer hides it on its
+    /// own. No card, no partial rows, no partial count — even for a
+    /// player with a base clear on the LIVE member.
+    #[test]
+    fn sets_section_hidden_while_any_member_unreleased() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(24),
+        ))];
+        let moments = [set_member_moment(Release::LIVE)];
+        let sets = [fixture_set(Release::LIVE, None)];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        // A base clear on the LIVE member must not drag the card out.
+        let mut moment_clears = HashSet::new();
+        moment_clears.insert(("fixture_set_moment".to_string(), "base".to_string()));
+
+        let guest = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        let signed = achievements_body(
+            Some(&test_user()),
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &moment_clears,
+            now,
+        )
+        .into_string();
+        for page in [&guest, &signed] {
+            assert_no_set_content(page);
+            // The scheduled challenge member's name is absent everywhere
+            // here: no teaser, no Moments card, no set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
+            assert!(page.contains("Fixture Set Moment"), "own Moments card");
+        }
+    }
+
+    /// The fail-closed gate's moment arm (the mirror of the
+    /// challenge-member case): a LIVE set whose MOMENT member is
+    /// scheduled — a registry shape `validate_registry` likewise
+    /// rejects — renders nothing, even for a player with a base clear
+    /// on the LIVE challenge member. The scheduled moment has no
+    /// teaser, so its name is absent everywhere.
+    #[test]
+    fn sets_section_hidden_while_moment_member_unreleased() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moments = [set_member_moment(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(24),
+        ))];
+        let sets = [fixture_set(Release::LIVE, None)];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        // A base clear on the LIVE challenge member must not drag the
+        // card out.
+        let mut challenge_clears = HashSet::new();
+        challenge_clears.insert("fixture_set_member".to_string());
+
+        let guest = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        let signed = achievements_body(
+            Some(&test_user()),
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &sets,
+            &challenge_clears,
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        for page in [&guest, &signed] {
+            assert_no_set_content(page);
+            // Neither member name renders: the scheduled moment has no
+            // teaser and no Moments card, and a LIVE challenge has no
+            // surface on this page outside the set card.
+            assert!(!page.contains("Fixture Set Member"), "leaked member name");
+            assert!(!page.contains("Fixture Set Moment"), "leaked member name");
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
+        }
+    }
+
+    /// The fail-closed gate's resolution clauses (registry drift): a
+    /// member whose slug is absent from its family's registry fails the
+    /// whole card — the challenge arm and the moment arm each — with
+    /// no partial rows or count. `validate_registry` rejects the shape
+    /// in production; the renderer hides it regardless.
+    #[test]
+    fn sets_section_hidden_while_member_unresolved() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let sets = [fixture_set(Release::LIVE, None)];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+
+        // Challenge arm: the moment member resolves and is live, the
+        // challenge member's slug is absent from the challenge registry.
+        // The live moment still renders its own Moments card.
+        let moments = [set_member_moment(Release::LIVE)];
+        let challenge_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &[],
+            &moments,
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&challenge_drift);
+        assert!(
+            !challenge_drift.contains("Fixture Set Member"),
+            "member row"
+        );
+        assert!(
+            challenge_drift.contains("Fixture Set Moment"),
+            "own Moments card"
+        );
+
+        // Moment arm: the challenge member resolves and is live, the
+        // moment member's slug is absent from the moment registry. The
+        // live challenge has no surface of its own on this page.
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moment_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &[],
+            &sets,
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&moment_drift);
+        assert!(
+            !moment_drift.contains("Fixture Set Member"),
+            "no other surface"
+        );
+        assert!(
+            !moment_drift.contains("Fixture Set Moment"),
+            "no registry entry"
+        );
+
+        for page in [&challenge_drift, &moment_drift] {
+            for achievement in Achievement::GETTING_STARTED {
+                assert!(page.contains(achievement.def().name));
+            }
+        }
+    }
+
+    /// A fully-live set's card (DEV-2126): the set's name/description,
+    /// the signed-in "{n} of {total} cleared" line, per-member
+    /// Unlocked/Locked badges from base-tier clears (the award
+    /// predicate), the reward swatch + code line, and the grant-based
+    /// set-level badge. The guest, grant, and tail sub-cases re-render
+    /// through `render_sets_body` helpers to stay under
+    /// `clippy::too_many_lines`.
+    #[test]
+    fn sets_section_released_renders_progress_members_and_reward() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        let user = test_user();
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let mut challenge_clears = HashSet::new();
+        challenge_clears.insert("fixture_set_member".to_string());
+        let moment_clears: HashSet<(String, String)> = HashSet::new();
+        let sets = [fixture_set(Release::LIVE, None)];
+
+        // Signed-in, no grants: one member cleared, the other not.
+        let page = render_sets_body(
+            Some(&user),
+            &no_grants,
+            &sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        );
+        assert!(page.contains("<h2>Sets</h2>"));
+        let section = sets_section(&page);
+        assert!(section.contains("Fixture Season"));
+        assert!(section.contains("Fixture season description."));
+        assert!(section.contains("1 of 2 cleared"));
+        let challenge_row = member_row_html(section, "Fixture Set Member");
+        assert!(challenge_row.contains("badge ok\">Unlocked"));
+        let moment_row = member_row_html(section, "Fixture Set Moment");
+        assert!(moment_row.contains("badge\">Locked"));
+        assert!(
+            section.find("Fixture Set Member") < section.find("Fixture Set Moment"),
+            "members render in registry order"
+        );
+        // The reward: display name, media-host art URL (Antelope has no
+        // `image_override` — never a `/media/customizations/` path),
+        // and code line.
+        assert!(section.contains("Antelope"));
+        assert!(section.contains("snakes/heads/antelope.svg"));
+        assert!(!section.contains("/media/customizations/heads/antelope.svg"));
+        assert!(section.contains("head: antelope"));
+        // Set-level badge: grant-based, so Locked without grants (the
+        // `cz-step-state` prefix distinguishes it from member badges).
+        assert!(section.contains("cz-step-state badge\">Locked"));
+
+        // A grant flips ONLY the set-level badge: the count and the
+        // member rows are unchanged (grant ≠ progress, honest display).
+        let mut granted = HashSet::new();
+        granted.insert((Head::KIND.to_string(), "antelope".to_string()));
+        let granted_page = render_sets_body(
+            Some(&user),
+            &granted,
+            &sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        );
+        let granted_section = sets_section(&granted_page);
+        assert!(granted_section.contains("cz-step-state badge ok\">Unlocked"));
+        assert!(granted_section.contains("1 of 2 cleared"));
+        assert!(
+            member_row_html(granted_section, "Fixture Set Member").contains("badge ok\">Unlocked")
+        );
+        assert!(member_row_html(granted_section, "Fixture Set Moment").contains("badge\">Locked"));
+
+        // Guest: the card renders with both member rows Locked and NO
+        // progress count (a guest's "0 of 6" is noise).
+        let guest_page = render_sets_body(
+            None,
+            &no_grants,
+            &sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        );
+        let guest_section = sets_section(&guest_page);
+        assert!(guest_section.contains("Fixture Season"));
+        assert!(!guest_section.contains("cz-set-progress"));
+        assert!(!guest_section.contains(" cleared"));
+        assert!(member_row_html(guest_section, "Fixture Set Member").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
+
+        // A tail reward: the tail swatch, code line, and art render too.
+        let tail_sets = [fixture_set(Release::LIVE, Some(Tail::Antelope))];
+        let tail_page = render_sets_body(
+            Some(&user),
+            &no_grants,
+            &tail_sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        );
+        let tail_section = sets_section(&tail_page);
+        assert!(tail_section.contains("tail: antelope"));
+        assert!(tail_section.contains("snakes/tails/antelope.svg"));
+    }
+
+    /// Multiple seasons coexist: two live sets render independently (in
+    /// registry order, each counting only its own members) while a
+    /// scheduled-future third stays entirely absent. The moment member
+    /// is base-cleared, so the moment-only set proves a cleared moment
+    /// advances its set, and every count and member badge is asserted
+    /// inside its own card boundary.
+    #[test]
+    fn multiple_sets_render_independently() {
+        use crate::customizations::release::Release;
+        use crate::customizations::sets::{SetMember, SetReward};
+        let now = chrono::Utc::now();
+        let user = test_user();
+        let mut challenge_clears = HashSet::new();
+        challenge_clears.insert("fixture_set_member".to_string());
+        // A base-cleared moment member: the moment family's progress
+        // must advance its set (a renderer that always treats moment
+        // members as Locked fails here).
+        let mut moment_clears = HashSet::new();
+        moment_clears.insert(("fixture_set_moment".to_string(), "base".to_string()));
+        let set_two = SetDef {
+            slug: "fixture_set_two",
+            name: "Fixture Season Two",
+            description: "Fixture season two description.",
+            members: Box::leak(
+                vec![SetMember {
+                    family: SetFamily::Moment,
+                    slug: "fixture_set_moment",
+                }]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Antelope,
+                tail: None,
+            },
+            release: Release::LIVE,
+        };
+        let set_three = SetDef {
+            slug: "fixture_set_three",
+            name: "Fixture Season Three",
+            description: "Fixture season three description.",
+            members: Box::leak(
+                vec![SetMember {
+                    family: SetFamily::Moment,
+                    slug: "fixture_set_moment",
+                }]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Antelope,
+                tail: None,
+            },
+            release: Release::scheduled(None, now + chrono::Duration::hours(24)),
+        };
+        let sets = [fixture_set(Release::LIVE, None), set_two, set_three];
+
+        let page = render_sets_body(
+            Some(&user),
+            &HashSet::new(),
+            &sets,
+            &challenge_clears,
+            &moment_clears,
+            now,
+        );
+        let section = sets_section(&page);
+        assert_eq!(
+            section.matches("cz-item cz-set").count(),
+            2,
+            "exactly two live set cards"
+        );
+        assert!(
+            section.find("Fixture Season") < section.find("Fixture Season Two"),
+            "cards render in registry order"
+        );
+        // Each card counts only its own members, inside its own card
+        // boundary: set A has both members cleared (challenge +
+        // moment), the moment-only set B its one member.
+        let set_a = set_card_html(section, "Fixture Season");
+        assert!(set_a.contains("2 of 2 cleared"));
+        assert!(member_row_html(set_a, "Fixture Set Member").contains("badge ok\">Unlocked"));
+        assert!(member_row_html(set_a, "Fixture Set Moment").contains("badge ok\">Unlocked"));
+        let set_b = set_card_html(section, "Fixture Season Two");
+        assert!(set_b.contains("1 of 1 cleared"));
+        assert!(member_row_html(set_b, "Fixture Set Moment").contains("badge ok\">Unlocked"));
+        // The scheduled-future third set leaks nothing.
+        assert!(!page.contains("Fixture Season Three"));
+        assert!(!page.contains("Fixture season three description."));
+    }
+
+    /// The real registries at the real release instants (guest): the
+    /// Starter Ladder card appears Jan 1 with its three member names,
+    /// description, code line, and gated reward art; Season One appears
+    /// Feb 5 with all six member names and its art — and no teaser
+    /// section remains after the last release.
+    #[test]
+    fn season1_sets_section_follows_set_release() {
+        let challenges = season1_challenges();
+        let moments = season1_moments();
+        let sets = crate::customizations::sets::production_registry();
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        let no_challenge_clears: HashSet<String> = HashSet::new();
+        let no_clears: HashSet<(String, String)> = HashSet::new();
+        let member_name = |slug: &str| {
+            challenges
+                .iter()
+                .find(|def| def.slug == slug)
+                .map(|def| def.name)
+                .or_else(|| {
+                    moments
+                        .iter()
+                        .find(|def| def.slug == slug)
+                        .map(|def| def.name)
+                })
+                .unwrap_or_else(|| panic!("member {slug} unresolved"))
+        };
+        let season_one_members = [
+            "survive_box",
+            "max_snake",
+            "corners_frame",
+            "giant_slayer",
+            "clean_sweep",
+            "double_kill",
+        ];
+
+        // Jan 1 + 1h: the Starter Ladder set is fully live (all three
+        // starter members release with it); Season One is not.
+        let jan_1 = crate::customizations::season1::RELEASE_JAN_01 + chrono::Duration::hours(1);
+        let early = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            jan_1,
+        )
+        .into_string();
+        assert!(early.contains("<h2>Sets</h2>"));
+        let early_section = sets_section(&early);
+        assert!(early_section.contains("Starter Ladder"));
+        for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
+            assert!(
+                early_section.contains(member_name),
+                "{member_name} member row"
+            );
+        }
+        assert!(early_section.contains("Finish the three starter challenges."));
+        assert!(early_section.contains("head: starter-ladder"));
+        assert!(early_section.contains("/media/customizations/heads/starter-ladder.svg"));
+        // Season One: nothing — survive_box is live as a challenge, but
+        // challenges render on this page only inside live sets.
+        assert!(!early.contains("Season One"));
+        assert!(!early.contains("season-one"));
+        assert!(!early.contains("Clear the base tier of all six Season 1 drops."));
+        for slug in season_one_members {
+            let name = member_name(slug);
+            assert!(!early.contains(name), "{name} leaked before Season One");
+        }
+
+        // Feb 5 + 1h: both cards; the last release has passed, so no
+        // "Coming soon" section remains.
+        let feb_5 = crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1);
+        let late = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            challenges,
+            moments,
+            sets,
+            &no_challenge_clears,
+            &no_clears,
+            feb_5,
+        )
+        .into_string();
+        assert!(!late.contains("Coming soon"));
+        let late_section = sets_section(&late);
+        assert!(late_section.contains("Starter Ladder"));
+        assert!(late_section.contains("Season One"));
+        for slug in season_one_members {
+            let name = member_name(slug);
+            assert!(late_section.contains(name), "{name} member row");
+        }
+        assert!(late_section.contains("/media/customizations/heads/season-one.svg"));
+    }
+
+    /// Base-tier challenge clears only — the exact predicate the award
+    /// path reads. A hard-only row never counts: the both-tier rows on
+    /// one challenge collapse to a single slug in the `HashSet`, so a
+    /// hard-only row on a distinct challenge is what detects a dropped
+    /// tier filter.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn cleared_challenge_bases_reads_base_only(db: sqlx::PgPool) {
+        let session = create_user_session(&db, 169311, false).await;
+        let user = session_user_id(&db, session).await;
+        let rows = [
+            ("fixture_set_member", "base"),
+            ("fixture_set_member", "hard"),
+            ("fixture_hard_only", "hard"),
+        ];
+        for (challenge, tier) in rows {
+            sqlx::query(
+                "INSERT INTO challenge_clears (user_id, challenge, tier) VALUES ($1, $2, $3)",
+            )
+            .bind(user)
+            .bind(challenge)
+            .bind(tier)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let cleared = cleared_challenge_bases(&db, user).await.unwrap();
+        let expected: HashSet<String> = ["fixture_set_member".to_string()].into();
+        assert_eq!(cleared, expected);
+    }
+
+    /// A page factory for the response-level tests (the
+    /// `routes/challenges.rs` pattern).
+    fn test_page_factory() -> PageFactory {
+        PageFactory {
+            flash: crate::components::flash::Flash {
+                message: None,
+                flash_type: None,
+            },
+            user: None,
+            path: "/customizations/achievements".to_string(),
+            base_url: "http://localhost:3000".to_string(),
+            unread_count: None,
+        }
+    }
+
+    /// The response seam (fixture registries + injectable `now`, guest
+    /// and a signed-in player with a seeded base clear): an unreleased
+    /// set leaks nothing through the full response path either.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn achievements_page_response_hides_unreleased_set(db: sqlx::PgPool) {
+        use crate::customizations::release::Release;
+        let state = AppState::test_from_pool(db.clone());
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moments = [set_member_moment(Release::LIVE)];
+        let sets = [fixture_set(
+            Release::scheduled(None, now + chrono::Duration::hours(24)),
+            None,
+        )];
+
+        let guest = achievements_page_response(
+            &state,
+            None,
+            &challenges,
+            &moments,
+            &sets,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest.status(), StatusCode::OK);
+        let guest_page = html(guest).await;
+
+        // A seeded base challenge clear does not leak the set early.
+        let user = create_user(&db, 169321, false).await;
+        sqlx::query(
+            "INSERT INTO challenge_clears (user_id, challenge, tier) VALUES ($1, 'fixture_set_member', 'base')",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        let user_model = crate::models::user::get_user_by_id(&state.db, user)
+            .await
+            .unwrap()
+            .expect("user");
+        let signed = achievements_page_response(
+            &state,
+            Some(user_model),
+            &challenges,
+            &moments,
+            &sets,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed_page = html(signed).await;
+
+        for page in [&guest_page, &signed_page] {
+            for forbidden in [
+                "Fixture Season",
+                "Fixture season description.",
+                "Fixture Set Member",
+                "cz-set",
+                "Antelope",
+                "head: antelope",
+                "snakes/heads/antelope.svg",
+            ] {
+                assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+            }
+            // The page still works otherwise.
+            assert!(page.contains("Getting Started"));
+            assert!(page.contains("Fixture Set Moment"), "own Moments card");
+        }
+    }
+
+    /// The response seam with a live set: the DB-loaded per-user facts
+    /// (base-only clear counting, hard-only moments staying Locked, the
+    /// grant-based set badge) all flow into the rendered page. Guests
+    /// get the card without the count line.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn achievements_page_response_renders_set_progress(db: sqlx::PgPool) {
+        use crate::customizations::release::Release;
+        let state = AppState::test_from_pool(db.clone());
+        let now = chrono::Utc::now();
+        let challenges = [set_member_challenge(Release::LIVE)];
+        let moments = [set_member_moment(Release::LIVE)];
+        let sets = [fixture_set(Release::LIVE, None)];
+
+        let user = create_user(&db, 169331, false).await;
+        sqlx::query(
+            "INSERT INTO challenge_clears (user_id, challenge, tier) VALUES ($1, 'fixture_set_member', 'base')",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        // A HARD-only moment clear: literal state — never Unlocked,
+        // never counted.
+        sqlx::query(
+            "INSERT INTO moment_clears (user_id, moment, tier) VALUES ($1, 'fixture_set_moment', 'hard')",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, 'head', 'antelope', 'set')",
+        )
+        .bind(user)
+        .execute(&db)
+        .await
+        .unwrap();
+        let user_model = crate::models::user::get_user_by_id(&state.db, user)
+            .await
+            .unwrap()
+            .expect("user");
+        let signed = achievements_page_response(
+            &state,
+            Some(user_model),
+            &challenges,
+            &moments,
+            &sets,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed_page = html(signed).await;
+        assert!(signed_page.contains("Fixture Season"));
+        let section = sets_section(&signed_page);
+        assert!(section.contains("1 of 2 cleared"));
+        assert!(member_row_html(section, "Fixture Set Member").contains("badge ok\">Unlocked"));
+        assert!(member_row_html(section, "Fixture Set Moment").contains("badge\">Locked"));
+        assert!(section.contains("head: antelope"));
+        assert!(section.contains("snakes/heads/antelope.svg"));
+        assert!(section.contains("cz-step-state badge ok\">Unlocked"));
+
+        // Guest: no count line, both member rows Locked, card present.
+        let guest = achievements_page_response(
+            &state,
+            None,
+            &challenges,
+            &moments,
+            &sets,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest.status(), StatusCode::OK);
+        let guest_page = html(guest).await;
+        let guest_section = sets_section(&guest_page);
+        assert!(guest_section.contains("Fixture Season"));
+        assert!(!guest_section.contains("cz-set-progress"));
+        assert!(member_row_html(guest_section, "Fixture Set Member").contains("badge\">Locked"));
+        assert!(member_row_html(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
     }
 }

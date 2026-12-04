@@ -147,7 +147,10 @@ const SEASON_ONE: SetDef = SetDef {
 /// challenge with `set: Some(s)` must appear in the members of set `s`
 /// and `s` must exist; a challenge member whose own `set` is `Some(x)`
 /// must have `x == set.slug`. Reward-bearing members with `set: None`
-/// (the Season One drops) are legal.
+/// (the Season One drops) are legal. A live (unscheduled) set with
+/// any scheduled member is rejected outright (DEV-2126): live sets
+/// render member names and counts immediately (the Sets card,
+/// DEV-2841's reward line), so a scheduled member would leak.
 ///
 /// Reward items must resolve to a servable customization PNG URL — the
 /// same belt-and-braces guard the other families carry. Unreachable
@@ -269,6 +272,35 @@ pub fn validate_registry(
                     ));
                 }
                 _ => {}
+            }
+        }
+        // A LIVE (unscheduled) set renders immediately — the DEV-2126 Sets
+        // card prints member names and an "N of M" count, and DEV-2841's
+        // reward line prints "finish all N" — so a scheduled member would
+        // leak its name and inflate the visible count before it releases.
+        // Fail closed at definition time: every member of a live set must
+        // itself be unscheduled (symmetric with the scheduled-set rules
+        // above, which need scheduled members with max release == the set's).
+        if def.release.schedule().is_none() {
+            for member in def.members {
+                let member_scheduled = match member.family {
+                    SetFamily::Challenge => challenges
+                        .iter()
+                        .find(|challenge| challenge.slug == member.slug)
+                        .is_some_and(|challenge| challenge.release.schedule().is_some()),
+                    SetFamily::Moment => moments
+                        .iter()
+                        .find(|moment| moment.slug == member.slug)
+                        .is_some_and(|moment| moment.release.schedule().is_some()),
+                };
+                if member_scheduled {
+                    return Err(format!(
+                        "set {} is live but member {} {} is scheduled",
+                        def.slug,
+                        family_name(member.family),
+                        member.slug
+                    ));
+                }
             }
         }
         let head_slug = def.reward.head.slug();
@@ -825,6 +857,92 @@ mod tests {
             validate_registry(&[early], std::slice::from_ref(&scheduled_member), &[])
                 .unwrap_err()
                 .contains("releases at")
+        );
+
+        // A LIVE set with a scheduled member: rejected — a live set's card
+        // and reward line render member names and counts immediately, so
+        // a scheduled member would leak (the DEV-2126 fail-closed rule).
+        let live_with_scheduled = fixture_set(
+            "live_with_scheduled",
+            vec![SetMember {
+                family: SetFamily::Challenge,
+                slug: "scheduled_member",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert!(
+            validate_registry(
+                &[live_with_scheduled],
+                std::slice::from_ref(&scheduled_member),
+                &[]
+            )
+            .unwrap_err()
+            .contains(
+                "live_with_scheduled is live but member challenge scheduled_member is scheduled"
+            )
+        );
+        // The positive shape: a LIVE set over LIVE members still validates.
+        let live_over_live = fixture_set(
+            "live_over_live",
+            vec![SetMember {
+                family: SetFamily::Challenge,
+                slug: "c1",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert_eq!(
+            validate_registry(&[live_over_live], &challenges, &[]),
+            Ok(())
+        );
+
+        // A LIVE set with a scheduled MOMENT member: the moment arm of
+        // the same fail-closed rule — a live set's card and reward line
+        // render member names and counts immediately, so a scheduled
+        // member would leak whichever family it belongs to.
+        let scheduled_moment = MomentDef {
+            slug: "scheduled_moment",
+            name: "Scheduled moment member",
+            description: "Releases with the set.",
+            reward: None,
+            base: MomentTierDef {
+                name: "Base",
+                check: MomentCheck::GiantSlayer { min_advantage: 1 },
+            },
+            hard: None,
+            release: Release::scheduled(None, utc(1_800_000_000)),
+        };
+        let live_with_scheduled_moment = fixture_set(
+            "live_with_scheduled_moment",
+            vec![SetMember {
+                family: SetFamily::Moment,
+                slug: "scheduled_moment",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert!(
+            validate_registry(&[live_with_scheduled_moment], &[], &[scheduled_moment])
+                .unwrap_err()
+                .contains(
+                    "live_with_scheduled_moment is live but member moment scheduled_moment is scheduled"
+                )
+        );
+        // The positive shape: a LIVE set over a LIVE moment member
+        // validates too.
+        let live_over_live_moment = fixture_set(
+            "live_over_live_moment",
+            vec![SetMember {
+                family: SetFamily::Moment,
+                slug: "m1",
+            }],
+            Head::Frog,
+            Release::LIVE,
+        );
+        assert_eq!(
+            validate_registry(&[live_over_live_moment], &[], &[member_moment("m1")]),
+            Ok(())
         );
 
         // A scheduled set with no scheduled member: rejected.
