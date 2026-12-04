@@ -557,14 +557,13 @@ async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
     assert!(!events[0].contains_key("play_username"));
 }
 
-/// A user already holding `username`, linked to some other GitHub account.
-async fn seed_user_with_username(pool: &PgPool, username: &str, github_id: i64) -> Uuid {
+/// A user already holding `username` (no GitHub identity linked).
+async fn seed_user_with_username(pool: &PgPool, username: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO users (username, external_github_id, github_login) VALUES ($1, $2, $1)
+        "INSERT INTO users (username) VALUES ($1)
          RETURNING user_id",
     )
     .bind(username)
-    .bind(github_id)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -610,7 +609,7 @@ async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgP
     let github = github_mocks().await;
     // The arena user already exists under a different handle, linked to the
     // mock GitHub account whose login has since changed to `cli-login`.
-    let user_id = seed_user_with_username(&pool, "old-handle", MOCK_GITHUB_ID).await;
+    let user_id = seed_user_with_username(&pool, "old-handle").await;
     sqlx::query(
         "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, 'old-handle')",
     )
@@ -647,7 +646,7 @@ async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgP
 /// an existing arena username.
 async fn assert_username_taken_refusal(pool: &PgPool, is_cli: bool) {
     let github = github_mocks().await;
-    seed_user_with_username(pool, "CLI-Login", 7_777_001).await;
+    seed_user_with_username(pool, "CLI-Login").await;
     let fx = Fixture::new(pool.clone(), &github, is_cli).await;
 
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
@@ -670,13 +669,8 @@ async fn assert_username_taken_refusal(pool: &PgPool, is_cli: bool) {
             .await
             .unwrap();
     assert_eq!(identities, 0);
-    let users =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE external_github_id = $1")
-            .bind(MOCK_GITHUB_ID)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert_eq!(users, 0);
+    // Only the seeded `CLI-Login` holder exists: no user was created.
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM users").await, 1);
     // No token minted: the refusal returns before the CLI branch.
     assert_eq!(count(pool, "SELECT COUNT(*) FROM api_tokens").await, 0);
 }

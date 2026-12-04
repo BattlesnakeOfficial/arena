@@ -105,16 +105,12 @@ async function collectExpectedRows(
   );
 }
 
-async function insertUser(
-  externalId: number,
-  login: string,
-  displayName: string | null,
-): Promise<string> {
+async function insertUser(username: string, displayName: string | null): Promise<string> {
   const rows = await query<{ user_id: string }>(
-    `INSERT INTO users (external_github_id, github_login, display_name)
-     VALUES ($1, $2, $3)
+    `INSERT INTO users (username, display_name)
+     VALUES ($1, $2)
      RETURNING user_id`,
-    [externalId, login, displayName],
+    [username, displayName],
   );
   return rows[0].user_id;
 }
@@ -143,41 +139,33 @@ test.describe.serial('Player Directory', () => {
     // Sorts after every other spec's `testuser_*` rows, so the whole seeded
     // block stays contiguous in the directory's fixed ordering.
     const prefix = `zzplayer-${Date.now()}`;
-    // `createMockUser` allocates `Date.now() * 1000 + random(0..999)`, and
-    // `external_github_id` is BIGINT UNIQUE. Start well clear of that band so
-    // a spec minting a mock user in the same millisecond can't collide with
-    // this seed under `fullyParallel`.
-    const idBase = Date.now() * 1000 + 500_000;
 
     try {
-      const activeId = await insertUser(idBase + 1, `${prefix}-a-active`, `${prefix}-a-active`);
+      const activeId = await insertUser(`${prefix}-a-active`, `${prefix}-a-active`);
       await giveActiveSnake(activeId, 'Active Snake');
 
       // Only a paused entry — listed among all players, absent from active.
-      const pausedId = await insertUser(idBase + 2, `${prefix}-b-paused`, null);
+      const pausedId = await insertUser(`${prefix}-b-paused`, null);
       await giveActiveSnake(pausedId, 'Paused Snake', true);
 
       // No snakes at all.
-      await insertUser(idBase + 3, `${prefix}-c-snakeless`, null);
+      await insertUser(`${prefix}-c-snakeless`, null);
 
-      // Two GitHub logins that differ only by case. Usernames are unique
-      // case-insensitively, so the expand-phase fill trigger suffixes the
-      // later one (`-TWIN-2`); directory links still carry the UUID.
-      const firstTwinId = await insertUser(idBase + 4, `${prefix}-twin`, `${prefix}-d-twin-one`);
+      // Two usernames that differ only by case and a suffix (usernames are
+      // unique case-insensitively); directory links still carry the UUID.
+      const firstTwinId = await insertUser(`${prefix}-twin`, `${prefix}-d-twin-one`);
       const secondTwinId = await insertUser(
-        idBase + 5,
-        `${prefix}-TWIN`,
+        `${prefix}-TWIN-2`,
         `${prefix}-e-twin-two`,
       );
 
       // 51 active players — one more than a page — to exercise the pager.
       await query(
-        `INSERT INTO users (external_github_id, github_login, display_name)
-         SELECT $1::bigint + i,
-                $2 || '-page-' || to_char(i, 'FM000'),
-                $2 || '-page-' || to_char(i, 'FM000')
+        `INSERT INTO users (username, display_name)
+         SELECT $1 || '-page-' || to_char(i, 'FM000'),
+                $1 || '-page-' || to_char(i, 'FM000')
          FROM generate_series(0, 50) AS i`,
-        [idBase + 100, prefix],
+        [prefix],
       );
       await query(
         `INSERT INTO battlesnakes (user_id, name, url)

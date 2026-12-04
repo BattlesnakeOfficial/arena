@@ -854,14 +854,11 @@ mod tests {
     use crate::routes::test_support::signed_session_cookie;
 
     async fn profile_user(pool: &PgPool, github_id: i64) -> Uuid {
-        sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(github_id)
-        .bind(format!("profile-ach-{github_id}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("profile-ach-{github_id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn profile_snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {

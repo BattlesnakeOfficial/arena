@@ -521,8 +521,8 @@ mod tests {
 
     async fn create_test_user(pool: &PgPool) -> cja::Result<Uuid> {
         let row = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (42424242, 'customization-tester')
+            "INSERT INTO users (username)
+             VALUES ('customization-tester')
              RETURNING user_id"
         )
         .fetch_one(pool)
@@ -626,8 +626,10 @@ mod tests {
         use chrono::{TimeZone as _, Utc};
         let owner = create_test_user(&pool).await?;
         let other = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login) VALUES (42424243, 'other-customization-tester') RETURNING user_id"
-        ).fetch_one(&pool).await?;
+            "INSERT INTO users (username) VALUES ('other-customization-tester') RETURNING user_id"
+        )
+        .fetch_one(&pool)
+        .await?;
         let snake = sqlx::query_scalar!(
             "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'Week Snake', 'https://example.com') RETURNING battlesnake_id", owner
         ).fetch_one(&pool).await?;
@@ -848,8 +850,10 @@ mod tests {
     async fn failed_backfill_batch_rolls_back_credit_and_cursor(pool: PgPool) -> cja::Result<()> {
         let a = create_test_user(&pool).await?;
         let b = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login) VALUES (42424243, 'poison-tester') RETURNING user_id"
-        ).fetch_one(&pool).await?;
+            "INSERT INTO users (username) VALUES ('poison-tester') RETURNING user_id"
+        )
+        .fetch_one(&pool)
+        .await?;
         let (normal, poisoned) = if a < b { (a, b) } else { (b, a) };
         let start = chrono::Utc::now() - chrono::Duration::hours(4);
         sqlx::query!(
@@ -1195,11 +1199,14 @@ mod tests {
                 .current();
             let mut users = Vec::new();
             for owner in 0..2 {
-                users.push(sqlx::query_scalar!(
-                    "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-                    4_000_000_i64 + i64::from(case) * 2 + owner as i64,
-                    format!("property-{case}-{owner}"),
-                ).fetch_one(&pool).await?);
+                users.push(
+                    sqlx::query_scalar!(
+                        "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+                        format!("property-{case}-{owner}"),
+                    )
+                    .fetch_one(&pool)
+                    .await?,
+                );
             }
             let mut snakes = Vec::new();
             for (index, owner) in [0, 0, 1].into_iter().enumerate() {

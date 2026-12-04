@@ -198,15 +198,14 @@ mod tests {
     use super::*;
 
     async fn create_snake(pool: &PgPool) -> cja::Result<Uuid> {
-        create_snake_as(pool, 4242, "tag-test-user").await
+        create_snake_as(pool, "tag-test-user").await
     }
 
-    async fn create_snake_as(pool: &PgPool, github_id: i64, login: &str) -> cja::Result<Uuid> {
+    async fn create_snake_as(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
         let user = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2)
+            "INSERT INTO users (username)
+             VALUES ($1)
              RETURNING user_id",
-            github_id,
             login
         )
         .fetch_one(pool)
@@ -249,7 +248,7 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn batch_fetch_groups_by_snake_and_matches_single(pool: PgPool) -> cja::Result<()> {
         let snake_a = create_snake(&pool).await?;
-        let snake_b = create_snake_as(&pool, 4243, "tag-test-user-b").await?;
+        let snake_b = create_snake_as(&pool, "tag-test-user-b").await?;
         let catalog = get_tag_catalog(&pool).await?;
 
         // Snake A gets two tags, snake B gets one different tag.

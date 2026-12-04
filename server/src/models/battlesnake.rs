@@ -1159,12 +1159,11 @@ mod tests {
         assert!(validate_name(&"é".repeat(MAX_NAME_LEN)).is_ok());
     }
 
-    async fn create_user(pool: &PgPool, github_id: i64, login: &str) -> cja::Result<Uuid> {
+    async fn create_user(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
         let row = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2)
+            "INSERT INTO users (username)
+             VALUES ($1)
              RETURNING user_id",
-            github_id,
             login
         )
         .fetch_one(pool)
@@ -1195,8 +1194,8 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn retirement_restores_only_entries_it_disabled(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 262001, "retire-owner").await?;
-        let other = create_user(&pool, 262002, "retire-other").await?;
+        let owner = create_user(&pool, "retire-owner").await?;
+        let other = create_user(&pool, "retire-other").await?;
         let snake = create_snake(&pool, owner, "Retire Test", Visibility::Public).await?;
         let mut entries = Vec::new();
         for (index, reason) in [None, Some("manual"), Some("health")].iter().enumerate() {
@@ -1401,7 +1400,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn count_public_battlesnakes_excludes_private(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8001, "count-owner").await?;
+        let owner = create_user(&pool, "count-owner").await?;
         create_snake(&pool, owner, "Alpha", Visibility::Public).await?;
         create_snake(&pool, owner, "Beta", Visibility::Public).await?;
         create_snake(&pool, owner, "Hidden", Visibility::Private).await?;
@@ -1422,8 +1421,8 @@ mod tests {
     async fn paginated_public_battlesnakes_exclude_private_and_join_owner(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let first_owner = create_user(&pool, 8101, "first-owner").await?;
-        let second_owner = create_user(&pool, 8102, "second-owner").await?;
+        let first_owner = create_user(&pool, "first-owner").await?;
+        let second_owner = create_user(&pool, "second-owner").await?;
 
         create_snake(&pool, first_owner, "Anaconda", Visibility::Public).await?;
         create_snake(&pool, second_owner, "Boa", Visibility::Public).await?;
@@ -1452,7 +1451,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn paginated_public_battlesnakes_honor_page_boundaries(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8201, "page-owner").await?;
+        let owner = create_user(&pool, "page-owner").await?;
         for i in 0..5 {
             create_snake(&pool, owner, &format!("Snake {i:02}"), Visibility::Public).await?;
         }
@@ -1489,8 +1488,8 @@ mod tests {
     async fn public_query_searches_name_and_owner_and_excludes_owner(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let excluded = create_user(&pool, 8301, "excluded-owner").await?;
-        let included = create_user(&pool, 8302, "NeedleOwner").await?;
+        let excluded = create_user(&pool, "excluded-owner").await?;
+        let included = create_user(&pool, "NeedleOwner").await?;
         create_snake(&pool, excluded, "Needle Snake", Visibility::Public).await?;
         create_snake(&pool, included, "Ordinary", Visibility::Public).await?;
         create_snake(&pool, included, "Needle Hidden", Visibility::Private).await?;
@@ -1605,8 +1604,8 @@ mod tests {
         use crate::models::game::{add_battlesnake_to_game, add_leaderboard_entry_to_game};
         use crate::models::game_battlesnake::{AddBattlesnakeToGame, get_battlesnakes_by_game_id};
 
-        let owner = create_user(&pool, 8401, "delete-owner").await?;
-        let rival_owner = create_user(&pool, 8402, "rival-owner").await?;
+        let owner = create_user(&pool, "delete-owner").await?;
+        let rival_owner = create_user(&pool, "rival-owner").await?;
         let doomed = create_snake(&pool, owner, "Doomed", Visibility::Public).await?;
         let rival = create_snake(&pool, rival_owner, "Rival", Visibility::Public).await?;
 
@@ -1675,8 +1674,8 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn deleted_battlesnake_is_hidden_from_active_queries(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8501, "hidden-owner").await?;
-        let other = create_user(&pool, 8502, "hidden-other").await?;
+        let owner = create_user(&pool, "hidden-owner").await?;
+        let other = create_user(&pool, "hidden-other").await?;
         let live = create_snake(&pool, owner, "Live", Visibility::Public).await?;
         let gone = create_snake(&pool, owner, "Gone", Visibility::Public).await?;
         assert_eq!(
@@ -1759,7 +1758,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn deleted_battlesnake_name_can_be_reused(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8601, "reuse-owner").await?;
+        let owner = create_user(&pool, "reuse-owner").await?;
         let first = create_snake(&pool, owner, "Reuse", Visibility::Public).await?;
         delete_battlesnake(&pool, first, owner).await?;
 
@@ -1786,8 +1785,8 @@ mod tests {
     async fn delete_refuses_active_tournaments_and_withdraws_from_unopened_ones(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let owner = create_user(&pool, 8701, "tourney-owner").await?;
-        let other = create_user(&pool, 8702, "tourney-other").await?;
+        let owner = create_user(&pool, "tourney-owner").await?;
+        let other = create_user(&pool, "tourney-other").await?;
         let doomed = create_snake(&pool, owner, "Doomed", Visibility::Public).await?;
         let a = create_snake(&pool, other, "A", Visibility::Public).await?;
         let b = create_snake(&pool, other, "B", Visibility::Public).await?;
@@ -1852,8 +1851,8 @@ mod tests {
     async fn retire_refuses_active_tournaments_and_withdraws_created_registrations(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let owner = create_user(&pool, 262010, "retire-tournament-owner").await?;
-        let other = create_user(&pool, 262011, "retire-tournament-other").await?;
+        let owner = create_user(&pool, "retire-tournament-owner").await?;
+        let other = create_user(&pool, "retire-tournament-other").await?;
         let snake = create_snake(&pool, owner, "Retiring", Visibility::Public).await?;
         let first = create_snake(&pool, other, "First", Visibility::Public).await?;
         let last = create_snake(&pool, other, "Last", Visibility::Public).await?;
@@ -1912,7 +1911,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn deleted_snake_leaderboard_entry_cannot_be_resumed(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8801, "resume-owner").await?;
+        let owner = create_user(&pool, "resume-owner").await?;
         let doomed = create_snake(&pool, owner, "Doomed", Visibility::Public).await?;
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('Resume Test') RETURNING leaderboard_id"
@@ -2010,7 +2009,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn hosting_mark_follows_url_updates(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8901, "hosting-owner").await?;
+        let owner = create_user(&pool, "hosting-owner").await?;
         let client = create_hosting_client(&pool, "Softmax Host", &["softmax.com"]).await?;
 
         // Marked snake on-domain.
@@ -2067,7 +2066,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn hosting_mark_kept_on_same_url_and_name_only_edit(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8902, "hosting-owner-2").await?;
+        let owner = create_user(&pool, "hosting-owner-2").await?;
         let client = create_hosting_client(&pool, "Softmax Host 2", &["softmax.com"]).await?;
         let snake = snake_with_url(&pool, owner, "Hosting Case 2", "https://softmax.com/s").await?;
         assert_eq!(
@@ -2084,7 +2083,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn mark_refuses_when_url_changed_since_check(pool: PgPool) -> cja::Result<()> {
-        let owner = create_user(&pool, 8903, "hosting-owner-3").await?;
+        let owner = create_user(&pool, "hosting-owner-3").await?;
         let client = create_hosting_client(&pool, "Softmax Host 3", &["softmax.com"]).await?;
         // Snake stored OFF-domain; the caller domain-checked a different
         // URL — the deterministic pin of the EvalPlanQual race guard.
@@ -2108,8 +2107,8 @@ mod tests {
     async fn mark_hosting_outcomes_for_missing_other_owner_and_conflict(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let owner = create_user(&pool, 8904, "hosting-owner-4").await?;
-        let stranger = create_user(&pool, 8905, "hosting-owner-5").await?;
+        let owner = create_user(&pool, "hosting-owner-4").await?;
+        let stranger = create_user(&pool, "hosting-owner-5").await?;
         let client_a = create_hosting_client(&pool, "Host A", &["a.example"]).await?;
         let client_b = create_hosting_client(&pool, "Host B", &["b.example"]).await?;
 

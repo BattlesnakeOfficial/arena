@@ -150,12 +150,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    async fn user(pool: &PgPool, id: i64, login: &str) -> cja::Result<Uuid> {
+    async fn user(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
         )
-        .bind(id)
         .bind(login)
         .fetch_one(pool)
         .await?)
@@ -367,7 +366,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn weaker_second_snake_does_not_change_score(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "best").await?;
+        let user_id = user(&pool, "best").await?;
         let board_id = board(&pool).await?;
         entry(&pool, user_id, board_id, 16.0, 10).await?;
         let before = get_global_player_score(&pool, user_id).await?.unwrap();
@@ -397,7 +396,7 @@ mod tests {
                 .new_tree(&mut runner)
                 .map_err(|error| color_eyre::eyre::eyre!("{error}"))?
                 .current();
-            let user_id = user(&pool, 1000 + case, &format!("property-{case}")).await?;
+            let user_id = user(&pool, &format!("property-{case}")).await?;
             for (board_id, score) in boards.iter().zip(scores).take(count) {
                 entry(&pool, user_id, *board_id, score, 10).await?;
             }
@@ -416,7 +415,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn nine_games_do_not_qualify_ten_do(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "threshold").await?;
+        let user_id = user(&pool, "threshold").await?;
         let (_, entry_id) = entry(&pool, user_id, board(&pool).await?, 16.0, 9).await?;
         assert!(get_global_player_score(&pool, user_id).await?.is_none());
         assert_eq!(count_global_players(&pool).await?, 0);
@@ -438,7 +437,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn disabled_entry_is_excluded(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "entry-disabled").await?;
+        let user_id = user(&pool, "entry-disabled").await?;
         let (_, entry_id) = entry(&pool, user_id, board(&pool).await?, 16.0, 10).await?;
         sqlx::query(
             "UPDATE leaderboard_registrations r SET disabled_at = now() FROM leaderboard_entries le WHERE le.leaderboard_entry_id = $1 AND r.leaderboard_id = le.leaderboard_id AND r.battlesnake_id = le.battlesnake_id",
@@ -452,7 +451,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn disabled_board_is_excluded(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "board-disabled").await?;
+        let user_id = user(&pool, "board-disabled").await?;
         let board_id = board(&pool).await?;
         entry(&pool, user_id, board_id, 16.0, 10).await?;
         sqlx::query("UPDATE leaderboards SET disabled_at = now() WHERE leaderboard_id = $1")
@@ -465,7 +464,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn deleted_snake_is_excluded(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "deleted").await?;
+        let user_id = user(&pool, "deleted").await?;
         let (snake_id, _) = entry(&pool, user_id, board(&pool).await?, 16.0, 10).await?;
         sqlx::query("UPDATE battlesnakes SET deleted_at = now() WHERE battlesnake_id = $1")
             .bind(snake_id)
@@ -479,7 +478,7 @@ mod tests {
     async fn private_snake_counts_and_empty_boards_are_in_denominator(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "private").await?;
+        let user_id = user(&pool, "private").await?;
         let (snake_id, _) = entry(&pool, user_id, board(&pool).await?, 16.0, 10).await?;
         sqlx::query("UPDATE battlesnakes SET visibility = 'private' WHERE battlesnake_id = $1")
             .bind(snake_id)
@@ -498,8 +497,8 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn count_page_and_profile_agree(pool: PgPool) -> cja::Result<()> {
-        let ranked = user(&pool, 1, "ranked").await?;
-        let unranked = user(&pool, 2, "unranked").await?;
+        let ranked = user(&pool, "ranked").await?;
+        let unranked = user(&pool, "unranked").await?;
         entry(&pool, ranked, board(&pool).await?, 16.0, 10).await?;
         assert_eq!(count_global_players(&pool).await?, 1);
         let page = get_global_players_paginated(&pool, 0, 50).await?;
@@ -512,10 +511,10 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn ties_sort_by_public_name_then_username(pool: PgPool) -> cja::Result<()> {
         let board_id = board(&pool).await?;
-        let a = user(&pool, 1, "zed").await?;
-        let b = user(&pool, 2, "bee").await?;
-        let c = user(&pool, 3, "ace").await?;
-        let d = user(&pool, 4, "bee").await?;
+        let a = user(&pool, "zed").await?;
+        let b = user(&pool, "bee").await?;
+        let c = user(&pool, "ace").await?;
+        let d = user(&pool, "bee-2").await?;
         for user_id in [a, b, c, d] {
             entry(&pool, user_id, board_id, 15.0, 10).await?;
         }
@@ -523,10 +522,9 @@ mod tests {
             .bind([a, b, d])
             .execute(&pool)
             .await?;
-        // The fill trigger deduped the two "bee" seeds into distinct
-        // usernames ("bee" for the first-inserted row, "bee-2" for the
-        // second), so the LOWER(username) order key breaks the tie
-        // deterministically and the uuid tie-break never fires.
+        // Distinct usernames under a shared display name: the
+        // LOWER(username) order key breaks the tie deterministically and the
+        // uuid tie-break never fires.
         let page = get_global_players_paginated(&pool, 0, 50).await?;
         assert_eq!(
             page.iter().map(|row| row.score.user_id).collect::<Vec<_>>(),
@@ -542,8 +540,8 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn committed_rating_changes_are_visible_to_both_players(pool: PgPool) -> cja::Result<()> {
         let board_id = board(&pool).await?;
-        let first = user(&pool, 1, "first").await?;
-        let second = user(&pool, 2, "second").await?;
+        let first = user(&pool, "first").await?;
+        let second = user(&pool, "second").await?;
         let (_, first_entry) = entry(&pool, first, board_id, 10.0, 10).await?;
         let (_, second_entry) = entry(&pool, second, board_id, 10.0, 10).await?;
         let mut tx = pool.begin().await?;
@@ -571,7 +569,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn active_season_entries_count_like_today(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "active").await?;
+        let user_id = user(&pool, "active").await?;
         let board_id = board(&pool).await?;
         entry(&pool, user_id, board_id, 20.0, 10).await?;
         entry(&pool, user_id, board_id, 15.0, 10).await?;
@@ -590,7 +588,7 @@ mod tests {
     async fn gap_and_future_leagues_contribute_nothing(pool: PgPool) -> cja::Result<()> {
         let baseline = active_public_count(&pool).await?;
         assert_eq!(baseline, 4);
-        let user_id = user(&pool, 1, "gap").await?;
+        let user_id = user(&pool, "gap").await?;
 
         let active = league(&pool, "Active").await?;
         entry(&pool, user_id, active, 20.0, 10).await?;
@@ -646,7 +644,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn past_season_entries_do_not_count(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "past").await?;
+        let user_id = user(&pool, "past").await?;
         let lb = league(&pool, "Seasoned").await?;
         let past = preseason(&pool, lb).await?;
         sqlx::query(
@@ -677,7 +675,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn private_and_disabled_leagues_do_not_count(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "private-disabled").await?;
+        let user_id = user(&pool, "private-disabled").await?;
         let public = league(&pool, "Public").await?;
         entry(&pool, user_id, public, 20.0, 10).await?;
         let private: Uuid = sqlx::query_scalar(
@@ -719,7 +717,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn left_registration_entries_do_not_count(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "left").await?;
+        let user_id = user(&pool, "left").await?;
         let lb = board(&pool).await?;
         let snake = snake_for(&pool, user_id).await?;
         entry_in_season(&pool, snake, lb, preseason(&pool, lb).await?, 70.0, 10).await?;
@@ -746,7 +744,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn rollover_switches_scores_without_a_job(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "rollover").await?;
+        let user_id = user(&pool, "rollover").await?;
         let lb = league(&pool, "Rolling").await?;
         let first = preseason(&pool, lb).await?;
         sqlx::query(
@@ -790,7 +788,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn min_games_filters_within_active_season(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool, 1, "min-games").await?;
+        let user_id = user(&pool, "min-games").await?;
         let lb = board(&pool).await?;
         entry(&pool, user_id, lb, 99.0, 9).await?;
         entry(&pool, user_id, lb, 20.0, 10).await?;
@@ -851,8 +849,8 @@ mod tests {
         )
         .fetch_all(&pool)
         .await?;
-        let first = user(&pool, 1, "first").await?;
-        let second = user(&pool, 2, "second").await?;
+        let first = user(&pool, "first").await?;
+        let second = user(&pool, "second").await?;
         for (i, board_id) in boards.iter().enumerate() {
             entry(&pool, first, *board_id, 10.0 + i as f64, 10).await?;
             entry(&pool, first, *board_id, 5.25 + i as f64, 12).await?;

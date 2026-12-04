@@ -1240,10 +1240,9 @@ mod moderation_tests {
 
     async fn create_user_row(pool: &PgPool, github_id: i64, is_admin: bool) -> cja::Result<Uuid> {
         let row = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login, is_admin)
-             VALUES ($1, $2, $3)
+            "INSERT INTO users (username, is_admin)
+             VALUES ($1, $2)
              RETURNING user_id",
-            github_id,
             format!("gh-user-{github_id}"),
             is_admin,
         )

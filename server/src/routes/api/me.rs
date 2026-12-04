@@ -35,15 +35,6 @@ pub async fn me(
 
     let base_url = state.config.base_url.trim_end_matches('/');
     let user = auth.user();
-    let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to load GitHub identity for /api/me: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error".to_string(),
-            )
-        })?;
     let response = MeResponse {
         id: user.user_id,
         username: user.username.clone(),
@@ -66,6 +57,15 @@ pub async fn me(
     // always have it. The user's email follows the same empty-as-null rule
     // as the other profile fields.
     if auth.has(Permission::EmailRead) {
+        let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to load GitHub identity for /api/me: {e:#}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".to_string(),
+                )
+            })?;
         let email = identity.and_then(|i| i.github_email).unwrap_or_default();
         value["email"] = non_empty(&email).into();
     }
@@ -144,8 +144,8 @@ mod tests {
     /// current login differs from the arena username; returns the user id.
     async fn create_full_user(pool: &PgPool) -> Uuid {
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login, display_name, pronouns, country)
-             VALUES (9961001, 'gh-me', 'Display Person', 'they/them', 'CA')
+            "INSERT INTO users (username, display_name, pronouns, country)
+             VALUES ('gh-me', 'Display Person', 'they/them', 'CA')
              RETURNING user_id",
         )
         .fetch_one(pool)
@@ -235,8 +235,8 @@ mod tests {
         let app = app(&state);
         // Rely on column defaults: display_name NULL, pronouns '', country ''.
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9961003, 'gh-bare')
+            "INSERT INTO users (username)
+             VALUES ('gh-bare')
              RETURNING user_id",
         )
         .fetch_one(&pool)
@@ -273,6 +273,8 @@ mod tests {
         let (status, body) = send(&app, "/api/me", Some(&token.secret), None).await;
         assert_eq!(status, StatusCode::OK, "body: {body}");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["id"], user_id.to_string());
+        assert_eq!(json["username"], "gh-me");
         // The key is absent, not null: the user's email must not leak.
         assert!(json.get("email").is_none());
     }
@@ -282,8 +284,8 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
         let bare: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9961004, 'gh-no-email') RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ('gh-no-email') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await

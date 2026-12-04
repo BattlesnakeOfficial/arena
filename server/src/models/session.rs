@@ -624,14 +624,12 @@ mod pending_form_data_tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
-    async fn seed_user(pool: &PgPool, github_id: i64, login: &str) -> cja::Result<Uuid> {
-        let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(github_id)
-        .bind(login)
-        .fetch_one(pool)
-        .await?;
+    async fn seed_user(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
+        let user_id: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+                .bind(login)
+                .fetch_one(pool)
+                .await?;
 
         Ok(user_id)
     }
@@ -643,8 +641,8 @@ mod pending_form_data_tests {
     /// unsaved snake name/URL to the next person who signs in.
     #[sqlx::test(migrations = "../migrations")]
     async fn logout_clears_the_previous_users_form_draft(pool: PgPool) -> cja::Result<()> {
-        let alice = seed_user(&pool, 9101, "alice").await?;
-        let bob = seed_user(&pool, 9102, "bob").await?;
+        let alice = seed_user(&pool, "alice").await?;
+        let bob = seed_user(&pool, "bob").await?;
 
         let anon = create_session(&pool).await?;
         let alice_session = rotate_session(&pool, anon.session_id, alice).await?;

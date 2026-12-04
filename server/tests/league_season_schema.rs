@@ -61,6 +61,8 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    // Pre-DEV-2850 schema (migrated only up to 20261121120000): users still
+    // carries the legacy GitHub columns and has no username.
     let user: Uuid = sqlx::query_scalar("INSERT INTO users (external_github_id, github_login) VALUES (2636, 'season-test') RETURNING user_id")
         .fetch_one(&pool).await.unwrap();
     let snake: Uuid = sqlx::query_scalar("INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'Fixture Snake', 'https://example.com') RETURNING battlesnake_id")
@@ -242,8 +244,11 @@ async fn seasons_enforce_ranges_and_entries_bind_their_season(pool: PgPool) {
     .unwrap();
     let preseason: Uuid = sqlx::query_scalar("SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1 AND name = 'Preseason'")
         .bind(league).fetch_one(&pool).await.unwrap();
-    let user: Uuid = sqlx::query_scalar("INSERT INTO users (external_github_id, github_login) VALUES (2637, 'season-test') RETURNING user_id")
-        .fetch_one(&pool).await.unwrap();
+    let user: Uuid =
+        sqlx::query_scalar("INSERT INTO users (username) VALUES ('season-test') RETURNING user_id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let snake: Uuid = sqlx::query_scalar("INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'Fixture Snake', 'https://example.com') RETURNING battlesnake_id")
         .bind(user).fetch_one(&pool).await.unwrap();
     let entry: Uuid = sqlx::query_scalar("INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id) VALUES ($1, $2, $3) RETURNING leaderboard_entry_id")
@@ -396,6 +401,8 @@ async fn seasons_enforce_ranges_and_entries_bind_their_season(pool: PgPool) {
 async fn registration_backfill_carries_entry_state(pool: PgPool) {
     migrate_before(&pool, PR2_CONTRACT).await.unwrap();
 
+    // Pre-DEV-2850 schema (migrated only up to PR2_CONTRACT): users still
+    // carries the legacy GitHub columns and has no username.
     let user: Uuid = sqlx::query_scalar("INSERT INTO users (external_github_id, github_login) VALUES (2660, 'registration-backfill') RETURNING user_id")
         .fetch_one(&pool).await.unwrap();
     let mut leagues = Vec::new();

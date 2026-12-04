@@ -2714,12 +2714,11 @@ mod tests {
 
     // Raw (non-macro) queries so the fixtures don't need entries in the sqlx
     // offline cache.
-    async fn fixture_user(pool: &PgPool, github_id: i64, login: &str) -> cja::Result<Uuid> {
+    async fn fixture_user(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
         let user_id = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
         )
-        .bind(github_id)
         .bind(login)
         .bind("test-token")
         .fetch_one(pool)
@@ -2758,7 +2757,7 @@ mod tests {
     async fn per_user_cap_and_dupes_enforced_inside_locked_transaction(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let user_id = fixture_user(&pool, 1, "capped-user").await?;
+        let user_id = fixture_user(&pool, "capped-user").await?;
         let snake_1 = fixture_snake(&pool, user_id, "snake-1").await?;
         let snake_2 = fixture_snake(&pool, user_id, "snake-2").await?;
         let t = tournament::create_tournament(&pool, user_id, create_params(1)).await?;
@@ -2797,12 +2796,12 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn total_registration_cap_refuses_the_129th_snake(pool: PgPool) -> cja::Result<()> {
-        let owner = fixture_user(&pool, 999, "owner").await?;
+        let owner = fixture_user(&pool, "owner").await?;
         let t = tournament::create_tournament(&pool, owner, create_params(32)).await?;
 
         // Fill the tournament to the 128-snake cap: 4 users x 32 snakes.
         for u in 0..4i64 {
-            let filler = fixture_user(&pool, u, &format!("filler-{u}")).await?;
+            let filler = fixture_user(&pool, &format!("filler-{u}")).await?;
             sqlx::query(
                 "INSERT INTO battlesnakes (user_id, name, url)
                  SELECT $1, 'snake-' || g, 'http://example.com' FROM generate_series(1, 32) g",
@@ -2858,8 +2857,8 @@ mod tests {
             .expect("asset router")
             .into_router();
 
-        let owner = fixture_user(&pool, 1, "cup-organizer").await?;
-        let participant = fixture_user(&pool, 2, "participant").await?;
+        let owner = fixture_user(&pool, "cup-organizer").await?;
+        let participant = fixture_user(&pool, "participant").await?;
         let participant_snake = fixture_snake(&pool, participant, "participant-snake").await?;
         let outsider_session = create_user_session(&pool, 3, false).await;
         let outsider = session_user_id(&pool, outsider_session).await;
@@ -3047,7 +3046,7 @@ mod tests {
     async fn start_with_one_registration_is_refused_under_the_lock(
         pool: PgPool,
     ) -> cja::Result<()> {
-        let user_id = fixture_user(&pool, 10, "starter").await?;
+        let user_id = fixture_user(&pool, "starter").await?;
         let snake = fixture_snake(&pool, user_id, "lonely-snake").await?;
         let t = tournament::create_tournament(&pool, user_id, create_params(2)).await?;
         tournament::set_tournament_status(
@@ -3087,7 +3086,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn double_start_gets_a_friendly_refusal_not_a_raw_error(pool: PgPool) -> cja::Result<()> {
-        let user_id = fixture_user(&pool, 11, "double-starter").await?;
+        let user_id = fixture_user(&pool, "double-starter").await?;
         let t = tournament::create_tournament(&pool, user_id, create_params(2)).await?;
         tournament::set_tournament_status(
             &pool,

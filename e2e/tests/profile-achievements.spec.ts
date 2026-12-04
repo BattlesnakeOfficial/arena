@@ -15,9 +15,9 @@ test.afterEach(async () => {
 
 async function seedUser(login: string): Promise<string> {
   const [user] = await query<{ user_id: string }>(
-    `INSERT INTO users (external_github_id, github_login)
-     VALUES ($1, $2) RETURNING user_id`,
-    [Date.now() * 1000 + Math.floor(Math.random() * 1000), login],
+    `INSERT INTO users (username)
+     VALUES ($1) RETURNING user_id`,
+    [login],
   );
   seededUsers.push(user.user_id);
   return user.user_id;
