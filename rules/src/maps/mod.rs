@@ -25,8 +25,9 @@
 //! as engine `GameMode`s (their hook impls are fixture-proven only) —
 //! the engine's `apply_turn`/`spawn_food` stay the production pipeline,
 //! byte-identical (pinned by the prod-mode game fixtures). Arena's
-//! server never runs the hooks; the registered maps
-//! (`battlesnake map list`) it serves take the engine pipeline only.
+//! server never runs the hooks; its games (standard/royale/…) take the
+//! engine pipeline only — the hz maps here are `battlesnake play`
+//! map games, not server modes.
 //! The integration test `rules/tests/map_fixtures.rs` proves the hooks
 //! against Go fixtures in Go's order.
 //!
@@ -70,7 +71,9 @@
 
 pub mod empty;
 pub mod hazards;
+pub mod helpers;
 pub mod meta;
+pub mod rivers_and_bridges;
 pub mod rng;
 pub mod royale;
 pub mod snail_mode;
@@ -148,6 +151,19 @@ pub trait GameMap: Send + Sync {
     ) -> Result<(), RulesError> {
         Ok(())
     }
+    /// True when this map's own `setup_board` refuses wrong board sizes
+    /// and player counts, with Go's text — i.e. when Go's `SetupBoard`
+    /// for this map begins with `m.Meta().Validate(...)` (at 87e094e:
+    /// `hz_hazard_pits` and the five rivers/islands maps only). When
+    /// true, the CLI skips its own snake-count pre-flight for this map
+    /// so every refusal is the map's own. **Set this whenever your
+    /// `setup_board` starts with `self.meta().validate(...)`** — the
+    /// registry drift test
+    /// (`owns_player_and_size_refusals_matches_setup_refusals`) fails a
+    /// map whose flag and behavior disagree. Default false.
+    fn owns_player_and_size_refusals(&self) -> bool {
+        false
+    }
 }
 
 /// All registered maps. Order is the CLI's "valid maps: …" listing
@@ -160,6 +176,9 @@ static REGISTRY: &[&dyn GameMap] = &[
     &hazards::InnerBorderHazardsMap as &dyn GameMap,
     &hazards::ConcentricRingsHazardsMap as &dyn GameMap,
     &hazards::ColumnsHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::RiverAndBridgesMediumHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::RiverAndBridgesLargeHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -189,7 +208,10 @@ mod tests {
                 "snail_mode",
                 "hz_inner_wall",
                 "hz_rings",
-                "hz_columns"
+                "hz_columns",
+                "hz_rivers_bridges",
+                "hz_rivers_bridges_lg",
+                "hz_rivers_bridges_xl"
             ]
         );
         // Unique.
@@ -350,11 +372,16 @@ mod tests {
     }
 
     /// The map layer's 16 cap (Go's `MaxPlayers`): every registered map
-    /// refuses 17 snakes on 7x7 with `TooManySnakes` — while the rules
+    /// refuses 17 snakes with a player-count error — while the rules
     /// level, `create_default_board_state` with the same 17 on 7x7, is
     /// `Ok` (random placement has no cap; capacity 24 ≥ 17). The two
     /// layers must keep disagreeing: the cap belongs to the map/CLI,
-    /// not the rules.
+    /// not the rules. Maps that own their refusals
+    /// (`owns_player_and_size_refusals` — the rivers maps) enforce
+    /// their own smaller `MaxPlayers` through `Meta().Validate`'s
+    /// players text instead, at their own supported size (Go's exact
+    /// behavior — their `SetupBoard` validates size before count, so
+    /// 7x7 would report the size text, not the cap).
     #[test]
     fn map_layer_caps_sixteen_but_rules_level_does_not() {
         let settings = MapSettings {
@@ -364,16 +391,30 @@ mod tests {
         };
         let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
 
-        for map_id in crate::maps::ids() {
-            let err = get_map(map_id)
-                .unwrap()
-                .setup_board(7, 7, &ids, &settings)
-                .unwrap_err();
-            assert_eq!(
-                err,
-                crate::types::RulesError::TooManySnakes,
-                "{map_id}: 17 snakes on 7x7"
-            );
+        for map in REGISTRY {
+            let err = map.setup_board(7, 7, &ids, &settings).unwrap_err();
+            if map.owns_player_and_size_refusals() {
+                let size = (3..=27)
+                    .find(|&s| map.meta().validate(s, s, 1).is_ok())
+                    .expect("every registered map supports a square size");
+                let err = map.setup_board(size, size, &ids, &settings).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "This map can only be played with 1-{} players",
+                        map.meta().max_players
+                    ),
+                    "{}: 17 snakes at {size}x{size}",
+                    map.id()
+                );
+            } else {
+                assert_eq!(
+                    err,
+                    crate::types::RulesError::TooManySnakes,
+                    "{}: 17 snakes on 7x7",
+                    map.id()
+                );
+            }
         }
 
         let mut rng = crate::maps::MinRand;
@@ -404,5 +445,48 @@ mod tests {
         let grid: std::collections::BTreeSet<i32> =
             board.snakes.iter().map(|s| s.head().y).collect();
         assert_eq!(grid, [1, 4, 6, 9].into_iter().collect());
+    }
+
+    /// Flag/behavior drift test: for every registered map, calling
+    /// `setup_board` at a supported square size with ZERO snakes must
+    /// produce the players refusal (Go's `Meta().Validate` text)
+    /// exactly when `owns_player_and_size_refusals()` is true. The size
+    /// text ("played on these board sizes") can't false-match the
+    /// players-shaped predicate. Two-way: a map whose setup refuses 0
+    /// snakes with the players text must return true, and every map
+    /// returning true must produce exactly that refusal.
+    #[test]
+    fn owns_player_and_size_refusals_matches_setup_refusals() {
+        let settings = MapSettings {
+            standard: StandardSettings::default(),
+            shrink_every_n_turns: 25,
+            rand: MapRand::Min,
+        };
+
+        for map in REGISTRY {
+            let supported = (3..=27)
+                .find(|&s| map.meta().validate(s, s, 1).is_ok())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{}: no square size in 3..=27 — a future map that doesn't \
+                         support one must update this test deliberately",
+                        map.id()
+                    )
+                });
+            let result = map.setup_board(supported, supported, &[], &settings);
+            let refusal = matches!(&result, Err(e) if {
+                let text = e.to_string();
+                text.contains("can only be played with") && text.ends_with("players")
+            });
+            assert_eq!(
+                refusal,
+                map.owns_player_and_size_refusals(),
+                "{}: flag ({}) and setup behavior disagree — 0 snakes at \
+                 {supported}x{supported} gives {:?}",
+                map.id(),
+                map.owns_player_and_size_refusals(),
+                result.err().map(|e| e.to_string())
+            );
+        }
     }
 }

@@ -167,7 +167,17 @@ pub fn validate(args: &PlayArgs, verbose: bool) -> Result<PlayConfig> {
     }
     let resolved = mode::resolve_mode(&args.gametype, args.map.as_deref())?;
     let snakes = mode::pair_snakes(&args.names, &args.urls, names::generate)?;
-    mode::validate_snake_count(&resolved, args.width, args.height, snakes.len())?;
+    // Maps whose Go `SetupBoard` begins with `Meta().Validate` (the
+    // rivers maps — `owns_player_and_size_refusals`) refuse wrong sizes
+    // and player counts with Go's own text from `setup_board`, so the
+    // CLI's snake-count pre-flight must NOT preempt them (Binding Rule
+    // 5 of DEV-2797: a gate here would refuse boards Go runs, and
+    // `run_game` builds the board before any snake HTTP, so the map's
+    // refusal always reaches the user first).
+    let map_owns_refusals = map_owns_player_and_size_refusals(&resolved);
+    if !map_owns_refusals {
+        mode::validate_snake_count(&resolved, args.width, args.height, snakes.len())?;
+    }
     if resolved.mode == GameMode::Royale && args.shrink_every_n_turns < 1 {
         return Err(eyre!(
             "shrinkEveryNTurns must be at least 1 in royale games (got {})",
@@ -215,6 +225,17 @@ pub fn validate(args: &PlayArgs, verbose: bool) -> Result<PlayConfig> {
             None
         },
     })
+}
+
+/// Whether the resolved game's map owns its player/size refusals
+/// (`GameMap::owns_player_and_size_refusals` — Go maps whose
+/// `SetupBoard` begins with `Meta().Validate`). Private helper for
+/// `validate`'s pre-flight skip; see DEV-2797's Binding Rule 5.
+fn map_owns_player_and_size_refusals(resolved: &mode::ResolvedGame) -> bool {
+    resolved
+        .map
+        .and_then(rules::maps::get_map)
+        .is_some_and(|m| m.owns_player_and_size_refusals())
 }
 
 /// Go defaults the seed to `time.Now().UTC().UnixNano()`; nanosecond

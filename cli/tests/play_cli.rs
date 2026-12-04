@@ -546,6 +546,185 @@ fn hazard_map_any_size_games_and_the_go_refusal() {
     );
 }
 
+/// DEV-2797: the three rivers maps run full games at their own sizes
+/// (11x11, 19x19, 25x25) — two CYCLE snakes against one threaded
+/// localhost MockSnake, exit 0, clean transport, a completion line, and
+/// a non-empty hazards point list in the viewmap (the rivers laid at
+/// setup).
+#[test]
+fn rivers_maps_complete_at_their_sizes() {
+    for (map_id, size) in [
+        ("hz_rivers_bridges", 11),
+        ("hz_rivers_bridges_lg", 19),
+        ("hz_rivers_bridges_xl", 25),
+    ] {
+        let snake = MockSnake::spawn();
+        let size_str = size.to_string();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                &size_str,
+                "-H",
+                &size_str,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
+/// DEV-2797: the rivers maps refuse exactly what Go's `Meta().Validate`
+/// refuses, with Go's text, through `create_map_game`'s Display path —
+/// no `Ruleset(` debug leak, no arena pre-flight text, no
+/// "isn't available yet" (the maps are registered). Unreachable URLs
+/// are fine: the board is built before any HTTP. The 0-snake row works
+/// because `validate` skips its "at least one battlesnake" check for
+/// maps that own their refusals.
+#[test]
+fn rivers_maps_refuse_what_go_refuses() {
+    let urls = |count: usize| {
+        let mut args: Vec<&str> = Vec::new();
+        for _ in 0..count {
+            args.extend(["-u", "http://127.0.0.1:1"]);
+        }
+        args
+    };
+
+    // (args, expected Go text) — every row must exit 1.
+    let mut rows: Vec<(Vec<String>, &str)> = Vec::new();
+    for (w, h, text) in [
+        (
+            "9",
+            "9",
+            "This map can only be played on these board sizes: 11x11",
+        ),
+        (
+            "19",
+            "19",
+            "This map can only be played on these board sizes: 11x11",
+        ),
+    ] {
+        let mut args = vec!["play", "-m", "hz_rivers_bridges", "-W", w, "-H", h];
+        args.extend(urls(1));
+        rows.push((args.iter().map(|s| s.to_string()).collect(), text));
+    }
+    {
+        // lg at the default 11x11.
+        let mut args = vec!["play", "-m", "hz_rivers_bridges_lg"];
+        args.extend(urls(2));
+        rows.push((
+            args.iter().map(|s| s.to_string()).collect(),
+            "This map can only be played on these board sizes: 19x19",
+        ));
+    }
+    {
+        let mut args = vec!["play", "-m", "hz_rivers_bridges_xl", "-W", "19", "-H", "25"];
+        args.extend(urls(1));
+        rows.push((
+            args.iter().map(|s| s.to_string()).collect(),
+            "This map can only be played on these board sizes: 25x25",
+        ));
+    }
+    {
+        // 9 snakes on medium: max+1.
+        let mut args = vec!["play", "-m", "hz_rivers_bridges"];
+        args.extend(urls(9));
+        rows.push((
+            args.iter().map(|s| s.to_string()).collect(),
+            "This map can only be played with 1-8 players",
+        ));
+    }
+    for count in [13, 17] {
+        let mut args = vec!["play", "-m", "hz_rivers_bridges_xl", "-W", "25", "-H", "25"];
+        args.extend(urls(count));
+        rows.push((
+            args.iter().map(|s| s.to_string()).collect(),
+            "This map can only be played with 1-12 players",
+        ));
+    }
+    {
+        // 0 snakes: the minimum edge (validate skips its own check for
+        // maps that own refusals, so the map's text is what surfaces).
+        rows.push((
+            ["play", "-m", "hz_rivers_bridges"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            "This map can only be played with 1-8 players",
+        ));
+    }
+
+    for (args, text) in rows {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_play(&args, &[]);
+        assert_eq!(
+            out.status,
+            1,
+            "{}: exit status\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("Error: map 'hz_rivers_bridges"),
+            "{}: the refusal wraps through create_map_game:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains(text),
+            "{}: Go's refusal text missing:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Ruleset("),
+            "{}: no Debug leak:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            !out.stderr
+                .contains("too many snakes for fixed start positions"),
+            "{}: no arena pre-flight text:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("isn't available yet"),
+            "{}: the map is registered:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+    }
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();
