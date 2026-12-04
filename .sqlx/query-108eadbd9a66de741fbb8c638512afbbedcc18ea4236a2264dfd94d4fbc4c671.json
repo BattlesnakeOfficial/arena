@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT b.battlesnake_id AS \"materialized_battlesnake_id?\",\n               ia.username,\n               u.username AS \"claimant_login?\",\n               u.user_id AS \"claimant_user_id?\"\n        FROM imported_snakes s\n        JOIN imported_accounts ia ON ia.imported_account_id = s.imported_account_id\n        LEFT JOIN battlesnakes b\n          ON b.battlesnake_id = s.materialized_battlesnake_id AND b.deleted_at IS NULL\n        LEFT JOIN users u ON u.user_id = ia.claimed_by_user_id\n        WHERE s.play_snake_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "materialized_battlesnake_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "username",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "claimant_login?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "claimant_user_id?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "108eadbd9a66de741fbb8c638512afbbedcc18ea4236a2264dfd94d4fbc4c671"
+}

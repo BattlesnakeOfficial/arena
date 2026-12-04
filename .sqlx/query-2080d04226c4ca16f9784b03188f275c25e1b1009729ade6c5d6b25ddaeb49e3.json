@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            t.tournament_id,\n            t.name,\n            u.username as owner_login,\n            COALESCE(NULLIF(u.display_name, ''), u.username) as \"owner_name!\",\n            t.status as \"status: TournamentStatus\",\n            t.game_type,\n            COUNT(r.registration_id) as \"registration_count!\",\n            t.created_at\n        FROM tournaments t\n        JOIN users u ON t.user_id = u.user_id\n        LEFT JOIN tournament_registrations r ON r.tournament_id = t.tournament_id\n        WHERE t.visibility = 'public'\n           OR t.user_id = $1\n           OR EXISTS (\n               SELECT 1 FROM tournament_registrations tr\n               WHERE tr.tournament_id = t.tournament_id AND tr.user_id = $1\n           )\n        GROUP BY t.tournament_id, u.username, u.display_name\n        ORDER BY t.created_at DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tournament_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_login",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "status: TournamentStatus",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "game_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "registration_count!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "2080d04226c4ca16f9784b03188f275c25e1b1009729ade6c5d6b25ddaeb49e3"
+}

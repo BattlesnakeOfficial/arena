@@ -886,12 +886,7 @@ mod tests {
         );
 
         // GitHub email wins when present.
-        sqlx::query!(
-            "UPDATE users SET github_email = 'gh@example.com' WHERE user_id = $1",
-            user_a,
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_a, Some("gh@example.com")).await;
         assert_eq!(
             owner_notification_email(&mut *pool.acquire().await?, snake_a)
                 .await?

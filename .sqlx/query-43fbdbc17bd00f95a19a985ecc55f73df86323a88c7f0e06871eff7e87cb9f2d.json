@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                u.user_id,\n                u.username,\n                COALESCE(NULLIF(u.display_name, ''), u.username) AS \"public_name!\"\n            FROM users u\n            WHERE (strpos(lower(u.username), lower($3)) > 0\n                 OR strpos(lower(COALESCE(u.display_name, '')), lower($3)) > 0)\n            ORDER BY\n                LOWER(COALESCE(NULLIF(u.display_name, ''), u.username)) ASC,\n                LOWER(u.username) ASC,\n                u.user_id ASC\n            LIMIT $1 OFFSET $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "username",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "public_name!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "43fbdbc17bd00f95a19a985ecc55f73df86323a88c7f0e06871eff7e87cb9f2d"
+}

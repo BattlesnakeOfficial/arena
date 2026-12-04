@@ -1020,7 +1020,7 @@ async fn prepare_run(
     // players-based detectors fail closed on shrunk rosters.
     let rows = sqlx::query!(
         r#"SELECT gb.game_battlesnake_id, gb.placement, bs.user_id AS "user_id!",
-                  bs.name AS snake_name, bs.visibility, u.github_login AS "login?",
+                  bs.name AS snake_name, bs.visibility, u.username AS "login?",
                   COALESCE(gb.battlesnake_id, le.battlesnake_id) AS "snake_id!"
            FROM game_battlesnakes gb
            LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id

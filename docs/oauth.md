@@ -174,6 +174,30 @@ bearer token:
 curl -s {base}/api/me -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
+`/api/me` returns the player's profile:
+
+```json
+{
+  "id": "4f0a3c2e-1111-4222-8333-444455556666",
+  "username": "octocat",
+  "github_login": "octocat",
+  "display_name": "The Octocat",
+  "avatar_url": "https://avatars.githubusercontent.com/u/583231",
+  "pronouns": null,
+  "country": "US",
+  "profile_url": "{base}/users/octocat",
+  "created_at": "2026-10-14T00:00:00Z",
+  "email": "octocat@example.com"
+}
+```
+
+- `username` is the player's Battlesnake handle — unique, and it does not
+  change when they rename their GitHub account. Prefer it for display.
+- `github_login` is the linked GitHub account's *current* login, or `null`
+  when the player has no GitHub account linked.
+- `email` is present only when the token holds `email.read` (and may be
+  `null`); empty profile fields are `null`.
+
 Access tokens do not expire. They are revoked when the player revokes your
 app or the grant's token.
 

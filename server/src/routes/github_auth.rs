@@ -19,7 +19,7 @@ use crate::{
             clear_github_oauth_state, clear_post_login_redirect, disassociate_user_from_session,
             set_github_oauth_state_with_cli, take_post_login_redirect,
         },
-        user::create_or_update_user,
+        user::{self, GithubLoginOutcome},
     },
     state::AppState,
 };
@@ -179,15 +179,24 @@ pub async fn github_auth_callback(
         .await
         .wrap_err("Failed to parse GitHub user response")?;
 
-    // Create or update user in the database
-    let user = create_or_update_user(&state.db, github_user)
+    let (user, identity, is_new_user) = match user::login_with_github(&state.db, github_user)
         .await
-        .wrap_err("Failed to create or update user")?;
-
-    // Detect first-time signup: on INSERT both created_at and updated_at
-    // default to NOW() (same transaction); the BEFORE UPDATE trigger changes
-    // updated_at on every subsequent login, so equality means new user.
-    let is_new_user = user.created_at == user.updated_at;
+        .wrap_err("Failed to log in with GitHub")?
+    {
+        GithubLoginOutcome::Created { user, identity } => (user, identity, true),
+        GithubLoginOutcome::Existing { user, identity } => (user, identity, false),
+        GithubLoginOutcome::UsernameTaken { login } => {
+            // Refused, not a 500: no rows exist, the session is not rotated,
+            // and no token is minted — this returns before the CLI branch,
+            // so a CLI login simply times out on its own.
+            Flasher::new(current_session.session.session_id, state.db.clone())
+                .error(format!(
+                    "Could not create your account: the username \"{login}\" is already taken on Battlesnake."
+                ))
+                .await?;
+            return Ok(Redirect::to("/").into_response());
+        }
+    };
 
     // Zero-friction migration path: if an imported play account carries
     // this GitHub ID, claim it now. Errors are logged, not fatal — login
@@ -196,7 +205,7 @@ pub async fn github_auth_callback(
     let auto_claim = match crate::models::imported_account::try_auto_claim(
         &state.db,
         user.user_id,
-        user.external_github_id,
+        identity.github_id,
     )
     .await
     {
@@ -226,7 +235,7 @@ pub async fn github_auth_callback(
     }
 
     if is_new_user {
-        state.discord.notify_user_signup(&user.github_login);
+        state.discord.notify_user_signup(&user.username);
     }
 
     // Rotate the session at login (DEV-2185): a fresh session id, a fresh

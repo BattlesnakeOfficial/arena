@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            b.battlesnake_id,\n            b.name,\n            b.color,\n            b.retired_at,\n            u.username AS owner_login,\n            COALESCE(NULLIF(u.display_name, ''), u.username) AS \"owner_name!\"\n        FROM battlesnakes b\n        JOIN users u ON b.user_id = u.user_id\n        WHERE b.visibility = 'public'\n          AND b.deleted_at IS NULL\n          AND (NOT $5::bool OR b.retired_at IS NULL)\n          AND ($4::uuid IS NULL OR b.user_id != $4)\n          AND (strpos(lower(b.name), lower($3)) > 0\n               OR strpos(lower(u.username), lower($3)) > 0\n               OR strpos(lower(COALESCE(u.display_name, '')), lower($3)) > 0)\n        ORDER BY b.name ASC, b.battlesnake_id ASC\n        LIMIT $1 OFFSET $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "color",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "retired_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "owner_login",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner_name!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "6b1935445391a7387f0bc4d6624d26b2ec4c824a50d655f7c1a43cca2e064803"
+}

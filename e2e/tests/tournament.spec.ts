@@ -11,7 +11,7 @@ test.describe('Tournament Pages', () => {
 
     try {
       const [user] = await query<{ user_id: string }>(
-        'SELECT user_id FROM users WHERE github_login = $1',
+        'SELECT user_id FROM users WHERE username = $1',
         [mockUser.login]
       );
       const snakes = await query<{ battlesnake_id: string }>(

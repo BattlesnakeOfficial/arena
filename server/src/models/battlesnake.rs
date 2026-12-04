@@ -996,7 +996,7 @@ pub async fn count_public_battlesnakes(
           AND (NOT $3::bool OR b.retired_at IS NULL)
           AND ($2::uuid IS NULL OR b.user_id != $2)
           AND (strpos(lower(b.name), lower($1)) > 0
-               OR strpos(lower(u.github_login), lower($1)) > 0
+               OR strpos(lower(u.username), lower($1)) > 0
                OR strpos(lower(COALESCE(u.display_name, '')), lower($1)) > 0)
         "#,
         query.search,
@@ -1026,8 +1026,8 @@ pub async fn get_public_battlesnakes_paginated(
             b.name,
             b.color,
             b.retired_at,
-            u.github_login AS owner_login,
-            COALESCE(NULLIF(u.display_name, ''), u.github_login) AS "owner_name!"
+            u.username AS owner_login,
+            COALESCE(NULLIF(u.display_name, ''), u.username) AS "owner_name!"
         FROM battlesnakes b
         JOIN users u ON b.user_id = u.user_id
         WHERE b.visibility = 'public'
@@ -1035,7 +1035,7 @@ pub async fn get_public_battlesnakes_paginated(
           AND (NOT $5::bool OR b.retired_at IS NULL)
           AND ($4::uuid IS NULL OR b.user_id != $4)
           AND (strpos(lower(b.name), lower($3)) > 0
-               OR strpos(lower(u.github_login), lower($3)) > 0
+               OR strpos(lower(u.username), lower($3)) > 0
                OR strpos(lower(COALESCE(u.display_name, '')), lower($3)) > 0)
         ORDER BY b.name ASC, b.battlesnake_id ASC
         LIMIT $1 OFFSET $2

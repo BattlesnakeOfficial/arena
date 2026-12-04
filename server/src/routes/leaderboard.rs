@@ -777,9 +777,9 @@ pub async fn show_leaderboard_entry(
     // public name shown as text.
     let (owner_login, owner_name) = owner.as_ref().map_or_else(
         || ("Unknown".to_string(), "Unknown".to_string()),
-        |o| (o.github_login.clone(), o.public_name().to_string()),
+        |o| (o.username.clone(), o.public_name().to_string()),
     );
-    let owner_avatar = owner.as_ref().and_then(|o| o.github_avatar_url.clone());
+    let owner_avatar = owner.as_ref().and_then(|o| o.avatar_url.clone());
     let owner_country = owner
         .as_ref()
         .map_or_else(String::new, |o| o.country.clone());

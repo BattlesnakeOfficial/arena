@@ -44,8 +44,9 @@ pub async fn resolved_recipient(
     user_id: Uuid,
 ) -> cja::Result<Option<String>> {
     let row = sqlx::query_scalar!(
-        r#"SELECT COALESCE(NULLIF(btrim(u.notification_email), ''), NULLIF(btrim(u.github_email), ''), ia.email) AS "email?"
+        r#"SELECT COALESCE(NULLIF(btrim(u.notification_email), ''), NULLIF(btrim(gi.github_email), ''), ia.email) AS "email?"
            FROM users u
+           LEFT JOIN github_identities gi ON gi.user_id = u.user_id
            LEFT JOIN LATERAL (
              SELECT email FROM imported_accounts
              WHERE claimed_by_user_id = u.user_id AND email IS NOT NULL AND btrim(email) <> ''
@@ -293,20 +294,13 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn fallbacks_skip_blank_claimed_accounts(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674002).await?;
-        sqlx::query!(
-            "UPDATE users SET github_email = 'public@example.com' WHERE user_id = $1",
-            id
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, id, Some("public@example.com")).await;
         sqlx::query!("INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, claimed_by_user_id, is_email_verified) VALUES ('p1','a1',' ','one',$1,true), ('p2','a2','play@example.com','two',$1,false)", id).execute(&pool).await?;
         assert_eq!(
             recipient(&pool, id).await?.as_deref(),
             Some("public@example.com")
         );
-        sqlx::query!("UPDATE users SET github_email = ' ' WHERE user_id = $1", id)
-            .execute(&pool)
-            .await?;
+        crate::routes::test_support::set_github_email(&pool, id, Some(" ")).await;
         assert_eq!(
             recipient(&pool, id).await?.as_deref(),
             Some("play@example.com")

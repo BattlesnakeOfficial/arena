@@ -104,7 +104,7 @@ impl Ladder {
 /// tagged in output, never headlined.
 #[derive(Debug, Clone)]
 pub struct HouseSnakeConfig {
-    /// `users.github_login` values whose snakes are house snakes.
+    /// `users.username` values whose snakes are house snakes.
     pub owners: Vec<String>,
     /// `battlesnakes.name` values that are house snakes regardless of owner.
     pub snake_names: Vec<String>,

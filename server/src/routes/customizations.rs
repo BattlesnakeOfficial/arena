@@ -1366,11 +1366,8 @@ mod tests {
     fn test_user() -> crate::models::user::User {
         crate::models::user::User {
             user_id: uuid::Uuid::new_v4(),
-            external_github_id: 0,
-            github_login: "fixture".to_string(),
-            github_avatar_url: None,
-            github_name: None,
-            github_email: None,
+            username: "fixture".to_string(),
+            avatar_url: None,
             display_name: None,
             pronouns: String::new(),
             country: String::new(),

@@ -83,8 +83,8 @@ impl DiscordNotifier {
 
     /// Notify that a new user signed up via GitHub OAuth. Fire-and-forget:
     /// runs in a spawned task, failures are logged, never propagated.
-    pub fn notify_user_signup(&self, github_login: &str) {
-        let message = user_signup_message(github_login);
+    pub fn notify_user_signup(&self, username: &str) {
+        let message = user_signup_message(username);
         let notifier = self.clone();
         tokio::spawn(async move {
             if let Err(e) = notifier.send(&message).await {
@@ -105,8 +105,8 @@ impl DiscordNotifier {
     }
 
     /// Notify that a new public snake was registered. Fire-and-forget.
-    pub fn notify_snake_registered(&self, snake_name: &str, github_login: &str) {
-        let message = snake_registered_message(snake_name, github_login);
+    pub fn notify_snake_registered(&self, snake_name: &str, username: &str) {
+        let message = snake_registered_message(snake_name, username);
         let notifier = self.clone();
         tokio::spawn(async move {
             if let Err(e) = notifier.send(&message).await {
@@ -133,8 +133,8 @@ fn truncated(name: &str) -> String {
     }
 }
 
-fn user_signup_message(github_login: &str) -> String {
-    format!("👋 {} just joined Battlesnake", truncated(github_login))
+fn user_signup_message(username: &str) -> String {
+    format!("👋 {} just joined Battlesnake", truncated(username))
 }
 
 fn account_claimed_message(play_username: &str, snakes_migrated: usize) -> String {
@@ -144,11 +144,11 @@ fn account_claimed_message(play_username: &str, snakes_migrated: usize) -> Strin
     )
 }
 
-fn snake_registered_message(snake_name: &str, github_login: &str) -> String {
+fn snake_registered_message(snake_name: &str, username: &str) -> String {
     format!(
         "🐍 {} slithered into the arena (by {})",
         truncated(snake_name),
-        truncated(github_login)
+        truncated(username)
     )
 }
 

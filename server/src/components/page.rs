@@ -373,7 +373,7 @@ impl Page {
                         }
                     }
                     a class="nav-user" href="/me" {
-                        (user_avatar(user.github_avatar_url.as_deref(), user.public_name(), "nav-avatar"))
+                        (user_avatar(user.avatar_url.as_deref(), user.public_name(), "nav-avatar"))
                         span class="nav-user-name" { (user.public_name()) }
                     }
                 } @else {
@@ -546,11 +546,8 @@ mod tests {
         let mut page = test_page();
         page.user = Some(User {
             user_id: uuid::Uuid::new_v4(),
-            external_github_id: 1,
-            github_login: "test-player".into(),
-            github_avatar_url: None,
-            github_name: None,
-            github_email: None,
+            username: "test-player".into(),
+            avatar_url: None,
             display_name: None,
             pronouns: String::new(),
             country: String::new(),

@@ -29,7 +29,7 @@ test.describe('Play account claim prompt on /me', () => {
     await query(
       `INSERT INTO imported_accounts
          (play_user_id, play_account_id, email, username, claimed_by_user_id, claimed_at)
-       SELECT $1, $1, $2, $1, user_id, NOW() FROM users WHERE github_login = $3`,
+       SELECT $1, $1, $2, $1, user_id, NOW() FROM users WHERE username = $3`,
       [playId, `${playId}@example.com`, mockUser.login],
     );
     try {

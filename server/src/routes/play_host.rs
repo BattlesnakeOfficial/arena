@@ -205,7 +205,7 @@ async fn best_entry(
     };
     let user_id = match imported_account::claimant_of_play_username(&state.db, &username).await? {
         Some((_, user_id)) => Some(user_id),
-        None => user::get_user_by_github_login(&state.db, &username)
+        None => user::get_user_by_username(&state.db, &username)
             .await?
             .map(|user| user.user_id),
     };

@@ -22,7 +22,7 @@ async function findRankingRow(page: import('@playwright/test').Page, profile: st
 
 test('rankings, profile and committed score changes are public', async ({ authenticatedPage, mockUser, page }) => {
   const [owner] = await query<{ user_id: string }>(
-    'SELECT user_id FROM users WHERE github_login = $1', [mockUser.login],
+    'SELECT user_id FROM users WHERE username = $1', [mockUser.login],
   );
   const [board] = await query<{ leaderboard_id: string }>(
     'SELECT leaderboard_id FROM leaderboards WHERE disabled_at IS NULL ORDER BY name LIMIT 1',
@@ -161,7 +161,7 @@ test('rankings pages past fifty rows', async ({ page }) => {
     }
     expect(found).toBe(55);
   } finally {
-    await query('DELETE FROM users WHERE github_login LIKE $1 OR github_login = $2', [`${prefix}%`, longLogin]);
+    await query('DELETE FROM users WHERE username LIKE $1 OR username = $2', [`${prefix}%`, longLogin]);
   }
 });
 

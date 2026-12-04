@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(NULLIF(btrim(u.notification_email), ''), NULLIF(btrim(gi.github_email), ''), ia.email) AS \"email?\"\n           FROM users u\n           LEFT JOIN github_identities gi ON gi.user_id = u.user_id\n           LEFT JOIN LATERAL (\n             SELECT email FROM imported_accounts\n             WHERE claimed_by_user_id = u.user_id AND email IS NOT NULL AND btrim(email) <> ''\n             ORDER BY is_email_verified DESC, imported_account_id LIMIT 1\n           ) ia ON true\n           WHERE u.user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "327f515d2d139a1389d408ada71fecb2b6c435475734d9510889096a1cb6783f"
+}

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id FROM sessions WHERE user_id = (SELECT user_id FROM github_identities WHERE github_id = 9922013)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9a1c3d5dbbd44836a893b976a2e247c6ebb4f4acb4ae583eb77c655f8f99813e"
+}

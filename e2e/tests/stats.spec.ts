@@ -14,7 +14,7 @@ test('logged-out visitors cannot reach stats or find it in navigation', async ({
 });
 
 test('admin reaches stats from dashboard and sees aggregates at mobile width', async ({ authenticatedPage, mockUser }) => {
-  await query('UPDATE users SET is_admin = true WHERE github_login = $1', [mockUser.login]);
+  await query('UPDATE users SET is_admin = true WHERE username = $1', [mockUser.login]);
   await authenticatedPage.goto('/admin');
   await authenticatedPage.getByRole('link', { name: 'Stats' }).click();
   await expect(authenticatedPage).toHaveURL(/\/stats$/);
@@ -63,7 +63,7 @@ test('admin reaches stats from dashboard and sees aggregates at mobile width', a
 });
 
 test('admin stats charts and tables render without JavaScript', async ({ browser, authenticatedPage, mockUser }) => {
-  await query('UPDATE users SET is_admin = true WHERE github_login = $1', [mockUser.login]);
+  await query('UPDATE users SET is_admin = true WHERE username = $1', [mockUser.login]);
   const context = await browser.newContext({ javaScriptEnabled: false });
   try {
     await context.addCookies(await authenticatedPage.context().cookies());
