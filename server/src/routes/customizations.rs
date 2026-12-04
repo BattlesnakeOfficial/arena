@@ -368,8 +368,11 @@ fn set_member_row(name: &str, unlocked: bool) -> Markup {
 
 /// A fully-live set's card (DEV-2126): name + set-reward badge, the
 /// set's description, the "{n} of {total} cleared" progress line
-/// (signed-in only), one member row per member, then the reward
-/// swatches via `ladder_reward` (same as `moment_card`'s tier rewards).
+/// (signed-in only), one member row per member (Unlocked only for a
+/// signed-in player with a base clear — a guest always sees Locked,
+/// whatever facts were threaded, matching the response seam's empty
+/// guest facts), then the reward swatches via `ladder_reward` (same as
+/// `moment_card`'s tier rewards).
 /// Seven parameters — at clippy's default `too_many_arguments`
 /// threshold, not over it, so no allow attribute.
 fn set_card(
@@ -403,7 +406,10 @@ fn set_card(
             div class="cz-set-members" {
                 @for member in def.members {
                     @if let Some(name) = member_name(member, challenges, moments) {
-                        (set_member_row(name, member_cleared(member, challenge_clears, moment_clears)))
+                        (set_member_row(
+                            name,
+                            signed_in && member_cleared(member, challenge_clears, moment_clears),
+                        ))
                     }
                 }
             }
@@ -2931,6 +2937,24 @@ mod tests {
         &section[row_at..end]
     }
 
+    /// One set card's HTML, sliced from the card open before the set's
+    /// name to the next card open (or the section end) — structural
+    /// markers, so one card's count or member row can never satisfy
+    /// another card's assertion.
+    fn set_card_html<'a>(section: &'a str, name: &str) -> &'a str {
+        let name_at = section
+            .find(name)
+            .unwrap_or_else(|| panic!("{name:?} set card missing"));
+        let card_at = section[..name_at]
+            .rfind("cz-item cz-set")
+            .expect("set card open");
+        let end = section[name_at..]
+            .find("cz-item cz-set")
+            .map(|offset| name_at + offset)
+            .unwrap_or(section.len());
+        &section[card_at..end]
+    }
+
     /// Render the achievements body over the set-member fixtures with a
     /// LIVE set (the DEV-2841 `render_moments_page` pattern): only the
     /// viewer facts vary.
@@ -3316,7 +3340,10 @@ mod tests {
 
     /// Multiple seasons coexist: two live sets render independently (in
     /// registry order, each counting only its own members) while a
-    /// scheduled-future third stays entirely absent.
+    /// scheduled-future third stays entirely absent. The moment member
+    /// is base-cleared, so the moment-only set proves a cleared moment
+    /// advances its set, and every count and member badge is asserted
+    /// inside its own card boundary.
     #[test]
     fn multiple_sets_render_independently() {
         use crate::customizations::release::Release;
@@ -3325,7 +3352,11 @@ mod tests {
         let user = test_user();
         let mut challenge_clears = HashSet::new();
         challenge_clears.insert("fixture_set_member".to_string());
-        let moment_clears: HashSet<(String, String)> = HashSet::new();
+        // A base-cleared moment member: the moment family's progress
+        // must advance its set (a renderer that always treats moment
+        // members as Locked fails here).
+        let mut moment_clears = HashSet::new();
+        moment_clears.insert(("fixture_set_moment".to_string(), "base".to_string()));
         let set_two = SetDef {
             slug: "fixture_set_two",
             name: "Fixture Season Two",
@@ -3380,9 +3411,16 @@ mod tests {
             section.find("Fixture Season") < section.find("Fixture Season Two"),
             "cards render in registry order"
         );
-        // Each card counts only its own members.
-        assert!(section.contains("1 of 2 cleared"));
-        assert!(section.contains("0 of 1 cleared"));
+        // Each card counts only its own members, inside its own card
+        // boundary: set A has both members cleared (challenge +
+        // moment), the moment-only set B its one member.
+        let set_a = set_card_html(section, "Fixture Season");
+        assert!(set_a.contains("2 of 2 cleared"));
+        assert!(member_row_html(set_a, "Fixture Set Member").contains("badge ok\">Unlocked"));
+        assert!(member_row_html(set_a, "Fixture Set Moment").contains("badge ok\">Unlocked"));
+        let set_b = set_card_html(section, "Fixture Season Two");
+        assert!(set_b.contains("1 of 1 cleared"));
+        assert!(member_row_html(set_b, "Fixture Set Moment").contains("badge ok\">Unlocked"));
         // The scheduled-future third set leaks nothing.
         assert!(!page.contains("Fixture Season Three"));
         assert!(!page.contains("Fixture season three description."));
@@ -3488,16 +3526,25 @@ mod tests {
     }
 
     /// Base-tier challenge clears only — the exact predicate the award
-    /// path reads. A hard-only row never counts.
+    /// path reads. A hard-only row never counts: the both-tier rows on
+    /// one challenge collapse to a single slug in the `HashSet`, so a
+    /// hard-only row on a distinct challenge is what detects a dropped
+    /// tier filter.
     #[sqlx::test(migrations = "../migrations")]
     async fn cleared_challenge_bases_reads_base_only(db: sqlx::PgPool) {
         let session = create_user_session(&db, 169311, false).await;
         let user = session_user_id(&db, session).await;
-        for tier in ["base", "hard"] {
+        let rows = [
+            ("fixture_set_member", "base"),
+            ("fixture_set_member", "hard"),
+            ("fixture_hard_only", "hard"),
+        ];
+        for (challenge, tier) in rows {
             sqlx::query(
-                "INSERT INTO challenge_clears (user_id, challenge, tier) VALUES ($1, 'fixture_set_member', $2)",
+                "INSERT INTO challenge_clears (user_id, challenge, tier) VALUES ($1, $2, $3)",
             )
             .bind(user)
+            .bind(challenge)
             .bind(tier)
             .execute(&db)
             .await
