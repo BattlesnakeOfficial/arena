@@ -6,9 +6,9 @@ use crate::{models::api_token::Permission, routes::auth::ApiUser, state::AppStat
 
 /// Response for GET /api/me — the authenticated user's public profile.
 ///
-/// `username` is the arena handle. `github_login` is the linked GitHub
-/// identity's *current* login (`null` without a GitHub identity) — kept for
-/// third-party OAuth clients (docs/oauth.md), which read this endpoint.
+/// The identity contract is `id` (stable UUID — the key clients should
+/// store) plus `username` (the arena-owned handle — for display). The
+/// response carries no GitHub-specific fields (docs/oauth.md).
 ///
 /// The `email` key is included only when the auth context holds `email.read`
 /// (sessions always do); it is absent otherwise. Deliberately excludes the
@@ -18,7 +18,6 @@ use crate::{models::api_token::Permission, routes::auth::ApiUser, state::AppStat
 pub struct MeResponse {
     pub id: Uuid,
     pub username: String,
-    pub github_login: Option<String>,
     pub display_name: String,
     pub avatar_url: Option<String>,
     pub pronouns: Option<String>,
@@ -48,7 +47,6 @@ pub async fn me(
     let response = MeResponse {
         id: user.user_id,
         username: user.username.clone(),
-        github_login: identity.as_ref().map(|i| i.github_login.clone()),
         display_name: user.public_name().to_string(),
         avatar_url: user.avatar_url.clone(),
         pronouns: non_empty(&user.pronouns),
@@ -176,10 +174,10 @@ mod tests {
 
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["id"].as_str().unwrap(), user_id.to_string());
-        // `username` is the arena handle; `github_login` is the identity's
-        // current GitHub login (kept for third-party OAuth clients).
+        // `username` is the arena handle, never the identity's current
+        // GitHub login; no GitHub login is exposed at all.
         assert_eq!(json["username"], "gh-me");
-        assert_eq!(json["github_login"], "gh-renamed");
+        assert!(json.get("github_login").is_none());
         assert_eq!(json["display_name"], "Display Person");
         assert_eq!(json["avatar_url"], "https://avatars.example/octo.png");
         assert_eq!(json["pronouns"], "they/them");
@@ -204,7 +202,7 @@ mod tests {
 
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["username"], "test-user-9961002");
-        assert_eq!(json["github_login"], "test-user-9961002");
+        assert!(json.get("github_login").is_none());
         // Sessions have full power, so the key is present; the fixture user
         // has no email, so it serializes as null.
         assert_eq!(json.get("email"), Some(&serde_json::Value::Null));
@@ -252,7 +250,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(json["pronouns"].is_null());
         assert!(json["country"].is_null());
-        // Empty display_name falls back to the GitHub login.
+        // Empty display_name falls back to the username.
         assert_eq!(json["display_name"], "gh-bare");
     }
 
@@ -305,6 +303,49 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "body: {body}");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json.get("email"), Some(&serde_json::Value::Null));
+        // Identity-less (rollout-window shape) user: username still resolves,
+        // there is no avatar, and no GitHub login leaks.
+        assert_eq!(json["username"], "gh-no-email");
+        assert!(json["avatar_url"].is_null());
+        assert!(json.get("github_login").is_none());
+    }
+
+    /// The `/api/me` contract carries no GitHub fields: a GitHub-linked user
+    /// gets exactly the arena-owned keys.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn response_has_no_github_fields(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let user_id = create_full_user(&pool).await;
+        let token = full_token(&pool, user_id).await;
+
+        let (status, body) = send(&app, "/api/me", Some(&token.secret), None).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("object body")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "avatar_url",
+                "country",
+                "created_at",
+                "display_name",
+                "email",
+                "id",
+                "profile_url",
+                "pronouns",
+                "username",
+            ]
+        );
+        assert!(json.get("github_login").is_none());
+        assert_eq!(json["id"].as_str().unwrap(), user_id.to_string());
+        assert_eq!(json["username"], "gh-me");
     }
 
     #[sqlx::test(migrations = "../migrations")]

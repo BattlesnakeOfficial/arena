@@ -1119,9 +1119,6 @@ mod tests {
         serde_json::json!({
             "id": "4f0a3c2e-1111-4222-8333-444455556666",
             "username": "gh-me",
-            // The linked GitHub account's current login — distinct from the
-            // arena username, so tests prove the CLI reads `username`.
-            "github_login": "gh-renamed",
             "display_name": "Display Person",
             "avatar_url": null,
             "pronouns": null,
@@ -1156,7 +1153,6 @@ mod tests {
 
         let me = fetch_me(&server.uri(), "test-token").await.unwrap();
         assert_eq!(me["username"], "gh-me");
-        assert_eq!(me["github_login"], "gh-renamed");
         assert_eq!(me["display_name"], "Display Person");
         assert_eq!(me["id"], "4f0a3c2e-1111-4222-8333-444455556666");
     }

@@ -180,7 +180,6 @@ curl -s {base}/api/me -H "Authorization: Bearer $ACCESS_TOKEN"
 {
   "id": "4f0a3c2e-1111-4222-8333-444455556666",
   "username": "octocat",
-  "github_login": "octocat",
   "display_name": "The Octocat",
   "avatar_url": "https://avatars.githubusercontent.com/u/583231",
   "pronouns": null,
@@ -191,10 +190,13 @@ curl -s {base}/api/me -H "Authorization: Bearer $ACCESS_TOKEN"
 }
 ```
 
-- `username` is the player's Battlesnake handle — unique, and it does not
-  change when they rename their GitHub account. Prefer it for display.
-- `github_login` is the linked GitHub account's *current* login, or `null`
-  when the player has no GitHub account linked.
+- `id` is the player's stable identifier. **Key on `id`** — store it as the
+  player's identity in your app; it never changes.
+- `username` is the player's Battlesnake handle — unique (case-insensitively)
+  and owned by Battlesnake, not by any login provider. **Display `username`**,
+  but don't use it as a key.
+- The response carries no GitHub-specific fields (no GitHub login, id, or
+  account data). Don't build on how a player signs in to Battlesnake.
 - `email` is present only when the token holds `email.read` (and may be
   `null`); empty profile fields are `null`.
 
@@ -304,6 +306,7 @@ curl -s -X POST "$BASE/oauth/token" \
   -u "$CLIENT_ID:$CLIENT_SECRET"
 
 # 5. Use it (this token has no games.create — a forbidden call is a 403):
+#    /api/me returns {"id", "username", ...}: key on id, display username.
 curl -s "$BASE/api/me" -H "Authorization: Bearer $ACCESS_TOKEN"
 curl -s "$BASE/api/snakes" -H "Authorization: Bearer $ACCESS_TOKEN"
 curl -i -X POST "$BASE/api/games" -H "Authorization: Bearer $ACCESS_TOKEN" \
