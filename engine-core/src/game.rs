@@ -203,13 +203,16 @@ fn game_seed(game_id: Uuid) -> u64 {
 /// API). The engine dispatches on `GameMeta.mode`, never on a string.
 pub fn mode_rules(mode: GameMode, game_id: Uuid) -> (StandardSettings, Option<RoyaleSettings>) {
     // Hazard damage: the arena has historically used 15 for standard games
-    // (where it is inert -- standard boards never spawn hazards), and we keep
-    // that unchanged. Royale and Snail Mode use 14, the default in the
-    // canonical Go rules (`hazardDamagePerTurn` in BattlesnakeOfficial/rules
-    // cli, which is what map-driven hazards like snail_mode ran with on
-    // play.battlesnake.com). Constrictor advertises no food spawning
-    // (chance 0 / minimum 0) on the wire; its hazard damage is inert like
-    // standard's.
+    // (where it is inert -- engine-built standard boards never spawn
+    // hazards), and we keep that unchanged. Royale and Snail Mode use 14,
+    // the default in the canonical Go rules (`hazardDamagePerTurn` in
+    // BattlesnakeOfficial/rules cli, which is what map-driven hazards like
+    // snail_mode ran with on play.battlesnake.com). Constrictor advertises
+    // no food spawning (chance 0 / minimum 0) on the wire; its hazard damage
+    // is inert like standard's. Map games (`create_map_game`, DEV-2791)
+    // make the value live -- they take their standard settings from the
+    // caller's `MapSettings`, whose hazard damage is Go's map-game default
+    // of 14, NOT this function's inert 15.
     match mode {
         GameMode::Royale => (
             StandardSettings {
@@ -288,6 +291,87 @@ pub fn mode_rules(mode: GameMode, game_id: Uuid) -> (StandardSettings, Option<Ro
     }
 }
 
+/// Assemble an [`EngineGame`] from a built board: mode rules' game-over
+/// rule, the settings pair, snake names. Shared by `create_initial_game`
+/// (engine-built boards) and `create_map_game` (map-layer boards) so both
+/// games get identical metadata wiring. The settings pair is a parameter,
+/// not a `mode_rules` call: map games take their standard settings from
+/// the caller's `MapSettings` (Go's map-game hazard damage is 14;
+/// `mode_rules(Standard)`'s 15 is inert only for engine-built boards —
+/// see that function's comment).
+fn game_from_board(
+    board: BoardState,
+    game_id: Uuid,
+    mode: GameMode,
+    snakes: &[InitialSnake],
+    settings: StandardSettings,
+    royale: Option<RoyaleSettings>,
+) -> EngineGame {
+    let mut snake_names = std::collections::HashMap::new();
+    for s in snakes {
+        snake_names.insert(s.id.clone(), s.name.clone());
+    }
+
+    EngineGame {
+        board,
+        meta: GameMeta {
+            game_id: game_id.to_string(),
+            mode,
+            game_over_rule: mode.default_game_over_rule(),
+            timeout: MOVE_TIMEOUT_MS,
+            settings,
+            royale,
+            source: GameSource::default(),
+        },
+        snake_names,
+    }
+}
+
+/// Create a game whose initial board comes from the map layer — the
+/// CLI's `-m hz_*` map games (DEV-2791). `setup_board` places snakes,
+/// food and the map's static hazards; the game then runs the standard
+/// turn pipeline unchanged: hazard damage flows through the shared
+/// `damage_hazards` stage each turn and food spawns via `spawn_food`,
+/// which for Standard is the same `maybe_spawn_food` the map's
+/// `post_update_board` hook performs. The mode is Standard, fixed by
+/// this signature — map games are the standard ruleset with a map-built
+/// board (the CLI's resolution table pairs them with `-g standard`
+/// only); a future solo/royale+map card adds its own wiring
+/// deliberately. The standard settings come from the caller's
+/// `MapSettings` (hazard damage 14 by default, Go's map-game value),
+/// NOT `mode_rules(Standard)`'s inert 15. The per-turn map hooks are
+/// not run by the engine (dynamic maps are later cards).
+pub fn create_map_game(
+    game_id: Uuid,
+    width: i32,
+    height: i32,
+    map: &'static dyn rules::maps::GameMap,
+    settings: &rules::maps::MapSettings,
+    snakes: &[InitialSnake],
+) -> color_eyre::Result<EngineGame> {
+    let snake_ids: Vec<String> = snakes.iter().map(|s| s.id.clone()).collect();
+    let board = map
+        .setup_board(width, height, &snake_ids, settings)
+        .map_err(|error| {
+            eyre!(
+                "map '{}' setup failed ({width}x{height}, {} snakes): {error}",
+                map.id(),
+                snakes.len()
+            )
+        })?;
+    // Standard: `mode_rules`' Standard arm is (settings, None) — keep its
+    // royale wiring (None), take the standard settings from the caller.
+    let (_, royale) = mode_rules(GameMode::Standard, game_id);
+    Ok(game_from_board(
+        board,
+        game_id,
+        GameMode::Standard,
+        snakes,
+        settings.standard.clone(),
+        royale,
+    ))
+}
+
 /// Create the initial game state. `rng` drives spawn placement and initial
 /// food; `game_id` drives Royale's hazard seed (see `mode_rules`) and the
 /// wire `game.id`.
@@ -308,11 +392,6 @@ pub fn create_initial_game(
                 snakes.len()
             )
         })?;
-
-    let mut snake_names = std::collections::HashMap::new();
-    for s in snakes {
-        snake_names.insert(s.id.clone(), s.name.clone());
-    }
 
     let (settings, royale) = mode_rules(mode, game_id);
 
@@ -339,19 +418,9 @@ pub fn create_initial_game(
         | GameMode::Wrapped => {}
     }
 
-    Ok(EngineGame {
-        board,
-        meta: GameMeta {
-            game_id: game_id.to_string(),
-            mode,
-            game_over_rule: mode.default_game_over_rule(),
-            timeout: MOVE_TIMEOUT_MS,
-            settings,
-            royale,
-            source: GameSource::default(),
-        },
-        snake_names,
-    })
+    Ok(game_from_board(
+        board, game_id, mode, snakes, settings, royale,
+    ))
 }
 
 /// Deterministic game inputs for a seed: the RNG that drives placement and
@@ -1381,5 +1450,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    // --- create_map_game (DEV-2791: map-layer boards, standard pipeline) ---
+
+    /// A map game runs the unchanged Standard pipeline on a map-built
+    /// board: `hz_inner_wall` lays its 32 hazards, the mode is Standard,
+    /// and the settings pair carries the caller's hazard damage 14 (the
+    /// settings-threading pin — this fails at 15 if the threading
+    /// regresses). After one turn with both snakes moving Up, the
+    /// MinRand-placed snakes sit at (1,1)/(1,9); their heads land on
+    /// (1,2) (a ring hazard) and (1,10) (not a hazard): health is
+    /// exactly 100 − 1 − 14 = 85 and 100 − 1 = 99.
+    #[test]
+    fn create_map_game_runs_the_standard_pipeline_with_map_hazards() {
+        let map = rules::maps::get_map("hz_inner_wall").unwrap();
+        let settings = rules::maps::MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            shrink_every_n_turns: 25,
+            rand: rules::maps::MapRand::Min,
+        };
+        let snakes = vec![
+            InitialSnake {
+                id: "s0".into(),
+                name: "Snake 0".into(),
+            },
+            InitialSnake {
+                id: "s1".into(),
+                name: "Snake 1".into(),
+            },
+        ];
+        let game_id = Uuid::nil();
+        let mut game =
+            create_map_game(game_id, 11, 11, map, &settings, &snakes).expect("valid map game");
+
+        assert_eq!(game.board.hazards.len(), 32);
+        assert_eq!(game.meta.mode, GameMode::Standard);
+        assert_eq!(game.meta.settings.hazard_damage_per_turn, 14);
+        assert_eq!(game.snake_names["s0"], "Snake 0");
+
+        let moves = vec![
+            ("s0".to_string(), Direction::Up),
+            ("s1".to_string(), Direction::Up),
+        ];
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        advance_turn(&mut game, &moves, &mut rng).expect("valid engine turn");
+
+        let s0 = game.board.snakes.iter().find(|s| s.id == "s0").unwrap();
+        assert_eq!(s0.head(), Point::new(1, 2));
+        assert_eq!(s0.health, 85, "100 - 1 hunger - 14 hazard");
+        let s1 = game.board.snakes.iter().find(|s| s.id == "s1").unwrap();
+        assert_eq!(s1.head(), Point::new(1, 10));
+        assert_eq!(s1.health, 99, "100 - 1 hunger, no hazard");
+    }
+
+    /// `create_map_game` propagates `setup_board` refusals with the
+    /// error-context arm: 17 snakes on 11x11 refuses via the setup
+    /// delegation (`TooManySnakes`, the map layer's 16 cap), the message
+    /// carries the context line and Go's Display text — not a Debug
+    /// variant name.
+    #[test]
+    fn create_map_game_propagates_setup_errors() {
+        let map = rules::maps::get_map("hz_inner_wall").unwrap();
+        let settings = rules::maps::MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            shrink_every_n_turns: 25,
+            rand: rules::maps::MapRand::Min,
+        };
+        let snakes: Vec<InitialSnake> = (0..17)
+            .map(|i| InitialSnake {
+                id: format!("s{i}"),
+                name: format!("Snake {i}"),
+            })
+            .collect();
+        let error = create_map_game(Uuid::nil(), 11, 11, map, &settings, &snakes)
+            .expect_err("17 snakes must refuse");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("map 'hz_inner_wall' setup failed (11x11, 17 snakes)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("too many snakes for fixed start positions"),
+            "{message}"
+        );
+        assert!(!message.contains("TooManySnakes"), "{message}");
     }
 }

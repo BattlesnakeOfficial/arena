@@ -112,6 +112,39 @@ Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
 Tags: experimental hazard-placement
 ";
 
+    const GOLDEN_HZ_INNER_WALL: &str = "\
+Name: hz_inner_wall
+Author: Battlesnake
+Description: Creates a static map on turn 0 that is a 1-square wall of hazard that is inset 2 squares from the edge of the board
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
+    const GOLDEN_HZ_RINGS: &str = "\
+Name: hz_rings
+Author: Battlesnake
+Description: Creates a static map where there are rings of hazard sauce starting from the center with a 1 square space between the rings that has no sauce
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
+    const GOLDEN_HZ_COLUMNS: &str = "\
+Name: hz_columns
+Author: Battlesnake
+Description: Creates a static map on turn 0 that fills in odd squares, i.e. (1,1), (1,3), (3,3) ... with hazard sauce
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -123,6 +156,9 @@ Tags: experimental hazard-placement
             "empty" => GOLDEN_EMPTY,
             "royale" => GOLDEN_ROYALE,
             "snail_mode" => GOLDEN_SNAIL_MODE,
+            "hz_inner_wall" => GOLDEN_HZ_INNER_WALL,
+            "hz_rings" => GOLDEN_HZ_RINGS,
+            "hz_columns" => GOLDEN_HZ_COLUMNS,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),

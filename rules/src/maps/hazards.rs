@@ -1,0 +1,542 @@
+//! Go's static hazard maps (maps/hazards.go): `hz_inner_wall`,
+//! `hz_rings` and `hz_columns` — the standard setup plus hazards laid
+//! once at setup and never changed (DEV-2791). Per-turn behavior is
+//! `StandardMap`'s food hook (delegated), and hazard damage flows
+//! through the shared `damage_hazards` stage, not the map.
+
+use crate::maps::meta::{BoardSizes, TAG_HAZARD_PLACEMENT};
+use crate::maps::standard::StandardMap;
+use crate::maps::{GameMap, MapMeta, MapSettings};
+use crate::types::{BoardState, Point, RulesError};
+
+/// Go's `InnerBorderHazardsMap` (maps/hazards.go) — `hz_inner_wall`.
+/// Standard setup plus one hazard ring inset 2 squares from the border,
+/// laid once at setup and never changed.
+pub struct InnerBorderHazardsMap;
+
+/// Go's `ConcentricRingsHazardsMap` — `hz_rings`.
+/// Standard setup plus concentric hazard rings at offsets 2, 4, … < width/2.
+pub struct ConcentricRingsHazardsMap;
+
+/// Go's `ColumnsHazardsMap` — `hz_columns`.
+/// Standard setup plus hazards on every odd-x/odd-y square.
+pub struct ColumnsHazardsMap;
+
+impl GameMap for InnerBorderHazardsMap {
+    fn id(&self) -> &'static str {
+        "hz_inner_wall"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_inner_wall",
+            author: "Battlesnake",
+            description: "Creates a static map on turn 0 that is a 1-square wall of \
+             hazard that is inset 2 squares from the edge of the board",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: the standard setup, then the single hazard ring.
+    /// Hazards are appended after placement, so they never displace
+    /// snakes or food — a snake can *start* standing on a hazard.
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        let mut board = StandardMap.setup_board(width, height, snake_ids, settings)?;
+        let ring = draw_ring(board.width, board.height, 2, 2)?;
+        board.hazards.extend(ring);
+        Ok(board)
+    }
+
+    /// Go `PostUpdateBoard`: delegates to the standard map's food hook.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)
+    }
+}
+
+impl GameMap for ConcentricRingsHazardsMap {
+    fn id(&self) -> &'static str {
+        "hz_rings"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_rings",
+            author: "Battlesnake",
+            description: "Creates a static map where there are rings of hazard sauce \
+             starting from the center with a 1 square space between the rings that has \
+             no sauce",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: the standard setup, then concentric rings — Go's
+    /// exact loop bound `offset < width/2` (integer division), so
+    /// `width < 5` draws zero rings. On wide, short boards (e.g. 19x11)
+    /// the width-only bound runs inner rings past their height:
+    /// `y_start >= y_end` draws duplicated or inverted rows, so those
+    /// rings stack on earlier rings' points. Go behaves the same — the
+    /// port keeps it as-is, pinned by `hz_rings_19x11_setup_min.json`'s
+    /// 108-point multiset (so, unlike the other two maps here, this
+    /// map's hazards can contain duplicate points).
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        let mut board = StandardMap.setup_board(width, height, snake_ids, settings)?;
+        let mut offset = 2;
+        while offset < board.width / 2 {
+            board
+                .hazards
+                .extend(draw_ring(board.width, board.height, offset, offset)?);
+            offset += 2;
+        }
+        Ok(board)
+    }
+
+    /// Go `PostUpdateBoard`: delegates to the standard map's food hook.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)
+    }
+}
+
+impl GameMap for ColumnsHazardsMap {
+    fn id(&self) -> &'static str {
+        "hz_columns"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_columns",
+            author: "Battlesnake",
+            description: "Creates a static map on turn 0 that fills in odd squares, \
+             i.e. (1,1), (1,3), (3,3) ... with hazard sauce",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: the standard setup, then hazards on every
+    /// odd-x/odd-y square.
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        let mut board = StandardMap.setup_board(width, height, snake_ids, settings)?;
+        for x in 0..board.width {
+            for y in 0..board.height {
+                if x % 2 == 1 && y % 2 == 1 {
+                    board.hazards.push(Point::new(x, y));
+                }
+            }
+        }
+        Ok(board)
+    }
+
+    /// Go `PostUpdateBoard`: delegates to the standard map's food hook.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)
+    }
+}
+
+/// Port of Go's `drawRing` (maps/helpers.go): a ring of hazard points
+/// inset from the board's border. Order matches Go exactly (horizontal
+/// walls first, then the vertical walls without the corners). Error
+/// texts verbatim via [`RulesError::Ruleset`].
+fn draw_ring(
+    board_width: i32,
+    board_height: i32,
+    horizontal_offset: i32,
+    vertical_offset: i32,
+) -> Result<Vec<Point>, RulesError> {
+    if board_width < 1 {
+        return Err(RulesError::Ruleset("board width too small".into()));
+    }
+    if board_height < 1 {
+        return Err(RulesError::Ruleset("board height too small".into()));
+    }
+    if horizontal_offset >= board_width - 1 {
+        return Err(RulesError::Ruleset("horizontal offset too large".into()));
+    }
+    if vertical_offset >= board_height - 1 {
+        return Err(RulesError::Ruleset("vertical offset too large".into()));
+    }
+    if horizontal_offset < 1 {
+        return Err(RulesError::Ruleset("horizontal offset too small".into()));
+    }
+    if vertical_offset < 1 {
+        return Err(RulesError::Ruleset("vertical offset too small".into()));
+    }
+
+    // calculate the start/end point of the horizontal borders
+    let x_start = horizontal_offset - 1;
+    let x_end = board_width - horizontal_offset;
+
+    // calculate start/end point of the vertical borders
+    let y_start = vertical_offset - 1;
+    let y_end = board_height - vertical_offset;
+
+    let mut hazards = Vec::new();
+
+    // draw horizontal walls
+    for x in x_start..=x_end {
+        hazards.push(Point::new(x, y_start));
+        hazards.push(Point::new(x, y_end));
+    }
+
+    // draw vertical walls, but don't include corners that the
+    // horizontal walls already included
+    for y in y_start + 1..=y_end - 1 {
+        hazards.push(Point::new(x_start, y));
+        hazards.push(Point::new(x_end, y));
+    }
+
+    Ok(hazards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maps::{MapRand, MapSettings};
+    use crate::types::StandardSettings;
+    use std::collections::HashSet;
+
+    fn settings(rand: MapRand) -> MapSettings {
+        MapSettings {
+            standard: StandardSettings::default(),
+            shrink_every_n_turns: 25,
+            rand,
+        }
+    }
+
+    /// The hazard list a map lays on a W×H board — spelled out
+    /// independently per map so the delegation pin compares the map's
+    /// own layout, not the production code path twice.
+    type HazardsFn = Box<dyn Fn(i32, i32) -> Vec<Point>>;
+
+    /// Port of Go's `TestInnerBorderHazardsMap`: 32/64/88 hazards on
+    /// 11/19/25. Zero snake IDs mirrors Go's bare-board test setup.
+    #[test]
+    fn inner_wall_hazard_counts_match_go() {
+        for (size, expected) in [(11, 32usize), (19, 64), (25, 88)] {
+            let board = InnerBorderHazardsMap
+                .setup_board(size, size, &[], &settings(MapRand::Min))
+                .unwrap();
+            assert!(!board.hazards.is_empty());
+            assert_eq!(board.hazards.len(), expected, "{size}x{size}");
+        }
+    }
+
+    /// Port of Go's `TestConcentricRingsHazardsMap`: 48 hazards on 11x11.
+    #[test]
+    fn rings_hazard_counts_match_go() {
+        let board = ConcentricRingsHazardsMap
+            .setup_board(11, 11, &[], &settings(MapRand::Min))
+            .unwrap();
+        assert!(!board.hazards.is_empty());
+        assert_eq!(board.hazards.len(), 48);
+    }
+
+    /// Port of Go's `TestColumnsHazardsMap`: 25 hazards on 11x11 with
+    /// the same spot checks (odd-x/odd-y squares only).
+    #[test]
+    fn columns_hazards_match_go() {
+        let board = ColumnsHazardsMap
+            .setup_board(11, 11, &[], &settings(MapRand::Min))
+            .unwrap();
+        assert!(!board.hazards.is_empty());
+        assert_eq!(board.hazards.len(), 25);
+
+        let points: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+        for present in [(1, 1), (1, 5), (9, 1), (9, 9)] {
+            assert!(points.contains(&present), "{present:?} must be a hazard");
+        }
+        for absent in [(0, 1), (8, 4), (2, 2), (4, 9), (1, 0)] {
+            assert!(!points.contains(&absent), "{absent:?} must not be a hazard");
+        }
+    }
+
+    /// Port of Go's `TestDrawRing` error table: every guard, Go's exact
+    /// text, plus Go's extra rows (`(19,1,4,4)`, `(19,1,6,6)`,
+    /// `(14,7,6,6)` → "vertical offset too large"; `(18,10,8,8)` ok).
+    #[test]
+    fn draw_ring_errors_match_go() {
+        let cases = [
+            (0, 11, 2, 2, "board width too small"),
+            (11, 0, 2, 2, "board height too small"),
+            (11, 11, 10, 2, "horizontal offset too large"),
+            (11, 11, 2, 10, "vertical offset too large"),
+            (11, 11, 0, 2, "horizontal offset too small"),
+            (11, 11, 2, 0, "vertical offset too small"),
+            (19, 1, 4, 4, "vertical offset too large"),
+            (19, 1, 6, 6, "vertical offset too large"),
+            (14, 7, 6, 6, "vertical offset too large"),
+        ];
+        for (bw, bh, h, v, text) in cases {
+            let err = draw_ring(bw, bh, h, v).unwrap_err();
+            assert_eq!(err.to_string(), text, "draw_ring({bw},{bh},{h},{v})");
+            assert!(matches!(err, RulesError::Ruleset(_)));
+        }
+        assert!(draw_ring(18, 10, 8, 8).is_ok());
+    }
+
+    /// Port of Go's `TestDrawRing` content checks: 32 points, no
+    /// duplicates, the known spot points.
+    #[test]
+    fn draw_ring_content_matches_go() {
+        let ring = draw_ring(11, 11, 2, 2).unwrap();
+        assert!(!ring.is_empty());
+        assert_eq!(ring.len(), 32);
+
+        let seen: HashSet<(i32, i32)> = ring.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(seen.len(), ring.len(), "duplicates in the ring");
+        for present in [
+            (1, 1), // bottom left
+            (1, 9), // top left
+            (9, 1), // bottom right
+            (9, 9), // top right
+            (1, 5),
+            (6, 1),
+            (8, 9),
+        ] {
+            assert!(seen.contains(&present), "{present:?} missing from the ring");
+        }
+    }
+
+    /// Each map's `meta()` equals Go's `maps/hazards.go` values exactly
+    /// (name == id string, version 2, players 1/16, odd 7-25,
+    /// hazard-placement tag).
+    #[test]
+    fn metadata_matches_go() {
+        let expected: [(&'static dyn GameMap, &str, &str); 3] = [
+            (
+                &InnerBorderHazardsMap,
+                "hz_inner_wall",
+                "Creates a static map on turn 0 that is a 1-square wall of \
+                 hazard that is inset 2 squares from the edge of the board",
+            ),
+            (
+                &ConcentricRingsHazardsMap,
+                "hz_rings",
+                "Creates a static map where there are rings of hazard sauce \
+                 starting from the center with a 1 square space between the \
+                 rings that has no sauce",
+            ),
+            (
+                &ColumnsHazardsMap,
+                "hz_columns",
+                "Creates a static map on turn 0 that fills in odd squares, \
+                 i.e. (1,1), (1,3), (3,3) ... with hazard sauce",
+            ),
+        ];
+        for (map, id, description) in expected {
+            let m = map.meta();
+            assert_eq!(map.id(), id);
+            assert_eq!(m.name, id);
+            assert_eq!(m.author, "Battlesnake");
+            assert_eq!(m.description, description);
+            assert_eq!(m.version, 2);
+            assert_eq!(m.min_players, 1);
+            assert_eq!(m.max_players, 16);
+            assert_eq!(m.board_sizes, BoardSizes::Odd { min: 7, max: 25 });
+            assert_eq!(m.tags, &[TAG_HAZARD_PLACEMENT]);
+        }
+    }
+
+    /// Delegation pin: each map's `setup_board` output equals the
+    /// standard setup's on a twin plus exactly the map's hazard list
+    /// (same snakes, same food, hazards appended).
+    #[test]
+    fn setup_is_standard_plus_hazards() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+
+        let cases: [(&dyn GameMap, HazardsFn); 3] = [
+            (
+                &InnerBorderHazardsMap,
+                Box::new(|w, h| draw_ring(w, h, 2, 2).unwrap()),
+            ),
+            (
+                &ConcentricRingsHazardsMap,
+                Box::new(|w, h| {
+                    let mut hazards = Vec::new();
+                    let mut offset = 2;
+                    while offset < w / 2 {
+                        hazards.extend(draw_ring(w, h, offset, offset).unwrap());
+                        offset += 2;
+                    }
+                    hazards
+                }),
+            ),
+            (
+                &ColumnsHazardsMap,
+                Box::new(|w, h| {
+                    let mut hazards = Vec::new();
+                    for x in 0..w {
+                        for y in 0..h {
+                            if x % 2 == 1 && y % 2 == 1 {
+                                hazards.push(Point::new(x, y));
+                            }
+                        }
+                    }
+                    hazards
+                }),
+            ),
+        ];
+
+        for (map, hazards_of) in cases {
+            let mut expected = StandardMap.setup_board(11, 11, &ids, &s).unwrap();
+            let hazards = hazards_of(11, 11);
+            expected.hazards.extend(hazards.clone());
+
+            let actual = map.setup_board(11, 11, &ids, &s).unwrap();
+            assert_eq!(actual, expected, "{}", map.id());
+        }
+    }
+
+    /// Delegation pin: each map's `post_update_board` equals the
+    /// standard map's on a twin board (with `minimum_food: 3` and empty
+    /// food it spawns 3).
+    #[test]
+    fn post_update_matches_standard() {
+        let mut s = settings(MapRand::Min);
+        s.standard.minimum_food = 3;
+        let maps: [&dyn GameMap; 3] = [
+            &InnerBorderHazardsMap,
+            &ConcentricRingsHazardsMap,
+            &ColumnsHazardsMap,
+        ];
+        for map in maps {
+            let twin = || BoardState {
+                turn: 3,
+                width: 11,
+                height: 11,
+                food: vec![],
+                snakes: vec![],
+                hazards: vec![Point::new(1, 1)],
+            };
+            let mut expected = twin();
+            let mut actual = twin();
+            StandardMap.post_update_board(&mut expected, &s).unwrap();
+            map.post_update_board(&mut actual, &s).unwrap();
+            assert_eq!(actual, expected, "{}", map.id());
+            assert_eq!(actual.food.len(), 3, "{}", map.id());
+        }
+    }
+
+    /// `meta().validate` — a metadata-value test only (nothing in the
+    /// CLI calls `validate`; Go's CLI never validates map metadata).
+    #[test]
+    fn meta_validate_matches_go() {
+        let maps: [&dyn GameMap; 3] = [
+            &InnerBorderHazardsMap,
+            &ConcentricRingsHazardsMap,
+            &ColumnsHazardsMap,
+        ];
+        for map in maps {
+            let meta = map.meta();
+            assert!(meta.validate(25, 25, 16).is_ok(), "{}", map.id());
+            assert!(meta.validate(7, 7, 1).is_ok(), "{}", map.id());
+            for (w, h) in [(8, 8), (26, 26)] {
+                let err = meta.validate(w, h, 2).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    "This map can only be played on these board sizes: \
+                     7x7, 9x9, 11x11, 13x13, 15x15, 17x17, 19x19, 21x21, 23x23, 25x25",
+                    "{} {w}x{h}",
+                    map.id()
+                );
+            }
+            let err = meta.validate(11, 11, 17).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "This map can only be played with 1-16 players",
+                "{}",
+                map.id()
+            );
+        }
+    }
+
+    /// E3 refusals, verified against a Go build of the fixture
+    /// generator at 87e094e (setup errors with Go's `drawRing` text;
+    /// Go's standard setup never fails first on these shapes):
+    /// `go run . -map hz_inner_wall -width 9 -height 3 -snakes 1
+    /// -turns 0 -rand min` → `setup: vertical offset too large`.
+    #[test]
+    fn setup_refusals_match_go() {
+        let one = vec!["s0".to_string()];
+        let two = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+
+        let err = InnerBorderHazardsMap
+            .setup_board(9, 3, &one, &s)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "vertical offset too large");
+
+        let err = ConcentricRingsHazardsMap
+            .setup_board(19, 5, &one, &s)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "vertical offset too large");
+
+        // width < 5: Go's ring loop is empty (offset < width/2 = 1).
+        let board = ConcentricRingsHazardsMap
+            .setup_board(3, 3, &one, &s)
+            .unwrap();
+        assert!(board.hazards.is_empty());
+
+        // Any size: even square boards place hazards.
+        let board = ColumnsHazardsMap.setup_board(8, 8, &two, &s).unwrap();
+        assert_eq!(board.hazards.len(), 16);
+    }
+
+    /// More than 16 snakes: `TooManySnakes` through the standard-setup
+    /// delegation (Go's `ErrorTooManySnakes` from the map layer's
+    /// `MaxPlayers`), with Go's Display text.
+    #[test]
+    fn setup_refuses_more_than_sixteen_snakes() {
+        let ids: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+        let s = settings(MapRand::Min);
+        for map in [
+            &InnerBorderHazardsMap as &dyn GameMap,
+            &ConcentricRingsHazardsMap,
+            &ColumnsHazardsMap,
+        ] {
+            let err = map.setup_board(11, 11, &ids, &s).unwrap_err();
+            assert_eq!(err, RulesError::TooManySnakes, "{}", map.id());
+        }
+    }
+}

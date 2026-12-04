@@ -430,6 +430,7 @@ fn snake_request_body_matches_go_fixture() {
         mode: GameMode::Standard,
         wire_ruleset: "standard".into(),
         wire_map: "standard".into(),
+        map: None,
     };
     let body = request_body(
         &game,
@@ -471,6 +472,7 @@ fn snake_request_body_settings_variants_match_go_fixtures() {
             mode: GameMode::Standard, // unused by request_body; the wire pair rules
             wire_ruleset: gametype.into(),
             wire_map: "standard".into(),
+            map: None,
         };
         let body = request_body(
             &game,
@@ -543,6 +545,7 @@ fn jsonl_game_line_matches_go_fixture() {
         mode: GameMode::Standard,
         wire_ruleset: "standard".into(),
         wire_map: "standard".into(),
+        map: None,
     };
     let body = request_body(
         &game,
@@ -561,6 +564,7 @@ fn jsonl_turn_frames_match_go_fixtures() {
         mode: GameMode::Standard,
         wire_ruleset: "standard".into(),
         wire_map: "standard".into(),
+        map: None,
     };
     // Turn 0: no measurement -> latency "0".
     let turn0 = request_body(
@@ -715,6 +719,12 @@ mod run_game_tests {
             (("solo", None), 1, 25),
             (("wrapped", None), 2, 25),
             (("wrapped_constrictor", None), 2, 25),
+            // The map games (DEV-2791): two runs draw the same map seed
+            // from the same stream state, so the whole game — map-built
+            // board included — replays identically.
+            (("standard", Some("hz_inner_wall")), 2, 25),
+            (("standard", Some("hz_rings")), 2, 25),
+            (("standard", Some("hz_columns")), 2, 25),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -755,6 +765,47 @@ mod run_game_tests {
                     .collect()
             };
             assert_eq!(strip(&out1), strip(&out2), "{mode_args:?}: replay diverged");
+        }
+    }
+
+    /// A map game's wire: `game.map` is the map id, the ruleset pair is
+    /// standard/cli, and the static hazards ride every board frame —
+    /// frame 0's 32-point ring (with (1,1)/(9,9), without (0,0)/(5,5))
+    /// equals every later frame's (static end-to-end).
+    #[tokio::test]
+    async fn hz_map_games_send_the_map_and_static_hazards_on_the_wire() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_inner_wall")), &urls, &["A", "B"]);
+        cfg.max_turns = Some(30); // bound the run within the mocked turns
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 1, "{outcome:?}");
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_inner_wall", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["version"], "cli", "frame {i}");
+        }
+
+        let hazards = |frame: &serde_json::Value| -> Vec<(i64, i64)> {
+            frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect()
+        };
+        let first = hazards(&frames[0]);
+        assert_eq!(first.len(), 32);
+        assert!(first.contains(&(1, 1)));
+        assert!(first.contains(&(9, 9)));
+        assert!(!first.contains(&(0, 0)));
+        assert!(!first.contains(&(5, 5)));
+        for (i, frame) in frames.iter().enumerate().skip(1) {
+            assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
         }
     }
 

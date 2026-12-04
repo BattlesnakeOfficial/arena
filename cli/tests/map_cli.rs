@@ -187,7 +187,11 @@ fn map_info_unknown_after_valid_prints_then_fails() {
 
 /// Bare `map` prints the subcommand's help, exit 0. `Usage:
 /// battlesnake map` (not `Usage: map`) catches the unbuilt-`Command`
-/// regression; `--format` catches missing global propagation.
+/// regression; `--format` catches missing global propagation. The
+/// `Commands:` rows are asserted verbatim — `list`'s description is
+/// "List available game maps" and `info`'s is "Display metadata for
+/// given map(s)" — because a bare `contains("info")` also matched
+/// "information" in the header (arena#381 review carry-over).
 #[test]
 fn map_without_subcommand_prints_help_and_exits_0() {
     let out = run_map(&["map"], &[]);
@@ -197,8 +201,17 @@ fn map_without_subcommand_prints_help_and_exits_0() {
         "{}",
         out.stdout
     );
-    assert!(out.stdout.contains("list"), "{}", out.stdout);
-    assert!(out.stdout.contains("info"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("  list  List available game maps"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("  info  Display metadata for given map(s)"),
+        "{}",
+        out.stdout
+    );
     assert!(out.stdout.contains("--format"), "{}", out.stdout);
 }
 
@@ -295,13 +308,26 @@ fn map_list_accepts_global_format_flag_after_the_subcommand() {
 }
 
 /// `completion` scripts cover the new subcommand (generated from
-/// `Cli::command()`, so coverage is automatic — this pins it).
+/// `Cli::command()`, so coverage is automatic — this pins it). The
+/// assertion text is text only the `map` subcommand produces —
+/// `List available game maps` for zsh/fish/powershell and the
+/// `battlesnake__map__list` case label for bash — because `play`'s
+/// `--map`/`--viewmap` already put the bare word "map" in every
+/// script, making a plain `contains("map")` vacuous (arena#381
+/// review carry-over).
 #[test]
 fn completion_scripts_mention_map() {
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let out = run_map(&["completion", shell], &[]);
         assert_eq!(out.status, 0, "{shell}");
         assert!(!out.stdout.is_empty(), "{shell} completion empty");
-        assert!(out.stdout.contains("map"), "{shell} completion lacks map");
+        let subcommand_text = match shell {
+            "bash" => "battlesnake__map__list",
+            _ => "List available game maps",
+        };
+        assert!(
+            out.stdout.contains(subcommand_text),
+            "{shell} completion lacks the map subcommand text"
+        );
     }
 }

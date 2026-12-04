@@ -32,6 +32,11 @@ pub struct ResolvedGame {
     pub mode: engine_core::GameMode,
     pub wire_ruleset: String,
     pub wire_map: String,
+    /// The registered map whose `setup_board` builds the initial board
+    /// (the `-m hz_*` map games). `None` for every row whose behavior
+    /// lives in `GameMode` (the engine-built board). `run_game`
+    /// dispatches game construction on this field.
+    pub map: Option<&'static str>,
 }
 
 const VALID_GAMETYPES: &str =
@@ -60,6 +65,9 @@ fn valid_maps() -> String {
 /// | `wrapped_constrictor` | omitted / `empty` | WrappedConstrictor | `wrapped_constrictor` | `empty` |
 /// | `standard` | `snail_mode` | SnailMode | `standard` | `snail_mode` |
 /// | `snail_mode` | omitted / `snail_mode` | SnailMode | `standard` | `snail_mode` |
+/// | `standard` | `hz_inner_wall` | Standard (map game) | `standard` | `hz_inner_wall` |
+/// | `standard` | `hz_rings` | Standard (map game) | `standard` | `hz_rings` |
+/// | `standard` | `hz_columns` | Standard (map game) | `standard` | `hz_columns` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -90,11 +98,13 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::Standard,
             wire_ruleset: "standard".into(),
             wire_map: "standard".into(),
+            map: None,
         },
         ("standard", Some("standard")) => ResolvedGame {
             mode: engine_core::GameMode::Standard,
             wire_ruleset: "standard".into(),
             wire_map: "standard".into(),
+            map: None,
         },
         // The classic combination the starter READMEs use: `-g solo` with no
         // map (or the default map).
@@ -102,6 +112,7 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::Solo,
             wire_ruleset: "solo".into(),
             wire_map: "standard".into(),
+            map: None,
         },
         // Arena's Royale always has hazards. The Go CLI ran royale without
         // hazards here because Go derives hazards from the map (its `-m`
@@ -110,17 +121,20 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::Royale,
             wire_ruleset: "royale".into(),
             wire_map: "royale".into(),
+            map: None,
         },
         // Go-syntax Royale: the royale map on the standard ruleset.
         ("standard", Some("royale")) => ResolvedGame {
             mode: engine_core::GameMode::Royale,
             wire_ruleset: "standard".into(),
             wire_map: "royale".into(),
+            map: None,
         },
         ("constrictor", None) | ("constrictor", Some("empty")) => ResolvedGame {
             mode: engine_core::GameMode::Constrictor,
             wire_ruleset: "constrictor".into(),
             wire_map: "empty".into(),
+            map: None,
         },
         // Wrapped: the board edges wrap (Go's `wrapped` ruleset, the 2022
         // tournament mode). Pairs with the standard map only.
@@ -128,6 +142,7 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::Wrapped,
             wire_ruleset: "wrapped".into(),
             wire_map: "standard".into(),
+            map: None,
         },
         // Wrapped constrictor: wrapping edges plus constrictor's
         // no-food/always-grow stages; the `empty` map, like constrictor.
@@ -135,6 +150,7 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::WrappedConstrictor,
             wire_ruleset: "wrapped_constrictor".into(),
             wire_map: "empty".into(),
+            map: None,
         },
         // Snail Mode was a community map on the standard ruleset, so it
         // announces itself as exactly that — both here and via -g snail_mode.
@@ -142,11 +158,37 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             mode: engine_core::GameMode::SnailMode,
             wire_ruleset: "standard".into(),
             wire_map: "snail_mode".into(),
+            map: None,
         },
         ("standard", Some("snail_mode")) => ResolvedGame {
             mode: engine_core::GameMode::SnailMode,
             wire_ruleset: "standard".into(),
             wire_map: "snail_mode".into(),
+            map: None,
+        },
+        // The static hazard-map family (DEV-2791): the standard ruleset
+        // with the map layer driving board setup. Hazards are laid once
+        // at setup and never change; per-turn behavior is the standard
+        // pipeline's. One row per map id covers `-g standard` (explicit
+        // or omitted — clap defaults `-g` to "standard"); the literals
+        // keep `map` a `&'static str` (the registry's id).
+        ("standard", Some("hz_inner_wall")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_inner_wall".into(),
+            map: Some("hz_inner_wall"),
+        },
+        ("standard", Some("hz_rings")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_rings".into(),
+            map: Some("hz_rings"),
+        },
+        ("standard", Some("hz_columns")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_columns".into(),
+            map: Some("hz_columns"),
         },
         (g, Some(m))
             if [
@@ -237,27 +279,45 @@ mod tests {
         resolve_mode(g, m).unwrap()
     }
 
-    /// All 10 accepted (-g, -m) combinations and their wire pairs.
+    /// All accepted (-g, -m) combinations and their wire pairs + map
+    /// routing (the `hz_*` rows resolve to map games; every other row
+    /// keeps the engine-built board).
     #[test]
     fn accepted_combinations_resolve_with_the_right_wire_pair() {
         let expected = [
-            ("standard", None, GameMode::Standard, "standard", "standard"),
+            (
+                "standard",
+                None,
+                GameMode::Standard,
+                "standard",
+                "standard",
+                None,
+            ),
             (
                 "standard",
                 Some("standard"),
                 GameMode::Standard,
                 "standard",
                 "standard",
+                None,
             ),
-            ("solo", None, GameMode::Solo, "solo", "standard"),
-            ("solo", Some("standard"), GameMode::Solo, "solo", "standard"),
-            ("royale", None, GameMode::Royale, "royale", "royale"),
+            ("solo", None, GameMode::Solo, "solo", "standard", None),
+            (
+                "solo",
+                Some("standard"),
+                GameMode::Solo,
+                "solo",
+                "standard",
+                None,
+            ),
+            ("royale", None, GameMode::Royale, "royale", "royale", None),
             (
                 "royale",
                 Some("royale"),
                 GameMode::Royale,
                 "royale",
                 "royale",
+                None,
             ),
             (
                 "standard",
@@ -265,6 +325,7 @@ mod tests {
                 GameMode::Royale,
                 "standard",
                 "royale",
+                None,
             ),
             (
                 "constrictor",
@@ -272,6 +333,7 @@ mod tests {
                 GameMode::Constrictor,
                 "constrictor",
                 "empty",
+                None,
             ),
             (
                 "constrictor",
@@ -279,6 +341,7 @@ mod tests {
                 GameMode::Constrictor,
                 "constrictor",
                 "empty",
+                None,
             ),
             (
                 "snail_mode",
@@ -286,6 +349,7 @@ mod tests {
                 GameMode::SnailMode,
                 "standard",
                 "snail_mode",
+                None,
             ),
             (
                 "snail_mode",
@@ -293,6 +357,7 @@ mod tests {
                 GameMode::SnailMode,
                 "standard",
                 "snail_mode",
+                None,
             ),
             (
                 "standard",
@@ -300,14 +365,23 @@ mod tests {
                 GameMode::SnailMode,
                 "standard",
                 "snail_mode",
+                None,
             ),
-            ("wrapped", None, GameMode::Wrapped, "wrapped", "standard"),
+            (
+                "wrapped",
+                None,
+                GameMode::Wrapped,
+                "wrapped",
+                "standard",
+                None,
+            ),
             (
                 "wrapped",
                 Some("standard"),
                 GameMode::Wrapped,
                 "wrapped",
                 "standard",
+                None,
             ),
             (
                 "wrapped_constrictor",
@@ -315,6 +389,7 @@ mod tests {
                 GameMode::WrappedConstrictor,
                 "wrapped_constrictor",
                 "empty",
+                None,
             ),
             (
                 "wrapped_constrictor",
@@ -322,16 +397,42 @@ mod tests {
                 GameMode::WrappedConstrictor,
                 "wrapped_constrictor",
                 "empty",
+                None,
+            ),
+            (
+                "standard",
+                Some("hz_inner_wall"),
+                GameMode::Standard,
+                "standard",
+                "hz_inner_wall",
+                Some("hz_inner_wall"),
+            ),
+            (
+                "standard",
+                Some("hz_rings"),
+                GameMode::Standard,
+                "standard",
+                "hz_rings",
+                Some("hz_rings"),
+            ),
+            (
+                "standard",
+                Some("hz_columns"),
+                GameMode::Standard,
+                "standard",
+                "hz_columns",
+                Some("hz_columns"),
             ),
         ];
-        // 16 rows: the table in the plan counts `-m` omitted and the row
+        // 19 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 16);
-        for (g, m, mode, wire_ruleset, wire_map) in expected {
+        assert_eq!(expected.len(), 19);
+        for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
             assert_eq!(r.wire_ruleset, wire_ruleset, "{g} {m:?}");
             assert_eq!(r.wire_map, wire_map, "{g} {m:?}");
+            assert_eq!(r.map, map, "{g} {m:?}");
         }
     }
 
@@ -346,6 +447,8 @@ mod tests {
             ("wrapped", "royale"),
             ("wrapped", "empty"),
             ("wrapped_constrictor", "standard"),
+            ("solo", "hz_inner_wall"),
+            ("royale", "hz_rings"),
         ] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
@@ -362,14 +465,18 @@ mod tests {
                 "{g} {m}: {err}"
             );
             assert!(
-                err.contains("valid maps: standard, royale, empty, snail_mode"),
+                err.contains(
+                    "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
+                     hz_rings, hz_columns"
+                ),
                 "{g} {m}: {err}"
             );
         }
     }
 
     /// Go game types arena doesn't run hit the unknown-value errors — never
-    /// a silent standard fallback.
+    /// a silent standard fallback. A map id as a gametype stays the
+    /// unknown-gametype error; `hz_spiral` is still an unregistered map.
     #[test]
     fn unrun_go_gametypes_and_maps_are_rejected() {
         for g in ["hz_rings", "squad"] {
@@ -386,14 +493,17 @@ mod tests {
                 "{g}: {err}"
             );
         }
-        for m in ["hz_rings", "wrapped", "wrapped_constrictor", "islands"] {
+        for m in ["hz_spiral", "wrapped", "wrapped_constrictor", "islands"] {
             let err = resolve_mode("standard", Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
                 "{m}: {err}"
             );
             assert!(
-                err.contains("valid maps: standard, royale, empty, snail_mode"),
+                err.contains(
+                    "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
+                     hz_rings, hz_columns"
+                ),
                 "{m}: {err}"
             );
         }
@@ -401,17 +511,21 @@ mod tests {
 
     /// An unregistered map is a pure map error, never a pair error:
     /// the message names the map, lists the valid maps, and never says
-    /// "game type" (both sides of that assertion).
+    /// "game type" (both sides of that assertion). `hz_spiral` is
+    /// DEV-2792's map — still unregistered here.
     #[test]
     fn unregistered_map_is_a_map_error_not_a_pair_error() {
-        for (g, m) in [("standard", "hz_rings"), ("royale", "wrapped")] {
+        for (g, m) in [("standard", "hz_spiral"), ("royale", "wrapped")] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
                 "{g} {m}: {err}"
             );
             assert!(
-                err.contains("valid maps: standard, royale, empty, snail_mode"),
+                err.contains(
+                    "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
+                     hz_rings, hz_columns"
+                ),
                 "{g} {m}: {err}"
             );
             assert!(!err.contains("game type"), "{g} {m}: {err}");
@@ -419,18 +533,44 @@ mod tests {
     }
 
     /// The "valid maps" string is generated from the registry, and the
-    /// registry is exactly the four maps in display order, unique.
+    /// registry is exactly the seven maps in display order, unique.
     #[test]
     fn valid_maps_string_matches_the_registry() {
-        assert_eq!(valid_maps(), "standard, royale, empty, snail_mode");
+        assert_eq!(
+            valid_maps(),
+            "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns"
+        );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
         let ids = rules::maps::ids();
         assert_eq!(
             ids.as_slice(),
-            ["standard", "royale", "empty", "snail_mode"]
+            [
+                "standard",
+                "royale",
+                "empty",
+                "snail_mode",
+                "hz_inner_wall",
+                "hz_rings",
+                "hz_columns"
+            ]
         );
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate map IDs");
+    }
+
+    /// The three map-game rows' `map` values round-trip through the
+    /// registry: the row's literal can't be a typo'd id — `get_map`
+    /// finds it and its own `id()` matches (pins the row literal at the
+    /// unit level).
+    #[test]
+    fn resolved_map_ids_round_trip_through_the_registry() {
+        for id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+            let r = resolve("standard", Some(id));
+            assert_eq!(r.map, Some(id), "{id}");
+            let map = rules::maps::get_map(id)
+                .unwrap_or_else(|| panic!("'{id}' missing from the registry"));
+            assert_eq!(map.id(), id);
+        }
     }
 
     #[test]

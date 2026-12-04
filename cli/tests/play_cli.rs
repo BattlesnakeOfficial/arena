@@ -394,6 +394,158 @@ fn wrapped_constrictor_game_runs_to_completion() {
     assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
 }
 
+/// DEV-2791: each static hazard map runs a full game through the real
+/// binary against the localhost MockSnake, `-v` viewmap on. The viewmap
+/// must carry a non-empty hazards point list (`Hazards ░: [{` — a list
+/// with actual points in Go's `{x y z w}` point format, not bare glyph
+/// presence); `--max-turns 6` bounds the run (MockSnake is hazard-blind;
+/// these games otherwise end by hazard death around turn 9).
+#[test]
+fn hazard_map_games_complete_and_render_hazards() {
+    for map_id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
+/// DEV-2791 / E3: the hazard maps run on any board size Go runs —
+/// hz_columns on 8x8 and hz_rings on a non-square 19x11 complete, with
+/// the first viewmap frame's hazard count pinning the requested
+/// `-W`/`-H` (16 points on 8x8 vs 25 on the default 11x11; 108 points
+/// on 19x11, plus a `{17 1 0 0}` point that only a 19-wide board has) —
+/// so a dropped or ignored size flag fails the test, not just a
+/// missing hazards line; hz_inner_wall on 9x3 is exactly Go's
+/// `drawRing` refusal, printed once with Go's text in `Display` form
+/// (no `Ruleset(` Debug leak), exit 1 — and it fails at game creation,
+/// before any HTTP (port 1 is never dialed).
+#[test]
+fn hazard_map_any_size_games_and_the_go_refusal() {
+    for (map_id, width, height, hazard_count, wide_point) in [
+        ("hz_columns", "8", "8", 16, None),
+        ("hz_rings", "19", "11", 108, Some("{17 1 0 0}")),
+    ] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                width,
+                "-H",
+                height,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(
+            out.status, 0,
+            "{map_id} {width}x{height}: exit status\n{}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id} {width}x{height}: no completion line:\n{}",
+            out.stderr
+        );
+        // The hazards are static, so the first frame's point count is
+        // the board-size discriminator: a dropped `-W`/`-H` (or a
+        // re-added size gate defaulting the board) changes the count.
+        let hazards_line = out.stdout.lines().find(|l| l.starts_with("Hazards ░: ["));
+        let hazards_line = hazards_line.unwrap_or_else(|| {
+            panic!(
+                "{map_id} {width}x{height}: no hazards point list in the viewmap:\n{}",
+                out.stdout
+            )
+        });
+        let points = hazards_line.matches('{').count();
+        assert_eq!(
+            points, hazard_count,
+            "{map_id} {width}x{height}: hazard point count — expected {hazard_count} \
+             (a wrong board size gives a different count):\n{hazards_line}"
+        );
+        if let Some(point) = wide_point {
+            assert!(
+                hazards_line.contains(point),
+                "{map_id} {width}x{height}: no {point} hazard — the board \
+                 isn't {width} wide:\n{hazards_line}"
+            );
+        }
+    }
+
+    // Go's `drawRing` refusal, exactly once, Display form only.
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_inner_wall",
+            "-W",
+            "9",
+            "-H",
+            "3",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "exit status\n{}", out.stderr);
+    assert_eq!(
+        out.stderr.matches("vertical offset too large").count(),
+        1,
+        "the refusal must appear exactly once:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("Error: map 'hz_inner_wall' setup failed (9x3, 1 snakes)"),
+        "{}",
+        out.stderr
+    );
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();
