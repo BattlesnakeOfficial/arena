@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (username, external_github_id, github_login)\n             VALUES ('twin-other', 7503, 'twin')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "a45937400c0d715e5bcb39159c22d633f82e7c03b46a12beddd53e083eeadff1"
+}

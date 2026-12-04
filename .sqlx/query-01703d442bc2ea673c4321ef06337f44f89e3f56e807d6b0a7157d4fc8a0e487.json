@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET github_login = $2,\n            github_avatar_url = $3,\n            github_name = $4,\n            github_email = $5\n        WHERE user_id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "01703d442bc2ea673c4321ef06337f44f89e3f56e807d6b0a7157d4fc8a0e487"
+}
