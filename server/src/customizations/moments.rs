@@ -6750,7 +6750,10 @@ mod tests {
         );
 
         // Double Kill: the killer dies on the same turn (survives rule).
-        let user_f = user(&pool, 2122992).await;
+        // 21230xx user numbers from here on: the split game above
+        // already created 2122991-2122993 via its helper, and the old
+        // 21229xx picks collided with them (CI round 1).
+        let user_f = user(&pool, 2123010).await;
         let mutual = game(
             &pool,
             "11x11",
@@ -6764,7 +6767,7 @@ mod tests {
             let owner = if index == 0 {
                 user_f
             } else {
-                user(&pool, 2122993 + index as i64).await
+                user(&pool, 2123011 + index as i64).await
             };
             let snake_id = snake(&pool, owner, &format!("mutual snake {index}")).await;
             mutual_seats.push(seat(&pool, mutual, snake_id, index + 1).await);
@@ -6812,12 +6815,12 @@ mod tests {
 
         // Double Kill: a house-snake victim never counts.
         let house_owner: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (2122999, 'byte-the-bot') RETURNING user_id",
+            "INSERT INTO users (external_github_id, github_login) VALUES (2123039, 'byte-the-bot') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        let user_g = user(&pool, 2122994).await;
+        let user_g = user(&pool, 2123030).await;
         let farmed = game(
             &pool,
             "11x11",
@@ -6830,10 +6833,10 @@ mod tests {
         let killer_seat = seat(&pool, farmed, killer_snake, 1).await;
         let house_snake = snake(&pool, house_owner, "farmed house victim").await;
         let house_seat = seat(&pool, farmed, house_snake, 2).await;
-        let rival_user = user(&pool, 2122995).await;
+        let rival_user = user(&pool, 2123031).await;
         let rival_snake = snake(&pool, rival_user, "farmed rival victim").await;
         let rival_seat = seat(&pool, farmed, rival_snake, 3).await;
-        let bystander_user = user(&pool, 2122996).await;
+        let bystander_user = user(&pool, 2123032).await;
         let bystander_snake = snake(&pool, bystander_user, "farmed bystander").await;
         let bystander_seat = seat(&pool, farmed, bystander_snake, 4).await;
         public_ladder(&pool, farmed).await;

@@ -2238,14 +2238,16 @@ mod tests {
         assert!(!body.contains("Survive the Box"));
         assert!(!body.contains("Avoid Walls"));
 
-        // Post-release with a no-clears map: the real names, tier
-        // badges Locked, and the reward art via the gated route.
+        // Post-release with a no-clears map: the real names,
+        // descriptions, per-tier Base/Hard badges Locked, and the reward
+        // art via the gated route. Tier NAMES render on the run page,
+        // not the listing (the listing card shows per-tier badges) —
+        // the run page body is asserted below.
         let live = live_challenges(registry, jan_2);
         let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
         let body = challenges_listing_body(&live, Some(&no_clears)).into_string();
         assert!(body.contains("Survive the Box"));
-        assert!(body.contains("Survive 500"));
-        assert!(body.contains("Survive 2,000"));
+        assert!(body.contains("Survive 500 turns (base) or 2,000 turns (hard)"));
         assert!(body.contains("Avoid Walls"));
         assert!(body.contains("Find Food"));
         // Locked badges for the no-clears viewer; reward art from the
@@ -2266,6 +2268,13 @@ mod tests {
             !starter_card.contains("ch-rewards"),
             "starter card has no rewards"
         );
+
+        // The run page carries the tier names the listing omits.
+        let survive_box = resolve_live(registry, "survive_box", jan_2).expect("released");
+        let run = challenge_page_body(survive_box, &[], &HashSet::new(), false).into_string();
+        assert!(run.contains("Survive 500"));
+        assert!(run.contains("Survive 2,000"));
+        assert!(run.contains("7x7"));
     }
 
     /// Any pre-release instant (2026-12-15).

@@ -3327,6 +3327,22 @@ mod tests {
         }
     }
 
+    /// PRODUCTION filtered to one def. A boundary sub-case must count
+    /// clears for the def under test only: the full registry also
+    /// clears avoid_walls on any 100+ turn 7x7 game, which pollutes
+    /// `stats.clears` for the survive_box boundary sequence (the
+    /// step_by frame seeding below also stopped short of the boundary
+    /// turn — both pinned in CI round 1).
+    fn production_only(slug: &str) -> Vec<ChallengeDef> {
+        vec![
+            PRODUCTION
+                .iter()
+                .find(|def| def.slug == slug)
+                .unwrap_or_else(|| panic!("no production challenge {slug}"))
+                .clone(),
+        ]
+    }
+
     /// The real defs: a post-release 7x7 game reaching turn 600 clears
     /// avoid_walls (base, reward-less set member) and survive_box (base,
     /// head reward); the same game started an hour BEFORE the Jan 1
@@ -3479,7 +3495,10 @@ mod tests {
         .unwrap();
         assert_eq!(stats.clears, 0, "99 turns does not clear 100");
 
-        // survive_box base at 499 turns: no clear.
+        // survive_box base at 499 turns: no clear. Scored with a
+        // single-def slice (avoid_walls would otherwise clear on the
+        // same 7x7 game), and the last frame lands ON turn 499 — the
+        // boundary itself, not the 450 the step_by ladder stops at.
         let game_id = solo_game(&pool, "7x7", Some(0)).await;
         set_started_at(
             &pool,
@@ -3491,13 +3510,13 @@ mod tests {
         body_frames(
             &pool,
             game_id,
-            (0..=499).step_by(50),
+            (0..=499).step_by(50).chain(std::iter::once(499)),
             &[(3, 3), (3, 2), (3, 1)],
         )
         .await;
         let stats = score_game(
             &pool,
-            PRODUCTION,
+            &production_only("survive_box"),
             &[],
             game_id,
             "https://arena.example",
@@ -3508,7 +3527,8 @@ mod tests {
         assert_eq!(stats.clears, 0, "499 turns does not clear 500");
 
         // survive_box hard: 1,999 does not clear; dying ON turn 2,000
-        // does (the death frame counts).
+        // does (the death frame counts). Same single-def slice, last
+        // frame exactly on turn 1,999.
         let game_id = solo_game(&pool, "7x7", Some(0)).await;
         set_started_at(
             &pool,
@@ -3520,13 +3540,13 @@ mod tests {
         body_frames(
             &pool,
             game_id,
-            (0..=1999).step_by(100),
+            (0..=1999).step_by(100).chain(std::iter::once(1999)),
             &[(3, 3), (3, 2), (3, 1)],
         )
         .await;
         let stats = score_game(
             &pool,
-            PRODUCTION,
+            &production_only("survive_box"),
             &[],
             game_id,
             "https://arena.example",
@@ -3564,7 +3584,7 @@ mod tests {
         .await;
         let stats = score_game(
             &pool,
-            PRODUCTION,
+            &production_only("survive_box"),
             &[],
             game_id,
             "https://arena.example",

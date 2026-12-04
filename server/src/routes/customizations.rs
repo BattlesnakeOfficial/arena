@@ -2097,11 +2097,15 @@ mod tests {
     /// The achievements page's teaser windows, with the REAL registries:
     /// 4 countdown cards in the Dec 28 → Jan 1 window (the four Jan-1
     /// challenge defs), 1 each in the Jan 15 / Jan 29 / Jan 8 / Jan 22 /
-    /// Feb 5 windows — sets never join the teaser list. No Season 1
-    /// name, slug, description, or art URL in any window; no "Coming
-    /// soon" outside one; no challenge names after release either (they
-    /// live on DEV-2118's surface). The pure body excludes the nav
-    /// shell, so this is also where the no-"Challenges"-heading and
+    /// Feb 5 windows — sets never join the teaser list. Forbidden
+    /// strings are PER WINDOW (CI round 1): challenges never render on
+    /// this page, released or not (they live on DEV-2118's surface),
+    /// and a moment not yet live at `now` is hidden everywhere — but a
+    /// RELEASED moment legitimately renders in DEV-2819's Moments
+    /// section (name, description, tiers, reward art via the gated
+    /// route), so only the unreleased ones are forbidden. No "Coming
+    /// soon" outside a window. The pure body excludes the nav shell, so
+    /// this is also where the no-"Challenges"-heading and
     /// no-"Moments"-heading absence checks live (moved off the route
     /// level, which the nav link made wall-clock-dependent).
     #[test]
@@ -2112,31 +2116,31 @@ mod tests {
         let no_earns: HashSet<String> = HashSet::new();
         let no_clears: HashSet<(String, String)> = HashSet::new();
 
-        let forbidden = [
-            "Survive the Box",
-            "Maximum Snake",
-            "Occupy 4 Corners",
-            "Perfect Frame",
-            "Avoid Walls",
-            "Avoid Yourself",
-            "Find Food",
-            "Giant Slayer",
-            "Double Kill",
-            "Clean Sweep",
-            "survive_box",
-            "max_snake",
-            "corners_frame",
-            "avoid_walls",
-            "avoid_yourself",
-            "find_food",
-            "giant_slayer",
-            "double_kill",
-            "clean_sweep",
-            "/media/customizations/",
-            "survive 500 turns",
-            "2,000 turns",
-            "Clear the base tier of all six Season 1 drops.",
-        ];
+        // Forbidden strings computed per `now` from the REAL registries:
+        // every challenge (never on this page), every moment not yet
+        // live at `now`, the set description (sets never join this
+        // page), and — only while no moment is live — the gated art
+        // route (a released moment prints its reward swatch from it).
+        // Derived from the registries so future defs are covered
+        // automatically.
+        let forbidden_at = |now: chrono::DateTime<chrono::Utc>| -> Vec<&'static str> {
+            let mut forbidden: Vec<&'static str> = challenges
+                .iter()
+                .flat_map(|def| [def.name, def.slug, def.description])
+                .collect();
+            for def in moments {
+                if !def.release.live(now) {
+                    forbidden.extend([def.name, def.slug, def.description]);
+                }
+            }
+            // Sets never join this page (their drops ride the members'
+            // teasers).
+            forbidden.push("Clear the base tier of all six Season 1 drops.");
+            if !moments.iter().any(|def| def.release.live(now)) {
+                forbidden.push("/media/customizations/");
+            }
+            forbidden
+        };
 
         // Pre-teaser (Dec 15): nothing at all — no teaser, no Moments.
         let before = achievements_body(
@@ -2154,7 +2158,7 @@ mod tests {
             !before.contains("Challenges"),
             "no Challenges heading (pure body)"
         );
-        for needle in forbidden {
+        for needle in forbidden_at(PRE_SEASON) {
             assert!(!before.contains(needle), "pre-teaser leaked {needle:?}");
         }
 
@@ -2188,7 +2192,7 @@ mod tests {
             .next()
             .expect("teaser section end");
         assert!(!teaser_section.contains("<img"));
-        for needle in forbidden {
+        for needle in forbidden_at(dec_29) {
             assert!(!window.contains(needle), "teaser window leaked {needle:?}");
         }
 
@@ -2226,13 +2230,19 @@ mod tests {
                 1,
                 "one card in the {label} window"
             );
-            for needle in forbidden {
+            // Per-window: a moment released before this window (e.g.
+            // Giant Slayer from Jan 8, inside the Jan 11-15 window)
+            // legitimately shows in the Moments section — only the
+            // still-unreleased defs are forbidden here.
+            for needle in forbidden_at(now) {
                 assert!(!page.contains(needle), "{label} window leaked {needle:?}");
             }
         }
 
         // Jan 2: no teaser section (the next one opens Monday Jan 4),
-        // still no challenge names, and the ladder is intact.
+        // still no challenge names, and the ladder is intact. No moment
+        // is live yet (first release Jan 8), so all moment names stay
+        // forbidden here.
         let jan_2 = crate::customizations::release::utc(1_798_900_000);
         let after = achievements_body(
             None, &no_grants, &no_earns, challenges, moments, &no_clears, jan_2,
@@ -2244,7 +2254,7 @@ mod tests {
             !after.contains("Challenges"),
             "no Challenges heading (pure body)"
         );
-        for needle in forbidden {
+        for needle in forbidden_at(jan_2) {
             assert!(
                 !after.contains(needle),
                 "post-release page leaked {needle:?}"

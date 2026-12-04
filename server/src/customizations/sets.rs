@@ -920,24 +920,15 @@ mod tests {
                 .contains("no members")
         );
 
-        // An unschedulable teaser.
-        let bad_teaser = fixture_set(
-            "bad_teaser",
-            vec![SetMember {
-                family: SetFamily::Challenge,
-                slug: "scheduled_member",
-            }],
-            Head::Frog,
-            Release::scheduled(
-                Some(utc(1_800_000_000) + chrono::Duration::hours(1)),
-                utc(1_800_000_000),
-            ),
-        );
-        assert!(
-            validate_registry(&[bad_teaser], std::slice::from_ref(&scheduled_member), &[])
-                .unwrap_err()
-                .contains("invalid schedule")
-        );
+        // An unschedulable teaser (teaser_at after release_at) cannot
+        // be fixture-built: `Release::scheduled` panics on the ordering
+        // at construction (pinned by challenges.rs's
+        // `scheduled_panics_on_teaser_after_release`), and `Release`'s
+        // schedule field is private, so no runtime-built SetDef can
+        // carry one into the validator. The schedule rule
+        // `validate_registry` applies is `Schedule::validate`, covered
+        // directly by release.rs's and challenges.rs's own tests — the
+        // branch stays as a runtime guard, like the PNG-URL rule.
 
         // Empty name and description.
         let mut unnamed = fixture_set(
@@ -1591,8 +1582,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stats.clears, 1);
-        // The member's head + the set's head: two grants.
-        assert_eq!(stats.grants, 2);
+        // `stats.grants` counts only the CHALLENGE family's own grant
+        // (the member's head); the set's grant lands via
+        // `award_completed_sets_in_tx` and never touches challenge
+        // stats — assert it by provenance below instead.
+        assert_eq!(stats.grants, 1, "the member's own head grant only");
         assert_eq!(
             count(
                 &pool,
@@ -1601,6 +1595,28 @@ mod tests {
             )
             .await,
             1
+        );
+        // Two grants with distinct provenance: the member's own reward
+        // (source 'challenge') and the set's (source 'set'). Sorted
+        // Rust-side — never ORDER BY a text column across collations.
+        let mut grants: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT customization_type, slug, source FROM customization_grants WHERE user_id = $1",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        grants.sort();
+        assert_eq!(
+            grants,
+            vec![
+                ("head".to_string(), "frog".to_string(), "set".to_string()),
+                (
+                    "head".to_string(),
+                    "rose".to_string(),
+                    "challenge".to_string()
+                ),
+            ]
         );
         let notifications: i64 = count(
             &pool,
