@@ -302,7 +302,7 @@ impl RandomPositionBucket {
         }
     }
 
-    fn take(&mut self, rng: &mut dyn MapRng) -> Option<Point> {
+    pub(crate) fn take(&mut self, rng: &mut dyn MapRng) -> Option<Point> {
         if self.positions.is_empty() {
             return None;
         }

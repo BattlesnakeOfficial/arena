@@ -70,6 +70,7 @@
 
 pub mod empty;
 pub mod hazards;
+pub mod helpers;
 pub mod meta;
 pub mod rng;
 pub mod royale;
