@@ -2117,6 +2117,11 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .ch-reward .cz-swatch { width: 44px; height: 44px; flex: none; }
 .ch-reward-name { font-weight: 600; overflow-wrap: anywhere; }
 .ch-reward code { font-size: 12px; color: var(--muted); }
+/* DEV-2841: the set-reward line naming the set a tagged challenge
+   belongs to. Plain text — inside .ch-card it inherits the card's p
+   styling; on the run page it matches .ch-tier-rule. No new tap
+   targets; wraps naturally at 375px. */
+.ch-set-line { margin: 4px 0 0; color: var(--muted); font-size: 16px; }
 @media (max-width: 640px) {
   .ch-list { grid-template-columns: 1fr; }
 }
