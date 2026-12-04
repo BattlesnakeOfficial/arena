@@ -39,6 +39,7 @@ use crate::{
     customizations::challenges::{
         ChallengeCheck, ChallengeDef, ChallengeTier, ChallengeTierDef, production_registry,
     },
+    customizations::sets::SetDef,
     customizations::{Head, Tail, chip_color},
     errors::ServerResult,
     jobs::GameRunnerJob,
@@ -74,6 +75,24 @@ pub(crate) fn live_challenges(registry: &[ChallengeDef], now: DateTime<Utc>) -> 
         .iter()
         .filter(|def| def.release.live(now))
         .collect()
+}
+
+/// The set a tagged challenge belongs to, when the set's reward is live
+/// at `now` — the DEV-2841 reward-line gate. `None` for untagged
+/// challenges, for a tag with no set in `sets` (`sets::validate_registry`
+/// makes that unreachable in production), and for a set whose release
+/// hasn't passed: a set whose reward releases later than its member
+/// challenge (e.g. a season-completion reward) shows nothing until that
+/// reward's release. The set's own release gates the line, not the
+/// member challenge's.
+pub(crate) fn live_set_for<'a>(
+    def: &ChallengeDef,
+    sets: &'a [SetDef],
+    now: DateTime<Utc>,
+) -> Option<&'a SetDef> {
+    let slug = def.set?;
+    sets.iter()
+        .find(|set| set.slug == slug && set.release.live(now))
 }
 
 /// Whether this challenge's tiers differ in setup: the player picks the
@@ -339,6 +358,7 @@ pub async fn list_challenges(
         &state,
         user,
         production_registry(),
+        crate::customizations::sets::production_registry(),
         Utc::now(),
         page_factory,
     )
@@ -361,6 +381,7 @@ pub async fn show_challenge(
         &session,
         user,
         production_registry(),
+        crate::customizations::sets::production_registry(),
         Utc::now(),
         &slug,
         page_factory,
@@ -409,6 +430,7 @@ pub(crate) async fn listing_response(
     state: &AppState,
     user: Option<crate::models::user::User>,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     now: DateTime<Utc>,
     page_factory: PageFactory,
 ) -> ServerResult<Response, StatusCode> {
@@ -429,16 +451,19 @@ pub(crate) async fn listing_response(
     Ok(page_factory
         .create_page(
             "Challenges".to_string(),
-            Box::new(challenges_listing_body(&live, cleared.as_ref())),
+            Box::new(challenges_listing_body(&live, cleared.as_ref(), sets, now)),
         )
         .into_response())
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the web handler's
+// extractor set — the plan binds this surface for the tests.
 pub(crate) async fn challenge_page_response(
     state: &AppState,
     session: &crate::models::session::Session,
     user: Option<crate::models::user::User>,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     now: DateTime<Utc>,
     slug: &str,
     page_factory: PageFactory,
@@ -483,7 +508,14 @@ pub(crate) async fn challenge_page_response(
     Ok(page_factory
         .create_page(
             def.name.to_string(),
-            Box::new(challenge_page_body(def, &snakes, &cleared, user.is_some())),
+            Box::new(challenge_page_body(
+                def,
+                &snakes,
+                &cleared,
+                user.is_some(),
+                sets,
+                now,
+            )),
         )
         .with_description(def.description.to_string())
         .into_response())
@@ -653,10 +685,31 @@ fn reward_item(kind: &str, image_url: String, display_name: &str) -> Markup {
     }
 }
 
+/// The set-reward line (DEV-2841): one sentence naming the set and what
+/// finishing it unlocks. Copy rules: Unlocked/Locked and Battlesnake
+/// vocabulary only — never Free, Paid, Owned, or Arena.
+fn set_reward_line(set: &SetDef) -> String {
+    let count = set.members.len();
+    let head = set.reward.head.def().display_name;
+    match set.reward.tail {
+        None => format!(
+            "Part of the {}: finish all {count} to unlock the {head} head.",
+            set.name
+        ),
+        Some(tail) => format!(
+            "Part of the {}: finish all {count} to unlock the {head} head and the {} tail.",
+            set.name,
+            tail.def().display_name
+        ),
+    }
+}
+
 /// The listing page body. `cleared` is None for guests (no badges).
 pub(crate) fn challenges_listing_body(
     live: &[&ChallengeDef],
     cleared: Option<&HashMap<String, HashSet<String>>>,
+    sets: &[SetDef],
+    now: DateTime<Utc>,
 ) -> Markup {
     // Fallback when a signed-in player has NOT cleared a given
     // challenge: per-tier status is for every signed-in player (DD 8/10)
@@ -677,6 +730,23 @@ pub(crate) fn challenges_listing_body(
                     a class="ch-card" href={"/challenges/" (def.slug)} {
                         h2 { (def.name) }
                         p { (def.description) }
+                        @if let Some(set) = live_set_for(def, sets, now) {
+                            p class="ch-set-line" { (set_reward_line(set)) }
+                            div class="ch-rewards" {
+                                (reward_item(
+                                    Head::KIND,
+                                    set.reward.head.image_url(),
+                                    set.reward.head.def().display_name,
+                                ))
+                                @if let Some(tail) = set.reward.tail {
+                                    (reward_item(
+                                        Tail::KIND,
+                                        tail.image_url(),
+                                        tail.def().display_name,
+                                    ))
+                                }
+                            }
+                        }
                         @if let Some(reward) = def.reward {
                             div class="ch-rewards" {
                                 (reward_item(
@@ -733,6 +803,8 @@ pub(crate) fn challenge_page_body(
     snakes: &[Battlesnake],
     cleared: &HashSet<String>,
     signed_in: bool,
+    sets: &[SetDef],
+    now: DateTime<Utc>,
 ) -> Markup {
     let mut tiers: Vec<(&'static str, &ChallengeTierDef)> = vec![("base", &def.base)];
     if let Some(hard) = &def.hard {
@@ -763,6 +835,25 @@ pub(crate) fn challenge_page_body(
                             }
                         }
                         p class="ch-tier-rule" { (tier_rule(&tier_def.check)) }
+                    }
+                }
+            }
+
+            @if let Some(set) = live_set_for(def, sets, now) {
+                h2 { "Reward" }
+                p class="ch-set-line" { (set_reward_line(set)) }
+                div class="ch-rewards" {
+                    (reward_item(
+                        Head::KIND,
+                        set.reward.head.image_url(),
+                        set.reward.head.def().display_name,
+                    ))
+                    @if let Some(tail) = set.reward.tail {
+                        (reward_item(
+                            Tail::KIND,
+                            tail.image_url(),
+                            tail.def().display_name,
+                        ))
                     }
                 }
             }
@@ -865,6 +956,7 @@ mod tests {
     use crate::components::flash::Flash;
     use crate::customizations::challenges::{ChallengeReward, SoloSetup};
     use crate::customizations::release::Release;
+    use crate::customizations::sets::{SetFamily, SetMember, SetReward};
     use crate::routes::test_support::create_user;
     use axum::http::{StatusCode, header};
 
@@ -937,6 +1029,29 @@ mod tests {
                 check: ChallengeCheck::SurviveTurns { turns: 100 },
             },
             hard: None,
+            release,
+        }
+    }
+
+    /// A runtime-constructible set matching the `starter()` fixture's
+    /// "starter_ladder" tag, rewarding Head::Frog (not otherwise on the
+    /// fixture pages, so leak needles don't collide).
+    fn fixture_ladder_set(release: Release) -> SetDef {
+        SetDef {
+            slug: "starter_ladder",
+            name: "Fixture Ladder",
+            description: "Finish the fixture ladder.",
+            members: Box::leak(
+                vec![SetMember {
+                    family: SetFamily::Challenge,
+                    slug: "starter_avoid_walls",
+                }]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Frog,
+                tail: None,
+            },
             release,
         }
     }
@@ -1073,7 +1188,7 @@ mod tests {
         let registry = [survive_box(Release::LIVE), scheduled];
         let live = live_challenges(&registry, now);
 
-        let guest = challenges_listing_body(&live, None).into_string();
+        let guest = challenges_listing_body(&live, None, &[], now).into_string();
         assert!(guest.contains("Survive the Box"));
         // The scheduled def's name and slug never appear.
         assert!(!guest.contains("Occupy 4 Corners"));
@@ -1088,7 +1203,7 @@ mod tests {
             "survive_box".to_string(),
             HashSet::from(["base".to_string()]),
         );
-        let player = challenges_listing_body(&live, Some(&cleared)).into_string();
+        let player = challenges_listing_body(&live, Some(&cleared), &[], now).into_string();
         assert!(player.contains(r#"class="badge ok""#));
         assert!(player.contains("Unlocked"));
         assert!(player.contains("Locked"));
@@ -1117,7 +1232,8 @@ mod tests {
         let snake_id = Uuid::new_v4();
         let snake = page_snake(snake_id, "snek-one");
         let cleared: HashSet<String> = HashSet::from(["base".to_string()]);
-        let body = challenge_page_body(&def, &[snake], &cleared, true).into_string();
+        let body =
+            challenge_page_body(&def, &[snake], &cleared, true, &[], Utc::now()).into_string();
 
         // Exactly one Start run button; no tier picker (same setup).
         assert_eq!(body.matches("Start run").count(), 1);
@@ -1139,7 +1255,8 @@ mod tests {
         let def = corners(Release::LIVE);
         let snake = page_snake(Uuid::new_v4(), "snek-two");
         let cleared = HashSet::new();
-        let body = challenge_page_body(&def, &[snake], &cleared, true).into_string();
+        let body =
+            challenge_page_body(&def, &[snake], &cleared, true, &[], Utc::now()).into_string();
 
         assert!(body.contains(r#"name="tier""#));
         assert!(body.contains(r#"value="base""#));
@@ -1153,7 +1270,7 @@ mod tests {
     fn challenge_page_body_guest() {
         let def = survive_box(Release::LIVE);
         let cleared = HashSet::new();
-        let body = challenge_page_body(&def, &[], &cleared, false).into_string();
+        let body = challenge_page_body(&def, &[], &cleared, false, &[], Utc::now()).into_string();
 
         // The challenge renders publicly with the sign-in CTA; no form.
         assert!(body.contains("Survive the Box"));
@@ -1170,7 +1287,7 @@ mod tests {
     fn challenge_page_body_no_snakes() {
         let def = survive_box(Release::LIVE);
         let cleared = HashSet::new();
-        let body = challenge_page_body(&def, &[], &cleared, true).into_string();
+        let body = challenge_page_body(&def, &[], &cleared, true, &[], Utc::now()).into_string();
 
         // A path to create one, not an error.
         assert!(body.contains("You don't have any battlesnakes yet."));
@@ -1695,13 +1812,13 @@ mod tests {
         ))];
 
         // Before release: 404, byte-equal to the not-a-slug case.
-        let before = listing_response(&state, None, &scheduled, now, test_page_factory())
+        let before = listing_response(&state, None, &scheduled, &[], now, test_page_factory())
             .await
             .unwrap();
         assert_eq!(before.status(), StatusCode::NOT_FOUND);
         let before_body = response_body(before).await;
 
-        let probe = listing_response(&state, None, &[], now, test_page_factory())
+        let probe = listing_response(&state, None, &[], &[], now, test_page_factory())
             .await
             .unwrap();
         assert_eq!(probe.status(), StatusCode::NOT_FOUND);
@@ -1722,6 +1839,7 @@ mod tests {
             &state,
             Some(user_model),
             &released,
+            &[],
             now,
             test_page_factory(),
         )
@@ -1762,6 +1880,7 @@ mod tests {
             &state,
             Some(user_model),
             &released,
+            &[],
             now,
             test_page_factory(),
         )
@@ -1812,6 +1931,7 @@ mod tests {
             &session,
             Some(user.clone()),
             &registry,
+            &[],
             now,
             "survive_box",
             test_page_factory(),
@@ -1825,6 +1945,7 @@ mod tests {
             &session,
             Some(user.clone()),
             &registry,
+            &[],
             now,
             "not-a-slug",
             test_page_factory(),
@@ -1842,6 +1963,7 @@ mod tests {
             &session,
             Some(user.clone()),
             &released,
+            &[],
             now,
             "survive_box",
             test_page_factory(),
@@ -1881,6 +2003,7 @@ mod tests {
             &session,
             Some(user.clone()),
             &released,
+            &[],
             now,
             "survive_box",
             test_page_factory(),
@@ -1921,6 +2044,7 @@ mod tests {
             &guest_session,
             None,
             &released,
+            &[],
             now,
             "survive_box",
             test_page_factory(),
@@ -1937,6 +2061,235 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(redirect.as_deref(), Some("/challenges/survive_box"));
+    }
+
+    /// DEV-2841 wiring proof through `listing_response`: the set line
+    /// gates on the SET's release, not the member challenge's — both
+    /// viewer states.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn listing_response_set_line_gates_on_set_release(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let user = create_user(&db, 9921021, false).await;
+        let now = Utc::now();
+        let registry = [starter(Release::LIVE)];
+
+        // Before the set's release (challenge live, set scheduled):
+        // 200 with the challenge, but no line, reward name, or art URL.
+        let scheduled = [fixture_ladder_set(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(1),
+        ))];
+        let guest = listing_response(
+            &state,
+            None,
+            &registry,
+            &scheduled,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest.status(), StatusCode::OK);
+        let guest_body = response_body(guest).await;
+        assert!(guest_body.contains("Avoid Walls"), "{guest_body}");
+        let user_model = crate::models::user::get_user_by_id(&state.db, user)
+            .await
+            .unwrap()
+            .expect("user");
+        let player = listing_response(
+            &state,
+            Some(user_model),
+            &registry,
+            &scheduled,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(player.status(), StatusCode::OK);
+        let player_body = response_body(player).await;
+        for body in [&guest_body, &player_body] {
+            assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(!body.contains("Frog"), "{body}");
+            assert!(
+                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+        }
+
+        // After the set's release: both viewers get the line and art.
+        let released = [fixture_ladder_set(Release::LIVE)];
+        let guest = listing_response(&state, None, &registry, &released, now, test_page_factory())
+            .await
+            .unwrap();
+        assert_eq!(guest.status(), StatusCode::OK);
+        let guest_body = response_body(guest).await;
+        assert!(
+            guest_body.contains("Part of the Fixture Ladder"),
+            "{guest_body}"
+        );
+        assert!(
+            guest_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            "{guest_body}"
+        );
+        let user_model = crate::models::user::get_user_by_id(&state.db, user)
+            .await
+            .unwrap()
+            .expect("user");
+        let player = listing_response(
+            &state,
+            Some(user_model),
+            &registry,
+            &released,
+            now,
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(player.status(), StatusCode::OK);
+        let player_body = response_body(player).await;
+        assert!(
+            player_body.contains("Part of the Fixture Ladder"),
+            "{player_body}"
+        );
+        assert!(
+            player_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            "{player_body}"
+        );
+    }
+
+    /// DEV-2841 wiring proof through `challenge_page_response`: the run
+    /// page's set line gates on the SET's release — both viewer states,
+    /// and the guest post-login redirect is untouched.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn challenge_page_response_set_line_gates_on_set_release(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let session_id =
+            crate::routes::test_support::create_user_session(&state.db, 9921022, false).await;
+        let (session, user) = crate::models::session::get_session_with_user(&state.db, session_id)
+            .await
+            .unwrap()
+            .expect("session");
+        let user = user.expect("signed in");
+        let now = Utc::now();
+        let registry = [starter(Release::LIVE)];
+
+        // A guest session row (user_id = NULL).
+        let guest_session_id: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES (NULL) RETURNING session_id")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        let (guest_session, guest_user) =
+            crate::models::session::get_session_with_user(&state.db, guest_session_id)
+                .await
+                .unwrap()
+                .expect("guest session");
+        assert!(guest_user.is_none());
+
+        // Before the set's release (challenge live, set scheduled): 200
+        // with the tiers and (guest) the sign-in CTA, but no line,
+        // reward name, or art URL — both viewer states.
+        let scheduled = [fixture_ladder_set(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(1),
+        ))];
+        let page = challenge_page_response(
+            &state,
+            &session,
+            Some(user.clone()),
+            &registry,
+            &scheduled,
+            now,
+            "starter_avoid_walls",
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = response_body(page).await;
+        assert!(body.contains("Tiers"), "{body}");
+        let guest_page = challenge_page_response(
+            &state,
+            &guest_session,
+            None,
+            &registry,
+            &scheduled,
+            now,
+            "starter_avoid_walls",
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_page.status(), StatusCode::OK);
+        let guest_body = response_body(guest_page).await;
+        assert!(
+            guest_body.contains(r#"href="/auth/github?resume=true""#),
+            "{guest_body}"
+        );
+        for body in [&body, &guest_body] {
+            assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(!body.contains("Frog"), "{body}");
+            assert!(
+                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+        }
+
+        // After the set's release: the line and the art — both viewer
+        // states.
+        let released = [fixture_ladder_set(Release::LIVE)];
+        let page = challenge_page_response(
+            &state,
+            &session,
+            Some(user.clone()),
+            &registry,
+            &released,
+            now,
+            "starter_avoid_walls",
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = response_body(page).await;
+        assert!(body.contains("Part of the Fixture Ladder"), "{body}");
+        assert!(
+            body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            "{body}"
+        );
+        let guest_page = challenge_page_response(
+            &state,
+            &guest_session,
+            None,
+            &registry,
+            &released,
+            now,
+            "starter_avoid_walls",
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_page.status(), StatusCode::OK);
+        let guest_body = response_body(guest_page).await;
+        assert!(
+            guest_body.contains("Part of the Fixture Ladder"),
+            "{guest_body}"
+        );
+        assert!(
+            guest_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            "{guest_body}"
+        );
+
+        // The guest post-login redirect is stored as before (existing
+        // behavior, unchanged by the set block).
+        let redirect: Option<String> =
+            sqlx::query_scalar("SELECT post_login_redirect FROM sessions WHERE session_id = $1")
+                .bind(guest_session_id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(redirect.as_deref(), Some("/challenges/starter_avoid_walls"));
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -2165,11 +2518,231 @@ mod tests {
         let registry = [survive_box(Release::LIVE)];
         let live = live_challenges(&registry, Utc::now());
         let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
-        let body = challenges_listing_body(&live, Some(&no_clears)).into_string();
+        let body = challenges_listing_body(&live, Some(&no_clears), &[], Utc::now()).into_string();
         assert_eq!(
             body.matches(r#"<span class="badge">Locked</span>"#).count(),
             2,
             "signed-in player with no clears should see a Locked badge per tier: {body}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // DEV-2841: the set-reward line
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn set_reward_line_copy() {
+        // Head only, three members — the exact copy.
+        let set = SetDef {
+            slug: "fixture_ladder",
+            name: "Fixture Ladder",
+            description: "Finish the fixture ladder.",
+            members: Box::leak(
+                vec![
+                    SetMember {
+                        family: SetFamily::Challenge,
+                        slug: "starter_avoid_walls",
+                    },
+                    SetMember {
+                        family: SetFamily::Challenge,
+                        slug: "starter_avoid_yourself",
+                    },
+                    SetMember {
+                        family: SetFamily::Challenge,
+                        slug: "starter_find_food",
+                    },
+                ]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Frog,
+                tail: None,
+            },
+            release: Release::LIVE,
+        };
+        let head_only = set_reward_line(&set);
+        assert_eq!(
+            head_only,
+            "Part of the Fixture Ladder: finish all 3 to unlock the Frog head."
+        );
+
+        // Head + tail variant.
+        let set = SetDef {
+            reward: SetReward {
+                head: Head::Frog,
+                tail: Some(Tail::Antelope),
+            },
+            ..set
+        };
+        let head_and_tail = set_reward_line(&set);
+        assert_eq!(
+            head_and_tail,
+            "Part of the Fixture Ladder: finish all 3 to unlock the Frog head and the Antelope tail."
+        );
+
+        // Copy rules: Unlocked/Locked and Battlesnake vocabulary only —
+        // never Free, Paid, Owned, or Arena.
+        for text in [head_only, head_and_tail] {
+            for banned in ["Free", "Paid", "Owned", "Arena"] {
+                assert!(
+                    !text.contains(banned),
+                    "{text} contains banned word {banned}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_set_for_gate() {
+        let now = Utc::now();
+        // Untagged def: None even with a live set present.
+        let untagged = survive_box(Release::LIVE);
+        assert!(live_set_for(&untagged, &[fixture_ladder_set(Release::LIVE)], now).is_none());
+
+        // Tagged def, but no set with that slug in `sets` (neither an
+        // empty registry nor a differently-slugged set matches).
+        let tagged = starter(Release::LIVE);
+        assert!(live_set_for(&tagged, &[], now).is_none());
+        let other = SetDef {
+            slug: "other_set",
+            name: "Other Set",
+            ..fixture_ladder_set(Release::LIVE)
+        };
+        assert!(live_set_for(&tagged, &[other], now).is_none());
+
+        // Tagged def, set scheduled in the future (the "reward releases
+        // after its members" shape): the set gates the line, not the
+        // (already-live) member challenge.
+        let future = fixture_ladder_set(Release::scheduled(None, now + chrono::Duration::hours(1)));
+        assert!(live_set_for(&tagged, &[future], now).is_none());
+
+        // Live set: Some, carrying the matching slug.
+        let binding = [fixture_ladder_set(Release::LIVE)];
+        let found = live_set_for(&tagged, &binding, now).expect("live set");
+        assert_eq!(found.slug, "starter_ladder");
+    }
+
+    #[test]
+    fn challenges_listing_body_set_line_before_and_after_set_release() {
+        let now = Utc::now();
+        let registry = [starter(Release::LIVE), survive_box(Release::LIVE)];
+        let live = live_challenges(&registry, now);
+        // The challenge is live, but the set's reward is NOT (scheduled
+        // an hour out) — the "reward releases after its members" shape.
+        let scheduled = [fixture_ladder_set(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(1),
+        ))];
+
+        // Before the set's release: the line, the reward name, its
+        // slug, and its art URL appear nowhere — guest and signed-in
+        // bodies alike.
+        let guest = challenges_listing_body(&live, None, &scheduled, now).into_string();
+        let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
+        let player =
+            challenges_listing_body(&live, Some(&no_clears), &scheduled, now).into_string();
+        for body in [&guest, &player] {
+            assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(!body.contains("Fixture Ladder"), "{body}");
+            assert!(!body.contains("Frog"), "{body}");
+            assert!(!body.contains("frog"), "{body}");
+            assert!(
+                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+        }
+        // Own-reward control: the survive_box card still renders its
+        // rewards exactly as today.
+        assert!(guest.contains("ch-rewards"));
+        assert!(guest.contains("https://media.battlesnake.com/snakes/heads/antelope.svg"));
+        assert!(guest.contains("https://media.battlesnake.com/snakes/tails/antelope.svg"));
+
+        // After the set's release (same `now`, live set): the line, the
+        // reward name, and the art URL appear for both viewers.
+        let released = [fixture_ladder_set(Release::LIVE)];
+        let guest_after = challenges_listing_body(&live, None, &released, now).into_string();
+        let player_after =
+            challenges_listing_body(&live, Some(&no_clears), &released, now).into_string();
+        for body in [&guest_after, &player_after] {
+            assert!(
+                body.contains("Part of the Fixture Ladder: finish all 1 to unlock the Frog head."),
+                "{body}"
+            );
+            assert!(
+                body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+        }
+        // The set block doesn't disturb the badges block: the
+        // signed-in body still shows its Locked badges.
+        assert!(player_after.contains("Locked"), "{player_after}");
+    }
+
+    #[test]
+    fn challenge_page_body_set_line_before_and_after_set_release() {
+        let now = Utc::now();
+        let def = starter(Release::LIVE);
+        // Challenge live, set's reward NOT: nothing leaks.
+        let scheduled = [fixture_ladder_set(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(1),
+        ))];
+
+        // Before the set's release — guest and signed-in alike: no
+        // line, no reward name, no art URL; the tiers and (guest) the
+        // sign-in CTA still render.
+        let guest =
+            challenge_page_body(&def, &[], &HashSet::new(), false, &scheduled, now).into_string();
+        let snake = page_snake(Uuid::new_v4(), "set-line-snake");
+        let player = challenge_page_body(&def, &[snake], &HashSet::new(), true, &scheduled, now)
+            .into_string();
+        for body in [&guest, &player] {
+            assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(!body.contains("Frog"), "{body}");
+            assert!(!body.contains("frog"), "{body}");
+            assert!(
+                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+        }
+        assert!(guest.contains("Tiers"), "{guest}");
+        assert!(
+            guest.contains(r#"href="/auth/github?resume=true""#),
+            "{guest}"
+        );
+        assert!(player.contains("Tiers"), "{player}");
+
+        // After the set's release: the line, the art, and exactly one
+        // Reward heading — for both viewers; the start form is
+        // untouched.
+        let released = [fixture_ladder_set(Release::LIVE)];
+        let guest_after =
+            challenge_page_body(&def, &[], &HashSet::new(), false, &released, now).into_string();
+        let player_after = challenge_page_body(
+            &def,
+            &[page_snake(Uuid::new_v4(), "set-line-snake")],
+            &HashSet::new(),
+            true,
+            &released,
+            now,
+        )
+        .into_string();
+        for body in [&guest_after, &player_after] {
+            assert!(body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(
+                body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                "{body}"
+            );
+            assert_eq!(
+                body.matches("<h2>Reward</h2>").count(),
+                1,
+                "exactly one Reward heading: {body}"
+            );
+        }
+        assert_eq!(
+            player_after.matches("Start run").count(),
+            1,
+            "{player_after}"
         );
     }
 
@@ -2234,7 +2807,7 @@ mod tests {
         // Season 1 name (the route 404s on the empty list — pinned by
         // listing_response tests with fixture registries).
         let empty: Vec<&ChallengeDef> = live_challenges(registry, pre_release_now());
-        let body = challenges_listing_body(&empty, None).into_string();
+        let body = challenges_listing_body(&empty, None, &[], pre_release_now()).into_string();
         assert!(!body.contains("Survive the Box"));
         assert!(!body.contains("Avoid Walls"));
 
@@ -2245,7 +2818,13 @@ mod tests {
         // the run page body is asserted below.
         let live = live_challenges(registry, jan_2);
         let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
-        let body = challenges_listing_body(&live, Some(&no_clears)).into_string();
+        let body = challenges_listing_body(
+            &live,
+            Some(&no_clears),
+            crate::customizations::sets::production_registry(),
+            jan_2,
+        )
+        .into_string();
         assert!(body.contains("Survive the Box"));
         assert!(body.contains("Survive 500 turns (base) or 2,000 turns (hard)"));
         assert!(body.contains("Avoid Walls"));
@@ -2255,8 +2834,9 @@ mod tests {
         assert!(body.contains("Locked"));
         assert!(body.contains("/media/customizations/heads/survive-box.svg"));
         assert!(body.contains("/media/customizations/tails/survive-box.svg"));
-        // The starter members carry no reward of their own: no art, no
-        // reward section on their cards. Scope the card exactly — from
+        // The starter members carry no reward of their own: their card
+        // instead carries the set line and the set's reward art
+        // (DEV-2841). Scope the card exactly — from
         // its `ch-card` up to the NEXT card's — the old 1_500-char
         // window overran into the survive_box card and tripped on its
         // rewards (that assertion sat after the round-1 failure and
@@ -2271,21 +2851,92 @@ mod tests {
             .unwrap_or(body.len());
         let starter_card = &body[starter_card_start..starter_card_end];
         assert!(starter_card.contains("Avoid Walls"));
-        assert!(
-            !starter_card.contains("ch-rewards"),
-            "starter card has no rewards"
-        );
-        assert!(
-            !starter_card.contains("<img"),
-            "starter card has no reward art"
-        );
+        // DEV-2841: the starter card now carries the set line and the
+        // set's reward art — it used to show nothing at all.
+        assert!(starter_card.contains("Part of the Starter Ladder"));
+        assert!(starter_card.contains("/media/customizations/heads/starter-ladder.svg"));
+        assert!(starter_card.contains("ch-rewards"));
+        assert!(starter_card.contains("<img"));
 
         // The run page carries the tier names the listing omits.
         let survive_box = resolve_live(registry, "survive_box", jan_2).expect("released");
-        let run = challenge_page_body(survive_box, &[], &HashSet::new(), false).into_string();
+        let run = challenge_page_body(
+            survive_box,
+            &[],
+            &HashSet::new(),
+            false,
+            crate::customizations::sets::production_registry(),
+            jan_2,
+        )
+        .into_string();
         assert!(run.contains("Survive 500"));
         assert!(run.contains("Survive 2,000"));
         assert!(run.contains("7x7"));
+    }
+
+    /// DEV-2841 against the REAL registries: the Starter Ladder line
+    /// renders on all three starter cards and on their run pages at
+    /// Jan 2 — and nowhere before the set's release.
+    #[test]
+    fn starter_ladder_set_line_renders_after_release() {
+        let registry = production_registry();
+        let sets = crate::customizations::sets::production_registry();
+        let jan_2 = crate::customizations::release::utc(1_798_900_000);
+
+        // Jan 2: all three starter cards carry the line and the art.
+        let live = live_challenges(registry, jan_2);
+        let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
+        let body = challenges_listing_body(&live, Some(&no_clears), sets, jan_2).into_string();
+        assert_eq!(
+            body.matches("Part of the Starter Ladder").count(),
+            3,
+            "one set line per starter card: {body}"
+        );
+        assert!(body.contains("/media/customizations/heads/starter-ladder.svg"));
+
+        // Scoped avoid_walls card (same scoping technique as
+        // challenges_listing_body_renders_real_defs): the line and the
+        // art on the card.
+        let starter_card_start = body
+            .find("href=\"/challenges/avoid_walls\"")
+            .and_then(|href_at| body[..href_at].rfind("ch-card"))
+            .expect("the avoid_walls card opens with ch-card");
+        let starter_card_end = body[starter_card_start + 1..]
+            .find("ch-card")
+            .map(|offset| starter_card_start + 1 + offset)
+            .unwrap_or(body.len());
+        let starter_card = &body[starter_card_start..starter_card_end];
+        assert!(starter_card.contains("Part of the Starter Ladder"));
+        assert!(starter_card.contains("/media/customizations/heads/starter-ladder.svg"));
+
+        // The avoid_walls run page: the Reward heading, the line, the
+        // art — this is the page a Jan 1 splash visitor lands on.
+        let avoid_walls = resolve_live(registry, "avoid_walls", jan_2).expect("released");
+        let run = challenge_page_body(avoid_walls, &[], &HashSet::new(), false, sets, jan_2)
+            .into_string();
+        assert!(run.contains("<h2>Reward</h2>"), "{run}");
+        assert!(run.contains("Part of the Starter Ladder"), "{run}");
+        assert!(
+            run.contains("/media/customizations/heads/starter-ladder.svg"),
+            "{run}"
+        );
+
+        // Control: the untagged survive_box run page (own reward) has
+        // NO set line — it renders exactly as before DEV-2841.
+        let survive = resolve_live(registry, "survive_box", jan_2).expect("released");
+        let survive_run =
+            challenge_page_body(survive, &[], &HashSet::new(), false, sets, jan_2).into_string();
+        assert!(!survive_run.contains("Part of the"), "{survive_run}");
+
+        // Control: pre-release (2026-12-15), the live list is empty and
+        // neither the set name nor the art URL appears.
+        let empty: Vec<&ChallengeDef> = live_challenges(registry, pre_release_now());
+        let pre = challenges_listing_body(&empty, None, sets, pre_release_now()).into_string();
+        assert!(!pre.contains("Starter Ladder"), "{pre}");
+        assert!(
+            !pre.contains("/media/customizations/heads/starter-ladder.svg"),
+            "{pre}"
+        );
     }
 
     /// Any pre-release instant (2026-12-15).
