@@ -673,7 +673,7 @@ fn rivers_maps_refuse_what_go_refuses() {
         // 0 snakes: the minimum edge (validate skips its own check for
         // maps that own refusals, so the map's text is what surfaces).
         rows.push((
-            vec!["play", "-m", "hz_rivers_bridges"]
+            ["play", "-m", "hz_rivers_bridges"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
@@ -692,8 +692,7 @@ fn rivers_maps_refuse_what_go_refuses() {
             out.stderr
         );
         assert!(
-            out.stderr
-                .contains(&format!("Error: map 'hz_rivers_bridges")),
+            out.stderr.contains("Error: map 'hz_rivers_bridges"),
             "{}: the refusal wraps through create_map_game:\n{}",
             args.join(" "),
             out.stderr
