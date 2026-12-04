@@ -867,7 +867,11 @@ mod tests {
 
         for rand in rand_sources() {
             for (map, size, hazard_count) in [
-                (&RiverAndBridgesMediumHazardsMap as &dyn GameMap, 11, 17usize),
+                (
+                    &RiverAndBridgesMediumHazardsMap as &dyn GameMap,
+                    11,
+                    17usize,
+                ),
                 (&RiverAndBridgesLargeHazardsMap as &dyn GameMap, 19, 37),
                 (&RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap, 25, 53),
                 (&IslandsAndBridgesMediumHazardsMap as &dyn GameMap, 11, 37),
@@ -1491,7 +1495,14 @@ mod tests {
         }
 
         for (hazards, width, height, expected, count, center) in [
-            (ISLANDS_MEDIUM_HAZARDS, 11, 11, EXPECTED_ISLANDS_MEDIUM_PICTURE, 37usize, (5, 5)),
+            (
+                ISLANDS_MEDIUM_HAZARDS,
+                11,
+                11,
+                EXPECTED_ISLANDS_MEDIUM_PICTURE,
+                37usize,
+                (5, 5),
+            ),
             (
                 ISLANDS_LARGE_HAZARDS,
                 19,
@@ -1729,8 +1740,11 @@ mod tests {
                 .setup_board(19, 19, &sixteen, &settings(rand))
                 .unwrap();
             assert_eq!(board.snakes.len(), 16, "{rand:?}");
-            let heads: Vec<(i32, i32)> =
-                board.snakes.iter().map(|s| (s.head().x, s.head().y)).collect();
+            let heads: Vec<(i32, i32)> = board
+                .snakes
+                .iter()
+                .map(|s| (s.head().x, s.head().y))
+                .collect();
             let distinct: HashSet<(i32, i32)> = heads.iter().copied().collect();
             assert_eq!(distinct.len(), 16, "{rand:?}: heads not distinct");
             for head in &heads {

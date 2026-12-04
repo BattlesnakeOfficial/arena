@@ -736,10 +736,7 @@ fn rivers_maps_refuse_what_go_refuses() {
 /// setup).
 #[test]
 fn islands_maps_complete_at_their_sizes() {
-    for (map_id, size) in [
-        ("hz_islands_bridges", 11),
-        ("hz_islands_bridges_lg", 19),
-    ] {
+    for (map_id, size) in [("hz_islands_bridges", 11), ("hz_islands_bridges_lg", 19)] {
         let snake = MockSnake::spawn();
         let size_str = size.to_string();
         let out = run_play(
@@ -841,7 +838,15 @@ fn islands_maps_refuse_what_go_refuses() {
     }
     {
         // 17 snakes on lg: max+1.
-        let mut args = vec!["play", "-m", "hz_islands_bridges_lg", "-W", "19", "-H", "19"];
+        let mut args = vec![
+            "play",
+            "-m",
+            "hz_islands_bridges_lg",
+            "-W",
+            "19",
+            "-H",
+            "19",
+        ];
         args.extend(urls(17));
         rows.push((
             args.iter().map(|s| s.to_string()).collect(),

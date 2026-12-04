@@ -1663,11 +1663,7 @@ mod run_game_tests {
         let urls = vec![server.uri(), server.uri()];
         // Chance 100: a spawn attempt every turn — any `spawn_food` leak
         // would put food on a river within 25 turns.
-        let mut cfg = config_for_mode(
-            ("standard", Some("hz_islands_bridges")),
-            &urls,
-            &["A", "B"],
-        );
+        let mut cfg = config_for_mode(("standard", Some("hz_islands_bridges")), &urls, &["A", "B"]);
         cfg.settings = StandardSettings {
             food_spawn_chance: 100,
             minimum_food: 0,
@@ -1745,11 +1741,7 @@ mod run_game_tests {
         let server = always_up_server().await;
         let urls: Vec<String> = (0..16).map(|_| server.uri()).collect();
         let names: Vec<&str> = BOXED_NAMES.to_vec();
-        let mut cfg = config_for_mode(
-            ("standard", Some("hz_islands_bridges_lg")),
-            &urls,
-            &names,
-        );
+        let mut cfg = config_for_mode(("standard", Some("hz_islands_bridges_lg")), &urls, &names);
         cfg.width = 19;
         cfg.height = 19;
         cfg.timeout_ms = 2000; // 16 concurrent move connections under load
