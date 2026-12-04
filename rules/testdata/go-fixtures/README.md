@@ -79,3 +79,36 @@ Note: Go's hazard ORDER is nondeterministic across runs for snail_mode
 (its decay iterates a Go map) — re-running the generator can produce a
 different byte order for the same fixture. Harmless: the Rust comparison
 is multiset-based for hazards.
+
+## DEV-2791: the static hazard maps
+
+The setup sweep (every odd size 7-25, 2 snakes, MinRand, zero turns), the
+game fixtures, and the any-size fixtures (E3):
+
+```sh
+cd rules/testdata/go-fixtures
+for size in 7 9 11 13 15 17 19 21 23 25; do
+  for map in hz_inner_wall hz_rings hz_columns; do
+    go run . -map $map -width $size -height $size -snakes 2 -turns 0 -rand min -out ../maps/${map}_${size}x${size}_setup_min.json
+  done
+done
+
+go run . -map hz_inner_wall -width 11 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/hz_inner_wall_11x11_min.json
+go run . -map hz_rings      -width 11 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/hz_rings_11x11_min.json
+go run . -map hz_columns    -width 11 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/hz_columns_11x11_min.json
+go run . -map hz_columns    -width 11 -height 11 -snakes 2 -turns 30 -rand max -out ../maps/hz_columns_11x11_max.json
+go run . -map hz_columns    -width 19 -height 19 -snakes 16 -turns 30 -rand min -out ../maps/hz_columns_19x19_16snakes_min.json
+
+for map in hz_inner_wall hz_rings hz_columns; do
+  go run . -map $map -width 8  -height 8  -snakes 2 -turns 0 -rand min -out ../maps/${map}_8x8_setup_min.json
+  go run . -map $map -width 19 -height 11 -snakes 2 -turns 0 -rand min -out ../maps/${map}_19x11_setup_min.json
+  go run . -map $map -width 11 -height 19 -snakes 2 -turns 0 -rand min -out ../maps/${map}_11x19_setup_min.json
+done
+```
+
+These three maps' hazard orders are deterministic (no Go map iteration),
+so re-running their commands must be byte-stable — if it isn't, the
+command or the pin is wrong; stop and investigate. All three 11x11 game
+fixtures end in `game_over` by hazard death (turns 9/9/24 under MinRand's
+CYCLE walk) — if a regeneration ever records `turn_limit`, raise that
+fixture's `-turns` until it records `game_over` and update this README.

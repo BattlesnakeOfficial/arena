@@ -35,8 +35,10 @@ pub enum BoardSizes {
     Any,
     /// Go `FixedSizes(...)`: only the listed exact dimensions pass.
     Fixed(&'static [(i32, i32)]),
-    /// Square boards with odd side lengths in `[min, max]`
-    /// (Go `OddSizes(min, max)` = 7..=25 for the four existing maps).
+    /// Square boards with side lengths `min, min+2, …` up to and
+    /// including `max` (Go `OddSizes(min, max)` = 7..=25 for the
+    /// existing maps). Parity is relative to `min`, not absolute
+    /// oddness: an even `min` yields even sides.
     Odd { min: i32, max: i32 },
 }
 

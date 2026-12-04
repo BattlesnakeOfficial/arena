@@ -18,8 +18,8 @@
 //! test under `src/` would fail E0308 — two copies of `rules`).
 
 use rules::maps::{GameMap, MapRand, MapSettings};
-use rules::types::{BoardState, Direction, Point, RulesError, SnakeMove, StandardSettings};
-use rules::{snail, solo, standard};
+use rules::types::{BoardState, Direction, RulesError, SnakeMove, StandardSettings};
+use rules::{solo, standard};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -374,6 +374,50 @@ fn go_fixture_files_match_the_driver() {
         files.as_slice(),
         [
             "empty_11x11_min.json",
+            "hz_columns_11x11_max.json",
+            "hz_columns_11x11_min.json",
+            "hz_columns_11x11_setup_min.json",
+            "hz_columns_11x19_setup_min.json",
+            "hz_columns_13x13_setup_min.json",
+            "hz_columns_15x15_setup_min.json",
+            "hz_columns_17x17_setup_min.json",
+            "hz_columns_19x11_setup_min.json",
+            "hz_columns_19x19_16snakes_min.json",
+            "hz_columns_19x19_setup_min.json",
+            "hz_columns_21x21_setup_min.json",
+            "hz_columns_23x23_setup_min.json",
+            "hz_columns_25x25_setup_min.json",
+            "hz_columns_7x7_setup_min.json",
+            "hz_columns_8x8_setup_min.json",
+            "hz_columns_9x9_setup_min.json",
+            "hz_inner_wall_11x11_min.json",
+            "hz_inner_wall_11x11_setup_min.json",
+            "hz_inner_wall_11x19_setup_min.json",
+            "hz_inner_wall_13x13_setup_min.json",
+            "hz_inner_wall_15x15_setup_min.json",
+            "hz_inner_wall_17x17_setup_min.json",
+            "hz_inner_wall_19x11_setup_min.json",
+            "hz_inner_wall_19x19_setup_min.json",
+            "hz_inner_wall_21x21_setup_min.json",
+            "hz_inner_wall_23x23_setup_min.json",
+            "hz_inner_wall_25x25_setup_min.json",
+            "hz_inner_wall_7x7_setup_min.json",
+            "hz_inner_wall_8x8_setup_min.json",
+            "hz_inner_wall_9x9_setup_min.json",
+            "hz_rings_11x11_min.json",
+            "hz_rings_11x11_setup_min.json",
+            "hz_rings_11x19_setup_min.json",
+            "hz_rings_13x13_setup_min.json",
+            "hz_rings_15x15_setup_min.json",
+            "hz_rings_17x17_setup_min.json",
+            "hz_rings_19x11_setup_min.json",
+            "hz_rings_19x19_setup_min.json",
+            "hz_rings_21x21_setup_min.json",
+            "hz_rings_23x23_setup_min.json",
+            "hz_rings_25x25_setup_min.json",
+            "hz_rings_7x7_setup_min.json",
+            "hz_rings_8x8_setup_min.json",
+            "hz_rings_9x9_setup_min.json",
             "royale_11x11_min.json",
             "snail_mode_11x11_min.json",
             "standard_11x11_12snakes_min.json",
@@ -526,10 +570,14 @@ fn fixtures_cover_their_event_classes() {
 
     // snail: at least one frame contains an off-board hazard point
     // (y >= height, pending-tail bookkeeping) AND a stacked on-board
-    // point (multiset count > 1) — the moving parts the multiset
-    // comparison exists for.
+    // point (on-board multiset count > 1) — the moving parts the
+    // multiset comparison exists for. The stack check counts only
+    // on-board points: off-board pending-tail bookkeeping cells are
+    // not "stacked on-board hazards", and counting them made this
+    // assertion pass for the wrong reason (arena#377 carry-over).
     let snail = load_fixture(&dir.join("snail_mode_11x11_min.json"));
     let height = snail.height;
+    let width = snail.width;
     let mut found_off_board = false;
     let mut found_stack = false;
     for f in &snail.frames {
@@ -538,7 +586,9 @@ fn fixtures_cover_their_event_classes() {
         }
         let mut counts: BTreeMap<(i32, i32), usize> = BTreeMap::new();
         for p in &f.hazards {
-            *counts.entry((p.x, p.y)).or_insert(0) += 1;
+            if 0 <= p.y && p.y < height && 0 <= p.x && p.x < width {
+                *counts.entry((p.x, p.y)).or_insert(0) += 1;
+            }
         }
         if counts.values().any(|&c| c > 1) {
             found_stack = true;
@@ -628,6 +678,121 @@ fn fixtures_cover_their_event_classes() {
         "besides hazard deaths, the crowded 12-snake board must produce \
          collision eliminations (got {causes:?})"
     );
+
+    // DEV-2791 event classes — the static hazard-map fixtures (checked
+    // against the loaded fixture JSON, before the driver comparison, so
+    // a generator regression can't silently degrade the set):
+    //
+    // Every hz setup fixture: exactly one frame (turn 0), stopped at
+    // the turn limit (both loops exit before the game-over check), and
+    // a non-empty hazard list.
+    let hz_setup_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("hz_") && f.contains("_setup_min"))
+        .collect();
+    assert_eq!(
+        hz_setup_files.len(),
+        39,
+        "expected 39 hz setup fixtures (30 sweep + 9 any-size)"
+    );
+    for file in &hz_setup_files {
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(
+            fixture.frames.len(),
+            1,
+            "{file}: a setup fixture records exactly the setup frame"
+        );
+        assert_eq!(fixture.frames[0].turn, 0, "{file}");
+        assert_eq!(fixture.stopped, "turn_limit", "{file}");
+        assert!(
+            !fixture.frames[0].hazards.is_empty(),
+            "{file}: the map's hazards must be laid at setup"
+        );
+    }
+
+    // The three 11x11 game fixtures end in game_over with at least one
+    // eliminated snake (the CYCLE-walking MinRand snakes start on
+    // hazards and die of hazard damage — turns 9/9/24).
+    for name in [
+        "hz_inner_wall_11x11_min.json",
+        "hz_rings_11x11_min.json",
+        "hz_columns_11x11_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "game_over", "{name}");
+        assert!(
+            fixture
+                .frames
+                .iter()
+                .any(|f| f.snakes.iter().any(|s| !s.eliminated_cause.is_empty())),
+            "{name}: at least one snake must be eliminated"
+        );
+    }
+
+    // The static property that defines these maps: every frame of every
+    // hz game fixture has a hazard multiset equal to frame 0's (a future
+    // regression that mutates hazards mid-game trips this).
+    for name in [
+        "hz_inner_wall_11x11_min.json",
+        "hz_rings_11x11_min.json",
+        "hz_columns_11x11_min.json",
+        "hz_columns_11x11_max.json",
+        "hz_columns_19x19_16snakes_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        let frame0: Vec<(i32, i32)> = fixture.frames[0]
+            .hazards
+            .iter()
+            .map(|p| (p.x, p.y))
+            .collect();
+        for f in &fixture.frames[1..] {
+            let hazards: Vec<(i32, i32)> = f.hazards.iter().map(|p| (p.x, p.y)).collect();
+            assert_eq!(
+                hazards, frame0,
+                "{name} frame {}: static hazards mutated",
+                f.turn
+            );
+        }
+    }
+
+    // The maps' player ceiling through DEV-2788's distributed
+    // placement: 16 snakes place on 19x19.
+    let sixteen = load_fixture(&dir.join("hz_columns_19x19_16snakes_min.json"));
+    assert_eq!(sixteen.frames[0].snakes.len(), 16);
+
+    // The EliminationCause::Hazard -> "hazard" go_slug mapping, pinned
+    // through fixtures: at least one hz game-fixture death is a hazard
+    // death (under MinRand the CYCLE snakes die of hazard damage).
+    let hazard_deaths = [
+        "hz_inner_wall_11x11_min.json",
+        "hz_rings_11x11_min.json",
+        "hz_columns_11x11_min.json",
+    ]
+    .iter()
+    .any(|name| {
+        let fixture = load_fixture(&dir.join(name));
+        fixture
+            .frames
+            .iter()
+            .any(|f| f.snakes.iter().any(|s| s.eliminated_cause == "hazard"))
+    });
+    assert!(
+        hazard_deaths,
+        "the hz game fixtures must contain at least one hazard elimination"
+    );
+
+    // hz_rings reads its ring bound from width only: 19x11 (four rings,
+    // 108 hazards) and 11x19 (two rings, 80 hazards) legitimately differ
+    // — assert each against Go's output, never one against the other.
+    let wide = load_fixture(&dir.join("hz_rings_19x11_setup_min.json"));
+    assert_eq!(wide.frames[0].hazards.len(), 108);
+    let tall = load_fixture(&dir.join("hz_rings_11x19_setup_min.json"));
+    assert_eq!(tall.frames[0].hazards.len(), 80);
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -787,6 +952,123 @@ fn driver_matches_engine_turn_for_turn() {
     }
 }
 
+/// Drive an `engine_core` map game (built by `create_map_game`, the
+/// CLI's `-m hz_*` path) with the same scripted CYCLE moves and
+/// per-turn RNGs, mirroring the driver's loop shape. The map setup
+/// RNG is the settings' `MapRand::Seeded(k)` (frame-0 placement); the
+/// turn RNG is the same `ChaCha8Rng::seed_from_u64(k + t)` the driver's
+/// `rand_for(t)` derives. `create_map_game` threads the settings pair
+/// from `MapSettings.standard` — no post-creation patch needed.
+fn map_engine_frames(
+    map: &'static dyn GameMap,
+    k: u64,
+    turns: i32,
+) -> (Vec<BoardState>, &'static str) {
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let game_id = uuid::Uuid::nil(); // unused for map games (Standard, no royale)
+    let snakes = vec![
+        engine_core::InitialSnake {
+            id: "s0".to_string(),
+            name: "Snake 0".to_string(),
+        },
+        engine_core::InitialSnake {
+            id: "s1".to_string(),
+            name: "Snake 1".to_string(),
+        },
+    ];
+
+    let settings = MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: 15,
+            minimum_food: 1,
+            hazard_damage_per_turn: 14,
+        },
+        shrink_every_n_turns: 25,
+        rand: MapRand::Seeded(k),
+    };
+    let mut game = engine_core::create_map_game(game_id, 11, 11, map, &settings, &snakes)
+        .expect("valid map game");
+
+    let mut frames = vec![game.board.clone()];
+    let mut stopped = "turn_limit";
+    while game.board.turn < turns {
+        let game_over = standard::is_game_over(&game.board);
+        if game_over {
+            stopped = "game_over";
+            break;
+        }
+
+        let t = game.board.turn;
+        let moves: Vec<(String, Direction)> = game
+            .board
+            .snakes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.eliminated_cause.is_eliminated())
+            .map(|(i, s)| (s.id.clone(), CYCLE[(t + i as i32) as usize % 4]))
+            .collect();
+
+        let mut turn_rng = ChaCha8Rng::seed_from_u64(k.wrapping_add(t as u64));
+        engine_core::advance_turn(&mut game, &moves, &mut turn_rng).expect("valid engine turn");
+        frames.push(game.board.clone());
+    }
+    (frames, stopped)
+}
+
+/// Driver-vs-engine per-turn board equality for the static hazard maps
+/// (E4, DEV-2791): the map hooks (the driver) and the engine's Standard
+/// pipeline on a `create_map_game` board (the live CLI path) must produce
+/// the same boards turn for turn with live hazards on the board — the
+/// proof that running these maps through the unchanged engine pipeline,
+/// not the hooks, is behavior-preserving. Map games end in hazard deaths
+/// (the CYCLE snakes walk over hazards), so both sides stop early; the
+/// stop reason and every frame must still agree.
+#[test]
+fn driver_matches_engine_turn_for_turn_for_static_hazard_maps() {
+    const TURNS: i32 = 30;
+    for map_id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+        for k in [7u64, 42] {
+            let map = rules::maps::get_map(map_id).unwrap();
+            let snake_ids = vec!["s0".to_string(), "s1".to_string()];
+            let settings = MapSettings {
+                standard: StandardSettings {
+                    food_spawn_chance: 15,
+                    minimum_food: 1,
+                    hazard_damage_per_turn: 14,
+                },
+                shrink_every_n_turns: 25,
+                rand: MapRand::Seeded(k),
+            };
+
+            let (driver_frames, driver_stopped) =
+                run_map_driver(map, 11, 11, &snake_ids, &settings, TURNS)
+                    .unwrap_or_else(|e| panic!("{map_id} seed {k}: driver failed: {e}"));
+            let (engine_frames, engine_stopped) = map_engine_frames(map, k, TURNS);
+
+            assert_eq!(
+                driver_frames.len(),
+                engine_frames.len(),
+                "{map_id} seed {k}: frame count (driver stopped {driver_stopped:?}, \
+                 engine {engine_stopped:?})"
+            );
+            assert_eq!(
+                driver_stopped, engine_stopped,
+                "{map_id} seed {k}: stop reason"
+            );
+            for (turn, (d, e)) in driver_frames.iter().zip(&engine_frames).enumerate() {
+                assert_eq!(
+                    &d.board, e,
+                    "{map_id} seed {k} frame {turn}: the map hooks and the standard \
+                     engine pipeline produce different boards — a stage-order assumption \
+                     broke"
+                );
+            }
+        }
+    }
+}
+
 /// The royale hook's hazard output is identical to the engine's
 /// `apply_turn` royale arm turn-for-turn (both construct
 /// `ChaCha8Rng::seed_from_u64(seed)` and replay the same draws): fed
@@ -861,6 +1143,4 @@ fn driver_propagates_rules_errors() {
     let err = map.post_update_board(&mut board, &s).unwrap_err();
     assert_eq!(err, RulesError::InvalidShrinkFrequency);
     assert!(err.to_string().contains("shrink"));
-    let _ = Point::new(0, 0); // keep the Point import exercised
-    let _ = snail::post_update_board; // module import exercised via fixtures
 }

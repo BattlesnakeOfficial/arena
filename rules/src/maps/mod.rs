@@ -64,6 +64,7 @@
 //! against those fixtures.
 
 pub mod empty;
+pub mod hazards;
 pub mod meta;
 pub mod rng;
 pub mod royale;
@@ -151,6 +152,9 @@ static REGISTRY: &[&dyn GameMap] = &[
     &royale::RoyaleMap as &dyn GameMap,
     &empty::EmptyMap as &dyn GameMap,
     &snail_mode::SnailModeMap as &dyn GameMap,
+    &hazards::InnerBorderHazardsMap as &dyn GameMap,
+    &hazards::ConcentricRingsHazardsMap as &dyn GameMap,
+    &hazards::ColumnsHazardsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -173,7 +177,15 @@ mod tests {
         let ids = ids();
         assert_eq!(
             ids.as_slice(),
-            ["standard", "royale", "empty", "snail_mode"]
+            [
+                "standard",
+                "royale",
+                "empty",
+                "snail_mode",
+                "hz_inner_wall",
+                "hz_rings",
+                "hz_columns"
+            ]
         );
         // Unique.
         let unique: std::collections::HashSet<&&str> = ids.iter().collect();
@@ -186,7 +198,7 @@ mod tests {
             let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from registry"));
             assert_eq!(map.id(), id);
         }
-        assert!(get_map("hz_rings").is_none());
+        assert!(get_map("hz_spiral").is_none());
         assert!(get_map("wrapped").is_none());
         assert!(get_map("").is_none());
     }
@@ -239,6 +251,39 @@ mod tests {
                 16,
                 BoardSizes::Odd { min: 7, max: 25 },
                 &[meta::TAG_EXPERIMENTAL, meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "hz_inner_wall",
+                "hz_inner_wall",
+                "Battlesnake",
+                "Creates a static map on turn 0 that is a 1-square wall of hazard that is inset 2 squares from the edge of the board",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "hz_rings",
+                "hz_rings",
+                "Battlesnake",
+                "Creates a static map where there are rings of hazard sauce starting from the center with a 1 square space between the rings that has no sauce",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "hz_columns",
+                "hz_columns",
+                "Battlesnake",
+                "Creates a static map on turn 0 that fills in odd squares, i.e. (1,1), (1,3), (3,3) ... with hazard sauce",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
             ),
         ];
 
