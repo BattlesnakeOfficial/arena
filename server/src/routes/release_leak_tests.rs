@@ -1,14 +1,18 @@
-//! DEV-2119: the no-leak regression suite. The prod registry is empty and
-//! all five achievement defs are permanently live, so every player surface
-//! must render byte-identically today — no "Coming soon" section, no "More
-//! achievements" grid, no countdown — and the release gates on public
-//! routes (asset/share/clip) must 404 unknown inputs exactly as before.
+//! DEV-2119: the no-leak regression suite. All five achievement defs are
+//! permanently live (DEV-2742 adds no `Achievement` variants), so the
+//! "More achievements" grid stays empty — but the prod registry now
+//! carries Season 1 challenge/moment/set defs (DEV-2742), so surfaces
+//! that legitimately change at release (the achievements page's teaser
+//! and Moments sections, the catalog) are out of these sweeps. What
+//! stays: no scheduled-item markers on surfaces that never render them,
+//! and the release gates on public routes 404 unknown inputs exactly as
+//! before.
 //!
 //! The leak-proofing itself is pinned at the predicate level
 //! (`customizations::release` tests), the earning-gate level
 //! (`customizations::achievements` / `challenges` fixture tests), and the
-//! render level (`routes::customizations` body tests). DEV-2742 adds the
-//! real-definition versions of these route tests.
+//! render level (`routes::customizations` body tests, which also carry
+//! the real-registry pre/post-release matrix).
 
 use axum::{
     body::{Body, to_bytes},
@@ -76,10 +80,14 @@ fn assert_no_new_content(html: &str, path: &str) {
 async fn player_surfaces_unchanged_and_clean(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
 
+    // `/customizations/achievements` is out: its "Coming soon" teaser
+    // section legitimately renders from 2026-12-28T17:00Z (and the
+    // Moments section from 2027-01-08T17:00Z). The trailing fetch below
+    // pins what stays true at every wall clock (the five Getting
+    // Started steps, no "More achievements" grid).
     let anonymous_paths = [
         "/",
         "/customizations",
-        "/customizations/achievements",
         "/customizations/studio",
         "/leaderboards",
         "/players",
@@ -151,6 +159,13 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
     for (path, status) in [
         (
             "/og/customizations/heads/not-a-slug.png",
+            StatusCode::NOT_FOUND,
+        ),
+        // The Season 1 art route's unknown-file 404 (the unreleased-item
+        // 404 is pinned at the predicate level — `routes::og` tests —
+        // never at wall-clock routes).
+        (
+            "/media/customizations/heads/not-a-slug.svg",
             StatusCode::NOT_FOUND,
         ),
         (

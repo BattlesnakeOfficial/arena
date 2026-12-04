@@ -3,9 +3,11 @@
 //! response, OG image, sitemap, notification, email, bell drawer,
 //! customization picker, profile, share page, or reachable asset URL.
 //!
-//! The production registry is empty, so no challenge content can reach
-//! any surface; these tests pin that no *new* surface (route, link,
-//! section) appeared either.
+//! The prod registry now holds the real Season 1 defs (DEV-2742): every
+//! wall-clock-dependent absence check moved to the pure body/predicate
+//! level with injected `now`s (see `routes::challenges` and
+//! `routes::customizations` tests); these route sweeps keep only
+//! assertions valid at every wall clock.
 
 use axum::{
     body::{Body, to_bytes},
@@ -22,19 +24,25 @@ use crate::models::session::SESSION_COOKIE_NAME;
 use crate::routes::test_support::{create_user_session, signed_session_cookie};
 use crate::state::AppState;
 
-/// The strings no player-visible surface may contain while the registry
-/// is unreleased: the challenge route, every fixture name and slug the
-/// tests define, and the new table/event identifiers.
-const FORBIDDEN: [&str; 11] = [
-    "href=\"/challenges\"",
+/// The strings no player-visible surface may contain at ANY wall clock:
+/// the real Season 1 challenge names and slugs (DEV-2742 — they render
+/// legitimately on `/challenges` and the catalog after each release, so
+/// those pages are out of this sweep) plus the table/event identifiers.
+/// A missing-slug 404 never renders any of them.
+const FORBIDDEN: [&str; 15] = [
     "Survive the Box",
     "Maximum Snake",
     "Occupy 4 Corners",
     "Perfect Frame",
     "Avoid Walls",
+    "Avoid Yourself",
+    "Find Food",
     "survive_box",
     "max_snake",
     "corners_frame",
+    "avoid_walls",
+    "avoid_yourself",
+    "find_food",
     "challenge_clears",
     "challenge_attempt",
 ];
@@ -96,29 +104,37 @@ async fn get_ok(state: &AppState, session: Option<Uuid>, path: &str) -> String {
 }
 
 #[sqlx::test(migrations = "../migrations")]
-async fn no_challenge_routes_exist(db: PgPool) {
+async fn missing_challenge_routes_404_forever(db: PgPool) {
     let state = AppState::test_from_pool(db);
-    // valid only while PRODUCTION has nothing live; DEV-2742 must convert
-    for path in ["/challenges", "/challenges/anything"] {
-        let response = request(&state, None, "GET", path).await;
-        // Assert on the status and the response body, not Content-Type:
-        // prod fronting can label an empty 404 text/html without any
-        // HTML leaking.
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
-        let body = body_string(response).await;
-        assert_no_challenge_content(&body, path);
-    }
+    // A missing slug 404s with the branded page at every wall clock
+    // (replaces `no_challenge_routes_exist`, which pinned the empty
+    // registry and went red at 2027-01-01T17:00Z — DEV-2742). The
+    // listing's pre-release 404 and post-release content are pinned at
+    // the pure level: `routes::challenges` tests
+    // `production_registry_listing_before_and_after_release` and
+    // `challenges_listing_body`.
+    let response = request(&state, None, "GET", "/challenges/not-a-slug").await;
+    // Assert on the status and the response body, not Content-Type:
+    // prod fronting can label an empty 404 text/html without any
+    // HTML leaking.
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_string(response).await;
+    assert!(body.contains("404 — Page not found"), "body: {body}");
+    assert_no_challenge_content(&body, "/challenges/not-a-slug");
 }
 
 #[sqlx::test(migrations = "../migrations")]
 async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     let state = AppState::test_from_pool(db);
-    // valid only while PRODUCTION has nothing live; DEV-2742 must convert
     let session = create_user_session(&state.db, 9970001, false).await;
 
+    // `/customizations` is out: post-release the catalog legitimately
+    // prints the 2027 Collection item display names (which equal the
+    // drop names) and `code`-line slugs. The pure per-item
+    // pre/post-release matrix lives in `routes::customizations` tests
+    // (`season1_items_hidden_until_release_and_visible_after`).
     let anonymous_paths = [
         "/",
-        "/customizations",
         "/customizations/achievements",
         "/customizations/studio",
         "/leaderboards",
@@ -161,9 +177,12 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     }
 
     // The achievements page still renders every Getting Started
-    // achievement name and only those: no Challenges tab or heading.
-    // (The nav-link absence here relies on PRODUCTION being empty too.)
-    // valid only while PRODUCTION has nothing live; DEV-2742 must convert
+    // achievement name and only those: challenge names never render
+    // here at any wall clock (released challenges live on DEV-2118's
+    // `/challenges` surface; the teaser carries no names). The nav-link
+    // and Challenges-heading absence moved to the pure `achievements_body`
+    // level (the body excludes the nav shell) in `routes::customizations`
+    // tests.
     let html = get_ok(&state, None, "/customizations/achievements").await;
     for achievement in Achievement::GETTING_STARTED {
         assert!(
@@ -172,7 +191,7 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
             achievement.def().name
         );
     }
-    assert!(!html.contains("Challenges"), "no Challenges tab/heading");
+    assert_no_challenge_content(&html, "/customizations/achievements");
 
     // OG cards: a non-Achievement slug never resolves — a challenge slug
     // can never render a card.

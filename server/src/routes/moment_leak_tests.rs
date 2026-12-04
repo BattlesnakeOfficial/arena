@@ -3,9 +3,13 @@
 //! response, OG image, sitemap, notification, email, bell drawer,
 //! customization picker, profile, share page, or reachable asset URL.
 //!
-//! The production registry is empty, so no moment content can reach
-//! any surface; these tests pin that no *new* surface (route, link,
-//! section) appeared either.
+//! The prod registry now holds the real Season 1 moment defs (DEV-2742):
+//! every wall-clock-dependent absence check moved to the pure
+//! body/predicate level with injected `now`s (see `routes::customizations`
+//! tests); these route sweeps keep only assertions valid at every wall
+//! clock. Moment names render legitimately on the achievements page's
+//! Moments section and the catalog after each release, so those pages
+//! are out of the sweep.
 
 use axum::{
     body::{Body, to_bytes},
@@ -84,13 +88,16 @@ async fn get_ok(state: &AppState, session: Option<Uuid>, path: &str) -> String {
 #[sqlx::test(migrations = "../migrations")]
 async fn player_surfaces_carry_no_moment_content(db: PgPool) {
     let state = AppState::test_from_pool(db);
-    // valid only while PRODUCTION has nothing live; DEV-2742 must convert
     let session = create_user_session(&state.db, 9980001, false).await;
 
+    // `/customizations` and `/customizations/achievements` are out
+    // (DEV-2819's markers): post-release the catalog prints the 2027
+    // Collection item display names and the achievements page's Moments
+    // section prints the moment names and rules. Both surfaces'
+    // pre-release absence is pinned at the pure level in
+    // `routes::customizations` tests.
     let anonymous_paths = [
         "/",
-        "/customizations",
-        "/customizations/achievements",
         "/leaderboards",
         "/players",
         "/rankings",
@@ -125,9 +132,10 @@ async fn player_surfaces_carry_no_moment_content(db: PgPool) {
     }
 
     // The achievements page still renders every Getting Started
-    // achievement name and only those: no Moments tab or heading.
-    // (The nav-link absence here relies on PRODUCTION being empty too.)
-    // valid only while PRODUCTION has nothing live; DEV-2742 must convert
+    // achievement name and only those at any wall clock; moment names
+    // render there legitimately post-release, so the Moments-section
+    // absence moved to the pure `achievements_body` level (injected
+    // pre-release `now`) in `routes::customizations` tests.
     let html = get_ok(&state, None, "/customizations/achievements").await;
     for achievement in Achievement::GETTING_STARTED {
         assert!(
@@ -136,7 +144,6 @@ async fn player_surfaces_carry_no_moment_content(db: PgPool) {
             achievement.def().name
         );
     }
-    assert!(!html.contains("Moments"), "no Moments tab/heading");
 
     // OG cards: a non-Achievement slug never resolves — a moment slug
     // can never render a card.

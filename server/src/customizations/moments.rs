@@ -11,9 +11,10 @@
 //! per-game, not per-game: the attempt anchor is
 //! `(game, moment, tier, user)`.
 //!
-//! The production registry is EMPTY until DEV-2742 adds Season 1
-//! (no-leak rule): with no definitions, no moment name, slug, or rule
-//! can reach any surface.
+//! The production registry holds the Season 1 ladder Moments
+//! (DEV-2742); the no-leak rule holds via the DEV-2119 release
+//! schedules — nothing is player-visible before its `teaser_at`, and a
+//! teaser is a silhouette plus countdown only.
 //!
 //! Attempt rows exist only for hits (`passed = true`) and recorded
 //! detector errors — clean fails leave NO row (at ladder volume, fail
@@ -39,14 +40,98 @@ use uuid::Uuid;
 
 use super::{Head, Tail};
 use crate::customizations::release::Release;
+use crate::customizations::season1;
+use crate::customizations::sets::SetDef;
 use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
 use crate::models::game::{GameBoardSize, GameType};
 use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
 
-/// Every moment definition shipped in production. EMPTY until DEV-2742
-/// adds Season 1 (no-leak rule): an empty registry means no moment
-/// name, slug, or rule can reach any surface.
-pub const PRODUCTION: &[MomentDef] = &[];
+/// Every moment definition shipped in production — the Season 1 ladder
+/// Moments (DEV-2742): Giant Slayer, Clean Sweep, Double Kill.
+/// `exclude_same_owner` only tightens victim counting, never the card's
+/// rule (the anti-farm knob from the DEV-2122 handoff).
+pub const PRODUCTION: &[MomentDef] = &[GIANT_SLAYER, CLEAN_SWEEP, DOUBLE_KILL];
+
+/// Clean Sweep's victims: house snakes, faulted victims (timeout/
+/// broken — the highlights `faulted` rule), and same-owner victims are
+/// not kills (DEV-2742: "not counting house, broken or timed-out
+/// victims").
+const VICTIM_FILTER_SWEEP: VictimFilter = VictimFilter {
+    exclude_house: true,
+    exclude_faulted_within: Some(2),
+    exclude_same_owner: true,
+};
+
+/// Double Kill's victims: house and same-owner excluded; no faulted
+/// window (the card lists house only).
+const VICTIM_FILTER_DOUBLE_KILL: VictimFilter = VictimFilter {
+    exclude_house: true,
+    exclude_faulted_within: None,
+    exclude_same_owner: true,
+};
+
+const GIANT_SLAYER: MomentDef = MomentDef {
+    slug: "giant_slayer",
+    name: "Giant Slayer",
+    description: "Win a game where a snake at least 15 longer than yours dies into you.",
+    reward: Some(MomentReward {
+        head: Head::GiantSlayer,
+        tail: Some(Tail::GiantSlayer),
+    }),
+    base: MomentTierDef {
+        name: "Slay a snake 15+ longer",
+        check: MomentCheck::GiantSlayer { min_advantage: 15 },
+    },
+    hard: Some(MomentTierDef {
+        name: "Slay a snake 20+ longer",
+        check: MomentCheck::GiantSlayer { min_advantage: 20 },
+    }),
+    release: Release::scheduled(Some(season1::TEASER_JAN_04), season1::RELEASE_JAN_08),
+};
+
+const CLEAN_SWEEP: MomentDef = MomentDef {
+    slug: "clean_sweep",
+    name: "Clean Sweep",
+    description: "Win a 4-snake game having killed all three opponents.",
+    reward: Some(MomentReward {
+        head: Head::CleanSweep,
+        tail: Some(Tail::CleanSweep),
+    }),
+    base: MomentTierDef {
+        name: "Sweep a 4-snake game",
+        check: MomentCheck::CleanSweep {
+            players: 4,
+            filter: VICTIM_FILTER_SWEEP,
+        },
+    },
+    hard: Some(MomentTierDef {
+        name: "10th sweep",
+        check: MomentCheck::NthGame { n: 10 },
+    }),
+    release: Release::scheduled(Some(season1::TEASER_JAN_18), season1::RELEASE_JAN_22),
+};
+
+const DOUBLE_KILL: MomentDef = MomentDef {
+    slug: "double_kill",
+    name: "Double Kill",
+    description: "Two snakes die into you on the same turn and you survive it.",
+    reward: Some(MomentReward {
+        head: Head::DoubleKill,
+        tail: Some(Tail::DoubleKill),
+    }),
+    base: MomentTierDef {
+        name: "Double kill",
+        check: MomentCheck::DoubleKill {
+            kills: 2,
+            filter: VICTIM_FILTER_DOUBLE_KILL,
+        },
+    },
+    hard: Some(MomentTierDef {
+        name: "3rd double kill",
+        check: MomentCheck::NthGame { n: 3 },
+    }),
+    release: Release::scheduled(Some(season1::TEASER_FEB_01), season1::RELEASE_FEB_05),
+};
 
 pub fn production_registry() -> &'static [MomentDef] {
     PRODUCTION
@@ -1327,6 +1412,7 @@ async fn clear_and_grant(
 async fn score_game_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     registry: &[MomentDef],
+    sets: &[SetDef],
     game_id: Uuid,
     base_url: &str,
     prepared: PreparedRun,
@@ -1623,6 +1709,22 @@ async fn score_game_in_tx(
         );
     }
 
+    // DEV-2742: for each user with ≥1 newly inserted clear, the same
+    // transaction checks set completion (idempotent on set_clears;
+    // serialized per user by an advisory xact lock — see
+    // sets::award_completed_sets_in_tx). BTreeMap order = ascending
+    // user_id = the global lock order (no lock-ordering deadlock).
+    for (user_id, defs) in &clear_infos {
+        if !defs.values().any(|info| info.newly_cleared) {
+            continue;
+        }
+        let set_receipts = crate::customizations::sets::award_completed_sets_in_tx(
+            &mut *tx, sets, *user_id, base_url,
+        )
+        .await?;
+        receipts.extend(set_receipts);
+    }
+
     Ok(ScoreRun {
         stats,
         receipts,
@@ -1639,6 +1741,7 @@ async fn score_game_in_tx(
 pub async fn score_game(
     pool: &PgPool,
     registry: &[MomentDef],
+    sets: &[SetDef],
     game_id: Uuid,
     base_url: &str,
     via: &'static str,
@@ -1671,7 +1774,7 @@ pub async fn score_game(
         .begin()
         .await
         .wrap_err("Failed to begin moment scoring")?;
-    let run = score_game_in_tx(&mut tx, registry, game_id, base_url, prepared).await?;
+    let run = score_game_in_tx(&mut tx, registry, sets, game_id, base_url, prepared).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit moment scoring")?;
@@ -1700,6 +1803,7 @@ pub async fn score_game(
 pub async fn sweep_recent_moments(
     pool: &PgPool,
     registry: &[MomentDef],
+    sets: &[SetDef],
     base_url: &str,
     house: &crate::highlights::types::HouseSnakeConfig,
 ) -> cja::Result<MomentScoreStats> {
@@ -1736,7 +1840,7 @@ pub async fn sweep_recent_moments(
     let mut stats = MomentScoreStats::default();
     let mut failed = 0u64;
     for game_id in game_ids {
-        match score_game(pool, registry, game_id, base_url, "sweep", house).await {
+        match score_game(pool, registry, sets, game_id, base_url, "sweep", house).await {
             Ok(game_stats) => stats += game_stats,
             Err(error) => {
                 tracing::error!(
@@ -1779,6 +1883,7 @@ pub async fn sweep_recent_moments(
 pub async fn retry_moment_attempt(
     pool: &PgPool,
     registry: &[MomentDef],
+    sets: &[SetDef],
     attempt_id: Uuid,
     base_url: &str,
     house: &crate::highlights::types::HouseSnakeConfig,
@@ -1824,7 +1929,8 @@ pub async fn retry_moment_attempt(
     .execute(&mut *tx)
     .await
     .wrap_err("Failed to delete moment attempt")?;
-    let run = score_game_in_tx(&mut tx, registry, attempt.game_id, base_url, prepared).await?;
+    let run =
+        score_game_in_tx(&mut tx, registry, sets, attempt.game_id, base_url, prepared).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit moment attempt retry")?;
@@ -2065,16 +2171,11 @@ mod tests {
     // --- Pure unit tests ---
 
     #[test]
-    fn production_registry_is_empty() {
-        assert!(PRODUCTION.is_empty());
-        assert!(production_registry().is_empty());
-    }
-
-    #[test]
     fn production_registry_validates() {
         // Survives DEV-2742 deleting production_registry_is_empty: a
         // non-empty registry is checked by construction.
         assert_eq!(validate_registry(production_registry()), Ok(()));
+        assert_eq!(PRODUCTION.len(), 3);
     }
 
     #[test]
@@ -3349,6 +3450,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -3453,6 +3555,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -3550,6 +3653,7 @@ mod tests {
             let stats = score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -3580,6 +3684,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             games[2],
             "https://arena.example",
             "game",
@@ -3616,6 +3721,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             games[3],
             "https://arena.example",
             "game",
@@ -3665,6 +3771,7 @@ mod tests {
         let first = score_game(
             &pool,
             &[no_hard],
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -3687,6 +3794,7 @@ mod tests {
         let second = score_game(
             &pool,
             &[with_hard],
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -3815,6 +3923,7 @@ mod tests {
             score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -3827,7 +3936,7 @@ mod tests {
         // Sweep 1: games 0 and 1 re-visit via the candidate leg (count
         // 2, no hard row); game 2 scores for the first time — its base
         // hit brings the count to 3, the hard tier passes.
-        let swept = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let swept = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(
@@ -3869,7 +3978,7 @@ mod tests {
 
         // Sweep 2: games 0 and 1 heal — each writes ONLY a hard attempt
         // (the candidate leg, no frames, no base attempt this run).
-        let healed = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let healed = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(healed.attempts, 2, "two healed hard rows");
@@ -3910,7 +4019,7 @@ mod tests {
         );
 
         // A third sweep is a no-op: the game is fully scored.
-        let third = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let third = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(third, MomentScoreStats::default());
@@ -3940,6 +4049,7 @@ mod tests {
         let first_stats = score_game(
             &pool,
             &registry,
+            &[],
             first,
             "https://arena.example",
             "game",
@@ -3951,6 +4061,7 @@ mod tests {
         let second_stats = score_game(
             &pool,
             &registry,
+            &[],
             second,
             "https://arena.example",
             "game",
@@ -3995,6 +4106,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4055,6 +4167,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4161,6 +4274,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             games[0],
             "https://arena.example",
             "game",
@@ -4190,6 +4304,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             games[1],
             "https://arena.example",
             "game",
@@ -4312,6 +4427,7 @@ mod tests {
             let stats = score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -4347,6 +4463,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             lowercase,
             "https://arena.example",
             "game",
@@ -4372,6 +4489,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             solo,
             "https://arena.example",
             "game",
@@ -4389,6 +4507,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             waiting,
             "https://arena.example",
             "game",
@@ -4477,7 +4596,7 @@ mod tests {
             .unwrap();
         ineligible.push(custom_private.0);
 
-        let stats = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let stats = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(
@@ -4561,6 +4680,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4642,6 +4762,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4677,6 +4798,7 @@ mod tests {
         let first = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4689,6 +4811,7 @@ mod tests {
         let second = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4697,7 +4820,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(second, MomentScoreStats::default());
-        let swept = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let swept = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(
@@ -4748,6 +4871,7 @@ mod tests {
         score_game(
             &pool,
             &registry,
+            &[],
             scored,
             "https://arena.example",
             "game",
@@ -4756,7 +4880,7 @@ mod tests {
         .await
         .unwrap();
 
-        let stats = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let stats = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(stats.attempts, 1);
@@ -4811,6 +4935,7 @@ mod tests {
             score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -4819,6 +4944,7 @@ mod tests {
             score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -4872,6 +4998,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4934,6 +5061,7 @@ mod tests {
         let again = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -4942,7 +5070,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(again, MomentScoreStats::default());
-        let swept = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let swept = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(swept, MomentScoreStats::default());
@@ -4974,6 +5102,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             empty,
             "https://arena.example",
             "game",
@@ -5023,6 +5152,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5081,6 +5211,7 @@ mod tests {
         let errored = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5109,6 +5240,7 @@ mod tests {
         let stats = retry_moment_attempt(
             &pool,
             &registry,
+            &[],
             base_attempt_id,
             "https://arena.example",
             &house(),
@@ -5181,6 +5313,7 @@ mod tests {
         let refused = retry_moment_attempt(
             &pool,
             &registry,
+            &[],
             retried_passed_id,
             "https://arena.example",
             &house(),
@@ -5203,6 +5336,7 @@ mod tests {
         let unknown = retry_moment_attempt(
             &pool,
             &registry,
+            &[],
             Uuid::new_v4(),
             "https://arena.example",
             &house(),
@@ -5245,6 +5379,7 @@ mod tests {
         let errored = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5285,6 +5420,7 @@ mod tests {
         let retried = retry_moment_attempt(
             &pool,
             &registry,
+            &[],
             base_attempt_id,
             "https://arena.example",
             &house(),
@@ -5296,7 +5432,8 @@ mod tests {
         );
 
         // The sweep cannot recover a 3h-old game.
-        let _ = sweep_recent_moments(&pool, &registry, "https://arena.example", &house()).await;
+        let _ =
+            sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house()).await;
 
         let remaining: i64 = count(
             &pool,
@@ -5322,6 +5459,7 @@ mod tests {
         score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5410,6 +5548,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5439,6 +5578,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5478,6 +5618,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             game_id,
             "https://arena.example",
             "game",
@@ -5536,7 +5677,7 @@ mod tests {
         let mut registry = registry;
         registry[0].release =
             Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
-        let swept = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let swept = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         assert_eq!(swept.attempts, 1, "only the late game scores");
@@ -5589,6 +5730,7 @@ mod tests {
         let stats = retry_moment_attempt(
             &pool,
             &registry,
+            &[],
             errored_id,
             "https://arena.example",
             &house(),
@@ -5675,6 +5817,7 @@ mod tests {
             score_game(
                 &pool,
                 &registry,
+                &[],
                 game_id,
                 "https://arena.example",
                 "game",
@@ -5695,7 +5838,7 @@ mod tests {
             .unwrap();
 
         let started = std::time::Instant::now();
-        let stats = sweep_recent_moments(&pool, &registry, "https://arena.example", &house())
+        let stats = sweep_recent_moments(&pool, &registry, &[], "https://arena.example", &house())
             .await
             .unwrap();
         let elapsed = started.elapsed();
@@ -5766,6 +5909,7 @@ mod tests {
                 score_game(
                     &pool_for_task,
                     &registry,
+                    &[],
                     game_id,
                     "https://arena.example",
                     "game",
@@ -6201,5 +6345,640 @@ mod tests {
         )
         .await;
         assert_eq!(still, 1, "a refused retry leaves the row untouched");
+    }
+
+    // --- DEV-2742: real-def earning + false-clear (PRODUCTION defs) -----------
+
+    /// Set a game's created_at to a literal instant — the release gate
+    /// compares created_at to fixed epoch constants, so literal bindings
+    /// are deterministic at any wall clock (never NOW()-relative here).
+    async fn set_started_at(pool: &PgPool, game_id: Uuid, at: chrono::DateTime<chrono::Utc>) {
+        sqlx::query("UPDATE games SET created_at = $1 WHERE game_id = $2")
+            .bind(at)
+            .bind(game_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// A 4-snake public ladder game where `victims` die into seat 0
+    /// (owned by `winner`) on `death_turn` (per victim), with the given
+    /// lengths. Mirrors `seeded_game` but with per-victim death turns
+    /// and a fixed winner user.
+    #[allow(clippy::too_many_arguments)]
+    async fn season1_ladder_game(
+        pool: &PgPool,
+        number: i64,
+        winner: Uuid,
+        victims: &[usize],
+        death_turns: &[i32],
+        winner_len: usize,
+        victim_len: usize,
+    ) -> Uuid {
+        let game_id = game(
+            pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let mut seats = Vec::new();
+        let winner_snake = snake(pool, winner, &format!("season1 winner {number}")).await;
+        seats.push(seat(pool, game_id, winner_snake, 1).await);
+        for opponent in 0..3 {
+            let opponent_user = user(pool, number + opponent as i64).await;
+            let opponent_snake = snake(
+                pool,
+                opponent_user,
+                &format!("season1 rival {number}-{opponent}"),
+            )
+            .await;
+            seats.push(seat(pool, game_id, opponent_snake, opponent + 2).await);
+        }
+        public_ladder(pool, game_id).await;
+        let lengths = [winner_len, victim_len, victim_len, victim_len];
+        let specs: Vec<FrameSpec> = seats
+            .iter()
+            .zip(lengths)
+            .enumerate()
+            .map(|(seat_index, (seat, body_len))| FrameSpec {
+                seat: seat.to_string(),
+                body_len,
+                death: victims
+                    .iter()
+                    .position(|victim| *victim == seat_index)
+                    .map(|position| {
+                        (
+                            "snake-collision".to_string(),
+                            death_turns.get(position).copied().unwrap_or(DEATH_TURN),
+                            seats[0].to_string(),
+                        )
+                    }),
+            })
+            .collect();
+        write_frames(pool, game_id, &build_frames(&specs)).await;
+        game_id
+    }
+
+    /// Fault one snake's frame at `turn` (an arena timeout: StatusCode
+    /// 0, Latency the timeout value as a string, non-empty Error — the
+    /// plan's fixture-shaping note: match on non-empty, never the
+    /// message).
+    fn fault_at(frames: &mut [(i32, serde_json::Value)], seat: &str, turn: i32) {
+        for (frame_turn, frame) in frames.iter_mut() {
+            if *frame_turn != turn {
+                continue;
+            }
+            for snake in frame["Snakes"].as_array_mut().expect("snakes") {
+                if snake["ID"].as_str() == Some(seat) {
+                    snake["StatusCode"] = serde_json::json!(0);
+                    snake["Latency"] = serde_json::json!("500");
+                    snake["Error"] = serde_json::json!("upstream timeout");
+                }
+            }
+        }
+    }
+
+    /// The real Giant Slayer def: a post-release 4-snake public ladder
+    /// game with a 15+-longer victim dying into the winner earns; the
+    /// same game started an hour BEFORE the Jan 8 release never does.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn real_moment_defs_earn_only_after_release(pool: PgPool) {
+        let winner = user(&pool, 2122901).await;
+
+        let early = season1_ladder_game(&pool, 2122910, winner, &[1], &[DEATH_TURN], 5, 20).await;
+        set_started_at(
+            &pool,
+            early,
+            crate::customizations::season1::RELEASE_JAN_08 - chrono::Duration::hours(1),
+        )
+        .await;
+        let late = season1_ladder_game(&pool, 2122920, winner, &[1], &[DEATH_TURN], 5, 20).await;
+        set_started_at(
+            &pool,
+            late,
+            crate::customizations::season1::RELEASE_JAN_08 + chrono::Duration::hours(1),
+        )
+        .await;
+
+        // Pre-release: the gate skips every def — zero rows everywhere.
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            early,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats, MomentScoreStats::default());
+        for sql in [
+            "SELECT COUNT(*) FROM moment_attempts WHERE game_id = $1",
+            "SELECT COUNT(*) FROM moment_clears WHERE user_id = $1",
+            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+        ] {
+            assert_eq!(count(&pool, sql, winner).await, 0, "{sql}");
+        }
+
+        // Post-release: the real detector fires — base clear, head
+        // grant (source 'moment'), one notification.
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            late,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.attempts, 1, "giant_slayer base hit only");
+        assert_eq!(stats.passed, 1);
+        assert_eq!(stats.clears, 1);
+        assert_eq!(stats.grants, 1);
+        let grant: (String, String) = sqlx::query_as(
+            "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1",
+        )
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(grant, ("head".to_string(), "giant-slayer".to_string()));
+        let notification_body: String =
+            sqlx::query_scalar("SELECT body FROM notifications WHERE user_id = $1")
+                .bind(winner)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            notification_body.contains("Giant Slayer"),
+            "{notification_body}"
+        );
+        assert!(
+            notification_body.contains("head giant-slayer"),
+            "{notification_body}"
+        );
+    }
+
+    /// False-clear matrix for the real defs. Each fixture pins the
+    /// refusal side; the earning sides are pinned by
+    /// `real_moment_defs_earn_only_after_release` and
+    /// `real_nth_game_tiers_clear_on_the_nth_game`.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn real_moment_defs_false_clears(pool: PgPool) {
+        let post_jan_8 =
+            crate::customizations::season1::RELEASE_JAN_08 + chrono::Duration::hours(1);
+        let post_jan_22 =
+            crate::customizations::season1::RELEASE_JAN_22 + chrono::Duration::hours(1);
+        let post_feb_5 =
+            crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1);
+
+        // Giant Slayer: a 14-longer victim is not enough.
+        let user_a = user(&pool, 2122930).await;
+        let game_id = season1_ladder_game(&pool, 2122940, user_a, &[1], &[DEATH_TURN], 6, 20).await;
+        set_started_at(&pool, game_id, post_jan_8).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats, MomentScoreStats::default(), "gap 14 < 15: no hit");
+
+        // Giant Slayer: a draw (two placement-1) is not a win.
+        let user_b = user(&pool, 2122950).await;
+        let draw = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let mut seats = Vec::new();
+        for index in 0..4 {
+            let owner = if index == 0 {
+                user_b
+            } else {
+                user(&pool, 2122951 + index as i64).await
+            };
+            let snake_id = snake(&pool, owner, &format!("draw snake {index}")).await;
+            // Two winners: a shared first place.
+            let placement = if index < 2 { 1 } else { index + 1 };
+            seats.push(seat(&pool, draw, snake_id, placement).await);
+        }
+        public_ladder(&pool, draw).await;
+        let lengths = [5, 20, 8, 8];
+        let specs: Vec<FrameSpec> = seats
+            .iter()
+            .zip(lengths)
+            .enumerate()
+            .map(|(seat_index, (seat, body_len))| FrameSpec {
+                seat: seat.to_string(),
+                body_len,
+                death: (seat_index == 1).then(|| {
+                    (
+                        "snake-collision".to_string(),
+                        DEATH_TURN,
+                        seats[0].to_string(),
+                    )
+                }),
+            })
+            .collect();
+        write_frames(&pool, draw, &build_frames(&specs)).await;
+        set_started_at(&pool, draw, post_jan_8).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            draw,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats, MomentScoreStats::default(), "a draw is not a win");
+
+        // Clean Sweep: one victim timed out on its death turn — the
+        // faulted-window rule drops the kill, so the sweep fails.
+        let user_c = user(&pool, 2122960).await;
+        let sweep =
+            season1_ladder_game(&pool, 2122970, user_c, &[1, 2, 3], &[DEATH_TURN; 3], 5, 8).await;
+        // Fetch the victim seat id to fault its death-turn frame.
+        let victim_seat: Uuid = sqlx::query_scalar(
+            "SELECT game_battlesnake_id FROM game_battlesnakes WHERE game_id = $1 ORDER BY placement LIMIT 1 OFFSET 1",
+        )
+        .bind(sweep)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut frames = {
+            // Rebuild the frames the same way the game was seeded, then
+            // fault the victim's death-turn frame.
+            let mut frames = Vec::new();
+            let rows = sqlx::query!(
+                "SELECT turn_number, frame_data FROM turns WHERE game_id = $1 ORDER BY turn_number",
+                sweep,
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            for row in rows {
+                frames.push((row.turn_number, row.frame_data.expect("frame")));
+            }
+            frames
+        };
+        fault_at(&mut frames, &victim_seat.to_string(), DEATH_TURN);
+        sqlx::query("DELETE FROM turns WHERE game_id = $1")
+            .bind(sweep)
+            .execute(&pool)
+            .await
+            .unwrap();
+        write_frames(&pool, sweep, &frames).await;
+        set_started_at(&pool, sweep, post_jan_22).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            sweep,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            MomentScoreStats::default(),
+            "a timed-out victim breaks the sweep (faulted window)"
+        );
+
+        // Clean Sweep: a 3-participant game fails closed on the roster.
+        let user_d = user(&pool, 2122980).await;
+        let shrunk = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let mut shrunk_seats = Vec::new();
+        for index in 0..3 {
+            let owner = if index == 0 {
+                user_d
+            } else {
+                user(&pool, 2122981 + index as i64).await
+            };
+            let snake_id = snake(&pool, owner, &format!("shrunk snake {index}")).await;
+            shrunk_seats.push(seat(&pool, shrunk, snake_id, index + 1).await);
+        }
+        public_ladder(&pool, shrunk).await;
+        let specs: Vec<FrameSpec> = shrunk_seats
+            .iter()
+            .enumerate()
+            .map(|(seat_index, seat)| FrameSpec {
+                seat: seat.to_string(),
+                body_len: 5,
+                death: (seat_index > 0).then(|| {
+                    (
+                        "snake-collision".to_string(),
+                        DEATH_TURN,
+                        shrunk_seats[0].to_string(),
+                    )
+                }),
+            })
+            .collect();
+        write_frames(&pool, shrunk, &build_frames(&specs)).await;
+        set_started_at(&pool, shrunk, post_jan_22).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            shrunk,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            MomentScoreStats::default(),
+            "3 participants is not a 4-snake sweep"
+        );
+
+        // Double Kill: the two kills on different turns.
+        let user_e = user(&pool, 2122990).await;
+        let split = season1_ladder_game(
+            &pool,
+            2122991,
+            user_e,
+            &[1, 2],
+            &[DEATH_TURN, DEATH_TURN + 2],
+            5,
+            8,
+        )
+        .await;
+        set_started_at(&pool, split, post_feb_5).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            split,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            MomentScoreStats::default(),
+            "kills two turns apart is not a double kill"
+        );
+
+        // Double Kill: the killer dies on the same turn (survives rule).
+        let user_f = user(&pool, 2122992).await;
+        let mutual = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let mut mutual_seats = Vec::new();
+        for index in 0..4 {
+            let owner = if index == 0 {
+                user_f
+            } else {
+                user(&pool, 2122993 + index as i64).await
+            };
+            let snake_id = snake(&pool, owner, &format!("mutual snake {index}")).await;
+            mutual_seats.push(seat(&pool, mutual, snake_id, index + 1).await);
+        }
+        public_ladder(&pool, mutual).await;
+        let specs: Vec<FrameSpec> = mutual_seats
+            .iter()
+            .enumerate()
+            .map(|(seat_index, seat)| FrameSpec {
+                seat: seat.to_string(),
+                body_len: 5,
+                // Seats 1 and 2 die into seat 0 — and seat 0 itself
+                // dies on the SAME turn (a head-collision with seat 1).
+                death: (seat_index <= 2).then(|| {
+                    (
+                        "head-collision".to_string(),
+                        DEATH_TURN,
+                        if seat_index == 0 {
+                            mutual_seats[1].to_string()
+                        } else {
+                            mutual_seats[0].to_string()
+                        },
+                    )
+                }),
+            })
+            .collect();
+        write_frames(&pool, mutual, &build_frames(&specs)).await;
+        set_started_at(&pool, mutual, post_feb_5).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            mutual,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            MomentScoreStats::default(),
+            "the killer dying on the same turn is not a double kill"
+        );
+
+        // Double Kill: a house-snake victim never counts.
+        let house_owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login) VALUES (2122999, 'byte-the-bot') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let user_g = user(&pool, 2122994).await;
+        let farmed = game(
+            &pool,
+            "11x11",
+            GameType::Standard.as_str(),
+            "finished",
+            Some(0),
+        )
+        .await;
+        let killer_snake = snake(&pool, user_g, "farmer killer").await;
+        let killer_seat = seat(&pool, farmed, killer_snake, 1).await;
+        let house_snake = snake(&pool, house_owner, "farmed house victim").await;
+        let house_seat = seat(&pool, farmed, house_snake, 2).await;
+        let rival_user = user(&pool, 2122995).await;
+        let rival_snake = snake(&pool, rival_user, "farmed rival victim").await;
+        let rival_seat = seat(&pool, farmed, rival_snake, 3).await;
+        let bystander_user = user(&pool, 2122996).await;
+        let bystander_snake = snake(&pool, bystander_user, "farmed bystander").await;
+        let bystander_seat = seat(&pool, farmed, bystander_snake, 4).await;
+        public_ladder(&pool, farmed).await;
+        let specs = vec![
+            FrameSpec {
+                seat: killer_seat.to_string(),
+                body_len: 5,
+                death: None,
+            },
+            FrameSpec {
+                seat: house_seat.to_string(),
+                body_len: 8,
+                death: Some((
+                    "snake-collision".to_string(),
+                    DEATH_TURN,
+                    killer_seat.to_string(),
+                )),
+            },
+            FrameSpec {
+                seat: rival_seat.to_string(),
+                body_len: 8,
+                death: Some((
+                    "snake-collision".to_string(),
+                    DEATH_TURN,
+                    killer_seat.to_string(),
+                )),
+            },
+            FrameSpec {
+                seat: bystander_seat.to_string(),
+                body_len: 8,
+                death: None,
+            },
+        ];
+        write_frames(&pool, farmed, &build_frames(&specs)).await;
+        set_started_at(&pool, farmed, post_feb_5).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            farmed,
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            MomentScoreStats::default(),
+            "one real + one house victim is only one countable kill"
+        );
+    }
+
+    /// The real NthGame tails: double_kill hard (3rd) — two qualifying
+    /// games clear nothing hard; the third clears the hard tier, grants
+    /// the tail, and notifies exactly once for it.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn real_nth_game_tiers_clear_on_the_nth_game(pool: PgPool) {
+        let winner = user(&pool, 2122870).await;
+        let post_feb_5 =
+            crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1);
+        let mut games = Vec::new();
+        for index in 0..3 {
+            let game_id = season1_ladder_game(
+                &pool,
+                2122871 + index as i64 * 10,
+                winner,
+                &[1, 2],
+                &[DEATH_TURN; 2],
+                5,
+                8,
+            )
+            .await;
+            set_started_at(&pool, game_id, post_feb_5).await;
+            games.push(game_id);
+        }
+
+        // Games 1-2: base clears (the first also grants the head and
+        // notifies); no hard row.
+        for (index, &game_id) in games.iter().take(2).enumerate() {
+            let stats = score_game(
+                &pool,
+                PRODUCTION,
+                &[],
+                game_id,
+                "https://arena.example",
+                "game",
+                &house(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(stats.attempts, 1, "game {index}: base hit only");
+            assert_eq!(stats.clears, u64::from(index == 0), "clear only on game 0");
+        }
+        let hard_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM moment_attempts WHERE user_id = $1 AND tier = 'hard'",
+        )
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hard_rows, 0, "no hard attempt before the 3rd game");
+
+        // Game 3: the NthGame count reaches 3 — hard clear + tail grant.
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            games[2],
+            "https://arena.example",
+            "game",
+            &house(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.attempts, 2, "base + hard rows");
+        assert_eq!(stats.clears, 1, "the hard clear");
+        let tail_grant: Option<(String, String)> = sqlx::query_as(
+            "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1 AND customization_type = 'tail'",
+        )
+        .bind(winner)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            tail_grant,
+            Some(("tail".to_string(), "double-kill".to_string())),
+            "the hard tier grants the tail"
+        );
+        // Exactly two notifications ever: the base (game 1) and the
+        // hard (game 3) — game 2's clear already existed.
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            winner,
+        )
+        .await;
+        assert_eq!(notifications, 2);
+        let last_body: String = sqlx::query_scalar(
+            "SELECT body FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(last_body.contains("tail double-kill"), "{last_body}");
     }
 }

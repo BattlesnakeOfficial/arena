@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT challenge FROM challenge_clears WHERE user_id = $1 AND tier = 'base'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_clears",
+            "name": "challenge"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "840ef59cb9c7dddd45b93e9fc779b36cb596b8440564bff06d4bfde2040909ce"
+}

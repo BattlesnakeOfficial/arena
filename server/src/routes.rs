@@ -161,6 +161,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/og/customizations/{kind}/{file}",
             get(og::customization_png),
         )
+        // Season 1 (2027 Collection) art — release-gated, repo-vendored
+        // (DEV-2742). Extractor-free: anonymous fetches, no sessions row.
+        .route(
+            "/media/customizations/{kind}/{file}",
+            get(og::customization_art),
+        )
         .route("/og/games/{file}", get(og::game_card))
         .route("/og/battlesnakes/{file}", get(og::snake_card))
         .route("/og/users/{file}", get(og::player_card))

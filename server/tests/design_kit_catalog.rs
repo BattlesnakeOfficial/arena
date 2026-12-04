@@ -1,5 +1,6 @@
-//! The official catalog as a corpus: every one of the 184 head and tail SVGs, uploaded
-//! as is, must come out clean.
+//! The official catalog as a corpus: every one of the 198 head and tail SVGs (184
+//! official + 14 Season 1 placeholders, DEV-2742), uploaded as is, must come out
+//! clean.
 //!
 //! Per file:
 //! * processing succeeds (as an artist's upload, through `process_upload`);
@@ -915,7 +916,11 @@ fn regenerate(what: &str) -> String {
 #[test]
 fn every_catalog_asset_is_processed_cleanly() {
     let assets = catalog();
-    assert_eq!(assets.len(), 184, "all 101 heads and 83 tails are vendored");
+    assert_eq!(
+        assets.len(),
+        198,
+        "all 109 heads and 89 tails are vendored (184 official + 14 Season 1 placeholders)"
+    );
     // Each file is checked against its table entry below; this catches extras.
     assert_eq!(
         CATALOG_SHAPES.len(),
@@ -1008,7 +1013,7 @@ fn every_catalog_asset_is_processed_cleanly() {
             .flat_map(|h| h.join().expect("corpus thread"))
             .collect()
     });
-    assert_eq!(results.len(), 184);
+    assert_eq!(results.len(), 198);
 
     let ok: Vec<&Checked> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
     let failures: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -1031,7 +1036,7 @@ fn every_catalog_asset_is_processed_cleanly() {
     );
     assert!(
         failures.is_empty(),
-        "{} of 184 failed:\n{}",
+        "{} of 198 failed:\n{}",
         failures.len(),
         failures
             .iter()

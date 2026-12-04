@@ -353,6 +353,7 @@ impl Job<AppState> for AwardAchievementsForGameJob {
         crate::customizations::challenges::score_game(
             &app_state.db,
             crate::customizations::challenges::production_registry(),
+            crate::customizations::sets::production_registry(),
             self.game_id,
             &app_state.config.base_url,
             "game",
@@ -361,6 +362,7 @@ impl Job<AppState> for AwardAchievementsForGameJob {
         crate::customizations::moments::score_game(
             &app_state.db,
             crate::customizations::moments::production_registry(),
+            crate::customizations::sets::production_registry(),
             self.game_id,
             &app_state.config.base_url,
             "game",
@@ -430,12 +432,14 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
         let sweep = crate::customizations::challenges::sweep_recent_games(
             &app_state.db,
             crate::customizations::challenges::production_registry(),
+            crate::customizations::sets::production_registry(),
             &app_state.config.base_url,
         )
         .await;
         let moments = crate::customizations::moments::sweep_recent_moments(
             &app_state.db,
             crate::customizations::moments::production_registry(),
+            crate::customizations::sets::production_registry(),
             &app_state.config.base_url,
             &app_state.config.highlights_house(),
         )

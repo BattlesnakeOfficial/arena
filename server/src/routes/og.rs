@@ -149,6 +149,63 @@ pub async fn customization_png(
     Ok(png(bytes.clone(), 2_592_000))
 }
 
+/// GET /media/customizations/{heads|tails}/{slug}.svg — Season 1
+/// (2027 Collection) art (DEV-2742). Arena hosts these items' art in
+/// the repo so a drop goes live with no deploy and no media-CDN upload
+/// step. Release-gated: an item rewarded only by unreleased defs 404s
+/// byte-identically to an unknown file (unreleased and unknown are
+/// indistinguishable). Extractor-free on purpose: art URLs are fetched
+/// anonymously (scrapers, image previews), and session machinery would
+/// write a `sessions` row per cookieless fetch.
+///
+/// Known limit: the two EXTERNAL renderers (the board.battlesnake.com
+/// iframe on game pages and the exporter.battlesnake.com avatar on
+/// snake profiles) resolve slugs against the official media-CDN catalog
+/// and cannot follow `image_override` — a worn Season 1 item renders
+/// default art there until the real SVG also reaches the CDN at/after
+/// release (the art-swap runbook). Arena-rendered surfaces paint
+/// Season 1 art natively via `Head::image_url`.
+pub async fn customization_art(
+    Path((kind, file)): Path<(String, String)>,
+) -> ServerResult<Response, StatusCode> {
+    let asset_kind = match kind.as_str() {
+        "heads" => AssetKind::Head,
+        "tails" => AssetKind::Tail,
+        _ => return Err(not_found()),
+    };
+    let slug = file.strip_suffix(".svg").ok_or_else(not_found)?;
+    let Some(art) = crate::customizations::season1_art::svg(asset_kind, slug) else {
+        return Err(not_found());
+    };
+    // DEV-2119's no-leak rule, the same gate `customization_png` makes:
+    // keep it ahead of anything that could allocate or warm a cache
+    // entry (this route has none — preserve the ordering if one is ever
+    // added). The route has no State: read the production registry
+    // directly.
+    let item_kind = match asset_kind {
+        AssetKind::Head => crate::customizations::Head::KIND,
+        AssetKind::Tail => crate::customizations::Tail::KIND,
+    };
+    if !crate::customizations::release::item_live(
+        crate::customizations::challenges::production_registry(),
+        item_kind,
+        slug,
+        chrono::Utc::now(),
+    ) {
+        return Err(not_found());
+    }
+    // max-age=3600 (not the OG route's 30 days) because the
+    // placeholder→real art swap must propagate same-day.
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml".to_string()),
+            (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
+        ],
+        art,
+    )
+        .into_response())
+}
+
 pub fn game_card_path(game_id: Uuid, spoilers: bool) -> String {
     if spoilers {
         format!("/og/games/{game_id}.png?showSpoilers=true")
@@ -1043,7 +1100,10 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn catalog_pngs_are_public_strict_and_cached(pool: PgPool) {
         let state = AppState::test_from_pool(pool);
-        let slug = Head::ALL.last().unwrap().slug();
+        // DEV-2742: `Head::ALL.last()` is now the gated Season One head
+        // (404 until 2027-02-05); Beluga is Standard, rewarded by
+        // nothing, live at every wall clock.
+        let slug = Head::Beluga.slug();
         let path = format!("/og/customizations/heads/{slug}.png");
         ART_FAIL_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
         let failed = get(&state, &path).await;
@@ -1059,14 +1119,33 @@ mod tests {
         for reply in &replies {
             assert_eq!(reply.body, replies[0].body);
         }
-        for (kind, slugs) in [
+        // DEV-2742: the sweep covers every LIVE item — the exact
+        // `item_live` call the route's own gate makes — so the assertion
+        // ("every live item renders 200") is valid at every wall clock.
+        // The Season 1 items' 404-before/200-after is pinned at the
+        // predicate level (`season1_art_route_predicate`), never at
+        // wall-clock routes.
+        for (kind, item_kind, slugs) in [
             (
                 "heads",
+                Head::KIND,
                 Head::ALL.iter().map(|h| h.slug()).collect::<Vec<_>>(),
             ),
-            ("tails", Tail::ALL.iter().map(|t| t.slug()).collect()),
+            (
+                "tails",
+                Tail::KIND,
+                Tail::ALL.iter().map(|t| t.slug()).collect::<Vec<_>>(),
+            ),
         ] {
             for slug in slugs {
+                if !crate::customizations::release::item_live(
+                    crate::customizations::challenges::production_registry(),
+                    item_kind,
+                    slug,
+                    chrono::Utc::now(),
+                ) {
+                    continue;
+                }
                 let reply = get(&state, &format!("/og/customizations/{kind}/{slug}.png")).await;
                 assert_eq!(reply.status, StatusCode::OK, "{kind}/{slug}");
                 assert_eq!(reply.content_type.as_deref(), Some("image/png"));
@@ -2321,6 +2400,55 @@ mod tests {
         assert_card(
             &get(&state, &achievement_card_path("first_win", private_owner)).await,
             HOUR,
+        );
+    }
+
+    /// DEV-2742: the one predicate gating BOTH the Season 1 SVG art route
+    /// (`/media/customizations/...`) and the OG PNG route, with the REAL
+    /// production registry. Pinned at the pure level, never at
+    /// wall-clock routes: pre-release false / post-release true, plus
+    /// the `from_slug` resolution the OG route's URL formatting needs.
+    #[test]
+    fn season1_art_route_predicate() {
+        use crate::customizations::release::utc;
+
+        let pre = utc(1_797_000_000); // 2026-12-15: before everything
+        let post = crate::customizations::season1::RELEASE_JAN_01 + chrono::Duration::hours(1);
+        let challenges = crate::customizations::challenges::production_registry();
+
+        assert!(!crate::customizations::release::item_live(
+            challenges,
+            Head::KIND,
+            "survive-box",
+            pre
+        ));
+        assert!(crate::customizations::release::item_live(
+            challenges,
+            Head::KIND,
+            "survive-box",
+            post
+        ));
+        // The set-rewarded item (starter-ladder) gates the same way.
+        assert!(!crate::customizations::release::item_live(
+            challenges,
+            Head::KIND,
+            "starter-ladder",
+            pre
+        ));
+        assert!(crate::customizations::release::item_live(
+            challenges,
+            Head::KIND,
+            "starter-ladder",
+            post
+        ));
+        // The OG PNG URL resolves for a known Season 1 slug (the
+        // from_slug half of customization_png_url).
+        assert!(customization_png_url(AssetKind::Head, "survive-box").is_some());
+        assert!(customization_png_url(AssetKind::Tail, "perfect-frame").is_some());
+        // The art route hosts the same slugs.
+        assert!(crate::customizations::season1_art::svg(AssetKind::Head, "survive-box").is_some());
+        assert!(
+            crate::customizations::season1_art::svg(AssetKind::Tail, "perfect-frame").is_some()
         );
     }
 }

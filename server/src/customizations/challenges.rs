@@ -4,9 +4,10 @@
 //! variants: they award the same cosmetics through the same
 //! `customization_grants` machinery (with grant source `'challenge'`), but
 //! they are scored per tier from solo game frames rather than win flags.
-//! The production registry is empty until DEV-2742 adds Season 1 — the
-//! no-leak rule holds by construction: with no definitions, no challenge
-//! name, slug, or rule can reach any surface.
+//! The production registry holds the Season 1 lineup (DEV-2742); the
+//! no-leak rule holds via the DEV-2119 release schedules — nothing is
+//! player-visible before its `teaser_at`, and a teaser is a silhouette
+//! plus countdown only.
 //!
 //! Scoring is idempotent: one attempt row per `(game, challenge, tier)`
 //! with `UNIQUE` + `ON CONFLICT DO NOTHING`, one clear row per
@@ -25,14 +26,140 @@ use uuid::Uuid;
 
 use super::{Head, Tail};
 use crate::customizations::release::Release;
+use crate::customizations::season1;
+use crate::customizations::sets::SetDef;
 use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
 use crate::models::game::{GameBoardSize, GameType};
 use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
 
-/// Every challenge definition shipped in production. EMPTY until DEV-2742
-/// adds Season 1 (no-leak rule): an empty registry means no challenge
-/// name, slug, or rule can reach any surface.
-pub const PRODUCTION: &[ChallengeDef] = &[];
+/// Every challenge definition shipped in production — the Season 1
+/// lineup (DEV-2742): three starter-ladder members (reward-less; the
+/// starter_ladder SET rewards them), then the three weekly drop
+/// challenges. The slugs/thresholds deliberately match the DEV-2117
+/// test fixtures, so the framework tests already cover these exact
+/// shapes.
+pub const PRODUCTION: &[ChallengeDef] = &[
+    AVOID_WALLS,
+    AVOID_YOURSELF,
+    FIND_FOOD,
+    SURVIVE_BOX,
+    MAX_SNAKE,
+    CORNERS_FRAME,
+];
+
+/// Starter-ladder member: no reward of its own (`set:` tag — the set
+/// rewards it; `challenges::validate_registry` requires exactly this
+/// shape for tagged defs).
+const AVOID_WALLS: ChallengeDef = ChallengeDef {
+    slug: "avoid_walls",
+    name: "Avoid Walls",
+    description: "Survive 100 turns of a 7x7 solo game.",
+    reward: None,
+    set: Some("starter_ladder"),
+    base: ChallengeTierDef {
+        name: "Avoid Walls",
+        setup: SoloSetup { board: "7x7" },
+        check: ChallengeCheck::SurviveTurns { turns: 100 },
+    },
+    hard: None,
+    release: Release::scheduled(Some(season1::TEASER_DEC_28), season1::RELEASE_JAN_01),
+};
+
+const AVOID_YOURSELF: ChallengeDef = ChallengeDef {
+    slug: "avoid_yourself",
+    name: "Avoid Yourself",
+    description: "Survive 100 turns of an 11x11 solo game.",
+    reward: None,
+    set: Some("starter_ladder"),
+    base: ChallengeTierDef {
+        name: "Avoid Yourself",
+        setup: SoloSetup { board: "11x11" },
+        check: ChallengeCheck::SurviveTurns { turns: 100 },
+    },
+    hard: None,
+    release: Release::scheduled(Some(season1::TEASER_DEC_28), season1::RELEASE_JAN_01),
+};
+
+const FIND_FOOD: ChallengeDef = ChallengeDef {
+    slug: "find_food",
+    name: "Find Food",
+    description: "Survive 250 turns of a 19x19 solo game.",
+    reward: None,
+    set: Some("starter_ladder"),
+    base: ChallengeTierDef {
+        name: "Find Food",
+        setup: SoloSetup { board: "19x19" },
+        check: ChallengeCheck::SurviveTurns { turns: 250 },
+    },
+    hard: None,
+    release: Release::scheduled(Some(season1::TEASER_DEC_28), season1::RELEASE_JAN_01),
+};
+
+const SURVIVE_BOX: ChallengeDef = ChallengeDef {
+    slug: "survive_box",
+    name: "Survive the Box",
+    description: "Survive 500 turns (base) or 2,000 turns (hard) of a 7x7 solo game.",
+    reward: Some(ChallengeReward {
+        head: Head::SurviveBox,
+        tail: Some(Tail::SurviveBox),
+    }),
+    set: None,
+    base: ChallengeTierDef {
+        name: "Survive 500",
+        setup: SoloSetup { board: "7x7" },
+        check: ChallengeCheck::SurviveTurns { turns: 500 },
+    },
+    hard: Some(ChallengeTierDef {
+        name: "Survive 2,000",
+        setup: SoloSetup { board: "7x7" },
+        check: ChallengeCheck::SurviveTurns { turns: 2000 },
+    }),
+    release: Release::scheduled(Some(season1::TEASER_DEC_28), season1::RELEASE_JAN_01),
+};
+
+const MAX_SNAKE: ChallengeDef = ChallengeDef {
+    slug: "max_snake",
+    name: "Maximum Snake",
+    description: "Reach body length 48 (base) or 50 (hard) in a 7x7 solo game — stacked body segments count.",
+    reward: Some(ChallengeReward {
+        head: Head::MaxSnake,
+        tail: Some(Tail::MaxSnake),
+    }),
+    set: None,
+    base: ChallengeTierDef {
+        name: "Length 48",
+        setup: SoloSetup { board: "7x7" },
+        check: ChallengeCheck::BodyLength { length: 48 },
+    },
+    hard: Some(ChallengeTierDef {
+        name: "Length 50",
+        setup: SoloSetup { board: "7x7" },
+        check: ChallengeCheck::BodyLength { length: 50 },
+    }),
+    release: Release::scheduled(Some(season1::TEASER_JAN_11), season1::RELEASE_JAN_15),
+};
+
+const CORNERS_FRAME: ChallengeDef = ChallengeDef {
+    slug: "corners_frame",
+    name: "Occupy 4 Corners",
+    description: "Cover all four corners of a 19x19 board (base); fill the perfect frame on an 11x11 board (hard). Both checks scan any frame, not just the last.",
+    reward: Some(ChallengeReward {
+        head: Head::OccupyCorners,
+        tail: Some(Tail::PerfectFrame),
+    }),
+    set: None,
+    base: ChallengeTierDef {
+        name: "Occupy 4 Corners",
+        setup: SoloSetup { board: "19x19" },
+        check: ChallengeCheck::OccupyCorners,
+    },
+    hard: Some(ChallengeTierDef {
+        name: "Perfect Frame",
+        setup: SoloSetup { board: "11x11" },
+        check: ChallengeCheck::PerfectFrame,
+    }),
+    release: Release::scheduled(Some(season1::TEASER_JAN_25), season1::RELEASE_JAN_29),
+};
 
 pub fn production_registry() -> &'static [ChallengeDef] {
     PRODUCTION
@@ -456,6 +583,7 @@ fn emit_post_commit(run: ScoreRun, game_id: Uuid, via: &'static str) {
 pub async fn score_game(
     pool: &PgPool,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     game_id: Uuid,
     base_url: &str,
     via: &'static str,
@@ -467,7 +595,7 @@ pub async fn score_game(
         .begin()
         .await
         .wrap_err("Failed to begin challenge scoring")?;
-    let run = score_game_in_tx(&mut tx, registry, game_id, base_url).await?;
+    let run = score_game_in_tx(&mut tx, registry, sets, game_id, base_url).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit challenge scoring")?;
@@ -486,6 +614,7 @@ pub async fn score_game(
 async fn score_game_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     game_id: Uuid,
     base_url: &str,
 ) -> cja::Result<ScoreRun> {
@@ -802,6 +931,17 @@ async fn score_game_in_tx(
         );
     }
 
+    // DEV-2742: whichever clear finishes a set, the same transaction
+    // grants it (idempotent on set_clears; serialized per user by an
+    // advisory xact lock — see sets::award_completed_sets_in_tx).
+    if stats.clears > 0 {
+        let set_receipts = crate::customizations::sets::award_completed_sets_in_tx(
+            &mut *tx, sets, user_id, base_url,
+        )
+        .await?;
+        receipts.extend(set_receipts);
+    }
+
     Ok(ScoreRun {
         stats,
         user_id,
@@ -822,6 +962,7 @@ async fn score_game_in_tx(
 pub async fn sweep_recent_games(
     pool: &PgPool,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     base_url: &str,
 ) -> cja::Result<ChallengeScoreStats> {
     if registry.is_empty() {
@@ -840,7 +981,7 @@ pub async fn sweep_recent_games(
     let mut stats = ChallengeScoreStats::default();
     let mut failed = 0u64;
     for game_id in game_ids {
-        match score_game(pool, registry, game_id, base_url, "sweep").await {
+        match score_game(pool, registry, sets, game_id, base_url, "sweep").await {
             Ok(game_stats) => stats += game_stats,
             Err(error) => {
                 tracing::error!(
@@ -882,6 +1023,7 @@ pub async fn sweep_recent_games(
 pub async fn retry_attempt(
     pool: &PgPool,
     registry: &[ChallengeDef],
+    sets: &[SetDef],
     attempt_id: Uuid,
     base_url: &str,
 ) -> cja::Result<ChallengeScoreStats> {
@@ -928,7 +1070,7 @@ pub async fn retry_attempt(
     .execute(&mut *tx)
     .await
     .wrap_err("Failed to delete challenge attempt")?;
-    let run = score_game_in_tx(&mut tx, registry, attempt.game_id, base_url).await?;
+    let run = score_game_in_tx(&mut tx, registry, sets, attempt.game_id, base_url).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit challenge attempt retry")?;
@@ -1226,9 +1368,11 @@ mod tests {
     // --- Pure unit tests ---
 
     #[test]
-    fn production_registry_is_empty() {
-        assert!(PRODUCTION.is_empty());
-        assert!(production_registry().is_empty());
+    fn production_registry_validates() {
+        // Survives a non-empty registry by construction: the real
+        // Season 1 defs (DEV-2742) are checked exactly like fixtures.
+        assert_eq!(validate_registry(PRODUCTION), Ok(()));
+        assert_eq!(PRODUCTION.len(), 6);
     }
 
     #[test]
@@ -1570,9 +1714,16 @@ mod tests {
         dense_frames(&pool, game_id, 600, 100).await;
 
         let registry = [SURVIVE_BOX];
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -1680,9 +1831,16 @@ mod tests {
         turn_row(&pool, game_id, 5, Some(frame(5, &edge_cells(11)))).await;
 
         let registry = [CORNERS_FRAME];
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -1755,9 +1913,16 @@ mod tests {
         dense_frames(&pool, game_id, 2500, 100).await;
 
         let registry = [SURVIVE_BOX];
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -1805,6 +1970,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             mismatched,
             "https://arena.example",
             "game",
@@ -1835,17 +2001,31 @@ mod tests {
         let rival = snake(&pool, owner, "challenge rival").await;
         participant(&pool, standard, rival).await;
         dense_frames(&pool, standard, 600, 100).await;
-        let stats = score_game(&pool, &registry, standard, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            standard,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
 
         // A waiting solo game: nothing.
         let waiting = game(&pool, "7x7", GameType::Solo.as_str(), "waiting", None).await;
         participant(&pool, waiting, solo).await;
-        let stats = score_game(&pool, &registry, waiting, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            waiting,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
 
         // A solo game stored with a lowercase game_type string: the
@@ -1853,15 +2033,23 @@ mod tests {
         let lowercase = game(&pool, "7x7", "solo", "finished", Some(0)).await;
         participant(&pool, lowercase, solo).await;
         dense_frames(&pool, lowercase, 600, 100).await;
-        let stats = score_game(&pool, &registry, lowercase, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            lowercase,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
 
         // A nonexistent game id: default stats, no error.
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             Uuid::new_v4(),
             "https://arena.example",
             "game",
@@ -1919,15 +2107,29 @@ mod tests {
         dense_frames(&pool, game_id, 600, 100).await;
 
         let registry = [SURVIVE_BOX];
-        let first = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let first = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(first.grants, 1);
-        let second = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let second = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(second, ChallengeScoreStats::default());
-        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+        let swept = sweep_recent_games(&pool, &registry, &[], "https://arena.example")
             .await
             .unwrap();
         assert_eq!(
@@ -1982,8 +2184,22 @@ mod tests {
 
         let registry = [SURVIVE_BOX];
         let (a, b) = tokio::join!(
-            score_game(&pool, &registry, game_id, "https://arena.example", "game"),
-            score_game(&pool, &registry, game_id, "https://arena.example", "game"),
+            score_game(
+                &pool,
+                &registry,
+                &[],
+                game_id,
+                "https://arena.example",
+                "game"
+            ),
+            score_game(
+                &pool,
+                &registry,
+                &[],
+                game_id,
+                "https://arena.example",
+                "game"
+            ),
         );
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(a.attempts + b.attempts, 2);
@@ -2024,9 +2240,16 @@ mod tests {
             .unwrap();
 
         let registry = [SURVIVE_BOX];
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -2076,11 +2299,18 @@ mod tests {
 
         // The recorded rows are the retry-stop: a rerun and the sweep
         // both leave the game untouched.
-        let again = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let again = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(again, ChallengeScoreStats::default());
-        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+        let swept = sweep_recent_games(&pool, &registry, &[], "https://arena.example")
             .await
             .unwrap();
         assert_eq!(swept, ChallengeScoreStats::default());
@@ -2096,9 +2326,16 @@ mod tests {
         // with "no frames" (deterministic, honest, retryable-but-hopeless).
         let empty = solo_game(&pool, "7x7", Some(0)).await;
         participant(&pool, empty, solo).await;
-        let stats = score_game(&pool, &registry, empty, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            empty,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats.attempts, 2);
         assert_eq!(stats.errors, 2);
         let errors: Vec<String> =
@@ -2119,6 +2356,7 @@ mod tests {
         let stats = score_game(
             &pool,
             &registry,
+            &[],
             rolled_back,
             "https://arena.example",
             "game",
@@ -2153,9 +2391,16 @@ mod tests {
             .unwrap();
 
         let registry = [SURVIVE_BOX];
-        let errored = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let errored = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(errored.errors, 2);
         let base_attempt_id: Uuid = sqlx::query_scalar(
             "SELECT challenge_attempt_id FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
@@ -2172,9 +2417,15 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let stats = retry_attempt(&pool, &registry, base_attempt_id, "https://arena.example")
-            .await
-            .unwrap();
+        let stats = retry_attempt(
+            &pool,
+            &registry,
+            &[],
+            base_attempt_id,
+            "https://arena.example",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats.passed, 1);
         assert_eq!(stats.clears, 1);
         assert_eq!(stats.grants, 1);
@@ -2230,7 +2481,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let refused = retry_attempt(&pool, &registry, passed_id, "https://arena.example").await;
+        let refused =
+            retry_attempt(&pool, &registry, &[], passed_id, "https://arena.example").await;
         let message = format!("{}", refused.unwrap_err());
         assert!(
             message.contains("only errored attempts can be retried"),
@@ -2245,8 +2497,14 @@ mod tests {
         assert_eq!(untouched, 1);
 
         // An unknown attempt id errors.
-        let unknown =
-            retry_attempt(&pool, &registry, Uuid::new_v4(), "https://arena.example").await;
+        let unknown = retry_attempt(
+            &pool,
+            &registry,
+            &[],
+            Uuid::new_v4(),
+            "https://arena.example",
+        )
+        .await;
         let message = format!("{}", unknown.unwrap_err());
         assert!(message.contains("not found"), "{message}");
     }
@@ -2275,11 +2533,18 @@ mod tests {
         dense_frames(&pool, scored, 600, 100).await;
 
         let registry = [SURVIVE_BOX];
-        score_game(&pool, &registry, scored, "https://arena.example", "game")
-            .await
-            .unwrap();
+        score_game(
+            &pool,
+            &registry,
+            &[],
+            scored,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
 
-        let stats = sweep_recent_games(&pool, &registry, "https://arena.example")
+        let stats = sweep_recent_games(&pool, &registry, &[], "https://arena.example")
             .await
             .unwrap();
         assert_eq!(
@@ -2365,7 +2630,7 @@ mod tests {
             .unwrap();
 
         let registry = [SURVIVE_BOX];
-        let result = sweep_recent_games(&pool, &registry, "https://arena.example").await;
+        let result = sweep_recent_games(&pool, &registry, &[], "https://arena.example").await;
         let message = format!("{}", result.unwrap_err());
         assert!(
             message.contains("1 of 2"),
@@ -2430,9 +2695,16 @@ mod tests {
         dense_frames(&pool, game_id, 200, 25).await;
 
         let registry = [AVOID_WALLS_STARTER];
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             stats,
             ChallengeScoreStats {
@@ -2497,9 +2769,16 @@ mod tests {
             .await
             .unwrap();
         let registry = [SURVIVE_BOX];
-        score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
 
         // Turtle is Slow and Steady's exact item, but the grant source is
         // 'challenge' — legal overlap, invisible to earn inference.
@@ -2722,9 +3001,16 @@ mod tests {
             .await
             .unwrap();
         let registry = [SURVIVE_BOX];
-        let errored = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let errored = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(errored.errors, 2);
         let base_attempt_id: Uuid = sqlx::query_scalar(
             "SELECT challenge_attempt_id FROM challenge_attempts WHERE game_id = $1 AND tier = 'base'",
@@ -2742,12 +3028,18 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let retried =
-            retry_attempt(&pool, &registry, base_attempt_id, "https://arena.example").await;
+        let retried = retry_attempt(
+            &pool,
+            &registry,
+            &[],
+            base_attempt_id,
+            "https://arena.example",
+        )
+        .await;
         assert!(retried.is_err(), "re-score fails without a participant");
 
         // The sweep cannot recover a 3h-old game.
-        let _ = sweep_recent_games(&pool, &registry, "https://arena.example").await;
+        let _ = sweep_recent_games(&pool, &registry, &[], "https://arena.example").await;
 
         let remaining = count(
             &pool,
@@ -2811,9 +3103,16 @@ mod tests {
         let mut registry = [SURVIVE_BOX.clone()];
         registry[0].release =
             Release::scheduled(None, chrono::Utc::now() + chrono::Duration::hours(1));
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
         for sql in [
             "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
@@ -2833,9 +3132,16 @@ mod tests {
         // in the past but still AFTER the game started.
         registry[0].release =
             Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
         assert_eq!(
             count(
@@ -2868,9 +3174,16 @@ mod tests {
         let mut registry = [SURVIVE_BOX.clone()];
         registry[0].release =
             Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
-        let stats = score_game(&pool, &registry, game_id, "https://arena.example", "game")
-            .await
-            .unwrap();
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
         assert_eq!(stats.attempts, 2, "base and hard both attempt");
         assert_eq!(stats.passed, 1, "base clears at 500 turns");
         assert_eq!(stats.clears, 1);
@@ -2927,7 +3240,7 @@ mod tests {
         // Release between the two games' starts.
         registry[0].release =
             Release::scheduled(None, chrono::Utc::now() - chrono::Duration::hours(1));
-        let swept = sweep_recent_games(&pool, &registry, "https://arena.example")
+        let swept = sweep_recent_games(&pool, &registry, &[], "https://arena.example")
             .await
             .unwrap();
         // Only the late game scores (2 attempts: base + hard, 1 clear, 1
@@ -2970,7 +3283,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let stats = retry_attempt(&pool, &registry, errored_id, "https://arena.example")
+        let stats = retry_attempt(&pool, &registry, &[], errored_id, "https://arena.example")
             .await
             .unwrap();
         assert_eq!(stats, ChallengeScoreStats::default());
@@ -2984,5 +3297,448 @@ mod tests {
             0,
             "the errored row is gone and no replacement row exists"
         );
+    }
+
+    // --- DEV-2742: real-def earning + false-clear (PRODUCTION defs) -----------
+
+    /// Set a game's created_at to a literal instant — the release gate
+    /// compares created_at to fixed epoch constants, so literal bindings
+    /// are deterministic at any wall clock (never NOW()-relative for
+    /// release-gated fixtures).
+    async fn set_started_at(pool: &PgPool, game_id: Uuid, at: chrono::DateTime<chrono::Utc>) {
+        sqlx::query("UPDATE games SET created_at = $1 WHERE game_id = $2")
+            .bind(at)
+            .bind(game_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Frames at the given turns with the given raw body. `dense_frames`
+    /// fixes a 3-cell body; the real-def tests need arbitrary bodies.
+    async fn body_frames(
+        pool: &PgPool,
+        game_id: Uuid,
+        turns: impl Iterator<Item = i32>,
+        body: &[(i32, i32)],
+    ) {
+        for turn in turns {
+            turn_row(pool, game_id, turn, Some(frame(turn, body))).await;
+        }
+    }
+
+    /// The real defs: a post-release 7x7 game reaching turn 600 clears
+    /// avoid_walls (base, reward-less set member) and survive_box (base,
+    /// head reward); the same game started an hour BEFORE the Jan 1
+    /// release records nothing at all.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn real_defs_earn_only_after_release(pool: PgPool) {
+        let owner = user(&pool, 1671301).await;
+        let solo = snake(&pool, owner, "season1 release gate").await;
+
+        let early = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            early,
+            season1::RELEASE_JAN_01 - chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, early, solo).await;
+        dense_frames(&pool, early, 600, 100).await;
+
+        let late = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            late,
+            season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, late, solo).await;
+        dense_frames(&pool, late, 600, 100).await;
+
+        // Pre-release: the gate skips every def — no attempt rows, so
+        // sweeps and retries stay free.
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            early,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats, ChallengeScoreStats::default());
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM challenge_attempts WHERE game_id = $1",
+                early
+            )
+            .await,
+            0
+        );
+
+        // Post-release: the real boards/checks accept the fixture —
+        // avoid_walls base (turns 100) and survive_box base (500) pass;
+        // survive_box hard (2,000) cleanly fails; the avoid_yourself
+        // (11x11) and find_food (19x19) tiers skip on board mismatch.
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            late,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.attempts, 3,
+            "avoid_walls base + survive_box base+hard"
+        );
+        assert_eq!(stats.passed, 2);
+        assert_eq!(stats.errors, 0);
+        assert_eq!(stats.clears, 2);
+        assert_eq!(
+            stats.grants, 1,
+            "survive_box head only; the set member is reward-less"
+        );
+        for (challenge, tier) in [("avoid_walls", "base"), ("survive_box", "base")] {
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1 AND challenge = $2 AND tier = $3",
+            )
+            .bind(owner)
+            .bind(challenge)
+            .bind(tier)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(rows, 1, "{challenge}/{tier} cleared");
+        }
+        let grant: (String, String) = sqlx::query_as(
+            "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(grant, ("head".to_string(), "survive-box".to_string()));
+        // Exactly one notification — the reward-less set member clears
+        // silently (its line is the set's, on a later game).
+        let notifications: i64 = count(
+            &pool,
+            "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+            owner,
+        )
+        .await;
+        assert_eq!(notifications, 1);
+        let notification_body: String =
+            sqlx::query_scalar("SELECT body FROM notifications WHERE user_id = $1")
+                .bind(owner)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            notification_body.contains("Survive the Box"),
+            "{notification_body}"
+        );
+        assert!(
+            notification_body.contains("head survive-box"),
+            "{notification_body}"
+        );
+    }
+
+    /// False-clear matrix for the real defs — every arbiter's refusal
+    /// side, at the boundary. The earning sides are pinned by
+    /// `real_defs_earn_only_after_release`.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn real_defs_false_clears(pool: PgPool) {
+        let owner = user(&pool, 1671302).await;
+        let solo = snake(&pool, owner, "season1 boundary").await;
+
+        // avoid_walls at 99 turns: one short — no clear (100 clears).
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            game_id,
+            season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, game_id, solo).await;
+        body_frames(&pool, game_id, 0..=99, &[(3, 3), (3, 2), (3, 1)]).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 0, "99 turns does not clear 100");
+
+        // survive_box base at 499 turns: no clear.
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            game_id,
+            season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, game_id, solo).await;
+        body_frames(
+            &pool,
+            game_id,
+            (0..=499).step_by(50),
+            &[(3, 3), (3, 2), (3, 1)],
+        )
+        .await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 0, "499 turns does not clear 500");
+
+        // survive_box hard: 1,999 does not clear; dying ON turn 2,000
+        // does (the death frame counts).
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            game_id,
+            season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, game_id, solo).await;
+        body_frames(
+            &pool,
+            game_id,
+            (0..=1999).step_by(100),
+            &[(3, 3), (3, 2), (3, 1)],
+        )
+        .await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.clears, 1,
+            "the base tier clears at 500; hard does not"
+        );
+        let hard: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1 AND challenge = 'survive_box' AND tier = 'hard'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hard, 0, "1,999 turns does not clear the hard 2,000");
+
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(
+            &pool,
+            game_id,
+            season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        )
+        .await;
+        participant(&pool, game_id, solo).await;
+        body_frames(
+            &pool,
+            game_id,
+            (0..=2000).step_by(100),
+            &[(3, 3), (3, 2), (3, 1)],
+        )
+        .await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.clears, 1,
+            "the hard clear only (base already cleared)"
+        );
+        let hard: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1 AND challenge = 'survive_box' AND tier = 'hard'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hard, 1, "the death frame at 2,000 clears");
+
+        // max_snake: raw body 47 does not clear; 48 with a stacked
+        // segment does (raw entries count, duplicates included).
+        let post_jan_15 = season1::RELEASE_JAN_15 + chrono::Duration::hours(1);
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_15).await;
+        participant(&pool, game_id, solo).await;
+        // 47 raw entries with an intentional duplicate to pin the raw
+        // rule even below the threshold.
+        let mut raw_47 = (0..46).map(|i| (i % 7, i / 7)).collect::<Vec<_>>();
+        raw_47.push((0, 0)); // 47 entries, one stacked pair.
+        body_frames(&pool, game_id, 0..=10, &raw_47).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 0, "47 raw entries do not clear 48");
+
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_15).await;
+        participant(&pool, game_id, solo).await;
+        // 48 raw entries incl. one stacked pair.
+        let mut raw_48 = (0..47).map(|i| (i % 7, i / 7)).collect::<Vec<_>>();
+        raw_48.push((0, 0));
+        assert_eq!(raw_48.len(), 48);
+        body_frames(&pool, game_id, 0..=10, &raw_48).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 1, "48 raw entries clear (stacked counts)");
+
+        // max_snake hard at raw 50 with an off-board head cell: the raw
+        // count includes off-board entries (deduping or dropping them
+        // would make 50 unreachable — this pins the raw-count rule).
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_15).await;
+        participant(&pool, game_id, solo).await;
+        let mut raw_50 = (0..47).map(|i| (i % 7, i / 7)).collect::<Vec<_>>();
+        raw_50.push((0, 0));
+        raw_50.push((-1, 0)); // off-board head cell.
+        raw_50.push((-1, 1)); // a second off-board entry.
+        assert_eq!(raw_50.len(), 50);
+        body_frames(&pool, game_id, 0..=10, &raw_50).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 1, "hard-only clear (base cleared above)");
+        let max_hard: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1 AND challenge = 'max_snake' AND tier = 'hard'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(max_hard, 1, "50 raw entries incl. off-board clear hard");
+
+        // corners_frame base on 19x19: 3 of 4 corners — no clear.
+        let post_jan_29 = season1::RELEASE_JAN_29 + chrono::Duration::hours(1);
+        let game_id = solo_game(&pool, "19x19", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_29).await;
+        participant(&pool, game_id, solo).await;
+        let three_corners = [(0, 0), (18, 0), (0, 18), (5, 5)];
+        body_frames(&pool, game_id, 0..=10, &three_corners).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.clears, 0, "3 of 4 corners does not clear");
+
+        // corners_frame hard on 11x11: the 40 edges PLUS one interior
+        // cell — a superset, not equality — no clear; exactly the 40
+        // edges at any frame clears.
+        let game_id = solo_game(&pool, "11x11", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_29).await;
+        participant(&pool, game_id, solo).await;
+        let mut superset = edge_cells(11);
+        superset.push((5, 5));
+        assert_eq!(superset.len(), 41);
+        body_frames(&pool, game_id, 0..=10, &superset).await;
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.clears, 0,
+            "edges + one interior is not the perfect frame"
+        );
+
+        let game_id = solo_game(&pool, "11x11", Some(0)).await;
+        set_started_at(&pool, game_id, post_jan_29).await;
+        participant(&pool, game_id, solo).await;
+        let edges = edge_cells(11);
+        assert_eq!(edges.len(), 40);
+        // The perfect frame lands on a MIDDLE frame, not the last —
+        // any-frame semantics.
+        let mut turn_bodies: Vec<(i32, Vec<(i32, i32)>)> = (0..=10)
+            .map(|turn| (turn, (0..3).map(|i| (i, i)).collect()))
+            .collect();
+        turn_bodies[5].1 = edges.clone();
+        for (turn, body) in turn_bodies {
+            turn_row(&pool, game_id, turn, Some(frame(turn, &body))).await;
+        }
+        let stats = score_game(
+            &pool,
+            PRODUCTION,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats.clears, 1,
+            "exactly the 40 edges on a middle frame clears"
+        );
+        let frame_clear: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM challenge_clears WHERE user_id = $1 AND challenge = 'corners_frame' AND tier = 'hard'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(frame_clear, 1);
     }
 }
