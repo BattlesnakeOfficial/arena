@@ -25,8 +25,9 @@
 //! as engine `GameMode`s (their hook impls are fixture-proven only) —
 //! the engine's `apply_turn`/`spawn_food` stay the production pipeline,
 //! byte-identical (pinned by the prod-mode game fixtures). Arena's
-//! server never runs the hooks; the registered maps
-//! (`battlesnake map list`) it serves take the engine pipeline only.
+//! server never runs the hooks; its games (standard/royale/…) take the
+//! engine pipeline only — the hz maps here are `battlesnake play`
+//! map games, not server modes.
 //! The integration test `rules/tests/map_fixtures.rs` proves the hooks
 //! against Go fixtures in Go's order.
 //!

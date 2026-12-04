@@ -1003,6 +1003,26 @@ mod run_game_tests {
         // 3. No engine food: every frame's food is exactly the probe's
         //    predicted set (never eaten — see `CliProbeMap`'s docs).
         //    `minimum_food: 5` means any `spawn_food` call would show.
+        //    The length guard first: no snake ever grew (all bodies stay
+        //    3), so a food-set difference below is a spawn-geometry
+        //    change, not an engine-food regression — a snake that ate
+        //    would have failed HERE with the clear message instead.
+        for frame in &frames {
+            let turn = frame["turn"].as_i64().expect("turn field");
+            for snake in frame["board"]["snakes"]
+                .as_array()
+                .expect("snakes array")
+            {
+                let len = snake["body"].as_array().expect("body array").len();
+                assert_eq!(
+                    len, 3,
+                    "frame {turn}: snake {} grew to {len} — it ate food, so the \
+                     food set below is wrong for a different reason than a spawn \
+                     geometry change",
+                    snake["id"].as_str().unwrap_or("?")
+                );
+            }
+        }
         for frame in &frames {
             let turn = frame["turn"].as_i64().expect("turn field");
             let mut expected: Vec<(i64, i64)> = (0..turn)
