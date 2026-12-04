@@ -1199,7 +1199,7 @@ async fn profile_page(
                             label for="display_name" { "Display Name" }
                             input type="text" id="display_name" name="display_name" maxlength="100"
                                 value=(user.display_name.as_deref().unwrap_or(""));
-                            p class="help" { "Shown instead of your GitHub login" }
+                            p class="help" { "Shown instead of your username" }
                         }
 
                         div class="field" {

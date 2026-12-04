@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT user_id FROM users WHERE external_github_id = $1",
+  "query": "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
   "describe": {
     "columns": [
       {
@@ -11,12 +11,12 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "ad5543c942c42bc039d1045827b06a0b1cc09cfcd00fe9624f7e2338a7e66500"
+  "hash": "5dd1eddc5e32e4024a1c6b02462925fe21cb9887601b8cea5002e009ae606a5e"
 }
