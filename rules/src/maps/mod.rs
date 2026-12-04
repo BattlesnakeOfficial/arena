@@ -179,6 +179,8 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::RiverAndBridgesMediumHazardsMap as &dyn GameMap,
     &rivers_and_bridges::RiverAndBridgesLargeHazardsMap as &dyn GameMap,
     &rivers_and_bridges::RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::IslandsAndBridgesMediumHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -211,7 +213,9 @@ mod tests {
                 "hz_columns",
                 "hz_rivers_bridges",
                 "hz_rivers_bridges_lg",
-                "hz_rivers_bridges_xl"
+                "hz_rivers_bridges_xl",
+                "hz_islands_bridges",
+                "hz_islands_bridges_lg"
             ]
         );
         // Unique.
