@@ -181,6 +181,28 @@ Board Sizes (WxH): 25x25
 Tags: food-placement hazard-placement snake-placement
 ";
 
+    const GOLDEN_HZ_ISLANDS_BRIDGES: &str = "\
+Name: hz_islands_bridges
+Author: Battlesnake
+Description: Creates fixed maps that have a lake of hazard in the middle with rivers going in the cardinal directions and around the edges of the map. Bridges across the rivers are provided at key points
+Version: 1
+Min Players: 1
+Max Players: 4
+Board Sizes (WxH): 11x11
+Tags: food-placement hazard-placement snake-placement
+";
+
+    const GOLDEN_HZ_ISLANDS_BRIDGES_LG: &str = "\
+Name: hz_islands_bridges_lg
+Author: Battlesnake
+Description: Creates fixed maps that have a lake of hazard in the middle with rivers going in the cardinal directions and around the edges of the map. Bridges across the rivers are provided at key points
+Version: 1
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 19x19
+Tags: food-placement hazard-placement snake-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -198,6 +220,8 @@ Tags: food-placement hazard-placement snake-placement
             "hz_rivers_bridges" => GOLDEN_HZ_RIVERS_BRIDGES,
             "hz_rivers_bridges_lg" => GOLDEN_HZ_RIVERS_BRIDGES_LG,
             "hz_rivers_bridges_xl" => GOLDEN_HZ_RIVERS_BRIDGES_XL,
+            "hz_islands_bridges" => GOLDEN_HZ_ISLANDS_BRIDGES,
+            "hz_islands_bridges_lg" => GOLDEN_HZ_ISLANDS_BRIDGES_LG,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),
