@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (username)\n             VALUES ('TWIN')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "76da9182d5cb5ee0a6bb1246fac1ccfff940c2418a418172a4399b76b184aa19"
+}

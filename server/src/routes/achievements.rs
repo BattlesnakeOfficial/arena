@@ -669,14 +669,11 @@ mod tests {
     const EARNED_ON: &str = "Oct 31, 2026";
 
     async fn user(pool: &PgPool, github_id: i64) -> Uuid {
-        sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(github_id)
-        .bind(format!("share-{github_id}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("share-{github_id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {

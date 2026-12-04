@@ -109,20 +109,19 @@ test('rankings pages past fifty rows', async ({ page }) => {
   try {
     await query(
       `WITH inserted_users AS (
-         INSERT INTO users (external_github_id, github_login, display_name)
-         SELECT 800000000000000 + $1::bigint * 100 + n,
-                CASE WHEN n = 1 THEN $4 ELSE $2 || '_' || n END,
-                CASE WHEN n = 2 THEN $5 ELSE NULL END
-         FROM generate_series(1, 55) n RETURNING user_id, github_login
+         INSERT INTO users (username, display_name)
+         SELECT CASE WHEN n = 1 THEN $3 ELSE $1 || '_' || n END,
+                CASE WHEN n = 2 THEN $4 ELSE NULL END
+         FROM generate_series(1, 55) n RETURNING user_id, username
        ), inserted_snakes AS (
          INSERT INTO battlesnakes (user_id, name, url)
-         SELECT user_id, github_login, 'https://example.com' FROM inserted_users
+         SELECT user_id, username, 'https://example.com' FROM inserted_users
          RETURNING battlesnake_id
        )
        INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-       SELECT $3, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $3), battlesnake_id, 10, 100
+       SELECT $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $2), battlesnake_id, 10, 100
        FROM inserted_snakes`,
-      [Date.now(), prefix, board.leaderboard_id, longLogin, longDisplayName],
+      [prefix, board.leaderboard_id, longLogin, longDisplayName],
     );
     await registerFixtureEntries();
     await page.goto('/rankings');
@@ -168,9 +167,9 @@ test('rankings pages past fifty rows', async ({ page }) => {
 test('rankings player cell shows the owner country flag', async ({ page }) => {
   const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   const [owner] = await query<{ user_id: string }>(
-    `INSERT INTO users (external_github_id, github_login, display_name, country)
-     VALUES ($1::bigint, $2, 'Ranking Flag GB', 'GB') RETURNING user_id`,
-    [Date.now() * 1000 + 700_200, `ranking-flag-gb-${stamp}`],
+    `INSERT INTO users (username, display_name, country)
+     VALUES ($1, 'Ranking Flag GB', 'GB') RETURNING user_id`,
+    [`ranking-flag-gb-${stamp}`],
   );
   try {
     const [board] = await query<{ leaderboard_id: string }>(

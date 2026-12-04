@@ -1566,8 +1566,8 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9910710, 'feed-owner') RETURNING user_id"
+            "INSERT INTO users (username)
+             VALUES ('feed-owner') RETURNING user_id"
         )
         .fetch_one(&pool)
         .await?;
@@ -1672,21 +1672,20 @@ mod tests {
         .fetch_one(&pool)
         .await?;
 
-        let owners: [(i64, &str, Option<&str>, &str); 3] = [
-            (9920001, "gh-display", Some("Display Person"), "CA"),
-            (9920002, "gh-null", None, ""),
-            (9920003, "gh-empty", Some(""), ""),
+        let owners: [(&str, Option<&str>, &str); 3] = [
+            ("gh-display", Some("Display Person"), "CA"),
+            ("gh-null", None, ""),
+            ("gh-empty", Some(""), ""),
         ];
         // Each owner gets one ranked and one placement snake so every query
         // sees both the display-name and the login-fallback case. The first
         // owner also carries a country so owner_country flows through the
         // ranked/placement/top-eater queries (the activity feed doesn't
         // select it).
-        for (github_id, login, display_name, country) in owners {
+        for (login, display_name, country) in owners {
             let user_id = sqlx::query_scalar!(
-                "INSERT INTO users (external_github_id, github_login, display_name, country)
-                 VALUES ($1, $2, $3, $4) RETURNING user_id",
-                github_id,
+                "INSERT INTO users (username, display_name, country)
+                 VALUES ($1, $2, $3) RETURNING user_id",
                 login,
                 display_name,
                 country
@@ -1885,8 +1884,8 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9930001, 'scoped-owner') RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ('scoped-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;
@@ -2067,8 +2066,8 @@ mod tests {
         .await?;
         let preseason = preseason_id(&pool, leaderboard_id).await?;
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9932001, 'tombstone-owner') RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ('tombstone-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;
@@ -2300,8 +2299,8 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9911811, 'join-deleted-owner') RETURNING user_id"
+            "INSERT INTO users (username)
+             VALUES ('join-deleted-owner') RETURNING user_id"
         )
         .fetch_one(&pool)
         .await?;
@@ -2356,8 +2355,8 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9911812, 'join-resume-owner') RETURNING user_id"
+            "INSERT INTO users (username)
+             VALUES ('join-resume-owner') RETURNING user_id"
         )
         .fetch_one(&pool)
         .await?;
@@ -2437,8 +2436,8 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9911813, 'join-race-owner') RETURNING user_id"
+            "INSERT INTO users (username)
+             VALUES ('join-race-owner') RETURNING user_id"
         )
         .fetch_one(&pool)
         .await?;
@@ -2530,7 +2529,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let owner: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (262050, 'retirement-race-owner') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('retirement-race-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;
@@ -2602,7 +2601,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         let owner: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (262051, 'manual-resume-owner') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('manual-resume-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;

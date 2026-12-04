@@ -3119,14 +3119,11 @@ mod tests {
     const FINAL_TURN: i32 = 40;
 
     async fn user(pool: &PgPool, number: i64) -> Uuid {
-        sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(number)
-        .bind(format!("moment-{number}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("moment-{number}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {
@@ -4634,7 +4631,7 @@ mod tests {
         // Giant Slayer hit belongs to the house seat, which is never
         // pending).
         let house_owner = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES (2122280, 'byte-the-bot') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('byte-the-bot') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
@@ -4713,7 +4710,7 @@ mod tests {
         // participant never earns, so the hit-to-user mapping must drop
         // it (and nothing else lands either: the hit is the only one).
         let shared_owner = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES (2122281, 'moment-shared-owner') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('moment-shared-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
@@ -6050,15 +6047,13 @@ mod tests {
         )
         .await;
         let mut participants = Vec::new();
-        for (index, (seat, placement, snake_name, login)) in roster.iter().enumerate() {
-            let owner: Uuid = sqlx::query_scalar(
-                "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-            )
-            .bind(2122600 + index as i64)
-            .bind(*login)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        for (seat, placement, snake_name, login) in roster.iter() {
+            let owner: Uuid =
+                sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+                    .bind(*login)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             let snake_id = snake(&pool, owner, snake_name).await;
             let seat_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO game_battlesnakes (game_battlesnake_id, game_id, battlesnake_id, placement) \
@@ -6815,7 +6810,7 @@ mod tests {
 
         // Double Kill: a house-snake victim never counts.
         let house_owner: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (2123039, 'byte-the-bot') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('byte-the-bot') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await

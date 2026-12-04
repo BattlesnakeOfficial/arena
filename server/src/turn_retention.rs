@@ -645,10 +645,9 @@ mod tests {
     ) -> cja::Result<Uuid> {
         let login = format!("prune-user-{}", Uuid::new_v4().simple());
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
         )
-        .bind(Uuid::new_v4().as_u128() as i64)
         .bind(&login)
         .fetch_one(pool)
         .await?;

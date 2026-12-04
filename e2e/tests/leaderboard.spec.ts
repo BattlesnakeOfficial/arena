@@ -506,10 +506,10 @@ test.describe('Country flags', () => {
       "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
     );
     const users = await query<{ user_id: string }>(
-      `INSERT INTO users (external_github_id, github_login, display_name, country)
-       VALUES ($1::bigint, $2, 'Flag Owner GB', 'GB'), ($3::bigint, $4, 'No Flag Owner', '')
+      `INSERT INTO users (username, display_name, country)
+       VALUES ($1, 'Flag Owner GB', 'GB'), ($2, 'No Flag Owner', '')
        RETURNING user_id`,
-      [Date.now() * 1000 + 700_100, `flag-owner-gb-${stamp}`, Date.now() * 1000 + 700_101, `no-flag-owner-${stamp}`],
+      [`flag-owner-gb-${stamp}`, `no-flag-owner-${stamp}`],
     );
     const [gbOwner, plainOwner] = users;
     try {
@@ -560,8 +560,8 @@ test.describe('League seasons', () => {
     );
     const leaderboardId = league.leaderboard_id;
     const [owner] = await query<{ user_id: string }>(
-      `INSERT INTO users (external_github_id, github_login) VALUES ($1::bigint, $2) RETURNING user_id`,
-      [Date.now() * 1000 + 700_200, `season-owner-${stamp}`],
+      `INSERT INTO users (username) VALUES ($1) RETURNING user_id`,
+      [`season-owner-${stamp}`],
     );
     try {
       // Preseason ends; a past "Autumn" season and a live "Winter" season follow.

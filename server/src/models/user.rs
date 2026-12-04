@@ -269,9 +269,8 @@ pub enum GithubLoginOutcome {
 
 /// Unique constraints a concurrent first login can trip; the losing attempt
 /// rolls back and retries once, where the identity lookup finds the twin.
-const LOGIN_RACE_CONSTRAINTS: [&str; 4] = [
+const LOGIN_RACE_CONSTRAINTS: [&str; 3] = [
     USERNAME_UNIQUE_INDEX,
-    "users_external_github_id_key",
     "github_identities_github_id_key",
     "github_identities_pkey",
 ];
@@ -362,8 +361,7 @@ async fn login_with_github_attempt(
         (user_id, AttemptKind::Existing)
     } else {
         // New users carry only the arena handle; GitHub data lives on the
-        // identity row. The legacy `users.github_*` columns are nullable and
-        // no longer written (they are dropped in the next migration).
+        // identity row (`users` has no GitHub columns).
         let user_id = sqlx::query_scalar!(
             "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
             github_user.login
@@ -515,17 +513,48 @@ pub async fn update_theme_preferences(
 mod tests {
     use super::*;
 
+    /// The drop migration's rollback, for rewinding to the relax state.
+    const DROP_DOWN: &str =
+        include_str!("../../../migrations/20261204171242_split_github_identity_drop.down.sql");
+    /// The relax migration's rollback, for rewinding to the expand state.
+    const RELAX_DOWN: &str =
+        include_str!("../../../migrations/20261204153255_split_github_identity_relax.down.sql");
+
     async fn create_user(pool: &PgPool, github_id: i64) -> cja::Result<Uuid> {
         let row = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2)
+            "INSERT INTO users (username)
+             VALUES ($1)
              RETURNING user_id",
-            github_id,
             format!("gh-user-{github_id}"),
         )
         .fetch_one(pool)
         .await?;
+        link_identity(
+            pool,
+            row.user_id,
+            github_id,
+            &format!("gh-user-{github_id}"),
+        )
+        .await?;
         Ok(row.user_id)
+    }
+
+    /// Link the seeded user to its GitHub account (`github_identities`).
+    async fn link_identity(
+        pool: &PgPool,
+        user_id: Uuid,
+        github_id: i64,
+        login: &str,
+    ) -> cja::Result<()> {
+        sqlx::query(
+            "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+        )
+        .bind(user_id)
+        .bind(github_id)
+        .bind(login)
+        .execute(pool)
+        .await?;
+        Ok(())
     }
 
     /// Named variant of `create_user` for directory tests, which care about
@@ -537,15 +566,15 @@ mod tests {
         display_name: Option<&str>,
     ) -> cja::Result<Uuid> {
         let row = sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login, display_name)
-             VALUES ($1, $2, $3)
+            "INSERT INTO users (username, display_name)
+             VALUES ($1, $2)
              RETURNING user_id",
-            github_id,
             login,
             display_name,
         )
         .fetch_one(pool)
         .await?;
+        link_identity(pool, row.user_id, github_id, login).await?;
         Ok(row.user_id)
     }
 
@@ -773,15 +802,15 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn usernames_are_unique_case_insensitively(pool: PgPool) -> cja::Result<()> {
         sqlx::query!(
-            "INSERT INTO users (username, external_github_id, github_login)
-             VALUES ('twin', 7501, 'twin')"
+            "INSERT INTO users (username)
+             VALUES ('twin')"
         )
         .execute(&pool)
         .await?;
 
         let err = sqlx::query!(
-            "INSERT INTO users (username, external_github_id, github_login)
-             VALUES ('TWIN', 7502, 'TWIN')"
+            "INSERT INTO users (username)
+             VALUES ('TWIN')"
         )
         .execute(&pool)
         .await
@@ -791,8 +820,8 @@ mod tests {
 
         // A distinct username is accepted.
         sqlx::query!(
-            "INSERT INTO users (username, external_github_id, github_login)
-             VALUES ('twin-other', 7503, 'twin')"
+            "INSERT INTO users (username)
+             VALUES ('twin-other')"
         )
         .execute(&pool)
         .await?;
@@ -813,7 +842,9 @@ mod tests {
             "../../../migrations/20261204133133_split_github_identity_expand.down.sql"
         );
 
-        // Rewind to the pre-expand shape.
+        // Rewind to the pre-expand shape: drop -> relax -> expand.
+        sqlx::raw_sql(DROP_DOWN).execute(&pool).await?;
+        sqlx::raw_sql(RELAX_DOWN).execute(&pool).await?;
         sqlx::raw_sql(down).execute(&pool).await?;
         let pre_columns: Vec<String> = sqlx::query_scalar(
             "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
@@ -978,15 +1009,6 @@ mod tests {
             Some("https://avatars.example/octo-renamed.png")
         );
 
-        // Login no longer writes the legacy columns: a user created after the
-        // relax migration has neither.
-        let (legacy_id, legacy_login): (Option<i64>, Option<String>) =
-            sqlx::query_as("SELECT external_github_id, github_login FROM users WHERE user_id = $1")
-                .bind(user.user_id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!((legacy_id, legacy_login), (None, None));
-
         let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&pool)
             .await?;
@@ -996,14 +1018,17 @@ mod tests {
 
     /// Replays the relax migration's catch-up against a rollout-window user
     /// (legacy columns, trigger-filled username, no identity row), loading the
-    /// SQL from the migration file itself. At head the ALTERs are no-ops and
-    /// the NOT EXISTS guard makes the INSERT idempotent.
+    /// SQL from the migration file itself. The drop migration is rewound
+    /// first so the legacy columns and fill trigger exist; in that relax
+    /// state the ALTERs are no-ops and the NOT EXISTS guard makes the INSERT
+    /// idempotent.
     #[sqlx::test(migrations = "../migrations")]
     async fn relax_migration_catches_up_identities_for_rollout_window_users(
         pool: PgPool,
     ) -> cja::Result<()> {
         let up =
             include_str!("../../../migrations/20261204153255_split_github_identity_relax.up.sql");
+        sqlx::raw_sql(DROP_DOWN).execute(&pool).await?;
 
         let orphan_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (external_github_id, github_login, github_avatar_url,
@@ -1087,15 +1112,13 @@ mod tests {
         Ok(())
     }
 
-    /// Decision 5, strengthened: a GitHub rename refreshes only the identity.
-    /// The legacy `users.github_login` (still present until the drop
-    /// migration) stays stale, proving login no longer dual-writes it, and
+    /// Decision 5: a GitHub rename refreshes only the identity row;
     /// `users.username` never moves.
     #[sqlx::test(migrations = "../migrations")]
     async fn github_rename_refreshes_identity_only(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login, github_avatar_url, github_email)
-             VALUES (8351, 'before', 'https://a/before.png', 'before@example.com')
+            "INSERT INTO users (username)
+             VALUES ('before')
              RETURNING user_id",
         )
         .fetch_one(&pool)
@@ -1122,19 +1145,6 @@ mod tests {
             Some("https://avatars.example/after.png")
         );
 
-        let (legacy_login, legacy_avatar, legacy_email): (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = sqlx::query_as(
-            "SELECT github_login, github_avatar_url, github_email FROM users WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(legacy_login.as_deref(), Some("before"));
-        assert_eq!(legacy_avatar.as_deref(), Some("https://a/before.png"));
-        assert_eq!(legacy_email.as_deref(), Some("before@example.com"));
         Ok(())
     }
 
@@ -1385,9 +1395,9 @@ mod tests {
     /// DEV-2206: the leaked-credential columns (DEV-2165) are gone from the
     /// schema after migrations run, and `users` remains writable.
     #[sqlx::test(migrations = "../migrations")]
-    async fn github_token_columns_are_dropped(pool: PgPool) -> cja::Result<()> {
+    async fn users_has_no_github_columns(pool: PgPool) -> cja::Result<()> {
         // INSERT via RETURNING proves the table still accepts the
-        // post-DEV-2185 column set.
+        // post-DEV-2185 / post-DEV-2850 column set.
         create_user(&pool, 7326).await?;
 
         let columns: Vec<String> = sqlx::query_scalar(
@@ -1401,6 +1411,20 @@ mod tests {
                 || name == "github_token_expires_at"),
             "users still carries a leaked-credential column: {columns:?}"
         );
+        // DEV-2850: GitHub data lives only on `github_identities`.
+        for legacy in [
+            "external_github_id",
+            "github_login",
+            "github_avatar_url",
+            "github_name",
+            "github_email",
+        ] {
+            assert!(
+                !columns.iter().any(|name| name == legacy),
+                "users still carries legacy column {legacy}: {columns:?}"
+            );
+        }
+        assert!(columns.iter().any(|name| name == "username"));
         Ok(())
     }
 }

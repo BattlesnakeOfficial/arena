@@ -204,7 +204,12 @@ mod tests {
     use std::time::Duration;
 
     async fn user(pool: &PgPool, n: i64) -> cja::Result<Uuid> {
-        Ok(sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id", n, format!("notification-{n}")).fetch_one(pool).await?)
+        Ok(sqlx::query_scalar!(
+            "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+            format!("notification-{n}")
+        )
+        .fetch_one(pool)
+        .await?)
     }
 
     async fn save(

@@ -1626,11 +1626,10 @@ mod owner_name_route_tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    async fn owner(pool: &PgPool, github_id: i64, login: &str, display_name: Option<&str>) -> Uuid {
+    async fn owner(pool: &PgPool, login: &str, display_name: Option<&str>) -> Uuid {
         sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login, display_name)
-             VALUES ($1, $2, $3) RETURNING user_id",
-            github_id,
+            "INSERT INTO users (username, display_name)
+             VALUES ($1, $2) RETURNING user_id",
             login,
             display_name
         )
@@ -1742,7 +1741,7 @@ mod owner_name_route_tests {
             .first()
             .expect("migrations seed an active leaderboard")
             .leaderboard_id;
-        let user = owner(&pool, 9930101, "gh-veteran", None).await;
+        let user = owner(&pool, "gh-veteran", None).await;
         let veteran = entry(&pool, leaderboard_id, user, "Veteran", 3000, 0).await;
         let rival = entry(&pool, leaderboard_id, user, "Rival", 3000, 0).await;
 
@@ -1831,8 +1830,8 @@ mod owner_name_route_tests {
             .expect("migrations seed an active leaderboard")
             .leaderboard_id;
 
-        let named = owner(&pool, 9930001, "gh-display", Some("Display Person")).await;
-        let plain = owner(&pool, 9930002, "gh-plain", None).await;
+        let named = owner(&pool, "gh-display", Some("Display Person")).await;
+        let plain = owner(&pool, "gh-plain", None).await;
         let named_entry = entry(
             &pool,
             leaderboard_id,
@@ -1957,11 +1956,10 @@ mod tombstone_route_tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    async fn owner(pool: &PgPool, github_id: i64, login: &str) -> Uuid {
+    async fn owner(pool: &PgPool, login: &str) -> Uuid {
         sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
-            github_id,
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
             login
         )
         .fetch_one(pool)
@@ -2025,8 +2023,8 @@ mod tombstone_route_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let live_owner = owner(&pool, 9932101, "gh-live").await;
-        let ghost_owner = owner(&pool, 9932102, "gh-ghost").await;
+        let live_owner = owner(&pool, "gh-live").await;
+        let ghost_owner = owner(&pool, "gh-ghost").await;
         let live = entry(
             &pool,
             leaderboard_id,
@@ -2215,9 +2213,8 @@ mod column_route_tests {
         .await
         .unwrap();
         let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
-            github_id,
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
             format!("gh-{github_id}")
         )
         .fetch_one(pool)
@@ -2316,11 +2313,10 @@ mod cosmetics_route_tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    async fn owner(pool: &PgPool, github_id: i64, login: &str) -> Uuid {
+    async fn owner(pool: &PgPool, login: &str) -> Uuid {
         sqlx::query_scalar!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
-            github_id,
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
             login
         )
         .fetch_one(pool)
@@ -2378,7 +2374,7 @@ mod cosmetics_route_tests {
             .expect("migrations seed an active leaderboard")
             .leaderboard_id;
 
-        let user = owner(&pool, 9931001, "gh-cosmetic").await;
+        let user = owner(&pool, "gh-cosmetic").await;
         entry(
             &pool,
             leaderboard_id,
@@ -2452,7 +2448,7 @@ mod cosmetics_route_tests {
             .expect("migrations seed an active leaderboard")
             .leaderboard_id;
 
-        let user = owner(&pool, 9931002, "gh-home-cosmetic").await;
+        let user = owner(&pool, "gh-home-cosmetic").await;
         entry(
             &pool,
             leaderboard_id,

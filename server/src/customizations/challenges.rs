@@ -1248,14 +1248,11 @@ mod tests {
     }
 
     async fn user(pool: &PgPool, number: i64) -> Uuid {
-        sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(number)
-        .bind(format!("challenge-{number}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("challenge-{number}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {

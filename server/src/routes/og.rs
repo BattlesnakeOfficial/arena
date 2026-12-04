@@ -1251,9 +1251,8 @@ mod tests {
     /// turn 3; "Late Comer" won. Frames for turns 0-4.
     async fn fixture_duel(pool: &PgPool, status: &str) -> (Uuid, [Uuid; 2]) {
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ((SELECT COALESCE(MAX(external_github_id), 777000) + 1 FROM users),
-                     'og-owner-' || gen_random_uuid())
+            "INSERT INTO users (username)
+             VALUES ('og-owner-' || gen_random_uuid())
              RETURNING user_id",
         )
         .fetch_one(pool)
@@ -1333,8 +1332,8 @@ mod tests {
 
     async fn fixture_world(pool: &PgPool) -> World {
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login, display_name)
-             VALUES (888001, 'og-player', 'OG Player') RETURNING user_id",
+            "INSERT INTO users (username, display_name)
+             VALUES ('og-player', 'OG Player') RETURNING user_id",
         )
         .fetch_one(pool)
         .await
@@ -1523,8 +1522,8 @@ mod tests {
         }];
 
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login, display_name) \
-             VALUES (888021, 'stored-slug-owner', 'Stored Slug Owner') RETURNING user_id",
+            "INSERT INTO users (username, display_name) \
+             VALUES ('stored-slug-owner', 'Stored Slug Owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
@@ -2105,8 +2104,8 @@ mod tests {
         .await
         .unwrap();
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (888901, 'og-prune') RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ('og-prune') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
@@ -2198,14 +2197,11 @@ mod tests {
     }
 
     async fn share_user(pool: &PgPool, github_id: i64) -> Uuid {
-        sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO users (external_github_id, github_login) VALUES ($1, $2) RETURNING user_id",
-        )
-        .bind(github_id)
-        .bind(format!("og-earn-{github_id}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("og-earn-{github_id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn share_snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {

@@ -568,13 +568,13 @@ mod tests {
             .unwrap()
     }
 
-    async fn seed_user(pool: &PgPool, github_login: &str) -> Uuid {
+    async fn seed_user(pool: &PgPool, username: &str) -> Uuid {
         sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ((SELECT COALESCE(MAX(external_github_id), 991000) + 1 FROM users), $1)
+            "INSERT INTO users (username)
+             VALUES ($1)
              RETURNING user_id",
         )
-        .bind(github_login)
+        .bind(username)
         .fetch_one(pool)
         .await
         .unwrap()

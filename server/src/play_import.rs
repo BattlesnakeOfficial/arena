@@ -1255,9 +1255,8 @@ mod tests {
 
     async fn test_user(pool: &PgPool, number: i64) -> cja::Result<Uuid> {
         Ok(sqlx::query!(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES ($1, $2) RETURNING user_id",
-            number,
+            "INSERT INTO users (username)
+             VALUES ($1) RETURNING user_id",
             format!("reconcile-gh-{number}")
         )
         .fetch_one(pool)
@@ -2182,9 +2181,10 @@ mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        let user_id: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (999888, 'test-gh') RETURNING user_id"
-        ).fetch_one(&pool).await?;
+        let user_id: uuid::Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ('test-gh') RETURNING user_id")
+                .fetch_one(&pool)
+                .await?;
         imported_account::claim_account(&pool, account_id, user_id).await?;
         let before: serde_json::Value = sqlx::query_scalar(
             "SELECT jsonb_agg(to_jsonb(s) ORDER BY s.play_snake_id) FROM imported_snakes s WHERE imported_account_id=$1"

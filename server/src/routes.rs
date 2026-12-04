@@ -1662,8 +1662,8 @@ mod home_tombstone_tests {
             .await
             .unwrap();
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login)
-             VALUES (9932201, 'home-ghost-owner') RETURNING user_id",
+            "INSERT INTO users (username)
+             VALUES ('home-ghost-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await
