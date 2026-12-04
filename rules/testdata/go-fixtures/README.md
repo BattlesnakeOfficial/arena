@@ -185,3 +185,31 @@ it as a multiset. Every command above was run twice and diffed when the
 fixtures were captured; the only raw differences were `food` order (5 of
 the 12 setup files, food-only field diffs in the game files — never
 hazards, snakes or moves).
+
+## DEV-2794: the hazard pits map
+
+`hz_hazard_pits` — 11x11 only, 0-4 players. The setup sweep (2/4 snakes,
+Min/Max — Min is a no-op shuffle, Max rotates the four starts by one),
+the shrink-3 cycle games (25 turns cover 0→1→2→3→4→4→4→0→21, with a
+solo variant and a Max variant), and the long starvation game (shrink
+25, 110 turns — both snakes die `out-of-health` at turn 100):
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 2 -turns 0  -rand min -out ../maps/hz_hazard_pits_11x11_setup_min.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 2 -turns 0  -rand max -out ../maps/hz_hazard_pits_11x11_setup_max.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 4 -turns 0  -rand min -out ../maps/hz_hazard_pits_11x11_4snakes_setup_min.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 2 -turns 25 -shrinkEveryNTurns 3 -rand min -out ../maps/hz_hazard_pits_11x11_cycle_min.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 2 -turns 25 -shrinkEveryNTurns 3 -rand max -out ../maps/hz_hazard_pits_11x11_cycle_max.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 1 -turns 25 -shrinkEveryNTurns 3 -rand min -out ../maps/hz_hazard_pits_11x11_1snake_cycle_min.json
+go run . -map hz_hazard_pits -width 11 -height 11 -snakes 2 -turns 110 -shrinkEveryNTurns 25 -rand min -out ../maps/hz_hazard_pits_11x11_long_min.json
+```
+
+Hazard-order note: `AddHazardPits`' double loop is deterministic, and
+`rules.PlaceFoodFixed` iterates the snake slice — both orders are
+stable, so every command above must regenerate byte-identically (each
+was run twice and diffed when the fixtures were captured). The cycle
+games end at the turn limit (CYCLE walkers never touch a pit — their
+2x2 squares always contain their own start position, which the pit set
+excludes); the long game ends `game_over` at turn 100 — raise its
+`-turns` if a regeneration ever records `turn_limit`.

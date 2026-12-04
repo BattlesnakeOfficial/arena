@@ -70,6 +70,7 @@
 //! against those fixtures.
 
 pub mod empty;
+pub mod hazard_pits;
 pub mod hazards;
 pub mod helpers;
 pub mod meta;
@@ -181,6 +182,7 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap,
     &rivers_and_bridges::IslandsAndBridgesMediumHazardsMap as &dyn GameMap,
     &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
+    &hazard_pits::HazardPitsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -215,7 +217,8 @@ mod tests {
                 "hz_rivers_bridges_lg",
                 "hz_rivers_bridges_xl",
                 "hz_islands_bridges",
-                "hz_islands_bridges_lg"
+                "hz_islands_bridges_lg",
+                "hz_hazard_pits"
             ]
         );
         // Unique.
@@ -315,6 +318,21 @@ mod tests {
                 16,
                 BoardSizes::Odd { min: 7, max: 25 },
                 &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "hz_hazard_pits",
+                "hz_hazard_pits",
+                "Battlesnake",
+                "A map that that fills in grid-like pattern of squares with pits filled with hazard sauce. Every N turns the pits will fill with another layer of sauce up to a maximum of 4 layers which last a few cycles, then the pits drain and the pattern repeats",
+                1,
+                0,
+                4,
+                BoardSizes::Fixed(&[(11, 11)]),
+                &[
+                    meta::TAG_FOOD_PLACEMENT,
+                    meta::TAG_HAZARD_PLACEMENT,
+                    meta::TAG_SNAKE_PLACEMENT,
+                ] as &[&str],
             ),
         ];
 
@@ -417,7 +435,8 @@ mod tests {
                 assert_eq!(
                     err.to_string(),
                     format!(
-                        "This map can only be played with 1-{} players",
+                        "This map can only be played with {}-{} players",
+                        map.meta().min_players,
                         map.meta().max_players
                     ),
                     "{}: 17 snakes at {size}x{size}",
@@ -463,14 +482,28 @@ mod tests {
         assert_eq!(grid, [1, 4, 6, 9].into_iter().collect());
     }
 
-    /// Flag/behavior drift test: for every registered map, calling
-    /// `setup_board` at a supported square size with ZERO snakes must
-    /// produce the players refusal (Go's `Meta().Validate` text)
-    /// exactly when `owns_player_and_size_refusals()` is true. The size
-    /// text ("played on these board sizes") can't false-match the
-    /// players-shaped predicate. Two-way: a map whose setup refuses 0
-    /// snakes with the players text must return true, and every map
-    /// returning true must produce exactly that refusal.
+    /// Flag/behavior drift test: for every registered map, the flag
+    /// must agree with `setup_board`'s actual refusal behavior on two
+    /// probes, derived from the map's own metadata (never
+    /// hard-coded):
+    ///
+    /// - **Size probe:** at the first square size in 3..=27 that
+    ///   `Meta().Validate` refuses, `setup_board` with one snake
+    ///   errors with validate's exact size text iff
+    ///   `owns_player_and_size_refusals()` (flag-false maps don't
+    ///   validate size — e.g. standard places 1 snake on 3x3 fine).
+    /// - **Count probe:** at a supported size with `max_players + 1`
+    ///   snakes (or `min_players − 1` when max is 0/limitless; none
+    ///   when both are 0/limitless — `hz_hazard_pits`'s MinPlayers 0
+    ///   made the old 0-snake-only shape unable to see its refusal),
+    ///   `setup_board` errors with validate's exact players text iff
+    ///   the flag. Flag-false maps refuse `MAX_SNAKES + 1` with
+    ///   `too many snakes for fixed start positions` — different text,
+    ///   so the matcher discriminates.
+    ///
+    /// The exact-text matchers can't false-match each other (the size
+    /// text starts "can only be played on these board sizes", the
+    /// players text "can only be played with").
     #[test]
     fn owns_player_and_size_refusals_matches_setup_refusals() {
         let settings = MapSettings {
@@ -480,29 +513,67 @@ mod tests {
         };
 
         for map in REGISTRY {
+            let meta = map.meta();
+            let id = map.id();
+            let flag = map.owns_player_and_size_refusals();
+
+            // A supported square size must exist — a map with none must
+            // update this test deliberately.
             let supported = (3..=27)
-                .find(|&s| map.meta().validate(s, s, 1).is_ok())
+                .find(|&s| meta.validate(s, s, 1).is_ok())
                 .unwrap_or_else(|| {
                     panic!(
-                        "{}: no square size in 3..=27 — a future map that doesn't \
-                         support one must update this test deliberately",
-                        map.id()
+                        "{id}: no square size in 3..=27 — a future map that doesn't \
+                         support one must update this test deliberately"
                     )
                 });
-            let result = map.setup_board(supported, supported, &[], &settings);
-            let refusal = matches!(&result, Err(e) if {
-                let text = e.to_string();
-                text.contains("can only be played with") && text.ends_with("players")
-            });
-            assert_eq!(
-                refusal,
-                map.owns_player_and_size_refusals(),
-                "{}: flag ({}) and setup behavior disagree — 0 snakes at \
-                 {supported}x{supported} gives {:?}",
-                map.id(),
-                map.owns_player_and_size_refusals(),
-                result.err().map(|e| e.to_string())
-            );
+
+            // Size probe (skipped only for a map no square size refuses
+            // — no `BoardSizes::Any` maps are registered).
+            if let Some(refused) = (3..=27).find(|&n| meta.validate(n, n, 1).is_err()) {
+                let one = vec!["s0".to_string()];
+                let size_text = format!(
+                    "This map can only be played on these board sizes: {}",
+                    meta.board_sizes.display_list().join(", ")
+                );
+                let result = map.setup_board(refused, refused, &one, &settings);
+                let refused_with_size_text =
+                    matches!(&result, Err(e) if e.to_string() == size_text);
+                assert_eq!(
+                    refused_with_size_text,
+                    flag,
+                    "{id}: flag ({flag}) and setup behavior disagree — 1 snake at \
+                     {refused}x{refused} gives {:?}",
+                    result.err().map(|e| e.to_string())
+                );
+            }
+
+            // Count probe: max+1, or min−1 when max is limitless, or
+            // none when both are.
+            let count = if meta.max_players != 0 {
+                Some(meta.max_players + 1)
+            } else if meta.min_players != 0 {
+                Some(meta.min_players - 1)
+            } else {
+                None
+            };
+            if let Some(count) = count {
+                let ids: Vec<String> = (0..count).map(|i| format!("s{i}")).collect();
+                let players_text = format!(
+                    "This map can only be played with {}-{} players",
+                    meta.min_players, meta.max_players
+                );
+                let result = map.setup_board(supported, supported, &ids, &settings);
+                let refused_with_players_text =
+                    matches!(&result, Err(e) if e.to_string() == players_text);
+                assert_eq!(
+                    refused_with_players_text,
+                    flag,
+                    "{id}: flag ({flag}) and setup behavior disagree — {count} snakes at \
+                     {supported}x{supported} gives {:?}",
+                    result.err().map(|e| e.to_string())
+                );
+            }
         }
     }
 }

@@ -21,7 +21,7 @@ use rules::maps::{BoardSizes, GameMap, MapMeta, MapRand, MapSettings};
 use rules::types::{BoardState, Direction, Point, RulesError, SnakeMove, StandardSettings};
 use rules::{solo, standard};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 // ---------------------------------------------------------------------------
@@ -454,6 +454,13 @@ fn go_fixture_files_match_the_driver() {
             "hz_columns_7x7_setup_min.json",
             "hz_columns_8x8_setup_min.json",
             "hz_columns_9x9_setup_min.json",
+            "hz_hazard_pits_11x11_1snake_cycle_min.json",
+            "hz_hazard_pits_11x11_4snakes_setup_min.json",
+            "hz_hazard_pits_11x11_cycle_max.json",
+            "hz_hazard_pits_11x11_cycle_min.json",
+            "hz_hazard_pits_11x11_long_min.json",
+            "hz_hazard_pits_11x11_setup_max.json",
+            "hz_hazard_pits_11x11_setup_min.json",
             "hz_inner_wall_11x11_min.json",
             "hz_inner_wall_11x11_setup_min.json",
             "hz_inner_wall_11x19_setup_min.json",
@@ -709,6 +716,64 @@ fn fixture_comparator_discriminates() {
         mismatches.iter().any(|m| m.contains("hazards (order)")),
         "a swapped hazard order must be reported: {mismatches:?}"
     );
+
+    // Hazard-pits discrimination (DEV-2794): the stacked-hazard
+    // multiset compare must catch (a) a removed copy of a 4-stacked
+    // pit cell and (c) an added hazard entry at frame 13 (the
+    // 84-entry multiset only exists there), and the exact food
+    // compare must catch (b) a moved food point. Each mutation names
+    // a predicate a specific compared frame exercises.
+    let name = "hz_hazard_pits_11x11_cycle_min.json";
+
+    // (a) Removing one of the 4 stacked copies of a pit cell at frame
+    // 13 (84 → 83 entries) must fail the multiset hazard compare.
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame13 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 13)
+        .expect("cycle_min must reach turn 13");
+    assert_eq!(frame13.hazards.len(), 84);
+    frame13.hazards.remove(0);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 13: hazards")),
+        "a removed stacked copy must be reported: {mismatches:?}"
+    );
+
+    // (b) Moving one food point at frame 13 must fail the food
+    // compare.
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame13 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 13)
+        .expect("cycle_min must reach turn 13");
+    assert!(!frame13.food.is_empty(), "frame 13 must carry food to move");
+    frame13.food[0] = PointJson {
+        x: frame13.food[0].x,
+        y: frame13.food[0].y + 3,
+    };
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 13: food")),
+        "a moved food point must be reported: {mismatches:?}"
+    );
+
+    // (c) Adding one hazard entry at frame 13 must fail the multiset
+    // hazard compare.
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame13 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 13)
+        .expect("cycle_min must reach turn 13");
+    frame13.hazards.push(PointJson { x: 0, y: 0 });
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 13: hazards")),
+        "an added hazard entry must be reported: {mismatches:?}"
+    );
 }
 
 /// Event-coverage assertions: each fixture actually exercises the
@@ -888,6 +953,10 @@ fn fixtures_cover_their_event_classes() {
                 .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
         })
         .filter(|f| f.starts_with("hz_") && f.contains("_setup_min"))
+        // `hz_hazard_pits` lays NO hazards at setup (its first fill is in
+        // the post hook) and has its own block below — exclude it from
+        // this "hazards laid at setup" class.
+        .filter(|f| !f.starts_with("hz_hazard_pits"))
         .collect();
     assert_eq!(
         hz_setup_files.len(),
@@ -1090,6 +1159,134 @@ fn fixtures_cover_their_event_classes() {
             "{name}: at least one snake must be eliminated"
         );
     }
+
+    // DEV-2794 event classes — the hazard_pits fixtures (checked
+    // against the loaded fixture JSON like the blocks above, so a
+    // generator regression can't silently degrade the set):
+    //
+    // The three setup fixtures: exactly one frame at turn 0, stopped
+    // at the turn limit, EMPTY hazards (Go's SetupBoard never calls
+    // AddHazardPits — the first fill is in the post hook), and the
+    // per-snake food counts (3 for 2 snakes, 5 for 4).
+    for (name, snakes, food) in [
+        ("hz_hazard_pits_11x11_setup_min.json", 2, 3),
+        ("hz_hazard_pits_11x11_setup_max.json", 2, 3),
+        ("hz_hazard_pits_11x11_4snakes_setup_min.json", 4, 5),
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.frames.len(), 1, "{name}");
+        assert_eq!(fixture.frames[0].turn, 0, "{name}");
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+        assert!(
+            fixture.frames[0].hazards.is_empty(),
+            "{name}: no hazards at setup — the first fill is in the post hook"
+        );
+        assert_eq!(fixture.frames[0].snakes.len(), snakes, "{name}");
+        assert_eq!(fixture.frames[0].food.len(), food, "{name}");
+        // Starts are on the four corner-region cells — a distinct
+        // subset of size `snakes` (the shuffle only reorders).
+        let heads: BTreeSet<(i32, i32)> = fixture.frames[0]
+            .snakes
+            .iter()
+            .map(|s| (s.body[0].x, s.body[0].y))
+            .collect();
+        let starts: BTreeSet<(i32, i32)> = [(1, 1), (9, 1), (1, 9), (9, 9)].into_iter().collect();
+        assert_eq!(heads.len(), snakes, "{name}");
+        assert!(
+            heads.is_subset(&starts),
+            "{name}: heads {heads:?} not a subset of the start positions"
+        );
+    }
+
+    // The cycle table under shrink 3 (Min and Max, plus the solo
+    // variant): hazard counts at turns 4/7/10/13/16/19/22/25 are
+    // exactly 21/42/63/84/84/84/0/21, and at turn 13 (4 layers) every
+    // distinct pit cell appears exactly 4 times — the stacking pin.
+    // The loud frame lookup fails if the frame is missing.
+    let cycle_counts: [(i32, usize); 8] = [
+        (4, 21),
+        (7, 42),
+        (10, 63),
+        (13, 84),
+        (16, 84),
+        (19, 84),
+        (22, 0),
+        (25, 21),
+    ];
+    for name in [
+        "hz_hazard_pits_11x11_cycle_min.json",
+        "hz_hazard_pits_11x11_cycle_max.json",
+        "hz_hazard_pits_11x11_1snake_cycle_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        for (turn, count) in cycle_counts {
+            let frame = fixture
+                .frames
+                .iter()
+                .find(|f| f.turn == turn)
+                .unwrap_or_else(|| panic!("{name}: no frame at turn {turn}"));
+            assert_eq!(
+                frame.hazards.len(),
+                count,
+                "{name} turn {turn}: hazard multiset size"
+            );
+        }
+        let frame13 = fixture
+            .frames
+            .iter()
+            .find(|f| f.turn == 13)
+            .unwrap_or_else(|| panic!("{name}: no frame at turn 13"));
+        let mut counts: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        for p in &frame13.hazards {
+            *counts.entry((p.x, p.y)).or_insert(0) += 1;
+        }
+        assert_eq!(counts.len(), 21, "{name}: distinct pit cells at 4 layers");
+        assert!(
+            counts.values().all(|&c| c == 4),
+            "{name}: every pit cell appears exactly 4 times (uniform stacking)"
+        );
+        // The schedule invariant: the hazard count changes only
+        // between frames T-1 → T where (T-1) % 3 == 0 (an off-schedule
+        // change is a port bug — the wrong turn keyed off, or a wrong
+        // cycle step).
+        for pair in fixture.frames.windows(2) {
+            let (before, after) = (&pair[0], &pair[1]);
+            if before.hazards.len() != after.hazards.len() {
+                assert_eq!(
+                    (after.turn - 1) % 3,
+                    0,
+                    "{}: hazard count changed {}→{} off-schedule",
+                    name,
+                    before.turn,
+                    after.turn
+                );
+            }
+        }
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+    }
+
+    // The solo cycle variant: exactly one snake in every frame and 2
+    // food at setup (1 per-snake + the center).
+    let solo = load_fixture(&dir.join("hz_hazard_pits_11x11_1snake_cycle_min.json"));
+    assert!(solo.frames.iter().all(|f| f.snakes.len() == 1));
+    assert_eq!(solo.frames[0].food.len(), 2);
+
+    // The long starvation game (shrink 25): game_over with both snakes
+    // out-of-health, and the hazard count is non-decreasing (the
+    // 4-phase fill — 21 at turn 26, 42 at 51, 63 at 76, 84 until the
+    // end; the count never drops inside 110 turns).
+    let long = load_fixture(&dir.join("hz_hazard_pits_11x11_long_min.json"));
+    assert_eq!(long.stopped, "game_over");
+    assert!(long.frames.iter().any(|f| {
+        f.snakes
+            .iter()
+            .any(|s| s.eliminated_cause == "out-of-health")
+    }));
+    let hazard_counts: Vec<usize> = long.frames.iter().map(|f| f.hazards.len()).collect();
+    assert!(
+        hazard_counts.windows(2).all(|w| w[0] <= w[1]),
+        "long fixture: hazard count must be non-decreasing (4-phase fill)"
+    );
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -1640,6 +1837,7 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_inner_wall").unwrap(),
         rules::maps::get_map("hz_rings").unwrap(),
         rules::maps::get_map("hz_columns").unwrap(),
+        rules::maps::get_map("hz_hazard_pits").unwrap(),
         &PROBE,
     ];
     let two = vec!["s0".to_string(), "s1".to_string()];

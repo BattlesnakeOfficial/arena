@@ -448,7 +448,10 @@ pub(crate) fn fixed_food_candidates(
 /// `contains` check for the center — so flipping the enumeration order of
 /// `get_unoccupied_points` (commit (c)) changes neither which cells are
 /// candidates nor the stream.
-fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), RulesError> {
+pub(crate) fn place_food_fixed(
+    rng: &mut dyn MapRng,
+    board: &mut BoardState,
+) -> Result<(), RulesError> {
     let num_snakes = board.snakes.len();
     let is_small_board = board.width * board.height < BOARD_SIZE_MEDIUM * BOARD_SIZE_MEDIUM;
     let center = Point::new((board.width - 1) / 2, (board.height - 1) / 2);
