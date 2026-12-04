@@ -20,7 +20,7 @@ test.describe('Homepage - Authenticated User', () => {
 
   test('greets the user by display name once one is set', async ({ authenticatedPage, mockUser }) => {
     const displayName = `Display ${mockUser.login}`;
-    await query('UPDATE users SET display_name = $1 WHERE github_login = $2', [displayName, mockUser.login]);
+    await query('UPDATE users SET display_name = $1 WHERE username = $2', [displayName, mockUser.login]);
 
     await authenticatedPage.goto('/');
 

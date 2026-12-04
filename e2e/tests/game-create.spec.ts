@@ -569,7 +569,7 @@ test.describe('Create Game', () => {
       await authenticatedPage.getByLabel('Game Type', { exact: true }).selectOption('Royale');
       await expect(authenticatedPage.getByText('You have selected 3 of 4 possible battlesnakes.')).toBeVisible();
 
-      const [creator] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [mockUser.login]);
+      const [creator] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
       const [before] = await query<{ count: string }>('SELECT COUNT(*)::text AS count FROM games WHERE created_by_user_id = $1', [creator.user_id]);
       await query("UPDATE battlesnakes SET visibility = 'private' WHERE battlesnake_id = $1", [catalog.snakes[0].battlesnake_id]);
       await authenticatedPage.getByRole('button', { name: 'Create Game' }).click();

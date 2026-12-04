@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT COUNT(*) AS \"count!\"\n            FROM users u\n            WHERE strpos(lower(u.username), lower($1)) > 0\n               OR strpos(lower(COALESCE(u.display_name, '')), lower($1)) > 0\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7031ee1c1ea538cd2b2ac316844ce812be22e24746b6fe8325091c74203a82fd"
+}

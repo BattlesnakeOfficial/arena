@@ -168,7 +168,7 @@ test('unknown, unearned, and malformed share URLs are branded 404s', async ({ pa
 
 test('owner sees share actions and copy posts', async ({ authenticatedPage, mockUser }) => {
   const [user] = await query<{ user_id: string }>(
-    'SELECT user_id FROM users WHERE github_login = $1',
+    'SELECT user_id FROM users WHERE username = $1',
     [mockUser.login],
   );
   await seedEarn(user.user_id, 'first_win');
@@ -197,7 +197,7 @@ test('owner sees share actions and copy posts', async ({ authenticatedPage, mock
 
 test('the ladder links Share only for earned steps', async ({ authenticatedPage, mockUser }) => {
   const [user] = await query<{ user_id: string }>(
-    'SELECT user_id FROM users WHERE github_login = $1',
+    'SELECT user_id FROM users WHERE username = $1',
     [mockUser.login],
   );
   await seedEarn(user.user_id, 'first_win');
@@ -254,7 +254,7 @@ test('a rendered clip shows on the share page and the owner can download it', as
   mockUser,
 }) => {
   const [user] = await query<{ user_id: string }>(
-    'SELECT user_id FROM users WHERE github_login = $1',
+    'SELECT user_id FROM users WHERE username = $1',
     [mockUser.login],
   );
   seededUsers.push({ id: user.user_id, own: false }); // the mock user: only its earns are ours

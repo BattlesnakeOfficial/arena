@@ -23,21 +23,18 @@ use crate::{
     state::AppState,
 };
 
-/// GET /users/{login} — public user profile, looked up by GitHub login.
+/// GET /users/{login} — public user profile, looked up by arena username.
 ///
-/// `users.github_login` is not unique (GitHub logins can be renamed and
-/// reused, and lookup is case-insensitive), so this route can be ambiguous.
-/// It is kept for compatibility and for hand-typed URLs. New links should
-/// prefer the stable `/users/{login}/{user_id}` form; the `/snakes` directory,
-/// the snake profile page, and "View Public Profile" on `/me` still emit
-/// login-only URLs and are worth converting in a follow-up.
+/// Usernames are unique case-insensitively, so this resolves at most one
+/// user. It is kept for hand-typed URLs; new links should prefer the stable
+/// `/users/{login}/{user_id}` form, which stays UUID-authoritative.
 pub async fn show_user_profile(
     State(state): State<AppState>,
     OptionalUser(viewer): OptionalUser,
     Path(login): Path<String>,
     page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
-    let Some(user) = user::get_user_by_github_login(&state.db, &login)
+    let Some(user) = user::get_user_by_username(&state.db, &login)
         .await
         .wrap_err("Failed to fetch user")?
     else {
@@ -66,9 +63,9 @@ pub async fn show_user_profile_by_id(
         return Ok(crate::routes::render_not_found(page_factory));
     };
 
-    if login != user.github_login {
+    if login != user.username {
         return Ok(
-            Redirect::permanent(&format!("/users/{}/{}", user.github_login, user.user_id))
+            Redirect::permanent(&format!("/users/{}/{}", user.username, user.user_id))
                 .into_response(),
         );
     }
@@ -137,11 +134,11 @@ async fn render_user_profile(
         name.clone(),
         Box::new(html! {
             header class="profile-head" {
-                (user_avatar(user.github_avatar_url.as_deref(), &name, "avatar"))
+                (user_avatar(user.avatar_url.as_deref(), &name, "avatar"))
                 div class="who" {
                     h1 { (name) }
                     div class="meta" {
-                        "@" (user.github_login)
+                        "@" (user.username)
                         @if !user.pronouns.is_empty() { " · " (user.pronouns) }
                         @if !user.country.is_empty() { " · " (crate::components::flag::country_meta(&user.country)) }
                         " · joined " (user.created_at.format("%b %Y"))
@@ -367,9 +364,9 @@ fn render_global_rankings(
                                     td class="rank" { (page * RANKINGS_PER_PAGE + index as i64 + 1) }
                                     td class="player" {
                                         div class="snake-cell" {
-                                            (user_avatar(row.github_avatar_url.as_deref(), &row.public_name, "ranking-avatar"))
+                                            (user_avatar(row.avatar_url.as_deref(), &row.public_name, "ranking-avatar"))
                                             (crate::components::flag::country_flag(&row.country))
-                                            a class="name" href={"/users/"(row.github_login)"/"(row.score.user_id)} { (row.public_name) }
+                                            a class="name" href={"/users/"(row.username)"/"(row.score.user_id)} { (row.public_name) }
                                         }
                                     }
                                     td class="rating" {
@@ -533,7 +530,7 @@ fn render_player_directory(
                             tr {
                                 td {
                                     div class="snake-cell" {
-                                        a class="name" href={"/users/"(player.github_login)"/"(player.user_id)} {
+                                        a class="name" href={"/users/"(player.username)"/"(player.user_id)} {
                                             (player.public_name)
                                         }
                                     }
@@ -623,9 +620,9 @@ mod tests {
                 total_score: 15.0 * boards as f64,
                 enabled_leaderboards: 4,
             },
-            github_login: login.to_string(),
+            username: login.to_string(),
             public_name: name.to_string(),
-            github_avatar_url: None,
+            avatar_url: None,
             country: country.to_string(),
         }
     }
@@ -695,11 +692,8 @@ mod tests {
     fn test_user(display_name: Option<&str>) -> User {
         User {
             user_id: uuid::Uuid::nil(),
-            external_github_id: 1,
-            github_login: "coreyja".to_string(),
-            github_avatar_url: None,
-            github_name: None,
-            github_email: None,
+            username: "coreyja".to_string(),
+            avatar_url: None,
             display_name: display_name.map(str::to_string),
             pronouns: String::new(),
             country: String::new(),
@@ -726,7 +720,7 @@ mod tests {
     fn directory_entry(user_id: Uuid, login: &str, public_name: &str) -> PlayerDirectoryEntry {
         PlayerDirectoryEntry {
             user_id,
-            github_login: login.to_string(),
+            username: login.to_string(),
             public_name: public_name.to_string(),
         }
     }

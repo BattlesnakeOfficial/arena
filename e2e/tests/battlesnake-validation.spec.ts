@@ -259,7 +259,7 @@ test.describe('Battlesnake Validation', () => {
 
   test('legacy snake with an over-long name can still be edited without renaming', async ({ authenticatedPage, mockUser }) => {
     const legacyName = `Legacy ${'y'.repeat(70)} ${Date.now()}`;
-    const users = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [mockUser.login]);
+    const users = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
     const rows = await query<{ battlesnake_id: string }>(
       `INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, $2, 'https://example.com/legacy') RETURNING battlesnake_id`,
       [users[0].user_id, legacyName]

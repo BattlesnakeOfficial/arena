@@ -111,7 +111,7 @@ pub async fn delete_saved_game(
     )
     .await?;
 
-    Ok(Redirect::to(&format!("/users/{}", user.github_login)))
+    Ok(Redirect::to(&format!("/users/{}", user.username)))
 }
 
 #[cfg(test)]

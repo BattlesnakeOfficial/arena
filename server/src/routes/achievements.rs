@@ -370,9 +370,9 @@ pub async fn share_page(
                 }
             }
             div class="ach-share-owner" {
-                (user_avatar(view.earn.owner.github_avatar_url.as_deref(), &view.earn.owner.github_login, "avatar"))
+                (user_avatar(view.earn.owner.avatar_url.as_deref(), &view.earn.owner.username, "avatar"))
                 div {
-                    a class="name" href=(format!("/users/{}/{}", view.earn.owner.github_login, user_id)) { (owner_name) }
+                    a class="name" href=(format!("/users/{}/{}", view.earn.owner.username, user_id)) { (owner_name) }
                     div class="meta" { "Unlocked " (earned) }
                 }
             }
@@ -412,7 +412,7 @@ pub async fn share_page(
                     input #share-url type="text" readonly value=(page_url) aria-label="Shareable achievement link";
                     button #share-copy class="btn sm" type="button" { "Copy Link" }
                     a #share-download class="btn" href=(card_path) data-share-download
-                       download=(format!("{}-{}.png", achievement.slug(), view.earn.owner.github_login)) { "Download Card" }
+                       download=(format!("{}-{}.png", achievement.slug(), view.earn.owner.username)) { "Download Card" }
                 }
             } @else {
                 div class="share-cta" {

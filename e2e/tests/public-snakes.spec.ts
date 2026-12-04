@@ -47,7 +47,7 @@ async function snakeIdByName(name: string, ownerLogin: string): Promise<string> 
     `SELECT b.battlesnake_id
      FROM battlesnakes b
      JOIN users u ON b.user_id = u.user_id
-     WHERE b.name = $1 AND u.github_login = $2`,
+     WHERE b.name = $1 AND u.username = $2`,
     [name, ownerLogin],
   );
   expect(rows).toHaveLength(1);
@@ -284,7 +284,7 @@ test.describe('Public Snakes Directory', () => {
               'https://example.com/paged',
               'public'
        FROM users u, generate_series(0, 54) AS i
-       WHERE u.github_login = $1`,
+       WHERE u.username = $1`,
       [mockUser.login, prefix],
     );
 

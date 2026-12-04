@@ -6,15 +6,59 @@ use crate::state::AppState;
 
 /// Insert a user; returns the user id.
 pub async fn create_user(db: &sqlx::PgPool, github_id: i64, is_admin: bool) -> Uuid {
-    sqlx::query_scalar(
+    let login = format!("test-user-{github_id}");
+    // The expand-phase fill trigger derives `username` from `github_login`.
+    let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (external_github_id, github_login, is_admin) VALUES ($1, $2, $3) RETURNING user_id",
     )
     .bind(github_id)
-    .bind(format!("test-user-{github_id}"))
+    .bind(&login)
     .bind(is_admin)
     .fetch_one(db)
     .await
-    .unwrap()
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+    )
+    .bind(user_id)
+    .bind(github_id)
+    .bind(&login)
+    .execute(db)
+    .await
+    .unwrap();
+    user_id
+}
+
+/// Link (or refresh) the user's `github_identities` row from the legacy
+/// `users.github_*` columns a raw seed wrote. Expand-phase test bridge:
+/// GitHub-derived reads (email resolution, avatar) come from the identity.
+pub async fn link_github_identity(db: &sqlx::PgPool, user_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO github_identities (user_id, github_id, github_login, github_avatar_url, github_name, github_email)
+         SELECT user_id, external_github_id, github_login, github_avatar_url, github_name, github_email
+         FROM users WHERE user_id = $1
+         ON CONFLICT (user_id) DO UPDATE SET
+             github_login = EXCLUDED.github_login,
+             github_avatar_url = EXCLUDED.github_avatar_url,
+             github_name = EXCLUDED.github_name,
+             github_email = EXCLUDED.github_email",
+    )
+    .bind(user_id)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// Set the GitHub email on the user's linked identity, creating the identity
+/// from the legacy columns first when the user was seeded bare.
+pub async fn set_github_email(db: &sqlx::PgPool, user_id: Uuid, email: Option<&str>) {
+    link_github_identity(db, user_id).await;
+    sqlx::query("UPDATE github_identities SET github_email = $2 WHERE user_id = $1")
+        .bind(user_id)
+        .bind(email)
+        .execute(db)
+        .await
+        .unwrap();
 }
 
 /// The real app router — cja's full stack (TraceLayer + CookieManagerLayer)

@@ -943,11 +943,8 @@ mod tests {
         fn nobody() -> crate::models::user::User {
             crate::models::user::User {
                 user_id: Uuid::nil(),
-                external_github_id: 0,
-                github_login: "nobody".to_string(),
-                github_avatar_url: None,
-                github_name: None,
-                github_email: None,
+                username: "nobody".to_string(),
+                avatar_url: None,
                 display_name: None,
                 pronouns: String::new(),
                 country: String::new(),

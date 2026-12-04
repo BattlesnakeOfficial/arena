@@ -160,8 +160,9 @@ test.describe.serial('Player Directory', () => {
       // No snakes at all.
       await insertUser(idBase + 3, `${prefix}-c-snakeless`, null);
 
-      // Two accounts whose logins differ only by case: `/users/{login}` can't
-      // tell them apart, so directory links have to carry the UUID.
+      // Two GitHub logins that differ only by case. Usernames are unique
+      // case-insensitively, so the expand-phase fill trigger suffixes the
+      // later one (`-TWIN-2`); directory links still carry the UUID.
       const firstTwinId = await insertUser(idBase + 4, `${prefix}-twin`, `${prefix}-d-twin-one`);
       const secondTwinId = await insertUser(
         idBase + 5,
@@ -182,7 +183,7 @@ test.describe.serial('Player Directory', () => {
         `INSERT INTO battlesnakes (user_id, name, url)
          SELECT user_id, 'Paged Snake', 'https://example.com/paged'
          FROM users
-         WHERE github_login LIKE $1`,
+         WHERE username LIKE $1`,
         [`${prefix}-page-%`],
       );
       await query(
@@ -191,7 +192,7 @@ test.describe.serial('Player Directory', () => {
          FROM battlesnakes b
          JOIN users u ON u.user_id = b.user_id
          CROSS JOIN leaderboards l
-         WHERE l.name = 'Standard 11x11' AND u.github_login LIKE $1`,
+         WHERE l.name = 'Standard 11x11' AND u.username LIKE $1`,
         [`${prefix}-page-%`],
       );
       await registerFixtureEntries();
@@ -214,12 +215,12 @@ test.describe.serial('Player Directory', () => {
 
       await expect(page.getByRole('heading', { name: 'Players', level: 1 })).toBeVisible();
 
-      // Each row links to its own account, distinguished by UUID even where
-      // the logins collide.
+      // Each row links to its own account by username + UUID; the colliding
+      // GitHub login was deduplicated into a suffixed username.
       const hrefFor = (label: string) => allMine.find((row) => row.label === label)?.href;
       expect(hrefFor(`${prefix}-a-active`)).toBe(`/users/${prefix}-a-active/${activeId}`);
       expect(hrefFor(`${prefix}-d-twin-one`)).toBe(`/users/${prefix}-twin/${firstTwinId}`);
-      expect(hrefFor(`${prefix}-e-twin-two`)).toBe(`/users/${prefix}-TWIN/${secondTwinId}`);
+      expect(hrefFor(`${prefix}-e-twin-two`)).toBe(`/users/${prefix}-TWIN-2/${secondTwinId}`);
 
       const wrongSlug = await page.request.get(`/users/wrong-login/${activeId}`, {
         maxRedirects: 0,
@@ -273,7 +274,7 @@ test.describe.serial('Player Directory', () => {
       await expect.poll(() => currentPath(page)).toBe('/players?active=true');
     } finally {
       // Snakes and leaderboard entries cascade from the user rows.
-      await query('DELETE FROM users WHERE LOWER(github_login) LIKE $1', [`${prefix}-%`]);
+      await query('DELETE FROM users WHERE LOWER(username) LIKE $1', [`${prefix}-%`]);
     }
   });
 

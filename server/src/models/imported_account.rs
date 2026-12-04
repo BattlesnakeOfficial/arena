@@ -734,9 +734,9 @@ fn log_claim_completed(user_id: Uuid, completed: &ClaimCompleted) {
 pub async fn try_auto_claim(
     pool: &PgPool,
     user_id: Uuid,
-    external_github_id: i64,
+    github_id: i64,
 ) -> cja::Result<Option<ClaimSummary>> {
-    let Some(account) = find_unclaimed_by_github_uid(pool, external_github_id).await? else {
+    let Some(account) = find_unclaimed_by_github_uid(pool, github_id).await? else {
         return Ok(None);
     };
 
@@ -745,7 +745,7 @@ pub async fn try_auto_claim(
         &mut tx,
         account.imported_account_id,
         user_id,
-        Some(external_github_id),
+        Some(github_id),
     )
     .await?
     else {
@@ -852,7 +852,7 @@ pub async fn play_snake_link(
         r#"
         SELECT b.battlesnake_id AS "materialized_battlesnake_id?",
                ia.username,
-               u.github_login AS "claimant_login?",
+               u.username AS "claimant_login?",
                u.user_id AS "claimant_user_id?"
         FROM imported_snakes s
         JOIN imported_accounts ia ON ia.imported_account_id = s.imported_account_id
@@ -882,7 +882,7 @@ pub async fn claimant_of_play_username(
 ) -> cja::Result<Option<(String, Uuid)>> {
     let row = sqlx::query!(
         r#"
-        SELECT u.github_login, u.user_id
+        SELECT u.username, u.user_id
         FROM imported_accounts ia
         JOIN users u ON u.user_id = ia.claimed_by_user_id
         WHERE lower(ia.username) = lower($1)
@@ -894,7 +894,7 @@ pub async fn claimant_of_play_username(
     .fetch_optional(pool)
     .await
     .wrap_err("Failed to look up the claimant of a play username")?;
-    Ok(row.map(|row| (row.github_login, row.user_id)))
+    Ok(row.map(|row| (row.username, row.user_id)))
 }
 
 /// The play username this user claimed, if they claimed one.

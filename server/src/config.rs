@@ -313,7 +313,7 @@ pub struct AppConfig {
 
     /// House snakes for the weekly highlights digest (DEV-1993): whose
     /// snakes are never headlined. Env `HIGHLIGHTS_HOUSE_OWNERS`,
-    /// comma-separated `users.github_login`; default `byte-the-bot`.
+    /// comma-separated `users.username`; default `byte-the-bot`.
     pub highlights_house_owners: Vec<String>,
     /// Env `HIGHLIGHTS_HOUSE_SNAKE_NAMES`, comma-separated
     /// `battlesnakes.name`; default `Bombastic Bob`.

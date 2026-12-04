@@ -150,7 +150,7 @@ impl FromRequestParts<AppState> for CurrentSession {
 ///    CurrentUser(user): CurrentUser,
 /// ) -> impl IntoResponse {
 ///    // User is guaranteed to be logged in here
-///    format!("Hello, {}!", user.github_login)
+///    format!("Hello, {}!", user.username)
 /// }
 /// ```
 pub struct CurrentUser(pub User);
@@ -202,7 +202,7 @@ impl FromRequestParts<AppState> for CurrentUser {
 ///    CurrentUserWithSession { user, session }: CurrentUserWithSession,
 /// ) -> impl IntoResponse {
 ///    // User is guaranteed to be logged in here and you have access to their session
-///    format!("Hello, {}! Your session ID is {}", user.github_login, session.session_id)
+///    format!("Hello, {}! Your session ID is {}", user.username, session.session_id)
 /// }
 /// ```
 pub struct CurrentUserWithSession {
@@ -275,7 +275,7 @@ async fn sign_in_required_response(parts: &mut Parts, state: &AppState) -> Respo
 /// scope carries the token's permission set and snake access, loaded at auth
 /// time.
 ///
-/// Deref covers `User` field access (`auth.user_id`, `auth.github_login`);
+/// Deref covers `User` field access (`auth.user_id`, `auth.username`);
 /// when a `&User` is needed use `auth.user()`. Never clone the whole context.
 pub struct ApiAuth {
     user: User,

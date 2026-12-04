@@ -711,8 +711,8 @@ pub async fn list_visible_tournaments(
         SELECT
             t.tournament_id,
             t.name,
-            u.github_login as owner_login,
-            COALESCE(NULLIF(u.display_name, ''), u.github_login) as "owner_name!",
+            u.username as owner_login,
+            COALESCE(NULLIF(u.display_name, ''), u.username) as "owner_name!",
             t.status as "status: TournamentStatus",
             t.game_type,
             COUNT(r.registration_id) as "registration_count!",
@@ -726,7 +726,7 @@ pub async fn list_visible_tournaments(
                SELECT 1 FROM tournament_registrations tr
                WHERE tr.tournament_id = t.tournament_id AND tr.user_id = $1
            )
-        GROUP BY t.tournament_id, u.github_login, u.display_name
+        GROUP BY t.tournament_id, u.username, u.display_name
         ORDER BY t.created_at DESC
         "#,
         viewer_user_id,
@@ -782,8 +782,8 @@ pub async fn get_registrations_with_details(
             r.seed,
             b.name as snake_name,
             b.color as snake_color,
-            u.github_login as owner_login,
-            COALESCE(NULLIF(u.display_name, ''), u.github_login) as "owner_name!"
+            u.username as owner_login,
+            COALESCE(NULLIF(u.display_name, ''), u.username) as "owner_name!"
         FROM tournament_registrations r
         JOIN battlesnakes b ON r.battlesnake_id = b.battlesnake_id
         JOIN users u ON r.user_id = u.user_id

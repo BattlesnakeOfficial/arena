@@ -334,11 +334,8 @@ pub async fn get_session_with_user(
             s.updated_at,
             s.expires_at,
             u.user_id as "user_user_id?",
-            u.external_github_id as "external_github_id?",
-            u.github_login as "github_login?",
-            u.github_avatar_url as "github_avatar_url?",
-            u.github_name as "github_name?",
-            u.github_email as "github_email?",
+            u.username as "username?",
+            gi.github_avatar_url as "avatar_url?",
             u.display_name as "display_name?",
             u.pronouns as "pronouns?",
             u.country as "country?",
@@ -350,6 +347,7 @@ pub async fn get_session_with_user(
             u.updated_at as "user_updated_at?"
         FROM sessions s
         LEFT JOIN users u ON s.user_id = u.user_id
+        LEFT JOIN github_identities gi ON gi.user_id = u.user_id
         WHERE
             s.session_id = $1
             AND s.expires_at > NOW()
@@ -376,12 +374,9 @@ pub async fn get_session_with_user(
 
             let user = if let Some(user_id) = row.user_user_id {
                 // Check that we have the required fields to construct a user
-                let github_id = row
-                    .external_github_id
-                    .ok_or_else(|| eyre!("External GitHub ID is missing for user"))?;
-                let github_login = row
-                    .github_login
-                    .ok_or_else(|| eyre!("GitHub login is missing for user"))?;
+                let username = row
+                    .username
+                    .ok_or_else(|| eyre!("Username is missing for user"))?;
                 let user_created_at = row
                     .user_created_at
                     .ok_or_else(|| eyre!("User created_at timestamp is missing"))?;
@@ -391,11 +386,8 @@ pub async fn get_session_with_user(
 
                 Some(User {
                     user_id,
-                    external_github_id: github_id,
-                    github_login,
-                    github_avatar_url: row.github_avatar_url,
-                    github_name: row.github_name,
-                    github_email: row.github_email,
+                    username,
+                    avatar_url: row.avatar_url,
                     display_name: row.display_name,
                     pronouns: row.pronouns.unwrap_or_default(),
                     country: row.country.unwrap_or_default(),

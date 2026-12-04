@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT u.username, u.user_id\n        FROM imported_accounts ia\n        JOIN users u ON u.user_id = ia.claimed_by_user_id\n        WHERE lower(ia.username) = lower($1)\n        ORDER BY (ia.username = $1) DESC, ia.claimed_at\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "username",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "b10afa7c3c93d99dec9816f26d1d619c33de7bbdca6a134af5d7c364e2667198"
+}

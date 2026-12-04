@@ -111,7 +111,7 @@ async fn extract_window(
     let entry_rows = sqlx::query!(
         r#"
         SELECT e.leaderboard_entry_id, e.leaderboard_id, r.disabled_at,
-               b.name AS snake_name, u.github_login AS "owner_login?"
+               b.name AS snake_name, u.username AS "owner_login?"
         FROM leaderboard_entries e
         JOIN leaderboards l USING (leaderboard_id)
         JOIN battlesnakes b USING (battlesnake_id)
@@ -174,7 +174,7 @@ async fn extract_window(
         SELECT lg.game_id, lg.leaderboard_id, lg.created_at,
                r.leaderboard_entry_id, r.placement,
                r.mu_before, r.sigma_before, r.mu_after, r.sigma_after,
-               b.name AS snake_name, u.github_login AS "owner_login?"
+               b.name AS snake_name, u.username AS "owner_login?"
         FROM leaderboard_games lg
         JOIN leaderboards l USING (leaderboard_id)
         JOIN leaderboard_game_results r USING (leaderboard_game_id)

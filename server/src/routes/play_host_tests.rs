@@ -404,7 +404,7 @@ async fn play_ladders_resolve_by_name(pool: PgPool) {
 }
 
 async fn set_login(pool: &PgPool, user_id: Uuid, login: &str) {
-    sqlx::query("UPDATE users SET github_login = $2 WHERE user_id = $1")
+    sqlx::query("UPDATE users SET username = $2 WHERE user_id = $1")
         .bind(user_id)
         .bind(login)
         .execute(pool)
