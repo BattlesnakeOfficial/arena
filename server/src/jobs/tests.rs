@@ -763,8 +763,9 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
 /// claim rows on this key; the loser's `try_acquire` fails and it yields
 /// the row back uncharged (DEV-2625). Two rows are briefly locked while
 /// one body runs. It happens on nearly every run at worker start (the
-/// enqueue wake and the periodic poller claim together) and at handoffs
-/// whenever the 200 ms poller lines up with the 800 ms body.
+/// enqueue wake and the periodic poller claim together) and at a few
+/// percent of handoffs (the periodic poll lands inside the finishing
+/// worker's next claim).
 #[sqlx::test(migrations = "../migrations")]
 async fn shared_key_types_never_run_concurrently(pool: PgPool) -> cja::Result<()> {
     use shared_key_probes::serial::{SerialAProbeJob, SerialBProbeJob};
