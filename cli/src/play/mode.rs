@@ -1,8 +1,8 @@
 //! Resolving `-g`/`-m` flags to an arena game mode, plus `play`'s input
 //! validation (snake count, name/URL pairing, numeric flags).
 //!
-//! Maps resolve through `rules::maps` (DEV-2147): four registered maps
-//! (standard, royale, empty, snail_mode), and an unregistered map is a
+//! Maps resolve through `rules::maps` (DEV-2147): the registered maps
+//! (`battlesnake map list`), and an unregistered map is a
 //! map error — `map 'X' isn't available yet` — not a pair error, so the
 //! message never blames a gametype the user didn't mispair. Every other
 //! rejection says the combination "isn't available yet" and lists the

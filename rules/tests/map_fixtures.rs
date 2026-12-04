@@ -17,8 +17,8 @@
 //! dev-dependency only type-checks from an integration test (a unit
 //! test under `src/` would fail E0308 — two copies of `rules`).
 
-use rules::maps::{GameMap, MapRand, MapSettings};
-use rules::types::{BoardState, Direction, RulesError, SnakeMove, StandardSettings};
+use rules::maps::{BoardSizes, GameMap, MapMeta, MapRand, MapSettings};
+use rules::types::{BoardState, Direction, Point, RulesError, SnakeMove, StandardSettings};
 use rules::{solo, standard};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -1143,4 +1143,283 @@ fn driver_propagates_rules_errors() {
     let err = map.post_update_board(&mut board, &s).unwrap_err();
     assert_eq!(err, RulesError::InvalidShrinkFrequency);
     assert!(err.to_string().contains("shrink"));
+}
+
+// ---------------------------------------------------------------------------
+// Hook loop ≡ run_map_driver (DEV-2806, §2): the CLI's per-turn order
+// (`engine_core::pre_update_map_turn` → moves →
+// `engine_core::advance_map_turn`), driven on a `create_map_game` game,
+// must produce the same boards as the driver's map-level loop.
+// ---------------------------------------------------------------------------
+
+/// Drive a `create_map_game` game through the CLI's per-turn order —
+/// the engine's map-turn entry points, not the map-level stages — and
+/// record the board after every turn. Mirrors `run_game_on_map`'s loop
+/// minus HTTP: game-over check first, then the pre hook, then the
+/// moves, then stages + post hook + increment. One snake gets the CLI's
+/// #147 `AllSnakesDead` override so `stop_reason` matches the driver's
+/// solo game-over check.
+fn run_engine_map_loop(
+    map: &'static dyn GameMap,
+    width: i32,
+    height: i32,
+    snake_ids: &[String],
+    settings: &MapSettings,
+    turns: i32,
+) -> Result<Vec<BoardState>, String> {
+    let snakes: Vec<engine_core::InitialSnake> = snake_ids
+        .iter()
+        .map(|id| engine_core::InitialSnake {
+            id: id.clone(),
+            name: id.clone(),
+        })
+        .collect();
+    let mut game = engine_core::create_map_game(
+        uuid::Uuid::from_u128(1),
+        width,
+        height,
+        map,
+        settings,
+        &snakes,
+    )
+    .map_err(|e| format!("create_map_game: {e:#}"))?;
+    if snake_ids.len() < 2 {
+        game.meta.game_over_rule = engine_core::GameOverRule::AllSnakesDead;
+    }
+
+    let mut frames = vec![game.board.clone()];
+    while engine_core::stop_reason(&game, Some(turns)).is_none() {
+        engine_core::pre_update_map_turn(&mut game, map, settings)
+            .map_err(|e| format!("pre_update_map_turn: {e:#}"))?;
+        let moves: Vec<(String, Direction)> = cycle_moves(&game.board)
+            .into_iter()
+            .map(|m| (m.id, m.direction))
+            .collect();
+        engine_core::advance_map_turn(&mut game, &moves, map, settings)
+            .map_err(|e| format!("advance_map_turn: {e:#}"))?;
+        frames.push(game.board.clone());
+    }
+    Ok(frames)
+}
+
+/// A test-only map with real per-turn hooks (never registered): the pre
+/// hook adds one hazard per turn at a `rand_for(turn)`-derived cell, and
+/// the post hook places food in the last column on turns divisible by 3
+/// — a fixed scan the standard algorithm never performs (it shuffles the
+/// unoccupied list and rolls a chance).
+struct PerTurnProbeMap;
+
+impl GameMap for PerTurnProbeMap {
+    fn id(&self) -> &'static str {
+        "test_per_turn_probe"
+    }
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "Per-turn probe",
+            author: "rules tests",
+            description: "test-only map with per-turn hooks, never registered",
+            version: 1,
+            min_players: 0,
+            max_players: 0,
+            board_sizes: BoardSizes::Any,
+            tags: &[],
+        }
+    }
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        let mut board = rules::maps::get_map("standard")
+            .unwrap()
+            .setup_board(width, height, snake_ids, settings)?;
+        board.food.clear();
+        Ok(board)
+    }
+    fn pre_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        // One hazard per turn, exercising the per-turn `rand_for` model
+        // under seeds (`MapRg::intn` takes and returns `usize`).
+        let mut rng = settings.rand_for(board.turn);
+        board.hazards.push(Point::new(
+            rng.intn(board.width as usize) as i32,
+            rng.intn(board.height as usize) as i32,
+        ));
+        Ok(())
+    }
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        _settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        if board.turn % 3 == 0 {
+            let x = board.width - 1;
+            for y in (0..board.height).rev() {
+                let p = Point::new(x, y);
+                let occupied =
+                    board.food.contains(&p) || board.snakes.iter().any(|s| s.body.contains(&p));
+                if !occupied {
+                    board.food.push(p);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+static PROBE: PerTurnProbeMap = PerTurnProbeMap;
+
+/// The §2 table's common settings (Go's map-game values, shrink 25).
+fn table_settings(rand: MapRand) -> MapSettings {
+    MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: 15,
+            minimum_food: 1,
+            hazard_damage_per_turn: 14,
+        },
+        shrink_every_n_turns: 25,
+        rand,
+    }
+}
+
+/// One row of the equivalence table: the driver and the engine-side hook
+/// loop must produce identical boards, frame for frame (hazards compared
+/// exactly, order included — both sides run the same Rust hooks).
+fn assert_hook_loop_matches_driver(map: &'static dyn GameMap, rand: MapRand, snake_ids: &[String]) {
+    let settings = table_settings(rand);
+    let (driver_frames, driver_stopped) = run_map_driver(map, 11, 11, snake_ids, &settings, 40)
+        .unwrap_or_else(|e| panic!("{} {:?}: driver failed: {e}", map.id(), rand));
+    let loop_frames = run_engine_map_loop(map, 11, 11, snake_ids, &settings, 40)
+        .unwrap_or_else(|e| panic!("{} {:?}: hook loop failed: {e}", map.id(), rand));
+
+    assert_eq!(
+        driver_frames.len(),
+        loop_frames.len(),
+        "{} {:?}: frame count (driver stopped {driver_stopped:?})",
+        map.id(),
+        rand
+    );
+    for (turn, (d, l)) in driver_frames.iter().zip(&loop_frames).enumerate() {
+        assert_eq!(
+            &d.board,
+            l,
+            "{} {:?} frame {turn}: the map hooks and the engine-side hook loop \
+             produce different boards",
+            map.id(),
+            rand
+        );
+    }
+}
+
+/// §2's equivalence: for the three static maps and the per-turn probe
+/// map, across seeded/Min/Max rand sources (Min/Max are operation-level
+/// ports of Go's MinRand/MaxRand, so they catch a loop that uses the
+/// wrong food path), the CLI's per-turn order equals `run_map_driver`.
+#[test]
+fn cli_hook_loop_matches_run_map_driver() {
+    let maps: Vec<&'static dyn GameMap> = vec![
+        rules::maps::get_map("hz_inner_wall").unwrap(),
+        rules::maps::get_map("hz_rings").unwrap(),
+        rules::maps::get_map("hz_columns").unwrap(),
+        &PROBE,
+    ];
+    let two = vec!["s0".to_string(), "s1".to_string()];
+
+    for map in maps {
+        for rand in [
+            MapRand::Seeded(7),
+            MapRand::Seeded(42),
+            MapRand::Seeded(1234),
+            MapRand::Min,
+            MapRand::Max,
+        ] {
+            assert_hook_loop_matches_driver(map, rand, &two);
+        }
+    }
+
+    // The solo game-over branch (the CLI's #147 override) on both sides.
+    let one = vec!["s0".to_string()];
+    for rand in [MapRand::Seeded(42), MapRand::Min, MapRand::Max] {
+        assert_hook_loop_matches_driver(&PROBE, rand, &one);
+    }
+}
+
+/// The probe really did per-turn work in the Seeded(42) run: hazards
+/// accumulate one per turn, the fixed-scan food lands in the last
+/// column, and a hook-added hazard actually damaged a snake (a health
+/// drop bigger than the base 1 in a single turn — why this table keeps
+/// `hazard_damage_per_turn: 14`).
+#[test]
+fn probe_map_per_turn_events_actually_fire() {
+    let snake_ids = vec!["s0".to_string(), "s1".to_string()];
+    let settings = table_settings(MapRand::Seeded(42));
+    let (frames, _) =
+        run_map_driver(&PROBE, 11, 11, &snake_ids, &settings, 40).expect("probe driver run");
+
+    let turns_played = frames.len() - 1;
+    assert!(
+        turns_played >= 10,
+        "the probe run ended after {turns_played} turns — too short to prove anything"
+    );
+    let final_board = &frames.last().unwrap().board;
+    assert_eq!(
+        final_board.hazards.len(),
+        turns_played,
+        "one pre-hook hazard per turn played"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.board.food.iter().any(|p| p.x == 10)),
+        "no frame shows the fixed-scan food in the last column"
+    );
+
+    let mut hazard_damaged = false;
+    for pair in frames.windows(2) {
+        for before in &pair[0].board.snakes {
+            if before.eliminated_cause.is_eliminated() {
+                continue;
+            }
+            if let Some(after) = pair[1].board.snakes.iter().find(|s| s.id == before.id)
+                && !after.eliminated_cause.is_eliminated()
+                && before.health - after.health > 1
+            {
+                hazard_damaged = true;
+            }
+        }
+    }
+    assert!(
+        hazard_damaged,
+        "no snake ever took hook-hazard damage (health drop > 1) in 40 seeded turns"
+    );
+}
+
+/// Negative control: the engine pipeline (`advance_turn`, no hooks) on
+/// the same `create_map_game(&PROBE, Seeded(42))` start produces
+/// different boards from the hook loop — the engine path never runs
+/// the map's per-turn hooks (its food comes from `spawn_food`, and no
+/// hazards accumulate).
+#[test]
+fn hook_loop_differs_from_engine_pipeline_for_the_probe_map() {
+    let snake_ids = vec!["s0".to_string(), "s1".to_string()];
+    let settings = table_settings(MapRand::Seeded(42));
+    let (driver_frames, _) =
+        run_map_driver(&PROBE, 11, 11, &snake_ids, &settings, 10).expect("driver runs");
+    let (engine_frames, _) = map_engine_frames(&PROBE, 42, 10);
+
+    let differs = driver_frames
+        .iter()
+        .zip(&engine_frames)
+        .any(|(d, e)| d.board.hazards != e.hazards || d.board.food != e.food);
+    assert!(
+        differs,
+        "the engine pipeline reproduced the probe's hook boards — the negative \
+         control is vacuous"
+    );
 }

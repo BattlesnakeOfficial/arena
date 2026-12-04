@@ -11,7 +11,9 @@ use engine_core::wire::{self, SnakeContext, SnakeCustomizations};
 use engine_core::{EngineGame, GameMeta, GameMode, GameSource};
 
 use super::mode::ResolvedGame;
-use super::{PlayArgs, PlayConfig, display_fields, request_body, run_game, validate};
+use super::{
+    PlayArgs, PlayConfig, display_fields, request_body, run_game, run_game_on_map, validate,
+};
 
 /// Shared by this module's tests and `board_server`'s (sibling module
 /// under `play`): the exhaustive `PlayArgs` literal.
@@ -766,6 +768,555 @@ mod run_game_tests {
             };
             assert_eq!(strip(&out1), strip(&out2), "{mode_args:?}: replay diverged");
         }
+    }
+
+    // -------------------------------------------------------------------
+    // Map-layer games through the per-turn hooks (DEV-2806): Go's
+    // `createNextBoardState` order, pinned at the CLI level with a
+    // test-only map (never registered).
+    // -------------------------------------------------------------------
+
+    use rules::maps::{BoardSizes, GameMap, MapMeta};
+    use rules::{BoardState, Direction, RulesError};
+
+    /// `square_walk_server`'s move rule as `Direction`s: every alive
+    /// snake moves `CYCLE[turn % 4]`, keyed off the request's turn field.
+    const DIRECTION_CYCLE: [Direction; 4] = [
+        Direction::Up,
+        Direction::Right,
+        Direction::Down,
+        Direction::Left,
+    ];
+
+    fn probe_meta() -> MapMeta {
+        MapMeta {
+            name: "CLI probe",
+            author: "play tests",
+            description: "test-only CLI map, never registered",
+            version: 1,
+            min_players: 0,
+            max_players: 0,
+            board_sizes: BoardSizes::Any,
+            tags: &[],
+        }
+    }
+
+    /// A test-only CLI map with deterministic hooks (never registered):
+    /// the pre hook pushes one hazard per turn at
+    /// `(turn % width, height - 1)`; the post hook pushes food at
+    /// `(width - 1, turn % height)` on turns divisible by 4. On an 11x11
+    /// board with the pinned seed, fixed placement spawns snakes at
+    /// x/y ∈ {1, 5, 9} whose 2x2 squares cover y ∈ {y0, y0+1} ⊆
+    /// {1, 2, 5, 6, 9, 10} — the probe's food cells (y ∈ {0, 4, 8} for a
+    /// 12-turn game) are outside every square, so no snake ever eats
+    /// them and the food assertions see only the probe's placements.
+    struct CliProbeMap;
+
+    impl GameMap for CliProbeMap {
+        fn id(&self) -> &'static str {
+            "test_cli_probe"
+        }
+        fn meta(&self) -> MapMeta {
+            probe_meta()
+        }
+        fn setup_board(
+            &self,
+            width: i32,
+            height: i32,
+            snake_ids: &[String],
+            settings: &rules::maps::MapSettings,
+        ) -> Result<BoardState, RulesError> {
+            let mut board = rules::maps::get_map("standard")
+                .unwrap()
+                .setup_board(width, height, snake_ids, settings)?;
+            board.food.clear();
+            Ok(board)
+        }
+        fn pre_update_board(
+            &self,
+            board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), RulesError> {
+            board
+                .hazards
+                .push(Point::new(board.turn % board.width, board.height - 1));
+            Ok(())
+        }
+        fn post_update_board(
+            &self,
+            board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), RulesError> {
+            if board.turn % 4 == 0 {
+                let p = Point::new(board.width - 1, board.turn % board.height);
+                if !board.food.contains(&p) {
+                    board.food.push(p);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    static CLI_PROBE: CliProbeMap = CliProbeMap;
+
+    /// Green tests can hide the CLI repeating fallback moves: a client
+    /// warning line means a mock hiccup, not a board difference, so
+    /// check the log before trusting any frame comparison.
+    fn assert_no_client_warnings(log: &[u8], context: &str) {
+        let log = String::from_utf8(log.to_vec()).expect("log is utf-8");
+        let warned: Vec<&str> = log
+            .lines()
+            .filter(|l| {
+                l.starts_with("Request to ") || l.starts_with("Got non-ok status code from")
+            })
+            .collect();
+        assert!(
+            warned.is_empty(),
+            "{context}: client warning lines — a mock problem, not a board diff: {warned:?}"
+        );
+    }
+
+    /// §3a: the pre hook runs before the move round (snakes see the
+    /// pre-updated board), the exported frames are post-turn boards, and
+    /// the engine's `spawn_food` never runs — the probe's own placements
+    /// are the only food, even at `minimum_food: 5`.
+    #[tokio::test]
+    async fn map_hooks_run_in_go_order_around_the_move_round() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", None), &urls, &["A", "B"]);
+        // Damage 0 is committed: no assert below reads damage, and 0
+        // removes the dependence on which spawn group the fixed seed
+        // picks (a snake on a probe hazard loses only the base 1 health
+        // per turn, so the game reaches the cap whatever the spawn).
+        cfg.settings = StandardSettings {
+            food_spawn_chance: 100,
+            minimum_food: 5,
+            hazard_damage_per_turn: 0,
+        };
+        cfg.max_turns = Some(12);
+        let client = SnakeHttpClient::new(cfg.timeout_ms, false);
+        let mut out = Vec::new();
+        let mut log = Vec::new();
+        let mut board = Vec::new();
+        let outcome = run_game_on_map(
+            &cfg,
+            Some(&CLI_PROBE),
+            &client,
+            Some(&mut out),
+            &mut log,
+            &mut board,
+        )
+        .await
+        .expect("game runs");
+
+        assert_no_client_warnings(&log, "probe ordering");
+
+        // 1. Snakes see the pre-updated board: each /move request at
+        //    turn T carries T + 1 hazards (pre-hooks 0..=T, stacked
+        //    duplicates included) and contains the turn's own hazard.
+        let requests = server.received_requests().await.unwrap();
+        let move_requests: Vec<&wiremock::Request> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/move")
+            .collect();
+        assert_eq!(move_requests.len(), 24, "12 turns x 2 snakes");
+        for request in &move_requests {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("move body is JSON");
+            let turn = body["turn"].as_i64().expect("turn field");
+            let hazards = body["board"]["hazards"].as_array().expect("hazards array");
+            assert_eq!(
+                hazards.len() as i64,
+                turn + 1,
+                "turn {turn}: hazard count before the move round"
+            );
+            assert!(
+                hazards
+                    .iter()
+                    .any(|h| { h["x"].as_i64() == Some(turn % 11) && h["y"].as_i64() == Some(10) }),
+                "turn {turn}: this turn's pre-hook hazard is missing"
+            );
+        }
+
+        // 2. Exported frames are post-turn boards: frame turn T carries
+        //    exactly T hazards (pre-hooks 0..T-1).
+        let frames = parse_play_frames(&out);
+        assert_eq!(frames.len(), 13, "turn-0 frame + 12 turns");
+        for frame in &frames {
+            let turn = frame["turn"].as_i64().expect("turn field");
+            let hazards = frame["board"]["hazards"].as_array().expect("hazards array");
+            assert_eq!(
+                hazards.len() as i64,
+                turn,
+                "frame {turn}: hazard count after the turn"
+            );
+        }
+
+        // 3. No engine food: every frame's food is exactly the probe's
+        //    predicted set (never eaten — see `CliProbeMap`'s docs).
+        //    `minimum_food: 5` means any `spawn_food` call would show.
+        for frame in &frames {
+            let turn = frame["turn"].as_i64().expect("turn field");
+            let mut expected: Vec<(i64, i64)> = (0..turn)
+                .filter(|t| t % 4 == 0)
+                .map(|t| (10, t % 11))
+                .collect();
+            let mut actual: Vec<(i64, i64)> = frame["board"]["food"]
+                .as_array()
+                .expect("food array")
+                .iter()
+                .map(|p| (p["x"].as_i64().expect("x"), p["y"].as_i64().expect("y")))
+                .collect();
+            expected.sort();
+            actual.sort();
+            assert_eq!(
+                actual, expected,
+                "frame {turn}: food is not exactly the probe's placements"
+            );
+        }
+
+        // 4. The game reached the cap — the asserts above covered 12
+        //    rounds and were not vacuous.
+        assert_eq!(outcome.final_turn, 12, "{outcome:?}");
+    }
+
+    /// A board cell as `(x, y)`, the wire's coordinate projection.
+    type Cell = (i64, i64);
+
+    /// Board content projection shared by §3b: turn, food, on-board
+    /// hazards (wire order, stacked duplicates included) and living
+    /// snakes (id, health, head-first body). Latency, customizations,
+    /// names and the nested `game` object are deliberately ignored —
+    /// not board content.
+    #[derive(Debug, PartialEq, Eq)]
+    struct BoardSnapshot {
+        turn: i64,
+        food: Vec<Cell>,
+        hazards: Vec<Cell>,
+        snakes: Vec<SnakeSnapshot>,
+    }
+
+    /// One living snake in a [`BoardSnapshot`] (head-first body).
+    #[derive(Debug, PartialEq, Eq)]
+    struct SnakeSnapshot {
+        id: String,
+        health: i64,
+        body: Vec<Cell>,
+    }
+
+    fn snapshot(board: &BoardState) -> BoardSnapshot {
+        BoardSnapshot {
+            turn: board.turn as i64,
+            food: board
+                .food
+                .iter()
+                .map(|p| (p.x as i64, p.y as i64))
+                .collect(),
+            hazards: board
+                .on_board_hazards()
+                .map(|p| (p.x as i64, p.y as i64))
+                .collect(),
+            snakes: board
+                .snakes
+                .iter()
+                .filter(|s| !s.eliminated_cause.is_eliminated())
+                .map(|s| SnakeSnapshot {
+                    id: s.id.clone(),
+                    health: s.health as i64,
+                    body: s.body.iter().map(|p| (p.x as i64, p.y as i64)).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The same projection from an exported JSONL frame (the wire sends
+    /// only living snakes and `on_board_hazards()`, the same filters as
+    /// `snapshot`).
+    fn frame_snapshot(frame: &serde_json::Value) -> BoardSnapshot {
+        let point =
+            |p: &serde_json::Value| (p["x"].as_i64().expect("x"), p["y"].as_i64().expect("y"));
+        BoardSnapshot {
+            turn: frame["turn"].as_i64().expect("turn"),
+            food: frame["board"]["food"]
+                .as_array()
+                .expect("food array")
+                .iter()
+                .map(point)
+                .collect(),
+            hazards: frame["board"]["hazards"]
+                .as_array()
+                .expect("hazards array")
+                .iter()
+                .map(point)
+                .collect(),
+            snakes: frame["board"]["snakes"]
+                .as_array()
+                .expect("snakes array")
+                .iter()
+                .map(|s| SnakeSnapshot {
+                    id: s["id"].as_str().expect("id").to_string(),
+                    health: s["health"].as_i64().expect("health"),
+                    body: s["body"]
+                        .as_array()
+                        .expect("body array")
+                        .iter()
+                        .map(point)
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Rebuild the exact game the CLI built for `seed`: the same
+    /// `seeded_game` stream, the same snake-ID draws, DEV-2791's
+    /// `map_seed` draw at the same stream position, and the CLI's
+    /// board-relevant post-creation tail (`meta.settings` patch and the
+    /// #147 single-snake override). The timeout and royale patches are
+    /// board-neutral for Standard (no royale arm runs; the royale block
+    /// only feeds the wire) and are skipped deliberately.
+    fn reconstruct_map_game(
+        seed: i64,
+        map: &'static dyn GameMap,
+        cfg: &PlayConfig,
+        snake_names: &[&str],
+    ) -> color_eyre::Result<(EngineGame, rules::maps::MapSettings)> {
+        use rand::RngCore as _;
+        let (mut rng, game_id) = engine_core::seeded_game(seed as u64);
+        let snake_ids: Vec<String> = (0..snake_names.len())
+            .map(|_| {
+                let mut bytes = [0u8; 16];
+                rng.fill_bytes(&mut bytes);
+                uuid::Builder::from_random_bytes(bytes)
+                    .into_uuid()
+                    .to_string()
+            })
+            .collect();
+        let map_seed = rng.next_u64();
+        let map_settings = rules::maps::MapSettings {
+            standard: cfg.settings.clone(),
+            shrink_every_n_turns: cfg.royale_shrink,
+            rand: rules::maps::MapRand::Seeded(map_seed),
+        };
+        let initial_snakes: Vec<engine_core::InitialSnake> = snake_names
+            .iter()
+            .zip(&snake_ids)
+            .map(|(name, id)| engine_core::InitialSnake {
+                id: id.clone(),
+                name: name.to_string(),
+            })
+            .collect();
+        let mut game = engine_core::create_map_game(
+            game_id,
+            cfg.width,
+            cfg.height,
+            map,
+            &map_settings,
+            &initial_snakes,
+        )?;
+        game.meta.settings = cfg.settings.clone();
+        if snake_names.len() < 2 {
+            game.meta.game_over_rule = engine_core::GameOverRule::AllSnakesDead;
+        }
+        Ok((game, map_settings))
+    }
+
+    /// Drive the hook loop the way the CLI does, but independently: the
+    /// same stop check, the same pre-then-moves-then-advance order, and
+    /// `square_walk_server`'s move rule (every alive snake moves
+    /// `DIRECTION_CYCLE[turn % 4]`, in snake-ID order — mirroring
+    /// `collect_moves`: it zips `cfg.snakes` with `snake_ids` and skips
+    /// dead ones, same request set, same order).
+    fn drive_hook_loop_independently(
+        game: &mut EngineGame,
+        map: &'static dyn GameMap,
+        settings: &rules::maps::MapSettings,
+        snake_ids: &[String],
+        max_turns: Option<i32>,
+    ) -> color_eyre::Result<Vec<BoardSnapshot>> {
+        let mut frames = vec![snapshot(&game.board)];
+        while engine_core::stop_reason(game, max_turns).is_none() {
+            engine_core::pre_update_map_turn(game, map, settings)?;
+            let moves: Vec<(String, Direction)> = snake_ids
+                .iter()
+                .filter(|id| {
+                    game.board
+                        .snakes
+                        .iter()
+                        .any(|s| &s.id == *id && !s.eliminated_cause.is_eliminated())
+                })
+                .map(|id| (id.clone(), DIRECTION_CYCLE[game.board.turn as usize % 4]))
+                .collect();
+            engine_core::advance_map_turn(game, &moves, map, settings)?;
+            frames.push(snapshot(&game.board));
+        }
+        Ok(frames)
+    }
+
+    /// §3b's comparison body: the CLI run's exported frames equal the
+    /// independently driven boards, element for element.
+    fn assert_frames_match_driven_loop(
+        map_id: &str,
+        out: &[u8],
+        log: &[u8],
+        outcome: &super::super::GameOutcome,
+        driven: &[BoardSnapshot],
+    ) {
+        assert_no_client_warnings(log, map_id);
+        let frames = parse_play_frames(out);
+        assert_eq!(
+            frames.len(),
+            driven.len(),
+            "{map_id}: frame count (CLI {} vs driven {})",
+            frames.len(),
+            driven.len()
+        );
+        for (i, (frame, driven_frame)) in frames.iter().zip(driven).enumerate() {
+            assert_eq!(
+                &frame_snapshot(frame),
+                driven_frame,
+                "{map_id} frame {i}: the CLI loop and the independent hook loop diverged"
+            );
+        }
+        assert_eq!(
+            outcome.final_turn as usize,
+            driven.len() - 1,
+            "{map_id}: final turn"
+        );
+    }
+
+    /// §3b: the CLI loop ≡ an independently driven hook loop (the wiring
+    /// pin). Catches a wrong seed source (`MapRand::Seeded(0)`,
+    /// `Seeded(cfg.seed)`, a skipped or extra stream draw — frame 0's
+    /// placement/food diverges immediately), hooks in the wrong order or
+    /// not called, `spawn_food` still running for map games, settings
+    /// not reaching `MapSettings.standard`, and any second construction
+    /// site (the static rows go through the real `run_game`, registry
+    /// resolution included).
+    #[tokio::test]
+    async fn cli_map_frames_match_independently_driven_hook_loop() {
+        for map_id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The probe row through the private seam (an unregistered map).
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", None), &urls, &["A", "B"]);
+        cfg.settings = StandardSettings {
+            food_spawn_chance: 100,
+            minimum_food: 5,
+            hazard_damage_per_turn: 0,
+        };
+        cfg.max_turns = Some(12);
+        let client = SnakeHttpClient::new(cfg.timeout_ms, false);
+        let mut out = Vec::new();
+        let mut log = Vec::new();
+        let mut board = Vec::new();
+        let outcome = run_game_on_map(
+            &cfg,
+            Some(&CLI_PROBE),
+            &client,
+            Some(&mut out),
+            &mut log,
+            &mut board,
+        )
+        .await
+        .expect("game runs");
+
+        let (mut game, map_settings) =
+            reconstruct_map_game(cfg.seed, &CLI_PROBE, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+        let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+        let driven = drive_hook_loop_independently(
+            &mut game,
+            &CLI_PROBE,
+            &map_settings,
+            &snake_ids,
+            cfg.max_turns,
+        )
+        .expect("independent loop runs");
+        assert_frames_match_driven_loop("test_cli_probe", &out, &log, &outcome, &driven);
+    }
+
+    /// §4's board-content projection: a [`BoardSnapshot`] with the
+    /// seed-derived snake ids dropped — two seeds draw different ids
+    /// (`you.id`, `board.snakes[].id`, `game.id`), so a raw comparison
+    /// passes no matter what the map's RNG got. `latency` is dropped
+    /// with everything else not board content, matching the existing
+    /// replay test's strip convention.
+    #[derive(Debug, PartialEq, Eq)]
+    struct BoardProjection {
+        turn: i64,
+        food: Vec<Cell>,
+        hazards: Vec<Cell>,
+        snakes: Vec<(i64, Vec<Cell>)>,
+    }
+
+    impl From<BoardSnapshot> for BoardProjection {
+        fn from(s: BoardSnapshot) -> Self {
+            BoardProjection {
+                turn: s.turn,
+                food: s.food,
+                hazards: s.hazards,
+                snakes: s.snakes.into_iter().map(|s| (s.health, s.body)).collect(),
+            }
+        }
+    }
+
+    /// Two seeds produce different boards for a map game (projected to
+    /// board content — raw frames carry `you.id`, `board.snakes[].id`
+    /// and `game.id`, all drawn from the game seed, so raw comparison
+    /// passes no matter what the map's RNG got; the projection drops
+    /// exactly those fields, and `latency` with them). Together with
+    /// `cli_map_frames_match_independently_driven_hook_loop` this pins
+    /// "a seeded `MapRand` from the game seed".
+    #[tokio::test]
+    async fn map_games_with_different_seeds_differ() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg_a = config_for_mode(("standard", Some("hz_columns")), &urls, &["A", "B"]);
+        cfg_a.max_turns = Some(25);
+        let mut cfg_b = config_for_mode(("standard", Some("hz_columns")), &urls, &["A", "B"]);
+        cfg_b.seed = 43; // `PlayConfig.seed` is a plain `pub i64`
+        cfg_b.max_turns = Some(25);
+
+        let (out_a, log_a, _outcome_a) = run_with_output(&cfg_a).await;
+        let (out_b, log_b, _outcome_b) = run_with_output(&cfg_b).await;
+        assert_no_client_warnings(&log_a, "seed 42");
+        assert_no_client_warnings(&log_b, "seed 43");
+
+        let project = |out: &[u8]| {
+            parse_play_frames(out)
+                .iter()
+                .map(|frame| frame_snapshot(frame).into())
+                .collect::<Vec<BoardProjection>>()
+        };
+
+        let frames_a = project(&out_a);
+        let frames_b = project(&out_b);
+        assert_ne!(
+            frames_a, frames_b,
+            "seeds 42 and 43 produced identical hz_columns boards"
+        );
     }
 
     /// A map game's wire: `game.map` is the map id, the ruleset pair is

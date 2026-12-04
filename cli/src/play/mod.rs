@@ -424,6 +424,31 @@ async fn collect_moves(
 pub async fn run_game(
     cfg: &PlayConfig,
     client: &http::SnakeHttpClient,
+    output: Option<&mut dyn Write>,
+    log: &mut dyn Write,
+    board: &mut dyn Write,
+) -> Result<GameOutcome> {
+    // Resolve the registered map once; run_game_on_map never reads
+    // cfg.resolved.map (the map parameter is its single source).
+    let map = match cfg.resolved.map {
+        Some(map_id) => Some(
+            rules::maps::get_map(map_id)
+                .ok_or_else(|| eyre!("map '{map_id}' isn't available yet"))?,
+        ),
+        None => None,
+    };
+    run_game_on_map(cfg, map, client, output, log, board).await
+}
+
+/// `run_game` with the map already resolved: `Some` = a map-layer game
+/// (setup and every turn through the map's hooks, Go's
+/// `createNextBoardState` order), `None` = an engine-mode game
+/// (`create_initial_game` + `advance_turn`, unchanged). Private seam so
+/// tests can drive the real loop with an unregistered test map.
+async fn run_game_on_map(
+    cfg: &PlayConfig,
+    map: Option<&'static dyn rules::maps::GameMap>,
+    client: &http::SnakeHttpClient,
     mut output: Option<&mut dyn Write>,
     log: &mut dyn Write,
     board: &mut dyn Write,
@@ -433,7 +458,8 @@ pub async fn run_game(
     };
 
     // 1. Seeded RNG + game ID; snake IDs are drawn from the same stream
-    //    BEFORE create_initial_game consumes it (draw order is
+    //    BEFORE create_initial_game consumes it, and map games draw the
+    //    map seed from the same stream AFTER the snake IDs (draw order is
     //    load-bearing: the whole game is a function of the seed).
     let (mut rng, game_id) = engine_core::seeded_game(cfg.seed as u64);
     use rand::RngCore as _;
@@ -456,32 +482,39 @@ pub async fn run_game(
             name: spec.name.clone(),
         })
         .collect();
-    let mut game = match cfg.resolved.map {
-        Some(map_id) => {
-            let map = rules::maps::get_map(map_id)
-                .ok_or_else(|| eyre!("map '{map_id}' isn't available yet"))?;
-            // The map's setup RNG: a seed drawn from the game stream after
-            // the game and snake IDs (arena's seeded_game model — the whole
-            // game stays a pure function of `-r`). Go derives its map RNG
-            // from the CLI seed directly (`Settings.GetRand(0)`); arena's
-            // ChaCha8 stream is already the documented divergence, so this
-            // keeps the property Go guarantees — same seed, same game —
-            // without replaying the game-ID bytes.
+    // The map pair for map-layer games: the map and its settings, with
+    // the map's RNG seed drawn from the game stream after the game and
+    // snake IDs (arena's seeded_game model — the whole game stays a pure
+    // function of `-r`). Go derives its map RNG from the CLI seed
+    // directly (`Settings.GetRand(0)`); arena's ChaCha8 stream is
+    // already the documented divergence, so this keeps the property Go
+    // guarantees — same seed, same game — without replaying the
+    // game-ID bytes. Per turn, the map's randomness is
+    // `MapSettings.rand.rand_for(turn)` = ChaCha8(`map_seed + turn`),
+    // Go's `GetRand(turn)` shape, with ChaCha8 in place of `math/rand`
+    // as the documented divergence. Same `-r` gives the same
+    // `map_seed`, so the same game.
+    let map_turns: Option<(&'static dyn rules::maps::GameMap, rules::maps::MapSettings)> =
+        map.map(|map| {
             let map_seed = rng.next_u64();
-            let map_settings = rules::maps::MapSettings {
-                standard: cfg.settings.clone(),
-                shrink_every_n_turns: cfg.royale_shrink,
-                rand: rules::maps::MapRand::Seeded(map_seed),
-            };
-            engine_core::create_map_game(
-                game_id,
-                cfg.width,
-                cfg.height,
+            (
                 map,
-                &map_settings,
-                &initial_snakes,
-            )?
-        }
+                rules::maps::MapSettings {
+                    standard: cfg.settings.clone(),
+                    shrink_every_n_turns: cfg.royale_shrink,
+                    rand: rules::maps::MapRand::Seeded(map_seed),
+                },
+            )
+        });
+    let mut game = match &map_turns {
+        Some((map, map_settings)) => engine_core::create_map_game(
+            game_id,
+            cfg.width,
+            cfg.height,
+            *map,
+            map_settings,
+            &initial_snakes,
+        )?,
         None => engine_core::create_initial_game(
             &mut rng,
             game_id,
@@ -633,6 +666,12 @@ pub async fn run_game(
         let turn_deadline = (cfg.duration_ms > 0)
             .then(|| std::time::Instant::now() + std::time::Duration::from_millis(cfg.duration_ms));
 
+        // Go createNextBoardState: PreUpdateBoard runs before the move
+        // requests, so snakes see the pre-updated board.
+        if let Some((map, map_settings)) = &map_turns {
+            engine_core::pre_update_map_turn(&mut game, *map, map_settings)?;
+        }
+
         let results = collect_moves(
             &game,
             cfg,
@@ -673,7 +712,16 @@ pub async fn run_game(
             );
         }
 
-        engine_core::advance_turn(&mut game, &moves, &mut rng)?;
+        match &map_turns {
+            // Ruleset stages, then PostUpdateBoard, then turn += 1 — no
+            // engine spawn_food (the map's hooks own food).
+            Some((map, map_settings)) => {
+                engine_core::advance_map_turn(&mut game, &moves, *map, map_settings)?;
+            }
+            None => {
+                engine_core::advance_turn(&mut game, &moves, &mut rng)?;
+            }
+        }
 
         print_board(&game, cfg, &customizations, log, board);
         if let Some(srv) = board_srv.as_mut() {

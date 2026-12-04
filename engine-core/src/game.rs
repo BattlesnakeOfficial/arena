@@ -329,18 +329,20 @@ fn game_from_board(
 
 /// Create a game whose initial board comes from the map layer — the
 /// CLI's `-m hz_*` map games (DEV-2791). `setup_board` places snakes,
-/// food and the map's static hazards; the game then runs the standard
-/// turn pipeline unchanged: hazard damage flows through the shared
-/// `damage_hazards` stage each turn and food spawns via `spawn_food`,
-/// which for Standard is the same `maybe_spawn_food` the map's
-/// `post_update_board` hook performs. The mode is Standard, fixed by
-/// this signature — map games are the standard ruleset with a map-built
-/// board (the CLI's resolution table pairs them with `-g standard`
-/// only); a future solo/royale+map card adds its own wiring
-/// deliberately. The standard settings come from the caller's
-/// `MapSettings` (hazard damage 14 by default, Go's map-game value),
-/// NOT `mode_rules(Standard)`'s inert 15. The per-turn map hooks are
-/// not run by the engine (dynamic maps are later cards).
+/// food and the map's static hazards; callers then drive the game
+/// through `pre_update_map_turn` / `advance_map_turn` (Go's
+/// `createNextBoardState` order): the map's pre hook before the move
+/// requests, the standard ruleset stages (`apply_turn`) between the
+/// hooks, the map's post hook after them, and never `spawn_food` — a
+/// map game's food comes from its own hooks. `advance_turn` stays
+/// correct for this game's *stages* (DEV-2791's driver-vs-engine
+/// consistency test relies on that) but isn't the map game loop. The
+/// mode is Standard, fixed by this signature — map games are the
+/// standard ruleset with a map-built board (the CLI's resolution table
+/// pairs them with `-g standard` only); a future solo/royale+map card
+/// adds its own wiring deliberately. The standard settings come from
+/// the caller's `MapSettings` (hazard damage 14 by default, Go's
+/// map-game value), NOT `mode_rules(Standard)`'s inert 15.
 pub fn create_map_game(
     game_id: Uuid,
     width: i32,
@@ -447,8 +449,9 @@ fn royale_settings(game: &EngineGame) -> color_eyre::Result<RoyaleSettings> {
 /// spawn food for the next turn. This sequence is the engine's contract —
 /// every game loop must run all three, in this order (arena once shipped
 /// with food spawning missing from the live path) — so it lives here, not
-/// in each caller. Returns the IDs of snakes that ate this turn
-/// (see [`apply_turn`]).
+/// in each caller. Map-layer games use `advance_map_turn` instead (the
+/// map's post hook replaces `spawn_food`). Returns the IDs of snakes that
+/// ate this turn (see [`apply_turn`]).
 pub fn advance_turn(
     game: &mut EngineGame,
     moves: &[(String, Direction)],
@@ -460,10 +463,68 @@ pub fn advance_turn(
     Ok(fed)
 }
 
+/// Map-layer games (`create_map_game`), step 1 of a turn: the map's
+/// `pre_update_board` hook — Go `createNextBoardState`'s
+/// `maps.PreUpdateBoard`, which runs BEFORE the move requests so snakes
+/// see the pre-updated board. Callers request moves from `game.board`
+/// after this returns, then call [`advance_map_turn`].
+pub fn pre_update_map_turn(
+    game: &mut EngineGame,
+    map: &dyn rules::maps::GameMap,
+    settings: &rules::maps::MapSettings,
+) -> color_eyre::Result<()> {
+    map.pre_update_board(&mut game.board, settings)
+        .map_err(|error| eyre!("Error pre-updating board with game map: {error}"))
+}
+
+/// Map-layer games, step 2: Go's order after the move requests —
+/// the standard ruleset stages ([`apply_turn`], unchanged), the map's
+/// `post_update_board` hook, then `board.turn += 1`. The engine's
+/// `spawn_food` is NOT called: a map game's food comes from its own
+/// hooks. Returns the IDs of snakes that ate this turn (see
+/// [`apply_turn`]).
+///
+/// The post hook runs before the increment and derives its RNG from
+/// the pre-increment turn (`settings.rand_for(board.turn)`), as in Go.
+///
+/// Errors (never panics) when the game is not a map game's shape:
+/// a mode other than Standard, or `game.meta.settings !=
+/// settings.standard`. The guards run before any mutation, so a
+/// refused call leaves the board untouched.
+pub fn advance_map_turn(
+    game: &mut EngineGame,
+    moves: &[(String, Direction)],
+    map: &dyn rules::maps::GameMap,
+    settings: &rules::maps::MapSettings,
+) -> color_eyre::Result<Vec<String>> {
+    if game.meta.mode != GameMode::Standard {
+        return Err(eyre!(
+            "map '{}' turns run on the standard ruleset only (game mode {:?})",
+            map.id(),
+            game.meta.mode
+        ));
+    }
+    if game.meta.settings != settings.standard {
+        return Err(eyre!(
+            "map '{}' settings drifted from the game's standard settings ({:?} vs {:?})",
+            map.id(),
+            settings.standard,
+            game.meta.settings
+        ));
+    }
+    let fed = apply_turn(game, moves)?;
+    map.post_update_board(&mut game.board, settings)
+        .map_err(|error| eyre!("Error post-updating board with game map: {error}"))?;
+    game.board.turn += 1;
+    Ok(fed)
+}
+
 /// Run a complete game with random moves, returning placements.
 ///
 /// The runner drives the production `advance_turn` pipeline, so tests of it
-/// exercise the exact path the server game runner and CLI `play` use.
+/// exercise the exact path the server game runner and CLI `play` use for
+/// engine-mode (non-map) games (map games run through
+/// `pre_update_map_turn`/`advance_map_turn`).
 pub fn run_game_with_random_moves(
     mut game: EngineGame,
     rng: &mut impl Rng,
@@ -1543,5 +1604,392 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("TooManySnakes"), "{message}");
+    }
+
+    // ------------------------------------------------------------------
+    // Map-turn entry points (DEV-2806): `pre_update_map_turn` /
+    // `advance_map_turn` — Go's `createNextBoardState` order for map
+    // games. Test-local maps only; none is registered.
+    // ------------------------------------------------------------------
+
+    fn map_turn_settings(
+        standard: StandardSettings,
+        rand: rules::maps::MapRand,
+    ) -> rules::maps::MapSettings {
+        rules::maps::MapSettings {
+            standard,
+            shrink_every_n_turns: 25,
+            rand,
+        }
+    }
+
+    /// The common §1 settings: 11x11, two snakes, `MapRand::Min` unless
+    /// the caller overrides the rand.
+    fn map_game_min(
+        map: &'static dyn rules::maps::GameMap,
+    ) -> (EngineGame, rules::maps::MapSettings) {
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        (test_map_game(map, &settings), settings)
+    }
+
+    fn test_map_game(
+        map: &'static dyn rules::maps::GameMap,
+        settings: &rules::maps::MapSettings,
+    ) -> EngineGame {
+        create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            map,
+            settings,
+            &[
+                InitialSnake {
+                    id: "s0".into(),
+                    name: "Snake 0".into(),
+                },
+                InitialSnake {
+                    id: "s1".into(),
+                    name: "Snake 1".into(),
+                },
+            ],
+        )
+        .expect("valid map game")
+    }
+
+    fn test_meta() -> rules::maps::MapMeta {
+        rules::maps::MapMeta {
+            name: "Test",
+            author: "engine-core tests",
+            description: "test-local map, never registered",
+            version: 1,
+            min_players: 0,
+            max_players: 0,
+            board_sizes: rules::maps::BoardSizes::Any,
+            tags: &[],
+        }
+    }
+
+    /// Standard setup with the food cleared — every §1 test map's setup
+    /// base, so a test's food assertions see only what its own hooks add.
+    fn cleared_standard_setup(
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &rules::maps::MapSettings,
+    ) -> Result<BoardState, rules::RulesError> {
+        let mut board = rules::maps::get_map("standard")
+            .unwrap()
+            .setup_board(width, height, snake_ids, settings)?;
+        board.food.clear();
+        Ok(board)
+    }
+
+    /// CYCLE moves for the alive snakes of a map game, the module's
+    /// scripted rule (snake index in board order, `CYCLE[(t + i) % 4]`).
+    fn cycle_turn_moves(game: &EngineGame) -> Vec<(String, Direction)> {
+        game.board
+            .snakes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.eliminated_cause.is_eliminated())
+            .map(|(i, s)| (s.id.clone(), CYCLE[(game.board.turn as usize + i) % 4]))
+            .collect()
+    }
+
+    /// A map whose `post_update_board` records the pre-increment turn as
+    /// food at `(turn, 0)`.
+    struct PostTurnFoodMap;
+
+    impl rules::maps::GameMap for PostTurnFoodMap {
+        fn id(&self) -> &'static str {
+            "test_post_turn_food"
+        }
+        fn meta(&self) -> rules::maps::MapMeta {
+            test_meta()
+        }
+        fn setup_board(
+            &self,
+            width: i32,
+            height: i32,
+            snake_ids: &[String],
+            settings: &rules::maps::MapSettings,
+        ) -> Result<BoardState, rules::RulesError> {
+            cleared_standard_setup(width, height, snake_ids, settings)
+        }
+        fn post_update_board(
+            &self,
+            board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), rules::RulesError> {
+            board.food.push(Point::new(board.turn, 0));
+            Ok(())
+        }
+    }
+
+    /// A map whose `pre_update_board` pushes a hazard at `(turn, 5)`.
+    struct PreHazardMap;
+
+    impl rules::maps::GameMap for PreHazardMap {
+        fn id(&self) -> &'static str {
+            "test_pre_hazard"
+        }
+        fn meta(&self) -> rules::maps::MapMeta {
+            test_meta()
+        }
+        fn setup_board(
+            &self,
+            width: i32,
+            height: i32,
+            snake_ids: &[String],
+            settings: &rules::maps::MapSettings,
+        ) -> Result<BoardState, rules::RulesError> {
+            cleared_standard_setup(width, height, snake_ids, settings)
+        }
+        fn pre_update_board(
+            &self,
+            board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), rules::RulesError> {
+            board.hazards.push(Point::new(board.turn, 5));
+            Ok(())
+        }
+    }
+
+    /// A map whose hooks refuse with `Ruleset("boom")`.
+    struct FailingMap;
+
+    impl rules::maps::GameMap for FailingMap {
+        fn id(&self) -> &'static str {
+            "test_failing"
+        }
+        fn meta(&self) -> rules::maps::MapMeta {
+            test_meta()
+        }
+        fn setup_board(
+            &self,
+            width: i32,
+            height: i32,
+            snake_ids: &[String],
+            settings: &rules::maps::MapSettings,
+        ) -> Result<BoardState, rules::RulesError> {
+            cleared_standard_setup(width, height, snake_ids, settings)
+        }
+        fn pre_update_board(
+            &self,
+            _board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), rules::RulesError> {
+            Err(rules::RulesError::Ruleset("boom".into()))
+        }
+        fn post_update_board(
+            &self,
+            _board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), rules::RulesError> {
+            Err(rules::RulesError::Ruleset("boom".into()))
+        }
+    }
+
+    /// `advance_map_turn` never runs the engine's `spawn_food`: the
+    /// empty map's hooks are no-ops, so five hook-loop turns leave the
+    /// board foodless even at `minimum_food: 5`, while one engine
+    /// `advance_turn` on the same starting game tops the board up to
+    /// five (the top-up path is deterministic; the chance roll at 100
+    /// is effectively 99% and is NOT what the control relies on).
+    #[test]
+    fn advance_map_turn_never_spawns_engine_food() {
+        let map = rules::maps::get_map("empty").unwrap();
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 100,
+                minimum_food: 5,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let mut game = test_map_game(map, &settings);
+        let control = game.clone();
+
+        for _ in 0..5 {
+            pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+            let moves = cycle_turn_moves(&game);
+            advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+            assert!(
+                game.board.food.is_empty(),
+                "map turn spawned food: {:?}",
+                game.board.food
+            );
+        }
+
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let mut engine_game = control;
+        let moves = cycle_turn_moves(&engine_game);
+        advance_turn(&mut engine_game, &moves, &mut rng).expect("engine turn runs");
+        assert!(
+            engine_game.board.food.len() >= 5,
+            "control lost the minimum_food top-up: {:?}",
+            engine_game.board.food
+        );
+    }
+
+    /// The post hook runs before the turn increment and sees the
+    /// pre-increment turn: after a call made at turn `t`, the recorded
+    /// food is `(t, 0)` and the board turn is `t + 1`.
+    #[test]
+    fn advance_map_turn_runs_post_hook_before_the_increment() {
+        static POST_TURN_FOOD: PostTurnFoodMap = PostTurnFoodMap;
+        let map = &POST_TURN_FOOD as &'static dyn rules::maps::GameMap;
+        let (mut game, settings) = map_game_min(map);
+
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        let moves = cycle_turn_moves(&game);
+        advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+
+        assert_eq!(game.board.turn, 1);
+        assert!(
+            game.board.food.contains(&Point::new(0, 0)),
+            "post hook saw the pre-increment turn: {:?}",
+            game.board.food
+        );
+    }
+
+    /// `pre_update_map_turn` runs only the pre hook: the hazard lands,
+    /// the turn counter and the snakes are untouched.
+    #[test]
+    fn pre_update_map_turn_runs_only_the_pre_hook() {
+        static PRE_HAZARD: PreHazardMap = PreHazardMap;
+        let map = &PRE_HAZARD as &'static dyn rules::maps::GameMap;
+        let (mut game, settings) = map_game_min(map);
+        let before = game.board.clone();
+
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+
+        assert!(game.board.hazards.contains(&Point::new(0, 5)));
+        assert_eq!(game.board.turn, before.turn);
+        assert_eq!(game.board.snakes, before.snakes);
+    }
+
+    /// The mode guard: a Royale game refuses with the mode named, before
+    /// any mutation — the board is untouched.
+    #[test]
+    fn advance_map_turn_refuses_non_standard_modes() {
+        let map = rules::maps::get_map("standard").unwrap();
+        let (mut rng, game_id) = seeded_game(0);
+        let snakes = vec![
+            InitialSnake {
+                id: "s0".into(),
+                name: "Snake 0".into(),
+            },
+            InitialSnake {
+                id: "s1".into(),
+                name: "Snake 1".into(),
+            },
+        ];
+        let mut game = create_initial_game(&mut rng, game_id, 11, 11, GameMode::Royale, &snakes)
+            .expect("valid royale game");
+        let before = game.board.clone();
+        // Matching settings, so the refusal is the mode guard's, not the
+        // drift guard's.
+        let settings = map_turn_settings(game.meta.settings.clone(), rules::maps::MapRand::Min);
+
+        let error =
+            advance_map_turn(&mut game, &[], map, &settings).expect_err("royale must refuse");
+        let message = format!("{error:#}");
+        assert!(message.contains("standard ruleset only"), "{message}");
+        assert_eq!(
+            game.board, before,
+            "a refused call must not mutate the board"
+        );
+    }
+
+    /// The drift guard: `game.meta.settings` diverging from
+    /// `settings.standard` refuses before any mutation.
+    #[test]
+    fn advance_map_turn_refuses_settings_drift() {
+        static POST_TURN_FOOD: PostTurnFoodMap = PostTurnFoodMap;
+        let map = &POST_TURN_FOOD as &'static dyn rules::maps::GameMap;
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let mut game = test_map_game(map, &settings);
+        game.meta.settings.hazard_damage_per_turn = 15;
+        let before = game.board.clone();
+
+        let error = advance_map_turn(&mut game, &[], map, &settings)
+            .expect_err("drifted settings must refuse");
+        let message = format!("{error:#}");
+        assert!(message.contains("settings drifted"), "{message}");
+        assert_eq!(
+            game.board, before,
+            "a refused call must not mutate the board"
+        );
+    }
+
+    /// Hook errors surface with Go's wrapper text and the inner
+    /// `RulesError`'s `Display` — never a Debug variant name.
+    #[test]
+    fn map_hook_errors_use_go_wrapper_text() {
+        static FAILING: FailingMap = FailingMap;
+        let map = &FAILING as &'static dyn rules::maps::GameMap;
+        let (mut game, settings) = map_game_min(map);
+
+        let pre_error =
+            pre_update_map_turn(&mut game, map, &settings).expect_err("the pre hook must refuse");
+        assert_eq!(
+            pre_error.to_string(),
+            "Error pre-updating board with game map: boom"
+        );
+
+        let post_error = advance_map_turn(&mut game, &[], map, &settings)
+            .expect_err("the post hook must refuse");
+        let message = post_error.to_string();
+        assert_eq!(message, "Error post-updating board with game map: boom");
+        assert!(!message.contains("Ruleset("), "{message}");
+    }
+
+    /// Engine half of the seed pin: two map seeds through the same
+    /// hook loop produce different games (the CLI's `-r` reaches the
+    /// map's `MapRand` via the `map_seed` draw).
+    #[test]
+    fn different_map_seeds_produce_different_games() {
+        let map = rules::maps::get_map("standard").unwrap();
+        let run = |seed: u64| {
+            let settings = map_turn_settings(
+                StandardSettings {
+                    food_spawn_chance: 15,
+                    minimum_food: 1,
+                    hazard_damage_per_turn: 14,
+                },
+                rules::maps::MapRand::Seeded(seed),
+            );
+            let mut game = test_map_game(map, &settings);
+            let mut frames = vec![game.board.clone()];
+            for _ in 0..5 {
+                pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+                let moves = cycle_turn_moves(&game);
+                advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+                frames.push(game.board.clone());
+            }
+            frames
+        };
+
+        let frames_a = run(7);
+        let frames_b = run(42);
+        assert_ne!(
+            frames_a, frames_b,
+            "map seeds 7 and 42 produced identical games"
+        );
     }
 }
