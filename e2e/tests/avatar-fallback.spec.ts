@@ -76,7 +76,7 @@ test('failed avatars fall back on every user-avatar surface', async ({ authentic
 
 test('missing avatar URLs render fallbacks without image requests', async ({ authenticatedPage, mockUser }) => {
   try {
-    await query('UPDATE users SET github_avatar_url = NULL WHERE github_login = $1', [mockUser.login]);
+    await query('UPDATE github_identities SET github_avatar_url = NULL WHERE user_id = (SELECT user_id FROM users WHERE username = $1)', [mockUser.login]);
 
     await authenticatedPage.goto('/');
     await expectFallback(authenticatedPage, '.nav-avatar', 'T');
@@ -87,7 +87,7 @@ test('missing avatar URLs render fallbacks without image requests', async ({ aut
     await expectFallback(authenticatedPage, '.profile-head .avatar', 'T');
   } finally {
     await query(
-      'UPDATE users SET github_avatar_url = $1 WHERE github_login = $2',
+      'UPDATE github_identities SET github_avatar_url = $1 WHERE user_id = (SELECT user_id FROM users WHERE username = $2)',
       ['https://example.com/avatar.png', mockUser.login],
     );
   }

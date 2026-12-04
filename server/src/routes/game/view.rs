@@ -626,11 +626,8 @@ mod tests {
     fn user_with_themes(theater: &str, site: &str) -> crate::models::user::User {
         crate::models::user::User {
             user_id: game_id(),
-            external_github_id: 1,
-            github_login: "tester".to_string(),
-            github_avatar_url: None,
-            github_name: None,
-            github_email: None,
+            username: "tester".to_string(),
+            avatar_url: None,
             display_name: None,
             pronouns: String::new(),
             country: String::new(),

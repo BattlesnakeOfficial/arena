@@ -9,7 +9,7 @@ test('admin creates a private leaderboard and a player joins it with the invite 
   };
   const name = `Private League ${testInfo.workerIndex} ${Date.now()}`;
   const snakeName = `Private LB Snake ${Date.now()}`;
-  await query('UPDATE users SET is_admin = true WHERE github_login = $1', [mockUser.login]);
+  await query('UPDATE users SET is_admin = true WHERE username = $1', [mockUser.login]);
   await page.setViewportSize({ width: 375, height: 812 });
 
   try {

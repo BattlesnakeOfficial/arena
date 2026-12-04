@@ -155,7 +155,7 @@ async fn cli_callback_renders_token_page_without_url_secret(pool: PgPool) {
 
     // The shown secret is the freshly minted, valid token.
     let user_id: Uuid = sqlx::query_scalar!(
-        "SELECT user_id FROM users WHERE external_github_id = $1",
+        "SELECT user_id FROM github_identities WHERE github_id = $1",
         MOCK_GITHUB_ID
     )
     .fetch_one(&pool)
@@ -251,8 +251,8 @@ async fn web_login_rotates_session_and_reissues_cookie(pool: PgPool) {
     // Find the rotated row.
     let new_session_id: Uuid = sqlx::query_scalar!(
         "SELECT s.session_id FROM sessions s
-         JOIN users u ON u.user_id = s.user_id
-         WHERE u.external_github_id = $1
+         JOIN github_identities u ON u.user_id = s.user_id
+         WHERE u.github_id = $1
          ORDER BY s.created_at DESC
          LIMIT 1",
         MOCK_GITHUB_ID
@@ -462,7 +462,7 @@ async fn user_authenticated_event_carries_new_user(pool: PgPool) {
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let user_id: Uuid = sqlx::query_scalar!(
-        "SELECT user_id FROM users WHERE external_github_id = $1",
+        "SELECT user_id FROM github_identities WHERE github_id = $1",
         MOCK_GITHUB_ID
     )
     .fetch_one(&pool)
@@ -536,7 +536,7 @@ async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let user_id: Uuid =
-        sqlx::query_scalar("SELECT user_id FROM users WHERE external_github_id = $1")
+        sqlx::query_scalar("SELECT user_id FROM github_identities WHERE github_id = $1")
             .bind(MOCK_GITHUB_ID)
             .fetch_one(&pool)
             .await
@@ -555,4 +555,138 @@ async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
     assert_eq!(events[0].get("snakes").map(String::as_str), Some("1"));
     assert_eq!(events[0].get("grants").map(String::as_str), Some("1"));
     assert!(!events[0].contains_key("play_username"));
+}
+
+/// A user already holding `username`, linked to some other GitHub account.
+async fn seed_user_with_username(pool: &PgPool, username: &str, github_id: i64) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (username, external_github_id, github_login) VALUES ($1, $2, $1)
+         RETURNING user_id",
+    )
+    .bind(username)
+    .bind(github_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn flash_of(pool: &PgPool, session_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
+        .bind(session_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn first_login_creates_user_and_identity_named_after_the_login(pool: PgPool) {
+    let github = github_mocks().await;
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let (username, identity_login, avatar): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT u.username, gi.github_login, gi.github_avatar_url
+         FROM github_identities gi JOIN users u ON u.user_id = gi.user_id
+         WHERE gi.github_id = $1",
+    )
+    .bind(MOCK_GITHUB_ID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(username, "cli-login");
+    assert_eq!(identity_login, "cli-login");
+    assert_eq!(avatar.as_deref(), Some("https://example.com/a.png"));
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgPool) {
+    let github = github_mocks().await;
+    // The arena user already exists under a different handle, linked to the
+    // mock GitHub account whose login has since changed to `cli-login`.
+    let user_id = seed_user_with_username(&pool, "old-handle", MOCK_GITHUB_ID).await;
+    sqlx::query(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, 'old-handle')",
+    )
+    .bind(user_id)
+    .bind(MOCK_GITHUB_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        username, "old-handle",
+        "decision 5: GitHub renames never rename"
+    );
+    let identity_login: String =
+        sqlx::query_scalar("SELECT github_login FROM github_identities WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(identity_login, "cli-login");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+}
+
+/// Shared assertions for a refused login whose GitHub login collides with
+/// an existing arena username.
+async fn assert_username_taken_refusal(pool: &PgPool, is_cli: bool) {
+    let github = github_mocks().await;
+    seed_user_with_username(pool, "CLI-Login", 7_777_001).await;
+    let fx = Fixture::new(pool.clone(), &github, is_cli).await;
+
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    // The flash lands on the pre-login (unrotated) session.
+    let flash = flash_of(pool, fx.session_id).await.unwrap_or_default();
+    assert!(flash.contains("already taken"), "flash: {flash:?}");
+    assert!(flash.contains("cli-login"), "flash: {flash:?}");
+    assert!(
+        !flash.contains("Successfully logged in"),
+        "flash: {flash:?}"
+    );
+
+    let identities =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_identities WHERE github_id = $1")
+            .bind(MOCK_GITHUB_ID)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(identities, 0);
+    let users =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE external_github_id = $1")
+            .bind(MOCK_GITHUB_ID)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(users, 0);
+    // No token minted: the refusal returns before the CLI branch.
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM api_tokens").await, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn web_login_whose_username_is_taken_is_refused_with_a_flash(pool: PgPool) {
+    assert_username_taken_refusal(&pool, false).await;
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn cli_login_whose_username_is_taken_mints_no_token(pool: PgPool) {
+    assert_username_taken_refusal(&pool, true).await;
 }

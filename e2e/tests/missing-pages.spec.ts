@@ -49,7 +49,7 @@ test.describe('Missing pages', () => {
     const [tournament] = await query<{ tournament_id: string }>(
       `INSERT INTO tournaments (user_id, name, description, visibility)
        SELECT user_id, 'Unlisted tournament test', 'Unlisted secret description', 'participants_only'
-       FROM users WHERE github_login = $1 RETURNING tournament_id`,
+       FROM users WHERE username = $1 RETURNING tournament_id`,
       [mockUser.login],
     );
     // Anonymous page has no session: name + sign-in prompt, nothing else.

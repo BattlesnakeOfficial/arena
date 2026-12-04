@@ -2577,7 +2577,14 @@ mod email_tests {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668003, true).await;
         let user_id = session_user_id(&pool, admin).await;
-        sqlx::query!("UPDATE users SET github_email = 'github@example.com', notification_email = 'override@example.com' WHERE user_id = $1", user_id).execute(&pool).await?;
+        sqlx::query!(
+            "UPDATE users SET notification_email = 'override@example.com' WHERE user_id = $1",
+            user_id
+        )
+        .execute(&pool)
+        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_id, Some("github@example.com"))
+            .await;
         let before = domain_counts(&pool).await?;
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2643,12 +2650,12 @@ mod email_tests {
         let mut state = AppState::test_from_pool(pool.clone());
         let github_admin = create_user_session(&pool, 1668007, true).await;
         let github_user = session_user_id(&pool, github_admin).await;
-        sqlx::query!(
-            "UPDATE users SET github_email = 'admin@example.com' WHERE user_id = $1",
-            github_user
+        crate::routes::test_support::set_github_email(
+            &pool,
+            github_user,
+            Some("admin@example.com"),
         )
-        .execute(&pool)
-        .await?;
+        .await;
         let request_id = sqlx::query_scalar!("INSERT INTO notification_email_requests (user_id, email) VALUES ($1, $2) RETURNING request_id", github_user, "pending@example.com").fetch_one(&pool).await?;
         sqlx::query!(
             "UPDATE users SET pending_notification_email_request_id = $2 WHERE user_id = $1",
@@ -2717,12 +2724,8 @@ mod email_tests {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668004, true).await;
         let user_id = session_user_id(&pool, admin).await;
-        sqlx::query!(
-            "UPDATE users SET github_email = 'admin@example.com' WHERE user_id = $1",
-            user_id
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_id, Some("admin@example.com"))
+            .await;
         let response = request(
             &state,
             Some(admin),
@@ -2750,12 +2753,8 @@ mod email_tests {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668005, true).await;
         let user_id = session_user_id(&pool, admin).await;
-        sqlx::query!(
-            "UPDATE users SET github_email = 'admin@example.com' WHERE user_id = $1",
-            user_id
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_id, Some("admin@example.com"))
+            .await;
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v3/example.test/messages"))
@@ -2794,12 +2793,8 @@ mod email_tests {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668006, true).await;
         let user_id = session_user_id(&pool, admin).await;
-        sqlx::query!(
-            "UPDATE users SET github_email = 'admin@example.com' WHERE user_id = $1",
-            user_id
-        )
-        .execute(&pool)
-        .await?;
+        crate::routes::test_support::set_github_email(&pool, user_id, Some("admin@example.com"))
+            .await;
         sqlx::query(
             r#"CREATE FUNCTION reject_admin_test_commit() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN RAISE EXCEPTION 'commit <blocked>'; END; $$"#,

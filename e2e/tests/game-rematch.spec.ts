@@ -2,7 +2,7 @@ import { test, expect, createMockUser } from '../fixtures/test';
 import { query } from '../fixtures/db';
 
 async function userId(login: string): Promise<string> {
-  const rows = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [login]);
+  const rows = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [login]);
   return rows[0].user_id;
 }
 

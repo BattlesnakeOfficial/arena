@@ -7,7 +7,7 @@ test('admin browses email catalog and previews at mobile width', async ({ authen
     await authenticatedPage.screenshot({ path, fullPage: true });
     await testInfo.attach(name, { path, contentType: 'image/png' });
   };
-  await query('UPDATE users SET is_admin = true WHERE github_login = $1', [mockUser.login]);
+  await query('UPDATE users SET is_admin = true WHERE username = $1', [mockUser.login]);
   await authenticatedPage.setViewportSize({ width: 375, height: 812 });
   await authenticatedPage.goto('/admin');
   await authenticatedPage.getByRole('link', { name: 'Emails' }).click();
@@ -40,7 +40,7 @@ test('admin browses email catalog and previews at mobile width', async ({ authen
 });
 
 test('admin catalog and previews navigate without JavaScript', async ({ browser, authenticatedPage, mockUser }) => {
-  await query('UPDATE users SET is_admin = true WHERE github_login = $1', [mockUser.login]);
+  await query('UPDATE users SET is_admin = true WHERE username = $1', [mockUser.login]);
   const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 375, height: 812 } });
   try {
     await context.addCookies(await authenticatedPage.context().cookies());

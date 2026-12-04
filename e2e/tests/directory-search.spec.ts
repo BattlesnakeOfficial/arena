@@ -6,17 +6,17 @@ test('public snake search is literal, case-insensitive, paginated, and excludes 
   await query(
     `INSERT INTO battlesnakes (user_id, name, url, visibility)
      SELECT u.user_id, $2 || ' ' || to_char(i, 'FM000'), 'https://example.com/search', 'public'
-     FROM users u CROSS JOIN generate_series(1, 51) i WHERE u.github_login = $1`,
+     FROM users u CROSS JOIN generate_series(1, 51) i WHERE u.username = $1`,
     [mockUser.login, term],
   );
   await query(
     `INSERT INTO battlesnakes (user_id, name, url, visibility)
-     SELECT user_id, $2, 'https://example.com/private', 'private' FROM users WHERE github_login = $1`,
+     SELECT user_id, $2, 'https://example.com/private', 'private' FROM users WHERE username = $1`,
     [mockUser.login, `${term} private`],
   );
   await query(
     `INSERT INTO battlesnakes (user_id, name, url, visibility)
-     SELECT user_id, $2, 'https://example.com/decoy', 'public' FROM users WHERE github_login = $1`,
+     SELECT user_id, $2, 'https://example.com/decoy', 'public' FROM users WHERE username = $1`,
     [mockUser.login, term.replace('%_', 'anything')],
   );
 
@@ -62,7 +62,7 @@ test('player search preserves its query across filters and pages and searches ha
     await query(
       `INSERT INTO battlesnakes (user_id, name, url)
        SELECT user_id, 'Search entry', 'https://example.com/search'
-       FROM users WHERE user_id = ANY($1::uuid[]) AND github_login <> $2`,
+       FROM users WHERE user_id = ANY($1::uuid[]) AND username <> $2`,
       [ids, `${loginPrefix}-52`],
     );
     await query(

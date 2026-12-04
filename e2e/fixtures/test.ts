@@ -38,28 +38,29 @@ export function createMockUser(prefix: string = 'testuser'): MockUser {
 }
 
 /**
- * Delete a user created via mock OAuth by their github_login.
+ * Delete a user created via mock OAuth by their username (the mock login;
+ * deleting the user cascades its github_identities row).
  * Used for cleanup after tests that use the mock OAuth flow.
  */
-async function deleteUserByGithubLogin(githubLogin: string): Promise<void> {
+async function deleteUserByUsername(username: string): Promise<void> {
   // Delete sessions first (foreign key constraint)
   await query(`
     DELETE FROM sessions
     WHERE user_id IN (
-      SELECT user_id FROM users WHERE github_login = $1
+      SELECT user_id FROM users WHERE username = $1
     )
-  `, [githubLogin]);
+  `, [username]);
 
   // Delete battlesnakes owned by user
   await query(`
     DELETE FROM battlesnakes
     WHERE user_id IN (
-      SELECT user_id FROM users WHERE github_login = $1
+      SELECT user_id FROM users WHERE username = $1
     )
-  `, [githubLogin]);
+  `, [username]);
 
   // Delete the user
-  await query('DELETE FROM users WHERE github_login = $1', [githubLogin]);
+  await query('DELETE FROM users WHERE username = $1', [username]);
 }
 
 /**
@@ -142,7 +143,7 @@ export const test = base.extend<AuthFixtures>({
 
     // Cleanup all users created via loginAsUser
     for (const login of usersToCleanup) {
-      await deleteUserByGithubLogin(login);
+      await deleteUserByUsername(login);
     }
   },
 
@@ -213,7 +214,7 @@ export const test = base.extend<AuthFixtures>({
 
     // Cleanup: close context and delete the user created by OAuth
     await context.close();
-    await deleteUserByGithubLogin(mockUser.login);
+    await deleteUserByUsername(mockUser.login);
   },
 });
 

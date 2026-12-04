@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/test';
 import { query } from '../fixtures/db';
 
 async function gameWithStatus(login: string, status: 'waiting' | 'running' = 'running'): Promise<string> {
-  const users = await query<{ user_id: string }>('SELECT user_id FROM users WHERE github_login = $1', [login]);
+  const users = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [login]);
   const snakes = await query<{ battlesnake_id: string }>(
     `INSERT INTO battlesnakes (user_id, name, url, visibility)
      VALUES ($1, $2, 'https://example.com', 'public') RETURNING battlesnake_id`,

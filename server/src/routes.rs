@@ -785,7 +785,7 @@ async fn root_page(
             div class="home" {
                 @if let Some(user) = &user {
                     section class="welcome" {
-                        (user_avatar(user.github_avatar_url.as_deref(), user.public_name(), "welcome-avatar"))
+                        (user_avatar(user.avatar_url.as_deref(), user.public_name(), "welcome-avatar"))
                         div class="who" {
                             h1 { "Welcome, " (user.public_name()) "!" }
                             p class="sub" {
@@ -1152,6 +1152,7 @@ async fn profile_page(
     let resolved_email =
         crate::models::notification_email::resolved_recipient(&mut email_connection, user.user_id)
             .await?;
+    let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id).await?;
 
     Ok(page_factory.create_page_with_flash(
         "My Profile".to_string(),
@@ -1166,11 +1167,11 @@ async fn profile_page(
             }
 
             header class="profile-head" {
-                (user_avatar(user.github_avatar_url.as_deref(), user.public_name(), "avatar"))
+                (user_avatar(user.avatar_url.as_deref(), user.public_name(), "avatar"))
                 div class="who" {
                     h2 { (user.public_name()) }
                     div class="meta" {
-                        "@" (user.github_login)
+                        "@" (user.username)
                         @if !user.pronouns.is_empty() { " · " (user.pronouns) }
                         @if !user.country.is_empty() { " · " (crate::components::flag::country_meta(&user.country)) }
                         " · joined " (user.created_at.format("%b %Y"))
@@ -1182,7 +1183,7 @@ async fn profile_page(
             }
 
             div class="profile-actions" {
-                a href={"/users/"(user.github_login)} class="btn" { "View Public Profile" }
+                a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
                 a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
                 a href="/games/new" class="btn" { "Create New Game" }
@@ -1236,13 +1237,15 @@ async fn profile_page(
                     div class="block" {
                         h3 { "Account Details" }
                         dl class="meta-list" {
-                            @if let Some(name) = user.github_name.as_ref() {
-                                div { dt { "Name:" } dd { (name) } }
+                            @if let Some(identity) = &identity {
+                                @if let Some(name) = identity.github_name.as_ref() {
+                                    div { dt { "Name:" } dd { (name) } }
+                                }
+                                @if let Some(email) = identity.github_email.as_ref() {
+                                    div { dt { "Email:" } dd { (email) } }
+                                }
+                                div { dt { "GitHub ID:" } dd { (identity.github_id) } }
                             }
-                            @if let Some(email) = user.github_email.as_ref() {
-                                div { dt { "Email:" } dd { (email) } }
-                            }
-                            div { dt { "GitHub ID:" } dd { (user.external_github_id) } }
                             div { dt { "Account created:" } dd { (user.created_at.format("%Y-%m-%d")) } }
                             div { dt { "Last updated:" } dd { (user.updated_at.format("%Y-%m-%d")) } }
                         }

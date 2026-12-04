@@ -1499,6 +1499,7 @@ async fn notification_email_is_sent_once_even_for_concurrent_runs(pool: PgPool) 
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1673001, 'notification-job-test', 'owner@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let receipt = crate::notifications::record(
         &pool,
         NewNotification {
@@ -1621,6 +1622,7 @@ async fn achievement_email_uses_confirmed_player_address_and_one_layout(
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1669008, 'achievement-mail-test', 'github@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     sqlx::query!(
         "UPDATE users SET notification_email = 'confirmed@example.com' WHERE user_id = $1",
         user_id
@@ -1721,6 +1723,7 @@ async fn legacy_text_row_gets_escaped_html(pool: PgPool) -> cja::Result<()> {
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1675001, 'legacy-html-test', 'owner@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let notification_id = sqlx::query_scalar!("INSERT INTO notifications (user_id, kind, title, body, in_app_visible) VALUES ($1, 'snake_matchmaking_paused', 'Legacy', 'Legacy', true) RETURNING notification_id", user_id).fetch_one(&pool).await?;
     sqlx::query!("INSERT INTO notification_emails (notification_id, subject, text, recipient_user) VALUES ($1, 'Legacy', $2, true)", notification_id, "First line\n<script>alert(1)</script>\nLast line").execute(&pool).await?;
     let mut state = AppState::test_from_pool(pool.clone());
@@ -1901,6 +1904,7 @@ async fn in_app_opt_out_at_raise_does_not_suppress_email(pool: PgPool) -> cja::R
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1673006, 'in-app-off-test', 'owner@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let mut connection = pool.acquire().await?;
     crate::models::notification::set_preference(
         &mut connection,
@@ -2149,6 +2153,7 @@ async fn terminal_delivery_conditions_do_not_retry(pool: PgPool) -> cja::Result<
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1673004, 'terminal-job-test', 'owner@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let make = |recipient| NewNotification {
         user_id,
         kind: NotificationKind::SnakeMatchmakingPaused,
@@ -2253,6 +2258,7 @@ async fn waiting_email_jobs_do_not_hold_pool_connections(pool: PgPool) -> cja::R
         .connect_with(options)
         .await?;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1673005, 'semaphore-job-test', 'owner@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let mut ids = Vec::new();
     for _address in ["first@example.com", "second@example.com"] {
         let receipt = crate::notifications::record(
@@ -2560,6 +2566,7 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
         .mount(&server)
         .await;
     let user_id = sqlx::query_scalar!("INSERT INTO users (external_github_id, github_login, github_email) VALUES (1674091, 'confirmation-job-test', 'public@example.com') RETURNING user_id").fetch_one(&pool).await?;
+    crate::routes::test_support::link_github_identity(&pool, user_id).await;
     let mut state = AppState::test_from_pool(pool.clone());
     state.mailer = Mailer::new(
         Some(MailgunConfig {
@@ -2727,12 +2734,7 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
         form.get("to").map(String::as_str),
         Some("public@example.com")
     );
-    sqlx::query!(
-        "UPDATE users SET github_email = NULL WHERE user_id = $1",
-        user_id
-    )
-    .execute(&pool)
-    .await?;
+    crate::routes::test_support::set_github_email(&pool, user_id, None).await;
     sqlx::query!("INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, claimed_by_user_id) VALUES ('job-play', 'job-account', 'play@example.com', 'player', $1)", user_id).execute(&pool).await?;
     let play = crate::notifications::record(&pool, send_user(user_id)).await?;
     SendNotificationEmailJob {

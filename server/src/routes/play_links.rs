@@ -72,10 +72,10 @@ async fn arena_profile_path(state: &AppState, username: &str) -> cja::Result<Opt
     {
         return Ok(Some(format!("/users/{login}/{user_id}")));
     }
-    Ok(user::get_user_by_github_login(&state.db, username)
+    Ok(user::get_user_by_username(&state.db, username)
         .await
         .wrap_err("Failed to look up user for play profile link")?
-        .map(|user| format!("/users/{}/{}", user.github_login, user.user_id)))
+        .map(|user| format!("/users/{}/{}", user.username, user.user_id)))
 }
 
 #[cfg(test)]
@@ -109,7 +109,7 @@ mod tests {
     }
 
     async fn set_login(pool: &PgPool, user_id: Uuid, login: &str) {
-        sqlx::query("UPDATE users SET github_login = $2 WHERE user_id = $1")
+        sqlx::query("UPDATE users SET username = $2 WHERE user_id = $1")
             .bind(user_id)
             .bind(login)
             .execute(pool)
@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn falls_back_to_a_matching_github_login(pool: PgPool) {
+    async fn falls_back_to_a_matching_username(pool: PgPool) {
         let user_id = create_user(&pool, 52004, false).await;
         set_login(&pool, user_id, "SameEverywhere").await;
         // Their play account exists but isn't claimed; the login still matches.

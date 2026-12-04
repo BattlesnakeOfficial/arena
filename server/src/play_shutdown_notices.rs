@@ -363,8 +363,9 @@ pub async fn eligible_recipient_count(db: &PgPool, eligible: &[String]) -> cja::
           AND ia.email <> ''
           AND NOT EXISTS (
               SELECT 1 FROM users u
-              WHERE u.external_github_id = ia.github_uid
-                 OR lower(u.github_email) = lower(ia.email)
+              LEFT JOIN github_identities gi ON gi.user_id = u.user_id
+              WHERE gi.github_id = ia.github_uid
+                 OR (gi.github_email IS NOT NULL AND lower(gi.github_email) = lower(ia.email))
                  OR lower(u.notification_email) = lower(ia.email)
           )
         "#,
@@ -443,8 +444,9 @@ async fn next_recipients(
           AND ia.email <> ''
           AND NOT EXISTS (
               SELECT 1 FROM users u
-              WHERE u.external_github_id = ia.github_uid
-                 OR lower(u.github_email) = lower(ia.email)
+              LEFT JOIN github_identities gi ON gi.user_id = u.user_id
+              WHERE gi.github_id = ia.github_uid
+                 OR (gi.github_email IS NOT NULL AND lower(gi.github_email) = lower(ia.email))
                  OR lower(u.notification_email) = lower(ia.email)
           )
           AND NOT EXISTS (
@@ -505,8 +507,9 @@ async fn send_notice(
           AND ia.shutdown_notices_unsubscribed_at IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM users u
-              WHERE u.external_github_id = ia.github_uid
-                 OR lower(u.github_email) = lower(ia.email)
+              LEFT JOIN github_identities gi ON gi.user_id = u.user_id
+              WHERE gi.github_id = ia.github_uid
+                 OR (gi.github_email IS NOT NULL AND lower(gi.github_email) = lower(ia.email))
                  OR lower(u.notification_email) = lower(ia.email)
           )
         ON CONFLICT DO NOTHING
@@ -1012,13 +1015,12 @@ mod tests {
         .await
         .unwrap();
         let by_email = crate::routes::test_support::create_user(&pool, 77003, false).await;
-        sqlx::query(
-            "UPDATE users SET github_email = 'ARENA-BY-EMAIL@example.com' WHERE user_id = $1",
+        crate::routes::test_support::set_github_email(
+            &pool,
+            by_email,
+            Some("ARENA-BY-EMAIL@example.com"),
         )
-        .bind(by_email)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let server = mailgun().await;
         let state = mailgun_state(&pool, &server, 5, reqwest::Client::new()).await;
