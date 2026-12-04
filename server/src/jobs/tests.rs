@@ -629,11 +629,14 @@ async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja:
 ///
 /// Division of proof: this test's exclusion + drain steps prove the real
 /// two types' WIRING (excluded at claim while the "archive" key is
-/// held, claimed and serialized once it is released — summed locked
-/// count ≤1 on every drain poll); `shared_key_types_never_run_concurrently`
-/// proves NON-OVERLAP via marker intervals. `Worker::new` also runs
-/// cja's `validate_shared_limits` on spawn, so a same-key-conflicting-
-/// limits registry fails here immediately.
+/// held, claimed once it is released);
+/// `shared_key_types_never_run_concurrently` proves NON-OVERLAP via
+/// marker intervals. No locked-row count here: a claim on a shared key
+/// can briefly lock a second row before yielding it back (see that
+/// test's doc), so "≤1 archive row locked" is not an invariant
+/// (DEV-2625). `Worker::new` also runs cja's `validate_shared_limits`
+/// on spawn, so a same-key-conflicting-limits registry fails here
+/// immediately.
 ///
 /// INVARIANT: the cja type-concurrency tracker is process-wide and keyed
 /// by `ConcurrencyScope` (type name or shared key), so this is the ONLY
@@ -726,36 +729,19 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
     }
     .await;
 
-    // Release the wedge; both archive rows must now drain. On EVERY
-    // poll iteration the summed locked count across the two names must
-    // be ≤ 1 — never two archive types claimed at once — and drain-to-zero
+    // Release the wedge; both archive rows must now drain. Drain-to-zero
     // proves each row WAS claimed (rows only disappear through a claim).
     // Expected outcomes: native — skips missing game → Ok; prune —
     // predicate no match → Ok. Releasing an external hold wakes no idle
     // worker; at 200 ms polling the 10 s drain window is ample.
     drop(held);
-    let drain_result: cja::Result<()> = async {
-        poll_until(Duration::from_secs(10), || async {
-            let mut remaining = 0i64;
-            let mut locked_sum = 0i64;
-            for name in ARCHIVE_JOB_NAMES {
-                let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE name = $1")
-                    .bind(name)
-                    .fetch_one(&pool)
-                    .await?;
-                remaining += queued;
-                locked_sum += count_locked(&pool, name).await?;
-            }
-            cja::color_eyre::eyre::ensure!(
-                locked_sum <= 1,
-                "{locked_sum} archive rows locked at once across the two archive \
-                 types; the shared archive key must serialize them"
-            );
-            Ok(remaining == 0)
-        })
-        .await?;
-        Ok(())
-    }
+    let drain_result: cja::Result<()> = poll_until(Duration::from_secs(10), || async {
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE name = ANY($1)")
+            .bind(&ARCHIVE_JOB_NAMES[..])
+            .fetch_one(&pool)
+            .await?;
+        Ok(remaining == 0)
+    })
     .await;
 
     drain_workers_and_assert_unlocked(workers, shutdown, &pool).await?;
@@ -766,10 +752,19 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
 
 /// DEV-2432: two job types sharing one `PerProcessShared` key never run
 /// concurrently — attempts across BOTH types are serialized on one
-/// budget. Asserted via pairwise-disjoint marker intervals (stronger
-/// than lock counts: an overlap that starts and finishes between polls
-/// still shows in the intervals), plus the summed locked count ≤1 on
-/// every poll iteration while waiting.
+/// budget. Asserted via pairwise-disjoint marker intervals (an overlap
+/// that starts and finishes between polls still shows in the intervals),
+/// plus at most one unfinished marker on every poll iteration while
+/// waiting.
+///
+/// Deliberately NOT asserted: "at most one probe row locked". cja's claim
+/// filters saturated keys with a snapshot taken BEFORE the claim query and
+/// only takes the slot after the claim returns, so two workers can both
+/// claim rows on this key; the loser's `try_acquire` fails and it yields
+/// the row back uncharged (DEV-2625). Two rows are briefly locked while
+/// one body runs. It happens on nearly every run at worker start (the
+/// enqueue wake and the periodic poller claim together) and at handoffs
+/// whenever the 200 ms poller lines up with the 800 ms body.
 #[sqlx::test(migrations = "../migrations")]
 async fn shared_key_types_never_run_concurrently(pool: PgPool) -> cja::Result<()> {
     use shared_key_probes::serial::{SerialAProbeJob, SerialBProbeJob};
@@ -802,16 +797,17 @@ async fn shared_key_types_never_run_concurrently(pool: PgPool) -> cja::Result<()
 
     let result: cja::Result<()> = async {
         poll_until(Duration::from_secs(10), || async {
-            let finished: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM shared_key_probe_markers WHERE finished_at IS NOT NULL",
+            // One statement, so both counts come from one snapshot.
+            let (finished, running): (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE finished_at IS NOT NULL), \
+                        count(*) FILTER (WHERE finished_at IS NULL) \
+                 FROM shared_key_probe_markers",
             )
             .fetch_one(&pool)
             .await?;
-            let locked_sum = count_locked(&pool, "SerialAProbeJob").await?
-                + count_locked(&pool, "SerialBProbeJob").await?;
             cja::color_eyre::eyre::ensure!(
-                locked_sum <= 1,
-                "{locked_sum} probe rows locked at once on key test-archive-serial; \
+                running <= 1,
+                "{running} probe bodies running at once on key test-archive-serial; \
                  the shared key must serialize them"
             );
             Ok(finished == 4)
