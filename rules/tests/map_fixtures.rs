@@ -186,15 +186,41 @@ fn run_map_driver(
 // The comparator: field-keyed mismatches
 // ---------------------------------------------------------------------------
 
+/// How a fixture's `food` array compares: in exact order, or as a
+/// multiset. Go's `maps.PlaceFoodFixed` iterates `editor.SnakeBodies()`,
+/// a Go map keyed by snake ID, so the rivers/islands maps' *initial*
+/// food order is randomized on every Go run (observed: 50 SetupBoard
+/// calls gave 2 distinct orders on medium/2 snakes, 50 on lg/12) — the
+/// multiset is stable, and later frames inherit the order. Every other
+/// map's food order is deterministic.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoodOrder {
+    Exact,
+    Multiset,
+}
+
+fn food_order(map_id: &str) -> FoodOrder {
+    match map_id {
+        "hz_rivers_bridges" | "hz_rivers_bridges_lg" | "hz_rivers_bridges_xl" => {
+            FoodOrder::Multiset
+        }
+        _ => FoodOrder::Exact,
+    }
+}
+
 /// Compare one driver frame against one fixture frame, returning the
-/// mismatches (empty = equal). Food, snakes and the issued moves
+/// mismatches (empty = equal). Food compares per the map's
+/// [`FoodOrder`] (rivers: multiset); snakes and the issued moves
 /// compare exactly; hazards compare as a multiset (Go's hazard order
-/// is nondeterministic — snail decays by iterating a Go map).
+/// is nondeterministic — snail decays by iterating a Go map), with the
+/// rivers maps' ordered hazard equality asserted separately in
+/// [`driver_matches_fixture`].
 fn compare_frame(
     frame_no: usize,
     actual: &BoardState,
     moves: &[SnakeMove],
     expected: &FrameJson,
+    food_order: FoodOrder,
 ) -> Vec<String> {
     let mut mismatches = Vec::new();
 
@@ -224,7 +250,17 @@ fn compare_frame(
 
     let actual_food: Vec<(i32, i32)> = actual.food.iter().map(|p| (p.x, p.y)).collect();
     let expected_food: Vec<(i32, i32)> = expected.food.iter().map(|p| (p.x, p.y)).collect();
-    if actual_food != expected_food {
+    let food_equal = match food_order {
+        FoodOrder::Exact => actual_food == expected_food,
+        FoodOrder::Multiset => {
+            let mut a = actual_food.clone();
+            let mut e = expected_food.clone();
+            a.sort_unstable();
+            e.sort_unstable();
+            a == e
+        }
+    };
+    if !food_equal {
         mismatches.push(format!(
             "frame {frame_no}: food {actual_food:?} != {expected_food:?}"
         ));
@@ -344,8 +380,26 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     if stopped != fixture.stopped {
         mismatches.push(format!("stopped {stopped:?} != {:?}", fixture.stopped));
     }
+    let order = food_order(&fixture.map);
     for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
-        mismatches.extend(compare_frame(i, &frame.board, &frame.moves, expected));
+        mismatches.extend(compare_frame(i, &frame.board, &frame.moves, expected, order));
+    }
+
+    // The rivers maps' hazard lists are static and laid in Go's listed
+    // order (the wire order of board.hazards) — every frame must match
+    // it exactly, not just as a multiset.
+    if order == FoodOrder::Multiset {
+        for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
+            let actual: Vec<(i32, i32)> =
+                frame.board.hazards.iter().map(|p| (p.x, p.y)).collect();
+            let expected: Vec<(i32, i32)> =
+                expected.hazards.iter().map(|p| (p.x, p.y)).collect();
+            if actual != expected {
+                mismatches.push(format!(
+                    "frame {i}: hazards (order) {actual:?} != {expected:?}"
+                ));
+            }
+        }
     }
     mismatches
 }
@@ -418,6 +472,31 @@ fn go_fixture_files_match_the_driver() {
             "hz_rings_7x7_setup_min.json",
             "hz_rings_8x8_setup_min.json",
             "hz_rings_9x9_setup_min.json",
+            "hz_rivers_bridges_11x11_1snakes_setup_max.json",
+            "hz_rivers_bridges_11x11_1snakes_setup_min.json",
+            "hz_rivers_bridges_11x11_2snakes_max.json",
+            "hz_rivers_bridges_11x11_2snakes_setup_max.json",
+            "hz_rivers_bridges_11x11_2snakes_setup_min.json",
+            "hz_rivers_bridges_11x11_5snakes_setup_max.json",
+            "hz_rivers_bridges_11x11_5snakes_setup_min.json",
+            "hz_rivers_bridges_11x11_8snakes_min.json",
+            "hz_rivers_bridges_11x11_8snakes_setup_max.json",
+            "hz_rivers_bridges_11x11_8snakes_setup_min.json",
+            "hz_rivers_bridges_lg_19x19_12snakes_max.json",
+            "hz_rivers_bridges_lg_19x19_12snakes_setup_max.json",
+            "hz_rivers_bridges_lg_19x19_12snakes_setup_min.json",
+            "hz_rivers_bridges_lg_19x19_1snakes_setup_max.json",
+            "hz_rivers_bridges_lg_19x19_1snakes_setup_min.json",
+            "hz_rivers_bridges_lg_19x19_4snakes_setup_max.json",
+            "hz_rivers_bridges_lg_19x19_4snakes_setup_min.json",
+            "hz_rivers_bridges_xl_25x25_12snakes_min.json",
+            "hz_rivers_bridges_xl_25x25_12snakes_setup_max.json",
+            "hz_rivers_bridges_xl_25x25_12snakes_setup_min.json",
+            "hz_rivers_bridges_xl_25x25_1snakes_setup_max.json",
+            "hz_rivers_bridges_xl_25x25_1snakes_setup_min.json",
+            "hz_rivers_bridges_xl_25x25_4snakes_max.json",
+            "hz_rivers_bridges_xl_25x25_4snakes_setup_max.json",
+            "hz_rivers_bridges_xl_25x25_4snakes_setup_min.json",
             "royale_11x11_min.json",
             "snail_mode_11x11_min.json",
             "standard_11x11_12snakes_min.json",
@@ -434,7 +513,8 @@ fn go_fixture_files_match_the_driver() {
             "standard_8x8_max.json",
             "standard_8x8_min.json",
             "standard_9x9_12snakes_max.json",
-            "standard_9x9_12snakes_min.json",
+            "standard_9x9_12snakes_min.json"
+
         ],
         "the fixture census changed — add/remove fixtures deliberately, and \
          update this list (and the README's regenerate commands)"
@@ -515,6 +595,48 @@ fn fixture_comparator_discriminates() {
     // And the unperturbed fixture is clean (both sides of the guard).
     let fixture = load_fixture(&dir.join("standard_11x11_min.json"));
     assert!(driver_matches_fixture(&fixture).is_empty());
+
+    // Rivers discrimination: the multiset rule must pass an order-only
+    // food difference and fail a real one, and the ordered-hazard check
+    // must fail an order-only hazard difference. Each perturbation
+    // mutates toward falsity on the other two rules — a comparator that
+    // can't fail is comparing nothing.
+    let name = "hz_rivers_bridges_11x11_5snakes_setup_max.json";
+
+    // (a) Reversing a frame's food passes (the multiset rule).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame = &mut fixture.frames[0];
+    assert!(frame.food.len() > 1, "the fixture must have food to reverse");
+    frame.food.reverse();
+    assert!(
+        driver_matches_fixture(&fixture).is_empty(),
+        "reversed food order must pass for a rivers map"
+    );
+
+    // (b) Moving one food point fails (the multiset rule).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame = &mut fixture.frames[0];
+    frame.food[0] = PointJson {
+        x: frame.food[0].x,
+        y: frame.food[0].y + 3,
+    };
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 0: food")),
+        "a moved food point must be reported: {mismatches:?}"
+    );
+
+    // (c) Swapping two hazard entries fails the ordered-hazard check
+    // (the multiset hazard comparison alone would pass).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame = &mut fixture.frames[0];
+    assert!(frame.hazards.len() > 1);
+    frame.hazards.swap(0, 1);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("hazards (order)")),
+        "a swapped hazard order must be reported: {mismatches:?}"
+    );
 }
 
 /// Event-coverage assertions: each fixture actually exercises the
@@ -697,8 +819,8 @@ fn fixtures_cover_their_event_classes() {
         .collect();
     assert_eq!(
         hz_setup_files.len(),
-        39,
-        "expected 39 hz setup fixtures (30 sweep + 9 any-size)"
+        49,
+        "expected 49 hz setup fixtures (30 sweep + 9 any-size + 10 rivers)"
     );
     for file in &hz_setup_files {
         let fixture = load_fixture(&dir.join(file));
@@ -793,6 +915,48 @@ fn fixtures_cover_their_event_classes() {
     assert_eq!(wide.frames[0].hazards.len(), 108);
     let tall = load_fixture(&dir.join("hz_rings_11x19_setup_min.json"));
     assert_eq!(tall.frames[0].hazards.len(), 80);
+
+    // DEV-2797 event classes — the rivers fixtures (checked against the
+    // loaded fixture JSON, like the hz block above, so a generator
+    // regression can't silently degrade the set):
+    //
+    // The 30-turn 2-snake MaxRand game: chance spawns fire every turn
+    // (100 − 99 = 1 < 15), so the food count grows — and the growth is
+    // hazard-excluding (the map's per-turn food rule): every food point
+    // in every frame is off the rivers, while the board fills up.
+    let rivers_max = load_fixture(&dir.join("hz_rivers_bridges_11x11_2snakes_max.json"));
+    let first = rivers_max.frames[0].food.len();
+    let last = rivers_max.frames.last().unwrap().food.len();
+    assert!(
+        last > first,
+        "rivers_max: final food {last} must exceed frame 0's {first} \
+         (chance spawning must fire under MaxRand)"
+    );
+    for f in &rivers_max.frames {
+        for p in &f.food {
+            assert!(
+                !f.hazards.contains(p),
+                "rivers_max frame {}: food ({}, {}) is on a hazard",
+                f.turn,
+                p.x,
+                p.y
+            );
+        }
+    }
+
+    // The 150-turn 8-snake MinRand game ends in eliminations — the
+    // terminal transitions a setup sweep can't see. Asserted from the
+    // fixture data so the property can't silently disappear on
+    // regeneration.
+    let rivers_long = load_fixture(&dir.join("hz_rivers_bridges_11x11_8snakes_min.json"));
+    assert_eq!(rivers_long.stopped, "game_over");
+    assert!(
+        rivers_long
+            .frames
+            .iter()
+            .any(|f| f.snakes.iter().any(|s| !s.eliminated_cause.is_empty())),
+        "rivers_8snakes: at least one snake must be eliminated"
+    );
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -1290,12 +1454,21 @@ fn table_settings(rand: MapRand) -> MapSettings {
 
 /// One row of the equivalence table: the driver and the engine-side hook
 /// loop must produce identical boards, frame for frame (hazards compared
-/// exactly, order included — both sides run the same Rust hooks).
-fn assert_hook_loop_matches_driver(map: &'static dyn GameMap, rand: MapRand, snake_ids: &[String]) {
+/// exactly, order included — both sides run the same Rust hooks). The
+/// rivers maps run at their own sizes (11/19/25), the static maps and
+/// the probe at 11x11.
+fn assert_hook_loop_matches_driver(
+    map: &'static dyn GameMap,
+    width: i32,
+    height: i32,
+    rand: MapRand,
+    snake_ids: &[String],
+) {
     let settings = table_settings(rand);
-    let (driver_frames, driver_stopped) = run_map_driver(map, 11, 11, snake_ids, &settings, 40)
-        .unwrap_or_else(|e| panic!("{} {:?}: driver failed: {e}", map.id(), rand));
-    let loop_frames = run_engine_map_loop(map, 11, 11, snake_ids, &settings, 40)
+    let (driver_frames, driver_stopped) =
+        run_map_driver(map, width, height, snake_ids, &settings, 40)
+            .unwrap_or_else(|e| panic!("{} {:?}: driver failed: {e}", map.id(), rand));
+    let loop_frames = run_engine_map_loop(map, width, height, snake_ids, &settings, 40)
         .unwrap_or_else(|e| panic!("{} {:?}: hook loop failed: {e}", map.id(), rand));
 
     assert_eq!(
@@ -1321,6 +1494,11 @@ fn assert_hook_loop_matches_driver(map: &'static dyn GameMap, rand: MapRand, sna
 /// map, across seeded/Min/Max rand sources (Min/Max are operation-level
 /// ports of Go's MinRand/MaxRand, so they catch a loop that uses the
 /// wrong food path), the CLI's per-turn order equals `run_map_driver`.
+/// The rivers maps (DEV-2797) run the same table at their own sizes —
+/// 11x11, 19x19, 25x25 — where a `spawn_food` leak in the engine path
+/// shows up as an engine-side/driver-side divergence (engine food lands
+/// on rivers; hook food doesn't), plus `hz_rivers_bridges_xl` with 12
+/// snakes under `MapRand::Min` (the crowded-quadrant arm).
 #[test]
 fn cli_hook_loop_matches_run_map_driver() {
     let maps: Vec<&'static dyn GameMap> = vec![
@@ -1339,14 +1517,41 @@ fn cli_hook_loop_matches_run_map_driver() {
             MapRand::Min,
             MapRand::Max,
         ] {
-            assert_hook_loop_matches_driver(map, rand, &two);
+            assert_hook_loop_matches_driver(map, 11, 11, rand, &two);
         }
     }
+
+    // The rivers maps at their own sizes, all five rand values.
+    for (map_id, size) in [
+        ("hz_rivers_bridges", 11),
+        ("hz_rivers_bridges_lg", 19),
+        ("hz_rivers_bridges_xl", 25),
+    ] {
+        let map = rules::maps::get_map(map_id).unwrap();
+        for rand in [
+            MapRand::Seeded(7),
+            MapRand::Seeded(42),
+            MapRand::Seeded(1234),
+            MapRand::Min,
+            MapRand::Max,
+        ] {
+            assert_hook_loop_matches_driver(map, size, size, rand, &two);
+        }
+    }
+    // The crowded-quadrant arm: 12 snakes on the xl map under MinRand.
+    let twelve: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+    assert_hook_loop_matches_driver(
+        rules::maps::get_map("hz_rivers_bridges_xl").unwrap(),
+        25,
+        25,
+        MapRand::Min,
+        &twelve,
+    );
 
     // The solo game-over branch (the CLI's #147 override) on both sides.
     let one = vec!["s0".to_string()];
     for rand in [MapRand::Seeded(42), MapRand::Min, MapRand::Max] {
-        assert_hook_loop_matches_driver(&PROBE, rand, &one);
+        assert_hook_loop_matches_driver(&PROBE, 11, 11, rand, &one);
     }
 }
 
