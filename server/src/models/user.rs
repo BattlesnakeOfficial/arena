@@ -359,39 +359,14 @@ async fn login_with_github_attempt(
         .execute(&mut *tx)
         .await
         .wrap_err("Failed to refresh GitHub identity")?;
-        dual_write_legacy_columns(&mut tx, user_id, github_user).await?;
-        (user_id, AttemptKind::Existing)
-    } else if let Some(user_id) = sqlx::query_scalar!(
-        // Expand-phase legacy match: a user the previous revision created
-        // during rollout has no identity row yet.
-        "SELECT user_id FROM users WHERE external_github_id = $1",
-        github_user.id
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .wrap_err("Failed to look up legacy GitHub user")?
-    {
-        insert_identity(&mut tx, user_id, github_user).await?;
-        dual_write_legacy_columns(&mut tx, user_id, github_user).await?;
         (user_id, AttemptKind::Existing)
     } else {
-        // Expand phase: the legacy columns are still NOT NULL and the
-        // previous revision's `ON CONFLICT (external_github_id)` arbiter
-        // relies on them, so new users dual-write them.
+        // New users carry only the arena handle; GitHub data lives on the
+        // identity row. The legacy `users.github_*` columns are nullable and
+        // no longer written (they are dropped in the next migration).
         let user_id = sqlx::query_scalar!(
-            r#"
-            INSERT INTO users (
-                username, external_github_id, github_login,
-                github_avatar_url, github_name, github_email
-            )
-            VALUES ($1, $2, $1, $3, $4, $5)
-            RETURNING user_id
-            "#,
-            github_user.login,
-            github_user.id,
-            github_user.avatar_url,
-            github_user.name,
-            github_user.email
+            "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+            github_user.login
         )
         .fetch_one(&mut *tx)
         .await
@@ -439,35 +414,6 @@ async fn insert_identity(
     .execute(&mut **tx)
     .await
     .wrap_err("Failed to link GitHub identity")?;
-    Ok(())
-}
-
-/// Expand phase only: keep the legacy `users.github_*` columns fresh so the
-/// still-serving previous revision sees current GitHub data. Never touches
-/// `username` (decision 5).
-async fn dual_write_legacy_columns(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    user_id: Uuid,
-    github_user: &GitHubUser,
-) -> cja::Result<()> {
-    sqlx::query!(
-        r#"
-        UPDATE users
-        SET github_login = $2,
-            github_avatar_url = $3,
-            github_name = $4,
-            github_email = $5
-        WHERE user_id = $1
-        "#,
-        user_id,
-        github_user.login,
-        github_user.avatar_url,
-        github_user.name,
-        github_user.email
-    )
-    .execute(&mut **tx)
-    .await
-    .wrap_err("Failed to dual-write legacy GitHub columns")?;
     Ok(())
 }
 
@@ -1032,13 +978,14 @@ mod tests {
             Some("https://avatars.example/octo-renamed.png")
         );
 
-        // Dual-write keeps the legacy columns fresh for the previous revision.
-        let legacy_login: String =
-            sqlx::query_scalar("SELECT github_login FROM users WHERE user_id = $1")
+        // Login no longer writes the legacy columns: a user created after the
+        // relax migration has neither.
+        let (legacy_id, legacy_login): (Option<i64>, Option<String>) =
+            sqlx::query_as("SELECT external_github_id, github_login FROM users WHERE user_id = $1")
                 .bind(user.user_id)
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!(legacy_login, "octo-renamed");
+        assert_eq!((legacy_id, legacy_login), (None, None));
 
         let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&pool)
@@ -1047,30 +994,147 @@ mod tests {
         Ok(())
     }
 
+    /// Replays the relax migration's catch-up against a rollout-window user
+    /// (legacy columns, trigger-filled username, no identity row), loading the
+    /// SQL from the migration file itself. At head the ALTERs are no-ops and
+    /// the NOT EXISTS guard makes the INSERT idempotent.
     #[sqlx::test(migrations = "../migrations")]
-    async fn login_links_a_legacy_user_without_an_identity(pool: PgPool) -> cja::Result<()> {
-        // A user the pre-expand revision created: legacy columns, trigger-filled
-        // username, no identity row.
-        let legacy_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (external_github_id, github_login) VALUES (8301, 'legacy')
+    async fn relax_migration_catches_up_identities_for_rollout_window_users(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let up =
+            include_str!("../../../migrations/20261204153255_split_github_identity_relax.up.sql");
+
+        let orphan_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login, github_avatar_url,
+                                github_name, github_email)
+             VALUES (8301, 'orphan', 'https://a/orphan.png', 'Orphan', 'o@example.com')
              RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;
+        let linked_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login) VALUES (8302, 'linked')
+             RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO github_identities (user_id, github_id, github_login)
+             VALUES ($1, 8302, 'linked-current')",
+        )
+        .bind(linked_id)
+        .execute(&pool)
+        .await?;
+        // A post-relax user has no legacy columns; the catch-up must skip it
+        // rather than feed a NULL github_id.
+        let fresh_id: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ('fresh') RETURNING user_id")
+                .fetch_one(&pool)
+                .await?;
 
-        let GithubLoginOutcome::Existing { user, identity } =
-            login_with_github(&pool, github_user(8301, "legacy-now")).await?
+        sqlx::raw_sql(up).execute(&pool).await?;
+        // Idempotent: a second replay inserts nothing more.
+        sqlx::raw_sql(up).execute(&pool).await?;
+
+        let orphan = github_identity::get_by_user_id(&pool, orphan_id)
+            .await?
+            .expect("catch-up identity for the rollout-window user");
+        assert_eq!(orphan.user_id, orphan_id);
+        assert_eq!(orphan.github_id, 8301);
+        assert_eq!(orphan.github_login, "orphan");
+        assert_eq!(
+            orphan.github_avatar_url.as_deref(),
+            Some("https://a/orphan.png")
+        );
+        assert_eq!(orphan.github_name.as_deref(), Some("Orphan"));
+        assert_eq!(orphan.github_email.as_deref(), Some("o@example.com"));
+
+        let linked = github_identity::get_by_user_id(&pool, linked_id)
+            .await?
+            .expect("existing identity");
+        assert_eq!(linked.github_id, 8302);
+        assert_eq!(
+            linked.github_login, "linked-current",
+            "an existing identity row is left alone"
+        );
+
+        assert!(
+            github_identity::get_by_user_id(&pool, fresh_id)
+                .await?
+                .is_none()
+        );
+        let per_user: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT user_id, COUNT(*) FROM github_identities GROUP BY user_id ORDER BY user_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let mut expected = vec![(orphan_id, 1), (linked_id, 1)];
+        expected.sort();
+        assert_eq!(per_user, expected);
+
+        // The catch-up user now logs in as Existing, with no new user row.
+        let GithubLoginOutcome::Existing { user, .. } =
+            login_with_github(&pool, github_user(8301, "orphan")).await?
         else {
-            panic!("legacy user must log in as Existing");
+            panic!("caught-up user must log in as Existing");
         };
-        assert_eq!(user.user_id, legacy_id);
-        assert_eq!(user.username, "legacy");
-        assert_eq!(identity.github_login, "legacy-now");
-
+        assert_eq!(user.user_id, orphan_id);
         let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&pool)
             .await?;
-        assert_eq!(users, 1);
+        assert_eq!(users, 3);
+        Ok(())
+    }
+
+    /// Decision 5, strengthened: a GitHub rename refreshes only the identity.
+    /// The legacy `users.github_login` (still present until the drop
+    /// migration) stays stale, proving login no longer dual-writes it, and
+    /// `users.username` never moves.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn github_rename_refreshes_identity_only(pool: PgPool) -> cja::Result<()> {
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (external_github_id, github_login, github_avatar_url, github_email)
+             VALUES (8351, 'before', 'https://a/before.png', 'before@example.com')
+             RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO github_identities (user_id, github_id, github_login)
+             VALUES ($1, 8351, 'before')",
+        )
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        let GithubLoginOutcome::Existing { user, identity } =
+            login_with_github(&pool, github_user(8351, "after")).await?
+        else {
+            panic!("linked user must log in as Existing");
+        };
+        assert_eq!(user.user_id, user_id);
+        assert_eq!(user.username, "before");
+        assert_eq!(identity.github_login, "after");
+        assert_eq!(identity.github_email.as_deref(), Some("after@example.com"));
+        assert_eq!(
+            user.avatar_url.as_deref(),
+            Some("https://avatars.example/after.png")
+        );
+
+        let (legacy_login, legacy_avatar, legacy_email): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT github_login, github_avatar_url, github_email FROM users WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(legacy_login.as_deref(), Some("before"));
+        assert_eq!(legacy_avatar.as_deref(), Some("https://a/before.png"));
+        assert_eq!(legacy_email.as_deref(), Some("before@example.com"));
         Ok(())
     }
 
@@ -1089,11 +1153,11 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(identities, 0);
-        let users: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE external_github_id = 8402")
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(users, 0);
+        // Only the pre-existing "Taken" user remains.
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 1);
         Ok(())
     }
 
