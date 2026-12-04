@@ -179,6 +179,8 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::RiverAndBridgesMediumHazardsMap as &dyn GameMap,
     &rivers_and_bridges::RiverAndBridgesLargeHazardsMap as &dyn GameMap,
     &rivers_and_bridges::RiverAndBridgesExtraLargeHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::IslandsAndBridgesMediumHazardsMap as &dyn GameMap,
+    &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -211,7 +213,9 @@ mod tests {
                 "hz_columns",
                 "hz_rivers_bridges",
                 "hz_rivers_bridges_lg",
-                "hz_rivers_bridges_xl"
+                "hz_rivers_bridges_xl",
+                "hz_islands_bridges",
+                "hz_islands_bridges_lg"
             ]
         );
         // Unique.
@@ -377,7 +381,7 @@ mod tests {
     /// `Ok` (random placement has no cap; capacity 24 ≥ 17). The two
     /// layers must keep disagreeing: the cap belongs to the map/CLI,
     /// not the rules. Maps that own their refusals
-    /// (`owns_player_and_size_refusals` — the rivers maps) enforce
+    /// (`owns_player_and_size_refusals` — the rivers/islands maps) enforce
     /// their own smaller `MaxPlayers` through `Meta().Validate`'s
     /// players text instead, at their own supported size (Go's exact
     /// behavior — their `SetupBoard` validates size before count, so
@@ -394,6 +398,18 @@ mod tests {
         for map in REGISTRY {
             let err = map.setup_board(7, 7, &ids, &settings).unwrap_err();
             if map.owns_player_and_size_refusals() {
+                // Go's exact behavior at 7x7: `SetupBoard` validates size
+                // before count, so the size text is what surfaces — not
+                // the players text, not `TooManySnakes`.
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "This map can only be played on these board sizes: {}",
+                        map.meta().board_sizes.display_list().join(", ")
+                    ),
+                    "{}: 17 snakes on 7x7",
+                    map.id()
+                );
                 let size = (3..=27)
                     .find(|&s| map.meta().validate(s, s, 1).is_ok())
                     .expect("every registered map supports a square size");

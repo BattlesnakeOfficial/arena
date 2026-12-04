@@ -385,22 +385,6 @@ fn place_initial_food_randomly(rng: &mut dyn MapRng, board: &mut BoardState, n: 
     }
 }
 
-/// Place initial food using the fixed algorithm.
-///
-/// Phase 1 — per-snake food (conditional):
-/// - `is_small_board = width * height < BOARD_SIZE_MEDIUM^2` (area 121)
-/// - If `num_snakes <= 4 || !is_small_board`: place 1 food per snake at a diagonal from head
-/// - If `num_snakes > 4 && is_small_board`: skip per-snake food entirely
-///
-/// Phase 2 — center food (always):
-/// - Place food at center if unoccupied
-///
-/// RNG order-invariance: phase 1 draws one `index` per snake from the
-/// fixed `diagonals` array (its content never depends on the unoccupied
-/// enumeration), and phase 2's only use of the unoccupied set is a
-/// `contains` check for the center — so flipping the enumeration order of
-/// `get_unoccupied_points` (commit (c)) changes neither which cells are
-/// candidates nor the stream.
 /// Go's per-head fixed-food filter — the shared geometry of Go's
 /// deprecated `rules.PlaceFoodFixed` (ported as [`place_food_fixed`])
 /// and the map layer's `maps.PlaceFoodFixed`: the four diagonals of
@@ -448,6 +432,22 @@ pub(crate) fn fixed_food_candidates(
         .collect()
 }
 
+/// Place initial food using the fixed algorithm.
+///
+/// Phase 1 — per-snake food (conditional):
+/// - `is_small_board = width * height < BOARD_SIZE_MEDIUM^2` (area 121)
+/// - If `num_snakes <= 4 || !is_small_board`: place 1 food per snake at a diagonal from head
+/// - If `num_snakes > 4 && is_small_board`: skip per-snake food entirely
+///
+/// Phase 2 — center food (always):
+/// - Place food at center if unoccupied
+///
+/// RNG order-invariance: phase 1 draws one `index` per snake from the
+/// fixed `diagonals` array (its content never depends on the unoccupied
+/// enumeration), and phase 2's only use of the unoccupied set is a
+/// `contains` check for the center — so flipping the enumeration order of
+/// `get_unoccupied_points` (commit (c)) changes neither which cells are
+/// candidates nor the stream.
 fn place_food_fixed(rng: &mut dyn MapRng, board: &mut BoardState) -> Result<(), RulesError> {
     let num_snakes = board.snakes.len();
     let is_small_board = board.width * board.height < BOARD_SIZE_MEDIUM * BOARD_SIZE_MEDIUM;
