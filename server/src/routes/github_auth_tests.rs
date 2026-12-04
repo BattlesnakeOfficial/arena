@@ -251,8 +251,8 @@ async fn web_login_rotates_session_and_reissues_cookie(pool: PgPool) {
     // Find the rotated row.
     let new_session_id: Uuid = sqlx::query_scalar!(
         "SELECT s.session_id FROM sessions s
-         JOIN github_identities u ON u.user_id = s.user_id
-         WHERE u.github_id = $1
+         JOIN github_identities gi ON gi.user_id = s.user_id
+         WHERE gi.github_id = $1
          ORDER BY s.created_at DESC
          LIMIT 1",
         MOCK_GITHUB_ID

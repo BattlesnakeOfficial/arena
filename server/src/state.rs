@@ -53,6 +53,24 @@ pub struct AppState {
     pub object_store: std::sync::Arc<dyn crate::object_store::ObjectStore>,
     /// Read side of the game archive (see `archive.rs`).
     pub archive: crate::archive::ArchiveReader,
+    /// WebAuthn Relying Party for passkey login (DEV-2851), built once at
+    /// boot from `BASE_URL`.
+    pub webauthn: Arc<webauthn_rs::prelude::Webauthn>,
+}
+
+/// WebAuthn Relying Party from BASE_URL: origin = base_url, rp_id = its host.
+fn build_webauthn(config: &AppConfig) -> cja::Result<webauthn_rs::prelude::Webauthn> {
+    let origin = url::Url::parse(&config.base_url)
+        .wrap_err_with(|| format!("Invalid BASE_URL for WebAuthn origin: {}", config.base_url))?;
+    let rp_id = origin
+        .domain()
+        .or_else(|| origin.host_str())
+        .ok_or_else(|| eyre!("BASE_URL has no domain usable as WebAuthn rp_id"))?;
+    webauthn_rs::prelude::WebauthnBuilder::new(rp_id, &origin)
+        .wrap_err("WebAuthn rp_id does not match BASE_URL origin")?
+        .rp_name("Battlesnake")
+        .build()
+        .wrap_err("Failed to build Webauthn instance")
 }
 
 const MIGRATION_LOCK_ID: i64 = 0xDB_DB_DB_DB_DB_DB_DB;
@@ -242,6 +260,7 @@ impl AppState {
             Some(bucket) => std::sync::Arc::new(crate::object_store::GcsObjectStore::new(bucket)),
             None => std::sync::Arc::new(crate::object_store::DisabledObjectStore),
         };
+        let webauthn = Arc::new(build_webauthn(&config)?);
         let archive = crate::archive::ArchiveReader::new(
             object_store.clone(),
             config.archive_cache_max_bytes,
@@ -272,6 +291,7 @@ impl AppState {
             studio,
             object_store,
             archive,
+            webauthn,
         })
     }
 }
@@ -284,6 +304,7 @@ impl AppState {
         let config = AppConfig::test_default();
         let object_store: std::sync::Arc<dyn crate::object_store::ObjectStore> =
             std::sync::Arc::new(crate::object_store::InMemoryObjectStore::default());
+        let webauthn = Arc::new(build_webauthn(&config).expect("test WebAuthn RP"));
         let archive = crate::archive::ArchiveReader::new(
             object_store.clone(),
             crate::archive::DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
@@ -313,6 +334,7 @@ impl AppState {
             studio: crate::routes::studio::StudioState::in_process(),
             object_store,
             archive,
+            webauthn,
         }
     }
 }

@@ -104,6 +104,12 @@ simplecss = "=0.2.2"
 svgtypes = "=0.16.1"
 # Head & Tail Studio worker (src/studio_worker.rs): setrlimit in the child before exec.
 libc = "0.2"
+# DEV-2851: passkey login. Pinned exactly: webauthn-authenticator-rs (dev) pins
+# webauthn-rs-proto =0.5.5, and a mixed 0.5.x set forks the proto types.
+# danger-allow-state-serialisation persists ceremony state server-side;
+# conditional-ui exposes the discoverable (usernameless) login API.
+webauthn-rs = { version = "=0.5.5", features = ["danger-allow-state-serialisation", "conditional-ui"] }
+webauthn-rs-proto = { version = "=0.5.5" }
 
 [lib]
 name = "arena"
@@ -148,3 +154,5 @@ jpeg-encoder = "0.7.1"
 # DEV-2344: the real-data rehearsal test parses psql `CSV` output, which
 # quotes JSON values per RFC 4180 (commas and `"` inside `value` fields).
 csv = "1"
+# DEV-2851: software authenticator for passkey registration/login tests.
+webauthn-authenticator-rs = { version = "=0.5.5", features = ["softpasskey"] }

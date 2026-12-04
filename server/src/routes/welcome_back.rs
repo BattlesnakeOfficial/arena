@@ -60,8 +60,8 @@ fn signed_out() -> Markup {
                     "redirect here on " (PLAY_SHUTDOWN_DATE) "."
                 }
                 div class="cta-row" {
-                    a class="btn solid" href="/auth/github?resume=true" {
-                        "Sign in with GitHub to move your account"
+                    a class="btn solid" href="/login?resume=true" {
+                        "Sign in to move your account"
                     }
                 }
                 p class="fine" {
@@ -170,7 +170,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("Battlesnake has a new home"));
-        assert!(page.contains(r#"href="/auth/github?resume=true""#));
+        assert!(page.contains(r#"href="/login?resume=true""#));
         assert_eq!(
             post_login_redirect(&pool, session.session_id)
                 .await
@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("Bring your account over"));
         for target in [
-            r#"href="/auth/github""#,
+            r#"href="/login""#,
             r#"href="/claim""#,
             r#"href="/claim/email""#,
         ] {

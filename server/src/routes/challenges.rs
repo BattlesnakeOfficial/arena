@@ -882,8 +882,8 @@ pub(crate) fn challenge_page_body(
                 // (post-login redirect, `resume=true` keeps the stored
                 // path).
                 div class="ch-start" {
-                    a class="btn solid" href="/auth/github?resume=true" {
-                        "Sign in with GitHub to start"
+                    a class="btn solid" href="/login?resume=true" {
+                        "Sign in to start"
                     }
                 }
             } @else if snakes.is_empty() {
@@ -1275,8 +1275,8 @@ mod tests {
         // The challenge renders publicly with the sign-in CTA; no form.
         assert!(body.contains("Survive the Box"));
         assert!(body.contains("Survive 500 turns (base)"));
-        assert!(body.contains(r#"href="/auth/github?resume=true""#));
-        assert!(body.contains("Sign in with GitHub to start"));
+        assert!(body.contains(r#"href="/login?resume=true""#));
+        assert!(body.contains("Sign in to start"));
         assert!(!body.contains("<form"));
         // No badges for guests.
         assert!(!body.contains("Unlocked"));
@@ -2053,7 +2053,7 @@ mod tests {
         .unwrap();
         assert_eq!(guest_page.status(), StatusCode::OK);
         let guest_body = response_body(guest_page).await;
-        assert!(guest_body.contains(r#"href="/auth/github?resume=true""#));
+        assert!(guest_body.contains(r#"href="/login?resume=true""#));
         let redirect: Option<String> =
             sqlx::query_scalar("SELECT post_login_redirect FROM sessions WHERE session_id = $1")
                 .bind(guest_session_id)
@@ -2224,7 +2224,7 @@ mod tests {
         assert_eq!(guest_page.status(), StatusCode::OK);
         let guest_body = response_body(guest_page).await;
         assert!(
-            guest_body.contains(r#"href="/auth/github?resume=true""#),
+            guest_body.contains(r#"href="/login?resume=true""#),
             "{guest_body}"
         );
         for body in [&body, &guest_body] {
@@ -2706,10 +2706,7 @@ mod tests {
             );
         }
         assert!(guest.contains("Tiers"), "{guest}");
-        assert!(
-            guest.contains(r#"href="/auth/github?resume=true""#),
-            "{guest}"
-        );
+        assert!(guest.contains(r#"href="/login?resume=true""#), "{guest}");
         assert!(player.contains("Tiers"), "{player}");
 
         // After the set's release: the line, the art, and exactly one

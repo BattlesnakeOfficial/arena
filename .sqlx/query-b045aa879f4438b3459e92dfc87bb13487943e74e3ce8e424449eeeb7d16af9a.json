@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM pg_stat_activity\n                       WHERE datname = current_database() AND wait_event_type = 'Lock'\n                         AND query LIKE '%SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE%'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b045aa879f4438b3459e92dfc87bb13487943e74e3ce8e424449eeeb7d16af9a"
+}

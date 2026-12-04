@@ -57,7 +57,7 @@ test.describe('Missing pages', () => {
     expect(unlisted?.status()).toBe(200);
     await expect(page.getByRole('heading', { name: 'Unlisted tournament test' })).toBeVisible();
     await expect(page.getByText('Sign in to view and join this tournament')).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Sign in with GitHub' }).last()).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'Sign in', exact: true }).last()).toHaveAttribute(
       'href',
       `/tournaments/${tournament.tournament_id}/sign-in`,
     );

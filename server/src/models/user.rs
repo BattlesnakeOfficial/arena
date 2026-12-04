@@ -546,12 +546,12 @@ mod tests {
         github_id: i64,
         login: &str,
     ) -> cja::Result<()> {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+            user_id,
+            github_id,
+            login,
         )
-        .bind(user_id)
-        .bind(github_id)
-        .bind(login)
         .execute(pool)
         .await?;
         Ok(())

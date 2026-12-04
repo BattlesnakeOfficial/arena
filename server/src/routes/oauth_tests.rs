@@ -3503,8 +3503,8 @@ mod resume {
                 // regardless of surviving rows).
                 self.session_id = sqlx::query_scalar!(
                     "SELECT s.session_id FROM sessions s
-                     JOIN github_identities u ON u.user_id = s.user_id
-                     WHERE u.github_id = $1
+                     JOIN github_identities gi ON gi.user_id = s.user_id
+                     WHERE gi.github_id = $1
                      ORDER BY s.created_at DESC
                      LIMIT 1",
                     424299_i64
@@ -3558,7 +3558,7 @@ mod resume {
             .to_str()
             .unwrap()
             .to_string();
-        assert_eq!(location, "/auth/github?resume=true");
+        assert_eq!(location, "/login?resume=true");
         let stored: Option<String> = sqlx::query_scalar!(
             "SELECT post_login_redirect FROM sessions WHERE session_id = $1",
             fx.session_id

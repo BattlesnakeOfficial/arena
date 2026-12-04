@@ -804,14 +804,14 @@ async fn login() -> color_eyre::Result<()> {
     let config = CliConfig::load()?;
     let base_url = config.api_url();
 
-    println!("Opening browser for GitHub authentication...");
+    println!("Opening browser to sign in to Battlesnake...");
     println!(
-        "If the browser doesn't open, visit: {}/auth/github?cli=true",
+        "If the browser doesn't open, visit: {}/login?cli=true",
         base_url
     );
 
     // Try to open browser
-    let _ = open::that(format!("{}/auth/github?cli=true", base_url));
+    let _ = open::that(format!("{}/login?cli=true", base_url));
 
     // For now, prompt user to enter the token manually
     println!("\nAfter authenticating, you'll receive an API token.");
