@@ -112,3 +112,39 @@ command or the pin is wrong; stop and investigate. All three 11x11 game
 fixtures end in `game_over` by hazard death (turns 9/9/24 under MinRand's
 CYCLE walk) — if a regeneration ever records `turn_limit`, raise that
 fixture's `-turns` until it records `game_over` and update this README.
+
+## DEV-2797: the rivers and bridges maps
+
+The setup sweep (each map at its own size, both RNG modes, zero turns —
+the count axes are the player-capacity edges 1/2/5/8 for medium and
+1/4/12 for lg/xl), and the five game fixtures:
+
+```sh
+cd rules/testdata/go-fixtures
+for rand in min max; do
+  for n in 1 2 5 8; do
+    go run . -map hz_rivers_bridges -width 11 -height 11 -snakes $n -turns 0 -rand $rand -out ../maps/hz_rivers_bridges_11x11_${n}snakes_setup_${rand}.json
+  done
+  for n in 1 4 12; do
+    go run . -map hz_rivers_bridges_lg -width 19 -height 19 -snakes $n -turns 0 -rand $rand -out ../maps/hz_rivers_bridges_lg_19x19_${n}snakes_setup_${rand}.json
+    go run . -map hz_rivers_bridges_xl -width 25 -height 25 -snakes $n -turns 0 -rand $rand -out ../maps/hz_rivers_bridges_xl_25x25_${n}snakes_setup_${rand}.json
+  done
+done
+
+go run . -map hz_rivers_bridges -width 11 -height 11 -snakes 2 -turns 30 -rand max -out ../maps/hz_rivers_bridges_11x11_2snakes_max.json
+go run . -map hz_rivers_bridges -width 11 -height 11 -snakes 8 -turns 150 -rand min -out ../maps/hz_rivers_bridges_11x11_8snakes_min.json
+go run . -map hz_rivers_bridges_lg -width 19 -height 19 -snakes 12 -turns 30 -rand max -out ../maps/hz_rivers_bridges_lg_19x19_12snakes_max.json
+go run . -map hz_rivers_bridges_xl -width 25 -height 25 -snakes 4 -turns 30 -rand max -out ../maps/hz_rivers_bridges_xl_25x25_4snakes_max.json
+go run . -map hz_rivers_bridges_xl -width 25 -height 25 -snakes 12 -turns 30 -rand min -out ../maps/hz_rivers_bridges_xl_25x25_12snakes_min.json
+```
+
+The `2snakes_max` fixture records chance spawning every turn (100 − 99
+< 15) onto the hazard-excluding unoccupied set, and the `8snakes_min`
+fixture ends `game_over` (out-of-health eliminations, 103 frames) —
+raise its `-turns` if a regeneration ever records `turn_limit`.
+
+Rivers/islands fixtures: Go randomizes initial food order (Go map
+iteration in `SnakeBodies`), so regenerating can reorder `food`. The
+harness compares it as a multiset. Every command above was run twice
+and diffed when the fixtures were captured; the only raw difference was
+`food` order (13 of 25 files).
