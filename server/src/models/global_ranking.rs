@@ -510,7 +510,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn ties_sort_by_public_name_then_login_then_uuid(pool: PgPool) -> cja::Result<()> {
+    async fn ties_sort_by_public_name_then_username(pool: PgPool) -> cja::Result<()> {
         let board_id = board(&pool).await?;
         let a = user(&pool, 1, "zed").await?;
         let b = user(&pool, 2, "bee").await?;
@@ -523,12 +523,17 @@ mod tests {
             .bind([a, b, d])
             .execute(&pool)
             .await?;
-        let (first_bee, second_bee) = if b < d { (b, d) } else { (d, b) };
+        // The fill trigger deduped the two "bee" seeds into distinct
+        // usernames ("bee" for the first-inserted row, "bee-2" for the
+        // second), so the LOWER(username) order key breaks the tie
+        // deterministically and the uuid tie-break never fires.
         let page = get_global_players_paginated(&pool, 0, 50).await?;
         assert_eq!(
             page.iter().map(|row| row.score.user_id).collect::<Vec<_>>(),
-            vec![c, first_bee, second_bee, a]
+            vec![c, b, d, a]
         );
+        assert_eq!(page[1].username, "bee");
+        assert_eq!(page[2].username, "bee-2");
         assert_eq!(page[0].public_name, "ace");
         assert!(page.iter().all(|row| row.avatar_url.is_none()));
         Ok(())
