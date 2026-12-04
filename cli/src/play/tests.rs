@@ -331,6 +331,39 @@ fn snake_counts_on_new_sizes_follow_go_limits() {
     assert_eq!(err, "too many snakes for fixed start positions");
 }
 
+/// DEV-2797: maps that own their refusals (the rivers maps) skip the
+/// CLI's snake-count pre-flight — 17 URLs at the map's own size is `Ok`
+/// at validation (the map's own `Meta().Validate` refusal fires later,
+/// at game creation, with Go's text), while `-m standard` with the same
+/// 17 URLs still fails validation (the control: every other map keeps
+/// the pre-flight). Pinned through the real `validate` call path — a
+/// test that only called `owns_player_and_size_refusals()` on the map
+/// would not.
+#[test]
+fn rivers_maps_skip_the_snake_count_pre_flight() {
+    let args = PlayArgs {
+        width: 25,
+        height: 25,
+        map: Some("hz_rivers_bridges_xl".into()),
+        urls: vec!["http://127.0.0.1:1".into(); 17],
+        names: vec!["A".into(); 17],
+        ..base_args()
+    };
+    let cfg = validate(&args, false)
+        .expect("the map's own refusal fires at game creation, not here");
+    assert_eq!(cfg.resolved.map, Some("hz_rivers_bridges_xl"));
+
+    // Control: every other map keeps the pre-flight (both sides of the
+    // skip's guard).
+    let args = PlayArgs {
+        urls: vec!["http://127.0.0.1:1".into(); 17],
+        names: vec!["A".into(); 17],
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert_eq!(err, "too many snakes for fixed start positions");
+}
+
 // ---------------------------------------------------------------------------
 // Golden request bodies vs Go's fixtures (rebuilt as engine state)
 // ---------------------------------------------------------------------------
@@ -755,6 +788,11 @@ mod run_game_tests {
             (("standard", Some("hz_inner_wall")), 2, 25),
             (("standard", Some("hz_rings")), 2, 25),
             (("standard", Some("hz_columns")), 2, 25),
+            // The rivers map games (DEV-2797) — the medium map only,
+            // because this table has no size field (config_for_mode
+            // pins 11x11); the lg/xl sizes are covered by the hook-loop
+            // and binary tests.
+            (("standard", Some("hz_rivers_bridges")), 2, 25),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -1204,10 +1242,38 @@ mod run_game_tests {
     /// resolution included).
     #[tokio::test]
     async fn cli_map_frames_match_independently_driven_hook_loop() {
-        for map_id in ["hz_inner_wall", "hz_rings", "hz_columns"] {
+        for map_id in ["hz_inner_wall", "hz_rings", "hz_columns", "hz_rivers_bridges"] {
             let server = square_walk_server().await;
             let urls = vec![server.uri(), server.uri()];
             let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The lg rivers map at its own size (19x19): the same proof with
+        // a width override — this is the proof that the CLI runs rivers
+        // food through the post hook (not `spawn_food`, whose food lands
+        // on rivers) at a non-11x11 size.
+        for (map_id, size) in [("hz_rivers_bridges_lg", 19), ("hz_rivers_bridges_xl", 25)] {
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.width = size;
+            cfg.height = size;
             cfg.max_turns = Some(25);
             let (out, log, outcome) = run_with_output(&cfg).await;
 
@@ -1367,6 +1433,89 @@ mod run_game_tests {
         for (i, frame) in frames.iter().enumerate().skip(1) {
             assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
         }
+    }
+
+    /// A rivers map game's wire (DEV-2797): `game.map` is the map id on
+    /// every frame, every frame's `board.hazards` equals Go's 17-point
+    /// medium list **in order** (the wire order is Go's listed order),
+    /// and no frame's `board.food` intersects `board.hazards` — the
+    /// proof that the CLI runs rivers food through the post hook and
+    /// not through the engine's `spawn_food` (whose food lands on
+    /// rivers).
+    #[tokio::test]
+    async fn rivers_map_games_send_go_hazards_in_order_and_food_off_the_rivers() {
+        // Go's `riversAndBridgesMediumHazards`, in listed order.
+        const GO_MEDIUM_HAZARDS: [(i64, i64); 17] = [
+            (5, 10),
+            (5, 9),
+            (5, 7),
+            (5, 6),
+            (5, 5),
+            (5, 4),
+            (5, 3),
+            (5, 0),
+            (5, 1),
+            (6, 5),
+            (7, 5),
+            (9, 5),
+            (10, 5),
+            (4, 5),
+            (3, 5),
+            (1, 5),
+            (0, 5),
+        ];
+
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        // Chance 100: a spawn attempt every turn — any `spawn_food` leak
+        // would put food on a river within 25 turns.
+        let mut cfg = config_for_mode(("standard", Some("hz_rivers_bridges")), &urls, &["A", "B"]);
+        cfg.settings = StandardSettings {
+            food_spawn_chance: 100,
+            minimum_food: 0,
+            hazard_damage_per_turn: 0,
+        };
+        cfg.max_turns = Some(25);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+        assert_no_client_warnings(&log, "rivers wire");
+        assert!(outcome.final_turn >= 1, "{outcome:?}");
+
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_rivers_bridges", "frame {i}");
+            let hazards: Vec<(i64, i64)> = frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect();
+            assert_eq!(hazards.as_slice(), &GO_MEDIUM_HAZARDS, "frame {i}");
+
+            let food: Vec<(i64, i64)> = frame["board"]["food"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect();
+            for p in &food {
+                assert!(
+                    !GO_MEDIUM_HAZARDS.contains(p),
+                    "frame {i}: food {p:?} spawned on a hazard — the engine's \
+                     spawn_food ran instead of the map hook"
+                );
+            }
+        }
+
+        // Non-vacuity: the run actually spawned post-hook food (the
+        // hazard-excluding spawns accumulate under chance 100).
+        let last_food = frames
+            .last()
+            .unwrap()["board"]["food"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert!(last_food > 2, "no post-hook food spawned in 25 turns");
     }
 
     /// Royale on its own has hazards (arena always does; Go's didn't because
