@@ -89,7 +89,13 @@ impl GameMap for ConcentricRingsHazardsMap {
 
     /// Go `SetupBoard`: the standard setup, then concentric rings — Go's
     /// exact loop bound `offset < width/2` (integer division), so
-    /// `width < 5` draws zero rings.
+    /// `width < 5` draws zero rings. On wide, short boards (e.g. 19x11)
+    /// the width-only bound runs inner rings past their height:
+    /// `y_start >= y_end` draws duplicated or inverted rows, so those
+    /// rings stack on earlier rings' points. Go behaves the same — the
+    /// port keeps it as-is, pinned by `hz_rings_19x11_setup_min.json`'s
+    /// 108-point multiset (so, unlike the other two maps here, this
+    /// map's hazards can contain duplicate points).
     fn setup_board(
         &self,
         width: i32,

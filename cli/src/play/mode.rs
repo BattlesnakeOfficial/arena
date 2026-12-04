@@ -33,9 +33,9 @@ pub struct ResolvedGame {
     pub wire_ruleset: String,
     pub wire_map: String,
     /// The registered map whose `setup_board` builds the initial board
-    /// (the `-m hz_*` map games). `None` for the four engine-mode maps,
-    /// whose behavior lives in `GameMode` — those keep the engine-built
-    /// board. `run_game` dispatches game construction on this field.
+    /// (the `-m hz_*` map games). `None` for every row whose behavior
+    /// lives in `GameMode` (the engine-built board). `run_game`
+    /// dispatches game construction on this field.
     pub map: Option<&'static str>,
 }
 

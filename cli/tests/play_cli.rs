@@ -441,20 +441,31 @@ fn hazard_map_games_complete_and_render_hazards() {
 }
 
 /// DEV-2791 / E3: the hazard maps run on any board size Go runs —
-/// hz_columns on 8x8 and hz_rings on a non-square 19x11 complete with
-/// a non-empty hazards list; hz_inner_wall on 9x3 is exactly Go's
+/// hz_columns on 8x8 and hz_rings on a non-square 19x11 complete, with
+/// the first viewmap frame's hazard count pinning the requested
+/// `-W`/`-H` (16 points on 8x8 vs 25 on the default 11x11; 108 points
+/// on 19x11, plus a `{17 1 0 0}` point that only a 19-wide board has) —
+/// so a dropped or ignored size flag fails the test, not just a
+/// missing hazards line; hz_inner_wall on 9x3 is exactly Go's
 /// `drawRing` refusal, printed once with Go's text in `Display` form
 /// (no `Ruleset(` Debug leak), exit 1 — and it fails at game creation,
 /// before any HTTP (port 1 is never dialed).
 #[test]
 fn hazard_map_any_size_games_and_the_go_refusal() {
-    for (map_id, width, height) in [("hz_columns", "8", "8"), ("hz_rings", "19", "11")] {
+    for (map_id, width, height, hazard_count, wide_point) in [
+        ("hz_columns", "8", "8", 16, None),
+        ("hz_rings", "19", "11", 108, Some("{17 1 0 0}")),
+    ] {
         let snake = MockSnake::spawn();
         let out = run_play(
             &[
                 "play",
                 "-m",
                 map_id,
+                "-W",
+                width,
+                "-H",
+                height,
                 "-n",
                 "A",
                 "-u",
@@ -477,11 +488,29 @@ fn hazard_map_any_size_games_and_the_go_refusal() {
             "{map_id} {width}x{height}: no completion line:\n{}",
             out.stderr
         );
-        assert!(
-            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
-            "{map_id} {width}x{height}: no non-empty hazards point list:\n{}",
-            out.stdout
+        // The hazards are static, so the first frame's point count is
+        // the board-size discriminator: a dropped `-W`/`-H` (or a
+        // re-added size gate defaulting the board) changes the count.
+        let hazards_line = out.stdout.lines().find(|l| l.starts_with("Hazards ░: ["));
+        let hazards_line = hazards_line.unwrap_or_else(|| {
+            panic!(
+                "{map_id} {width}x{height}: no hazards point list in the viewmap:\n{}",
+                out.stdout
+            )
+        });
+        let points = hazards_line.matches('{').count();
+        assert_eq!(
+            points, hazard_count,
+            "{map_id} {width}x{height}: hazard point count — expected {hazard_count} \
+             (a wrong board size gives a different count):\n{hazards_line}"
         );
+        if let Some(point) = wide_point {
+            assert!(
+                hazards_line.contains(point),
+                "{map_id} {width}x{height}: no {point} hazard — the board \
+                 isn't {width} wide:\n{hazards_line}"
+            );
+        }
     }
 
     // Go's `drawRing` refusal, exactly once, Display form only.
