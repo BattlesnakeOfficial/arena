@@ -25,6 +25,10 @@ pub enum Group {
     Community,
     SpecialEdition,
     GettingStarted,
+    /// Season 1 (2027) achievement rewards: shown in the catalog,
+    /// grant-only (DEV-2742). Art is release-gated, served by arena at
+    /// `/media/customizations/...`.
+    Collection2027,
     Collection2023,
     Collection2022,
     Collection2021,
@@ -40,6 +44,7 @@ impl Group {
         Group::Community,
         Group::SpecialEdition,
         Group::GettingStarted,
+        Group::Collection2027,
         Group::Collection2023,
         Group::Collection2022,
         Group::Collection2021,
@@ -54,6 +59,7 @@ impl Group {
             Group::Community => "Community",
             Group::SpecialEdition => "Special Edition",
             Group::GettingStarted => "Getting Started",
+            Group::Collection2027 => "2027 Collection",
             Group::Collection2023 => "2023 Collection",
             Group::Collection2022 => "2022 Collection",
             Group::Collection2021 => "2021 Collection",
@@ -69,6 +75,7 @@ impl Group {
             Group::Community => Availability::Restricted,
             Group::SpecialEdition => Availability::Hidden,
             Group::GettingStarted => Availability::Preview,
+            Group::Collection2027 => Availability::Preview,
             Group::Collection2023 => Availability::Restricted,
             Group::Collection2022 => Availability::Restricted,
             Group::Collection2021 => Availability::Restricted,
@@ -194,6 +201,18 @@ pub enum Head {
     Ski,
     Snowman,
     SnowWorm,
+    // Season 1 (2027) achievement rewards — the 2027 Collection
+    // (DEV-2742). Slugs are kebab-cased, deliberately distinct from the
+    // snake_case challenge/moment slugs so the two identifier families
+    // never collide in leak sweeps or stored battlesnakes.head/tail.
+    StarterLadder,
+    SurviveBox,
+    GiantSlayer,
+    MaxSnake,
+    CleanSweep,
+    OccupyCorners,
+    DoubleKill,
+    SeasonOne,
 }
 
 impl Head {
@@ -302,6 +321,14 @@ impl Head {
         Head::Ski,
         Head::Snowman,
         Head::SnowWorm,
+        Head::StarterLadder,
+        Head::SurviveBox,
+        Head::GiantSlayer,
+        Head::MaxSnake,
+        Head::CleanSweep,
+        Head::OccupyCorners,
+        Head::DoubleKill,
+        Head::SeasonOne,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -408,6 +435,14 @@ impl Head {
             Head::Ski => "ski",
             Head::Snowman => "snowman",
             Head::SnowWorm => "snow-worm",
+            Head::StarterLadder => "starter-ladder",
+            Head::SurviveBox => "survive-box",
+            Head::GiantSlayer => "giant-slayer",
+            Head::MaxSnake => "max-snake",
+            Head::CleanSweep => "clean-sweep",
+            Head::OccupyCorners => "occupy-corners",
+            Head::DoubleKill => "double-kill",
+            Head::SeasonOne => "season-one",
         }
     }
 
@@ -515,6 +550,14 @@ impl Head {
             "ski" => Head::Ski,
             "snowman" => Head::Snowman,
             "snow-worm" => Head::SnowWorm,
+            "starter-ladder" => Head::StarterLadder,
+            "survive-box" => Head::SurviveBox,
+            "giant-slayer" => Head::GiantSlayer,
+            "max-snake" => Head::MaxSnake,
+            "clean-sweep" => Head::CleanSweep,
+            "occupy-corners" => Head::OccupyCorners,
+            "double-kill" => Head::DoubleKill,
+            "season-one" => Head::SeasonOne,
             _ => return None,
         })
     }
@@ -1237,6 +1280,69 @@ impl Head {
                 requires_grant: false,
                 image_override: None,
             },
+            // Season 1 (2027) reward items (DEV-2742). Placeholder art
+            // today, vendored in the repo and served by the
+            // release-gated `/media/customizations/...` route; real art
+            // swaps in at these same URLs. The description is the
+            // catalog card's how-to-earn line (no achievement rewards
+            // these items) — definition data, hidden pre-release by the
+            // `item_live` catalog filter.
+            Head::StarterLadder => CustomizationDef {
+                display_name: "Starter Ladder",
+                description: "Finish the three starter challenges.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/starter-ladder.svg"),
+            },
+            Head::SurviveBox => CustomizationDef {
+                display_name: "Survive the Box",
+                description: "Clear Survive the Box (500 turns; 2,000 for the tail).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/survive-box.svg"),
+            },
+            Head::GiantSlayer => CustomizationDef {
+                display_name: "Giant Slayer",
+                description: "Earn Giant Slayer in a ladder game (a snake 15+ longer dies into you; 20+ for the tail).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/giant-slayer.svg"),
+            },
+            Head::MaxSnake => CustomizationDef {
+                display_name: "Maximum Snake",
+                description: "Clear Maximum Snake (length 48; 50 for the tail).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/max-snake.svg"),
+            },
+            Head::CleanSweep => CustomizationDef {
+                display_name: "Clean Sweep",
+                description: "Earn Clean Sweep in a ladder game (kill all three opponents of a 4-snake win).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/clean-sweep.svg"),
+            },
+            Head::OccupyCorners => CustomizationDef {
+                display_name: "Occupy 4 Corners",
+                description: "Clear Occupy 4 Corners on a 19x19 board.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/occupy-corners.svg"),
+            },
+            Head::DoubleKill => CustomizationDef {
+                display_name: "Double Kill",
+                description: "Earn Double Kill in a ladder game (two snakes die into you on one turn).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/double-kill.svg"),
+            },
+            Head::SeasonOne => CustomizationDef {
+                display_name: "Season One",
+                description: "Clear the base tier of all six Season 1 drops.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/heads/season-one.svg"),
+            },
         }
     }
 }
@@ -1330,6 +1436,15 @@ pub enum Tail {
     Flake,
     IceSkate,
     Present,
+    // Season 1 (2027) achievement rewards — the 2027 Collection
+    // (DEV-2742). Kebab-cased slugs, distinct from the snake_case
+    // challenge/moment slugs.
+    SurviveBox,
+    GiantSlayer,
+    MaxSnake,
+    CleanSweep,
+    PerfectFrame,
+    DoubleKill,
 }
 
 impl Tail {
@@ -1420,6 +1535,12 @@ impl Tail {
         Tail::Flake,
         Tail::IceSkate,
         Tail::Present,
+        Tail::SurviveBox,
+        Tail::GiantSlayer,
+        Tail::MaxSnake,
+        Tail::CleanSweep,
+        Tail::PerfectFrame,
+        Tail::DoubleKill,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -1508,6 +1629,12 @@ impl Tail {
             Tail::Flake => "flake",
             Tail::IceSkate => "ice-skate",
             Tail::Present => "present",
+            Tail::SurviveBox => "survive-box",
+            Tail::GiantSlayer => "giant-slayer",
+            Tail::MaxSnake => "max-snake",
+            Tail::CleanSweep => "clean-sweep",
+            Tail::PerfectFrame => "perfect-frame",
+            Tail::DoubleKill => "double-kill",
         }
     }
 
@@ -1597,6 +1724,12 @@ impl Tail {
             "flake" => Tail::Flake,
             "ice-skate" => Tail::IceSkate,
             "present" => Tail::Present,
+            "survive-box" => Tail::SurviveBox,
+            "giant-slayer" => Tail::GiantSlayer,
+            "max-snake" => Tail::MaxSnake,
+            "clean-sweep" => Tail::CleanSweep,
+            "perfect-frame" => Tail::PerfectFrame,
+            "double-kill" => Tail::DoubleKill,
             _ => return None,
         })
     }
@@ -2192,6 +2325,51 @@ impl Tail {
                 group: Group::Collection2019,
                 requires_grant: false,
                 image_override: None,
+            },
+            // Season 1 (2027) reward items (DEV-2742) — the Season 1
+            // hard-tier tails. Placeholder art on the same gated path
+            // as the heads; descriptions are the how-to-earn lines.
+            Tail::SurviveBox => CustomizationDef {
+                display_name: "Survive the Box",
+                description: "Clear Survive the Box's hard tier (2,000 turns).",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/survive-box.svg"),
+            },
+            Tail::GiantSlayer => CustomizationDef {
+                display_name: "Giant Slayer",
+                description: "Slay a snake 20+ longer than you.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/giant-slayer.svg"),
+            },
+            Tail::MaxSnake => CustomizationDef {
+                display_name: "Maximum Snake",
+                description: "Reach body length 50.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/max-snake.svg"),
+            },
+            Tail::CleanSweep => CustomizationDef {
+                display_name: "Clean Sweep",
+                description: "Your 10th Clean Sweep.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/clean-sweep.svg"),
+            },
+            Tail::PerfectFrame => CustomizationDef {
+                display_name: "Perfect Frame",
+                description: "Fill every edge cell of an 11x11 board with your body.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/perfect-frame.svg"),
+            },
+            Tail::DoubleKill => CustomizationDef {
+                display_name: "Double Kill",
+                description: "Your 3rd Double Kill.",
+                group: Group::Collection2027,
+                requires_grant: true,
+                image_override: Some("/media/customizations/tails/double-kill.svg"),
             },
         }
     }

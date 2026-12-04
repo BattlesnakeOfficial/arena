@@ -12,10 +12,13 @@ test('guest ladder fits a phone and tabs navigate', async ({ page }) => {
   const ladder = page.locator('ol.cz-ladder');
   const steps = ladder.locator('li.cz-step');
   await expect(steps).toHaveCount(5);
-  // DEV-2119: the empty prod registry renders no teaser section.
-  await expect(page.getByRole('heading', { name: 'Coming soon' })).toHaveCount(0);
-  // DEV-2819: the empty prod moment registry renders no Moments section.
-  await expect(page.getByRole('heading', { name: 'Moments' })).toHaveCount(0);
+  // The "Coming soon" (teaser from 2026-12-28T17:00Z) and "Moments"
+  // (from 2027-01-08T17:00Z) heading counts that used to live here were
+  // wall-clock-dependent on the PRODUCTION registry (DEV-2742) — the
+  // pure pre/post-release and teaser-window assertions live in
+  // server/src/routes/customizations.rs tests
+  // (`season1_items_hidden_until_release_and_visible_after`,
+  // `season1_teasers_render_countdowns_only`).
   for (let index = 0; index < NAMES.length; index++) {
     await expect(steps.nth(index).getByRole('heading', { name: NAMES[index] })).toBeVisible();
     await expect(steps.nth(index).locator('.cz-step-state')).toHaveText('Locked');

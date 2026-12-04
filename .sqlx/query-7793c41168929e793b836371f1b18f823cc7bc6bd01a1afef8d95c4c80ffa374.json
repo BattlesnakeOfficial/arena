@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO set_clears (user_id, set_slug, completed_at)\n               VALUES ($1, $2, NOW())\n               ON CONFLICT (user_id, set_slug) DO NOTHING\n               RETURNING set_clear_id AS \"set_clear_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "set_clear_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "set_clears",
+            "name": "set_clear_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7793c41168929e793b836371f1b18f823cc7bc6bd01a1afef8d95c4c80ffa374"
+}

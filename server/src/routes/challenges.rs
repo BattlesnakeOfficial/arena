@@ -2172,4 +2172,124 @@ mod tests {
             "signed-in player with no clears should see a Locked badge per tier: {body}"
         );
     }
+
+    // ------------------------------------------------------------------
+    // DEV-2742: the REAL Season 1 registry — pure, injected-now tests
+    // (replacing the wall-clock-dependent empty-registry absence checks
+    // that went red at 2027-01-01T17:00Z).
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn production_registry_listing_before_and_after_release() {
+        let registry = production_registry();
+        let pre = crate::customizations::release::utc(1_797_000_000); // 2026-12-15
+
+        // Pre-teaser: nothing is live.
+        assert!(live_challenges(registry, pre).is_empty());
+        // Unreleased and nonexistent are indistinguishable: both None.
+        assert!(resolve_live(registry, "survive_box", pre).is_none());
+        assert!(resolve_live(registry, "not-a-slug", pre).is_none());
+
+        // Jan 2: exactly the four Jan-1 defs.
+        let jan_2 = crate::customizations::release::utc(1_798_900_000);
+        let jan_1_slugs: Vec<&str> = live_challenges(registry, jan_2)
+            .iter()
+            .map(|def| def.slug)
+            .collect();
+        assert_eq!(
+            jan_1_slugs,
+            vec!["avoid_walls", "avoid_yourself", "find_food", "survive_box"]
+        );
+        // resolve_live finds the released def.
+        let def = resolve_live(registry, "survive_box", jan_2).expect("released");
+        assert_eq!(def.name, "Survive the Box");
+        assert_eq!(def.hard.as_ref().expect("hard tier").name, "Survive 2,000");
+
+        // After the last drop: all six.
+        let post = crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1);
+        assert_eq!(live_challenges(registry, post).len(), 6);
+        // The mid-season drops appear exactly at their own instants.
+        let jan_14 = crate::customizations::release::utc(1_799_900_000); // before Jan 15
+        assert!(
+            live_challenges(registry, jan_14)
+                .iter()
+                .all(|def| def.slug != "max_snake"),
+            "max_snake not yet live on Jan 14"
+        );
+        let jan_16 = crate::customizations::season1::RELEASE_JAN_15 + chrono::Duration::hours(24);
+        assert!(
+            live_challenges(registry, jan_16)
+                .iter()
+                .any(|def| def.slug == "max_snake"),
+            "max_snake live on Jan 16"
+        );
+    }
+
+    #[test]
+    fn challenges_listing_body_renders_real_defs() {
+        let registry = production_registry();
+        let jan_2 = crate::customizations::release::utc(1_798_900_000);
+
+        // Pre-release: the live list is empty, and the body renders no
+        // Season 1 name (the route 404s on the empty list — pinned by
+        // listing_response tests with fixture registries).
+        let empty: Vec<&ChallengeDef> = live_challenges(registry, pre_release_now());
+        let body = challenges_listing_body(&empty, None).into_string();
+        assert!(!body.contains("Survive the Box"));
+        assert!(!body.contains("Avoid Walls"));
+
+        // Post-release with a no-clears map: the real names,
+        // descriptions, per-tier Base/Hard badges Locked, and the reward
+        // art via the gated route. Tier NAMES render on the run page,
+        // not the listing (the listing card shows per-tier badges) —
+        // the run page body is asserted below.
+        let live = live_challenges(registry, jan_2);
+        let no_clears: HashMap<String, HashSet<String>> = HashMap::new();
+        let body = challenges_listing_body(&live, Some(&no_clears)).into_string();
+        assert!(body.contains("Survive the Box"));
+        assert!(body.contains("Survive 500 turns (base) or 2,000 turns (hard)"));
+        assert!(body.contains("Avoid Walls"));
+        assert!(body.contains("Find Food"));
+        // Locked badges for the no-clears viewer; reward art from the
+        // gated route URL (the item's image_override).
+        assert!(body.contains("Locked"));
+        assert!(body.contains("/media/customizations/heads/survive-box.svg"));
+        assert!(body.contains("/media/customizations/tails/survive-box.svg"));
+        // The starter members carry no reward of their own: no art, no
+        // reward section on their cards. Scope the card exactly — from
+        // its `ch-card` up to the NEXT card's — the old 1_500-char
+        // window overran into the survive_box card and tripped on its
+        // rewards (that assertion sat after the round-1 failure and
+        // first ran in CI round 2).
+        let starter_card_start = body
+            .find("href=\"/challenges/avoid_walls\"")
+            .and_then(|href_at| body[..href_at].rfind("ch-card"))
+            .expect("the avoid_walls card opens with ch-card");
+        let starter_card_end = body[starter_card_start + 1..]
+            .find("ch-card")
+            .map(|offset| starter_card_start + 1 + offset)
+            .unwrap_or(body.len());
+        let starter_card = &body[starter_card_start..starter_card_end];
+        assert!(starter_card.contains("Avoid Walls"));
+        assert!(
+            !starter_card.contains("ch-rewards"),
+            "starter card has no rewards"
+        );
+        assert!(
+            !starter_card.contains("<img"),
+            "starter card has no reward art"
+        );
+
+        // The run page carries the tier names the listing omits.
+        let survive_box = resolve_live(registry, "survive_box", jan_2).expect("released");
+        let run = challenge_page_body(survive_box, &[], &HashSet::new(), false).into_string();
+        assert!(run.contains("Survive 500"));
+        assert!(run.contains("Survive 2,000"));
+        assert!(run.contains("7x7"));
+    }
+
+    /// Any pre-release instant (2026-12-15).
+    fn pre_release_now() -> DateTime<Utc> {
+        crate::customizations::release::utc(1_797_000_000)
+    }
 }

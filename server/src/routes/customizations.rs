@@ -1858,4 +1858,629 @@ mod tests {
         .into();
         assert_eq!(cleared, expected);
     }
+
+    // --- DEV-2742: Season 1 real-registry visibility --------------------------
+
+    /// 2026-12-15 — any pre-teaser instant, before everything.
+    const PRE_SEASON: chrono::DateTime<chrono::Utc> =
+        crate::customizations::release::utc(1_797_000_000);
+
+    fn season1_challenges() -> &'static [crate::customizations::challenges::ChallengeDef] {
+        crate::customizations::challenges::production_registry()
+    }
+
+    fn season1_moments() -> &'static [MomentDef] {
+        crate::customizations::moments::production_registry()
+    }
+
+    /// Every Season 1 catalog item with its release instant and card
+    /// needles: the `(kind, slug)` the catalog prints in its `code`
+    /// line, the art URL `image_url()` resolves to (the gated route),
+    /// and the description (the how-to-earn line).
+    fn season1_items() -> Vec<(
+        &'static str,
+        &'static str,
+        chrono::DateTime<chrono::Utc>,
+        &'static str,
+        &'static str,
+    )> {
+        use crate::customizations::season1;
+        vec![
+            (
+                "head",
+                "survive-box",
+                season1::RELEASE_JAN_01,
+                "/media/customizations/heads/survive-box.svg",
+                "Clear Survive the Box (500 turns; 2,000 for the tail).",
+            ),
+            (
+                "tail",
+                "survive-box",
+                season1::RELEASE_JAN_01,
+                "/media/customizations/tails/survive-box.svg",
+                "Clear Survive the Box's hard tier (2,000 turns).",
+            ),
+            (
+                "head",
+                "starter-ladder",
+                season1::RELEASE_JAN_01,
+                "/media/customizations/heads/starter-ladder.svg",
+                "Finish the three starter challenges.",
+            ),
+            (
+                "head",
+                "giant-slayer",
+                season1::RELEASE_JAN_08,
+                "/media/customizations/heads/giant-slayer.svg",
+                "Earn Giant Slayer in a ladder game (a snake 15+ longer dies into you; 20+ for the tail).",
+            ),
+            (
+                "tail",
+                "giant-slayer",
+                season1::RELEASE_JAN_08,
+                "/media/customizations/tails/giant-slayer.svg",
+                "Slay a snake 20+ longer than you.",
+            ),
+            (
+                "head",
+                "max-snake",
+                season1::RELEASE_JAN_15,
+                "/media/customizations/heads/max-snake.svg",
+                "Clear Maximum Snake (length 48; 50 for the tail).",
+            ),
+            (
+                "tail",
+                "max-snake",
+                season1::RELEASE_JAN_15,
+                "/media/customizations/tails/max-snake.svg",
+                "Reach body length 50.",
+            ),
+            (
+                "head",
+                "clean-sweep",
+                season1::RELEASE_JAN_22,
+                "/media/customizations/heads/clean-sweep.svg",
+                "Earn Clean Sweep in a ladder game (kill all three opponents of a 4-snake win).",
+            ),
+            (
+                "tail",
+                "clean-sweep",
+                season1::RELEASE_JAN_22,
+                "/media/customizations/tails/clean-sweep.svg",
+                "Your 10th Clean Sweep.",
+            ),
+            (
+                "head",
+                "occupy-corners",
+                season1::RELEASE_JAN_29,
+                "/media/customizations/heads/occupy-corners.svg",
+                "Clear Occupy 4 Corners on a 19x19 board.",
+            ),
+            (
+                "tail",
+                "perfect-frame",
+                season1::RELEASE_JAN_29,
+                "/media/customizations/tails/perfect-frame.svg",
+                "Fill every edge cell of an 11x11 board with your body.",
+            ),
+            (
+                "head",
+                "double-kill",
+                season1::RELEASE_FEB_05,
+                "/media/customizations/heads/double-kill.svg",
+                "Earn Double Kill in a ladder game (two snakes die into you on one turn).",
+            ),
+            (
+                "tail",
+                "double-kill",
+                season1::RELEASE_FEB_05,
+                "/media/customizations/tails/double-kill.svg",
+                "Your 3rd Double Kill.",
+            ),
+            (
+                "head",
+                "season-one",
+                season1::RELEASE_FEB_05,
+                "/media/customizations/heads/season-one.svg",
+                "Clear the base tier of all six Season 1 drops.",
+            ),
+        ]
+    }
+
+    /// The item's catalog display name, resolved by `(kind, slug)` the
+    /// way wearing surfaces do — the string a live catalog card prints
+    /// in `.cz-name` and a released moment's reward swatch prints as
+    /// its name. Panics on a slug that no longer resolves, which would
+    /// mean `season1_items` drifted from the catalog.
+    fn season1_display_name(kind: &str, slug: &str) -> &'static str {
+        match kind {
+            "head" => {
+                Head::from_slug(slug)
+                    .unwrap_or_else(|| panic!("unresolved head slug {slug:?}"))
+                    .def()
+                    .display_name
+            }
+            "tail" => {
+                Tail::from_slug(slug)
+                    .unwrap_or_else(|| panic!("unresolved tail slug {slug:?}"))
+                    .def()
+                    .display_name
+            }
+            other => panic!("unknown kind {other:?}"),
+        }
+    }
+
+    /// The real-registry pre/post-release matrix, per item: hidden at
+    /// `release - 1h` (grant holders included), visible with its art
+    /// URL, Locked badge, description, and display name at
+    /// `release + 1h`. Plus the staged check: on Jan 2 the four Jan-1
+    /// items are live while every later drop is still hidden.
+    #[test]
+    fn season1_items_hidden_until_release_and_visible_after() {
+        let challenges = season1_challenges();
+
+        // Pre-season, anonymous: no 2027 Collection group, and none of
+        // the 14 items' slugs, art URLs, or descriptions anywhere.
+        let hidden =
+            catalog_body(None, &HashSet::new(), 0, 0, None, challenges, PRE_SEASON).into_string();
+        assert!(hidden.contains("<h1>Customizations</h1>"), "page renders");
+        assert!(!hidden.contains("2027 Collection"), "group hidden");
+        for (kind, slug, _, art, description) in season1_items() {
+            assert!(
+                !hidden.contains(&format!("{kind}: {slug}")),
+                "{slug} code line leaked"
+            );
+            assert!(!hidden.contains(art), "{slug} art URL leaked");
+            assert!(!hidden.contains(description), "{slug} description leaked");
+            assert!(
+                !hidden.contains(season1_display_name(kind, slug)),
+                "{slug} display name leaked"
+            );
+        }
+
+        // Pre-season, grant holder: the same absence for EVERY item
+        // (the item_live gate, not ownership, decides).
+        let mut holder = HashSet::new();
+        holder.insert((Head::KIND.to_string(), "survive-box".to_string()));
+        let holder_hidden =
+            catalog_body(None, &holder, 0, 0, None, challenges, PRE_SEASON).into_string();
+        assert!(!holder_hidden.contains("2027 Collection"));
+        for (kind, slug, _, art, description) in season1_items() {
+            assert!(
+                !holder_hidden.contains(&format!("{kind}: {slug}")),
+                "{slug} code line leaked to grant holder"
+            );
+            assert!(
+                !holder_hidden.contains(art),
+                "{slug} art leaked to grant holder"
+            );
+            assert!(
+                !holder_hidden.contains(description),
+                "{slug} description leaked to grant holder"
+            );
+            assert!(
+                !holder_hidden.contains(season1_display_name(kind, slug)),
+                "{slug} display name leaked to grant holder"
+            );
+        }
+
+        // Jan 2: the four Jan-1 items are live; every later drop is not.
+        let jan_2 = crate::customizations::release::utc(1_798_900_000);
+        let staged =
+            catalog_body(None, &HashSet::new(), 0, 0, None, challenges, jan_2).into_string();
+        assert!(staged.contains("2027 Collection"), "group live");
+        assert!(staged.contains("head: survive-box"));
+        assert!(staged.contains("tail: survive-box"));
+        assert!(staged.contains("head: starter-ladder"));
+        assert!(staged.contains("Locked"), "a locked badge renders");
+        for (kind, slug, release, art, _description) in season1_items() {
+            let live = release == crate::customizations::season1::RELEASE_JAN_01;
+            assert_eq!(
+                staged.contains(&format!("{kind}: {slug}")),
+                live,
+                "{slug} visibility on Jan 2"
+            );
+            assert_eq!(
+                staged.contains(season1_display_name(kind, slug)),
+                live,
+                "{slug} display-name visibility on Jan 2"
+            );
+            if !live {
+                assert!(!staged.contains(art), "{slug} art leaked on Jan 2");
+            }
+        }
+
+        // Per item at its own release ± 1h: the card appears with its
+        // art URL, Locked badge, and description.
+        for (kind, slug, release, art, description) in season1_items() {
+            let before = catalog_body(
+                None,
+                &HashSet::new(),
+                0,
+                0,
+                None,
+                challenges,
+                release - chrono::Duration::hours(1),
+            )
+            .into_string();
+            assert!(
+                !before.contains(&format!("{kind}: {slug}")),
+                "{slug} visible before release"
+            );
+            assert!(!before.contains(art), "{slug} art before release");
+            assert!(
+                !before.contains(season1_display_name(kind, slug)),
+                "{slug} display name before release"
+            );
+
+            let after = catalog_body(
+                None,
+                &HashSet::new(),
+                0,
+                0,
+                None,
+                challenges,
+                release + chrono::Duration::hours(1),
+            )
+            .into_string();
+            assert!(
+                after.contains(&format!("{kind}: {slug}")),
+                "{slug} hidden after release"
+            );
+            assert!(after.contains(art), "{slug} art after release");
+            assert!(
+                after.contains(description),
+                "{slug} description after release"
+            );
+            assert!(
+                after.contains(season1_display_name(kind, slug)),
+                "{slug} display name after release"
+            );
+            // The visible card carries a Locked badge for a grant-less
+            // viewer (2027 Collection items are grant-only).
+            let card_start = after
+                .find(&format!("{kind}: {slug}"))
+                .and_then(|code_line| after[..code_line].rfind("<div class=\"cz-item"))
+                .unwrap_or_else(|| panic!("{slug} card not found"));
+            let card = &after[card_start..(card_start + 2_000).min(after.len())];
+            assert!(card.contains(">Locked<"), "{slug} card Locked badge");
+            assert!(
+                !card.contains(">Unlocked<"),
+                "{slug} card must not be Unlocked"
+            );
+        }
+    }
+
+    /// The achievements page's teaser windows, with the REAL registries:
+    /// 4 countdown cards in the Dec 28 → Jan 1 window (the four Jan-1
+    /// challenge defs), 1 each in the Jan 15 / Jan 29 / Jan 8 / Jan 22 /
+    /// Feb 5 windows — sets never join the teaser list. Forbidden
+    /// strings are PER WINDOW (CI round 1): challenges never render on
+    /// this page, released or not (they live on DEV-2118's surface),
+    /// and a moment not yet live at `now` is hidden everywhere — but a
+    /// RELEASED moment legitimately renders in DEV-2819's Moments
+    /// section (name, description, tiers, reward art via the gated
+    /// route), so only the unreleased ones are forbidden. Review round
+    /// 2 extended the per-window list to each UNRELEASED Season 1
+    /// item's art path, code line, hyphenated slug, and display name,
+    /// and to each unreleased set's name and slug, so the art-path
+    /// leak checks survive the first moment going live (Jan 8), when
+    /// the blanket art-route needle must drop. No "Coming
+    /// soon" outside a window. The pure body excludes the nav shell, so
+    /// this is also where the no-"Challenges"-heading and
+    /// no-"Moments"-heading absence checks live (moved off the route
+    /// level, which the nav link made wall-clock-dependent).
+    #[test]
+    fn season1_teasers_render_countdowns_only() {
+        let challenges = season1_challenges();
+        let moments = season1_moments();
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        let no_clears: HashSet<(String, String)> = HashSet::new();
+
+        // Forbidden strings computed per `now` from the REAL registries:
+        // every challenge (never on this page), every moment not yet
+        // live at `now`, and — only while no moment is live — the gated
+        // art-route blanket (a released moment prints its reward swatch
+        // from it). Once any moment is live that blanket must drop, so
+        // the per-item needles carry the art check instead: every
+        // Season 1 item still unreleased at `now` (`release > now`)
+        // forbids its art path, its `"{kind}: {slug}"` code line, its
+        // bare hyphenated slug (moment def slugs are snake_case, so
+        // the moment-name needles never cover the hyphenated art-file
+        // names), and its catalog display name. Sets never join this
+        // page either (their drops ride the members' teasers): an
+        // unreleased set's name and slug must not leak. Released items
+        // are NOT forbidden — a live moment's reward swatch
+        // legitimately renders all of these for its own items.
+        // Derived from the registries so future defs are covered
+        // automatically.
+        let forbidden_at = |now: chrono::DateTime<chrono::Utc>| -> Vec<String> {
+            let mut forbidden: Vec<String> = challenges
+                .iter()
+                .flat_map(|def| [def.name, def.slug, def.description])
+                .map(String::from)
+                .collect();
+            for def in moments {
+                if !def.release.live(now) {
+                    forbidden.extend([def.name, def.slug, def.description].map(String::from));
+                }
+            }
+            // Sets never join this page (their drops ride the members'
+            // teasers): the set description never renders at any wall
+            // clock, and an unreleased set's name/slug must not leak.
+            forbidden.push("Clear the base tier of all six Season 1 drops.".to_string());
+            for def in crate::customizations::sets::production_registry() {
+                if !def.release.live(now) {
+                    forbidden.extend([def.name, def.slug].map(String::from));
+                }
+            }
+            for (kind, slug, release, art, _description) in season1_items() {
+                if release > now {
+                    forbidden.push(art.to_string());
+                    forbidden.push(format!("{kind}: {slug}"));
+                    forbidden.push(slug.to_string());
+                    forbidden.push(season1_display_name(kind, slug).to_string());
+                }
+            }
+            if !moments.iter().any(|def| def.release.live(now)) {
+                forbidden.push("/media/customizations/".to_string());
+            }
+            forbidden
+        };
+
+        // Pre-teaser (Dec 15): nothing at all — no teaser, no Moments.
+        let before = achievements_body(
+            None, &no_grants, &no_earns, challenges, moments, &no_clears, PRE_SEASON,
+        )
+        .into_string();
+        assert!(!before.contains("Coming soon"));
+        assert!(!before.contains("cz-coming"));
+        assert!(!before.contains("data-countdown-until"));
+        assert!(
+            !before.contains("Moments"),
+            "no Moments section pre-release"
+        );
+        assert!(
+            !before.contains("Challenges"),
+            "no Challenges heading (pure body)"
+        );
+        for needle in &forbidden_at(PRE_SEASON) {
+            assert!(!before.contains(needle), "pre-teaser leaked {needle:?}");
+        }
+
+        // Dec 29 (inside the first teaser window): exactly 4 cards —
+        // the four Jan-1 challenge defs. Sets never join the list (the
+        // starter set's teaser is its members').
+        let dec_29 = crate::customizations::release::utc(1_798_500_000);
+        let window = achievements_body(
+            None, &no_grants, &no_earns, challenges, moments, &no_clears, dec_29,
+        )
+        .into_string();
+        assert!(window.contains("Coming soon"));
+        assert_eq!(
+            window.matches("cz-coming-card").count(),
+            4,
+            "four Jan-1 defs"
+        );
+        assert_eq!(
+            window
+                .matches("data-countdown-until=\"1798822800\"")
+                .count(),
+            4,
+            "all four count down to Jan 1 17:00Z"
+        );
+        assert!(window.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
+        let teaser_section = window
+            .split("cz-coming-section")
+            .nth(1)
+            .expect("teaser section")
+            .split("</section>")
+            .next()
+            .expect("teaser section end");
+        assert!(!teaser_section.contains("<img"));
+        for needle in &forbidden_at(dec_29) {
+            assert!(!window.contains(needle), "teaser window leaked {needle:?}");
+        }
+
+        // The moment windows: exactly 1 card each (the DEV-2819 cross-family
+        // teaser list picks the moment defs up too).
+        let one_day = chrono::Duration::hours(24);
+        for (now, label) in [
+            (
+                crate::customizations::season1::TEASER_JAN_11 + one_day,
+                "max_snake",
+            ),
+            (
+                crate::customizations::season1::TEASER_JAN_25 + one_day,
+                "corners_frame",
+            ),
+            (
+                crate::customizations::season1::TEASER_JAN_04 + one_day,
+                "giant_slayer",
+            ),
+            (
+                crate::customizations::season1::TEASER_JAN_18 + one_day,
+                "clean_sweep",
+            ),
+            (
+                crate::customizations::season1::TEASER_FEB_01 + one_day,
+                "double_kill",
+            ),
+        ] {
+            let page = achievements_body(
+                None, &no_grants, &no_earns, challenges, moments, &no_clears, now,
+            )
+            .into_string();
+            assert_eq!(
+                page.matches("cz-coming-card").count(),
+                1,
+                "one card in the {label} window"
+            );
+            // Per-window: a moment released before this window (e.g.
+            // Giant Slayer from Jan 8, inside the Jan 11-15 window)
+            // legitimately shows in the Moments section — only the
+            // still-unreleased defs are forbidden here.
+            for needle in &forbidden_at(now) {
+                assert!(!page.contains(needle), "{label} window leaked {needle:?}");
+            }
+        }
+
+        // Review round 2, non-vacuity: at Jan 12 (the max_snake window)
+        // Giant Slayer is LIVE (released Jan 8) and its Moments card
+        // genuinely renders the gated art route and the reward code
+        // line — `moment_card` passes `reward.head.image_url()` (the
+        // image_override) into `ladder_reward`'s `img src`, so the URL
+        // form is exactly `/media/customizations/heads/giant-slayer.svg`.
+        // The per-item needles above therefore run against a page that
+        // really prints released items' art, while every
+        // still-unreleased drop's art file stays absent.
+        let jan_12 = crate::customizations::season1::TEASER_JAN_11 + one_day;
+        let giant_slayer_live = achievements_body(
+            None, &no_grants, &no_earns, challenges, moments, &no_clears, jan_12,
+        )
+        .into_string();
+        assert!(
+            giant_slayer_live.contains("/media/customizations/heads/giant-slayer.svg"),
+            "released Giant Slayer renders its gated head art"
+        );
+        assert!(
+            giant_slayer_live.contains("/media/customizations/tails/giant-slayer.svg"),
+            "released Giant Slayer renders its gated tail art"
+        );
+        assert!(
+            giant_slayer_live.contains("head: giant-slayer"),
+            "released Giant Slayer renders its reward code line"
+        );
+        for unreleased_art in [
+            "double-kill.svg",
+            "clean-sweep.svg",
+            "season-one.svg",
+            "perfect-frame.svg",
+            "occupy-corners.svg",
+            "max-snake.svg",
+        ] {
+            assert!(
+                !giant_slayer_live.contains(unreleased_art),
+                "{unreleased_art} leaked at Jan 12"
+            );
+        }
+
+        // Jan 2: no teaser section (the next one opens Monday Jan 4),
+        // still no challenge names, and the ladder is intact. No moment
+        // is live yet (first release Jan 8), so all moment names stay
+        // forbidden here.
+        let jan_2 = crate::customizations::release::utc(1_798_900_000);
+        let after = achievements_body(
+            None, &no_grants, &no_earns, challenges, moments, &no_clears, jan_2,
+        )
+        .into_string();
+        assert!(!after.contains("Coming soon"));
+        assert!(!after.contains("cz-coming"));
+        assert!(
+            !after.contains("Challenges"),
+            "no Challenges heading (pure body)"
+        );
+        for needle in &forbidden_at(jan_2) {
+            assert!(
+                !after.contains(needle),
+                "post-release page leaked {needle:?}"
+            );
+        }
+        for achievement in Achievement::GETTING_STARTED {
+            assert!(after.contains(achievement.def().name));
+        }
+    }
+
+    /// DEV-2819's teaser list is family-ordered before its
+    /// `sort_unstable()`; DEV-2742 is the first card with defs in more
+    /// than one family. Pin the CHRONOLOGICAL rendering across families
+    /// with fixture registries: a challenge and a moment both inside
+    /// their teaser window, the moment releasing EARLIER — its card
+    /// renders first, and neither card carries names, slugs, rules, or
+    /// art.
+    #[test]
+    fn teaser_countdowns_sort_chronologically_across_families() {
+        use crate::customizations::challenges::{
+            ChallengeCheck, ChallengeDef, ChallengeTierDef, SoloSetup,
+        };
+        use crate::customizations::moments::{MomentCheck, MomentDef, MomentTierDef};
+
+        let now = chrono::Utc::now();
+        let moment_release = now + chrono::Duration::hours(48);
+        let challenge_release = now + chrono::Duration::hours(72);
+        use crate::customizations::release::Release;
+        let challenge = ChallengeDef {
+            slug: "fixture_later_challenge",
+            name: "Fixture Later Challenge",
+            description: "Releases after the moment.",
+            reward: None,
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+            release: Release::scheduled(Some(now - chrono::Duration::hours(1)), challenge_release),
+        };
+        let moment = MomentDef {
+            slug: "fixture_earlier_moment",
+            name: "Fixture Earlier Moment",
+            description: "Releases before the challenge.",
+            reward: None,
+            base: MomentTierDef {
+                name: "Base",
+                check: MomentCheck::GiantSlayer { min_advantage: 15 },
+            },
+            hard: None,
+            release: Release::scheduled(Some(now - chrono::Duration::hours(1)), moment_release),
+        };
+        // Push order is family order (challenges before moments) — the
+        // sort must reorder them.
+        let challenges = [challenge];
+        let moments = [moment];
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+        let no_clears: HashSet<(String, String)> = HashSet::new();
+
+        let page = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &no_clears,
+            now,
+        )
+        .into_string();
+        assert_eq!(page.matches("cz-coming-card").count(), 2);
+        let moment_card = page
+            .find(&format!(
+                "data-countdown-until=\"{}\"",
+                moment_release.timestamp()
+            ))
+            .expect("moment countdown");
+        let challenge_card = page
+            .find(&format!(
+                "data-countdown-until=\"{}\"",
+                challenge_release.timestamp()
+            ))
+            .expect("challenge countdown");
+        assert!(
+            moment_card < challenge_card,
+            "the earlier-releasing moment renders first"
+        );
+        // Neither card (nor the page) carries the fixture identifiers.
+        for forbidden in [
+            "Fixture Later Challenge",
+            "fixture_later_challenge",
+            "Releases after the moment.",
+            "Fixture Earlier Moment",
+            "fixture_earlier_moment",
+            "Releases before the challenge.",
+        ] {
+            assert!(!page.contains(forbidden), "leaked {forbidden:?}");
+        }
+    }
 }

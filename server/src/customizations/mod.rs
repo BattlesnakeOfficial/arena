@@ -10,6 +10,9 @@ pub mod catalog;
 pub mod challenges;
 pub mod moments;
 pub mod release;
+pub mod season1;
+pub mod season1_art;
+pub mod sets;
 
 use color_eyre::eyre::Context as _;
 use sqlx::{PgConnection, PgPool};
@@ -529,8 +532,9 @@ mod tests {
 
     #[test]
     fn catalog_matches_play_extraction() {
-        assert_eq!(Head::ALL.len(), 102);
-        assert_eq!(Tail::ALL.len(), 84);
+        // 102 + 8 Season 1 heads, 84 + 6 Season 1 tails (DEV-2742).
+        assert_eq!(Head::ALL.len(), 110);
+        assert_eq!(Tail::ALL.len(), 90);
 
         // Round-trip: every variant's slug parses back to itself.
         for head in Head::ALL {

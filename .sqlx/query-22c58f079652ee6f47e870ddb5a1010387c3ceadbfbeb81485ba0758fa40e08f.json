@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT turn_number, frame_data FROM turns WHERE game_id = $1 ORDER BY turn_number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "turn_number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "turn_number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "frame_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "frame_data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "22c58f079652ee6f47e870ddb5a1010387c3ceadbfbeb81485ba0758fa40e08f"
+}

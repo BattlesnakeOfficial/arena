@@ -14,13 +14,16 @@
 //! allowed presence is a silhouette plus a countdown carrying no name,
 //! slug, rule, or art. [`crate::routes::admin::release_preview`] is the one
 //! sanctioned exception. An item rewarded only by an unreleased
-//! achievement, challenge, or MOMENT def is hidden everywhere — moment
-//! defs are item rewarders for release gating exactly like challenge
-//! defs (DEV-2122).
+//! achievement, challenge, moment, or SET def is hidden everywhere — set
+//! defs are item rewarders for release gating exactly like challenge and
+//! moment defs (DEV-2742).
 
 use chrono::{DateTime, Utc};
 
-use super::{Head, Tail, achievements::Achievement, challenges::ChallengeDef, moments::MomentDef};
+use super::{
+    Head, Tail, achievements::Achievement, challenges::ChallengeDef, moments::MomentDef,
+    sets::SetDef,
+};
 
 /// Release schedule for one achievement or challenge. `schedule: None`
 /// means live now (the original five achievements). All times are stored
@@ -143,6 +146,7 @@ pub fn item_live(challenges: &[ChallengeDef], kind: &str, slug: &str, now: DateT
     item_live_families(
         challenges,
         crate::customizations::moments::production_registry(),
+        crate::customizations::sets::production_registry(),
         kind,
         slug,
         now,
@@ -150,11 +154,12 @@ pub fn item_live(challenges: &[ChallengeDef], kind: &str, slug: &str, now: DateT
 }
 
 /// The multi-family body of [`item_live`] — challenge defs plus moment
-/// defs (DEV-2122). The public signature stays challenge-only so the
-/// ~19 call sites are untouched.
+/// defs (DEV-2122) plus set defs (DEV-2742). The public signature stays
+/// challenge-only so the ~19 call sites are untouched.
 pub(crate) fn item_live_families(
     challenges: &[ChallengeDef],
     moments: &[MomentDef],
+    sets: &[SetDef],
     kind: &str,
     slug: &str,
     now: DateTime<Utc>,
@@ -190,6 +195,14 @@ pub(crate) fn item_live_families(
             }
         }
     }
+    for def in sets {
+        let rewards = (kind == Head::KIND && slug == def.reward.head.slug())
+            || (kind == Tail::KIND && def.reward.tail.is_some_and(|tail| slug == tail.slug()));
+        if rewards {
+            any_rewarder = true;
+            any_live |= def.release.live(now);
+        }
+    }
     !any_rewarder || any_live
 }
 
@@ -208,21 +221,23 @@ pub fn visible_slug(
     visible_slug_families(
         challenges,
         crate::customizations::moments::production_registry(),
+        crate::customizations::sets::production_registry(),
         kind,
         declared,
         now,
     )
 }
 
-/// The multi-family body of [`visible_slug`] (DEV-2122).
+/// The multi-family body of [`visible_slug`] (DEV-2122, DEV-2742).
 pub(crate) fn visible_slug_families(
     challenges: &[ChallengeDef],
     moments: &[MomentDef],
+    sets: &[SetDef],
     kind: &str,
     declared: &str,
     now: DateTime<Utc>,
 ) -> String {
-    if declared.is_empty() || item_live_families(challenges, moments, kind, declared, now) {
+    if declared.is_empty() || item_live_families(challenges, moments, sets, kind, declared, now) {
         declared.to_string()
     } else {
         super::DEFAULT_SLUG.to_string()
@@ -440,6 +455,7 @@ mod tests {
         assert!(!item_live_families(
             &[],
             &unreleased,
+            &[],
             Head::KIND,
             "antelope",
             now
@@ -450,6 +466,7 @@ mod tests {
         assert!(item_live_families(
             &[],
             &released,
+            &[],
             Head::KIND,
             "antelope",
             now
@@ -465,6 +482,7 @@ mod tests {
         assert!(item_live_families(
             &mixed_live_challenge,
             &unreleased,
+            &[],
             Head::KIND,
             "antelope",
             now
@@ -476,6 +494,7 @@ mod tests {
         assert!(!item_live_families(
             &unreleased_challenge,
             &unreleased,
+            &[],
             Head::KIND,
             "antelope",
             now
@@ -488,23 +507,160 @@ mod tests {
         let future = now + chrono::Duration::hours(1);
         let unreleased = antelope_moment_registry(None, future);
         assert_eq!(
-            visible_slug_families(&[], &unreleased, Head::KIND, "antelope", now),
+            visible_slug_families(&[], &unreleased, &[], Head::KIND, "antelope", now),
             "default"
         );
         let released = antelope_moment_registry(None, now - chrono::Duration::hours(1));
         assert_eq!(
-            visible_slug_families(&[], &released, Head::KIND, "antelope", now),
+            visible_slug_families(&[], &released, &[], Head::KIND, "antelope", now),
             "antelope"
         );
         // Empty declared passes through; unknown slugs pass through.
         assert_eq!(
-            visible_slug_families(&[], &unreleased, Head::KIND, "", now),
+            visible_slug_families(&[], &unreleased, &[], Head::KIND, "", now),
             ""
         );
         assert_eq!(
-            visible_slug_families(&[], &unreleased, Head::KIND, "not-a-slug", now),
+            visible_slug_families(&[], &unreleased, &[], Head::KIND, "not-a-slug", now),
             "not-a-slug"
         );
+    }
+
+    /// A set registry rewarding `Head::Antelope` (no achievement,
+    /// challenge, or moment fixture rewards it) with a
+    /// runtime-constructible schedule — the set twin of
+    /// `antelope_registry`.
+    fn antelope_set_registry(
+        teaser_at: Option<DateTime<Utc>>,
+        release_at: DateTime<Utc>,
+    ) -> Vec<super::super::sets::SetDef> {
+        use super::super::sets::{SetDef, SetFamily, SetMember, SetReward};
+        vec![SetDef {
+            slug: "fixture_set",
+            name: "Fixture Set",
+            description: "Test-only set rewarding an antelope head.",
+            members: Box::leak(
+                vec![SetMember {
+                    family: SetFamily::Challenge,
+                    slug: "avoid_walls",
+                }]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Antelope,
+                tail: None,
+            },
+            release: Release::scheduled(teaser_at, release_at),
+        }]
+    }
+
+    #[test]
+    fn item_live_set_rewarders() {
+        // Pin the fixture assumption: no achievement, and neither of
+        // the empty challenge/moment fixtures, reward the antelope head.
+        assert!(super::super::achievements::for_item(Head::KIND, "antelope").is_none());
+
+        let now = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let future = now + chrono::Duration::hours(1);
+
+        // (a) An unreleased SET rewarder hides the item — no challenge or
+        // moment registry needed.
+        let unreleased = antelope_set_registry(None, future);
+        assert!(!item_live_families(
+            &[],
+            &[],
+            &unreleased,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+
+        // (b) The public delegate reads the production set registry, so
+        // an item rewarded only by an unreleased PRODUCTION set is
+        // hidden: the starter-ladder head has no other rewarder.
+        assert!(!item_live(
+            crate::customizations::challenges::production_registry(),
+            Head::KIND,
+            "starter-ladder",
+            now
+        ));
+        // ... and the same gate holds through visible_slug (a stored
+        // slug scrubbed to default pre-release).
+        assert_eq!(
+            visible_slug(
+                crate::customizations::challenges::production_registry(),
+                Head::KIND,
+                "starter-ladder",
+                now
+            ),
+            "default"
+        );
+
+        // (c) A released set rewarder keeps the item visible.
+        let released = antelope_set_registry(None, now - chrono::Duration::hours(1));
+        assert!(item_live_families(
+            &[],
+            &[],
+            &released,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+        assert_eq!(
+            visible_slug_families(&[], &[], &released, Head::KIND, "antelope", now),
+            "antelope"
+        );
+
+        // (d) A live challenge rewarder keeps the item visible despite
+        // an unreleased set one.
+        let live_challenge = antelope_registry(
+            Some(now - chrono::Duration::hours(2)),
+            now - chrono::Duration::hours(1),
+        );
+        assert!(item_live_families(
+            &live_challenge,
+            &[],
+            &unreleased,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+
+        // (e) The tail half: a set tail rewarder gates the tail only.
+        use super::super::sets::{SetDef, SetFamily, SetMember, SetReward};
+        let tail_only = vec![SetDef {
+            slug: "tail_fixture_set",
+            name: "Tail Fixture Set",
+            description: "Rewards an antelope tail only.",
+            members: Box::leak(
+                vec![SetMember {
+                    family: SetFamily::Challenge,
+                    slug: "avoid_walls",
+                }]
+                .into_boxed_slice(),
+            ),
+            reward: SetReward {
+                head: Head::Rose,
+                tail: Some(Tail::Antelope),
+            },
+            release: Release::scheduled(None, future),
+        }];
+        assert!(item_live_families(
+            &[],
+            &[],
+            &tail_only,
+            Head::KIND,
+            "antelope",
+            now
+        ));
+        assert!(!item_live_families(
+            &[],
+            &[],
+            &tail_only,
+            Tail::KIND,
+            "antelope",
+            now
+        ));
     }
 
     #[test]

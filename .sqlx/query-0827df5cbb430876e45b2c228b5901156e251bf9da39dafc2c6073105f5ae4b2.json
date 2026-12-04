@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT moment FROM moment_clears WHERE user_id = $1 AND tier = 'base'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "moment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "moment_clears",
+            "name": "moment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0827df5cbb430876e45b2c228b5901156e251bf9da39dafc2c6073105f5ae4b2"
+}

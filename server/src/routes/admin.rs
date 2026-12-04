@@ -1050,6 +1050,7 @@ pub async fn retry_moment_attempt(
     crate::customizations::moments::retry_moment_attempt(
         &state.db,
         registry,
+        crate::customizations::sets::production_registry(),
         attempt_id,
         &state.config.base_url,
         &state.config.highlights_house(),
@@ -1105,6 +1106,7 @@ pub async fn retry_challenge_attempt(
     crate::customizations::challenges::retry_attempt(
         &state.db,
         registry,
+        crate::customizations::sets::production_registry(),
         attempt_id,
         &state.config.base_url,
     )
@@ -1148,6 +1150,11 @@ pub async fn release_preview(
             .iter()
             .collect();
     moments.sort_by_key(|def| state_rank(&def.release));
+    let mut sets: Vec<&crate::customizations::sets::SetDef> =
+        crate::customizations::sets::production_registry()
+            .iter()
+            .collect();
+    sets.sort_by_key(|def| state_rank(&def.release));
 
     let state_label = |release: &crate::customizations::release::Release| -> &'static str {
         if release.live(now) {
@@ -1171,7 +1178,11 @@ pub async fn release_preview(
                      are visible before release. Times are UTC."
                 }
             }
-            @if scheduled_achievements.is_empty() && challenges.is_empty() && moments.is_empty() {
+            @if scheduled_achievements.is_empty()
+                && challenges.is_empty()
+                && moments.is_empty()
+                && sets.is_empty()
+            {
                 p class="empty" { "No scheduled releases." }
             }
             @if !scheduled_achievements.is_empty() {
@@ -1261,6 +1272,48 @@ pub async fn release_preview(
                                         }
                                     } @else {
                                         "—"
+                                    }
+                                }
+                                td { (def.release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (def.release.schedule().map_or_else(|| "live".to_string(), |s| s.release_at.format("%Y-%m-%d %H:%M UTC").to_string())) }
+                                td { (state_label(&def.release)) }
+                            }
+                        }
+                    }
+                } }
+            }
+            @if !sets.is_empty() {
+                h2 { "Sets" }
+                div style="overflow-x:auto" { table {
+                    thead { tr {
+                        th { "Slug" } th { "Name" } th { "Members" } th { "Rewards" }
+                        th { "Teaser" } th { "Release" } th { "State" }
+                    } }
+                    tbody {
+                        @for def in sets {
+                            tr {
+                                td { code { (def.slug) } }
+                                td { (def.name) }
+                                td {
+                                    @for member in def.members {
+                                        div {
+                                            code {
+                                                (match member.family {
+                                                    crate::customizations::sets::SetFamily::Challenge => "challenge",
+                                                    crate::customizations::sets::SetFamily::Moment => "moment",
+                                                })
+                                                ": "
+                                                (member.slug)
+                                            }
+                                        }
+                                    }
+                                }
+                                td {
+                                    code { (Head::KIND) ": " (def.reward.head.slug()) }
+                                    " — " (def.reward.head.def().display_name)
+                                    @if let Some(tail) = def.reward.tail {
+                                        " · " code { (Tail::KIND) ": " (tail.slug()) }
+                                        " — " (tail.def().display_name)
                                     }
                                 }
                                 td { (def.release.schedule().and_then(|s| s.teaser_at).map_or_else(|| "—".to_string(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())) }
@@ -3162,9 +3215,11 @@ mod tests {
     }
 
     /// DEV-2119: the admin release preview is the one sanctioned view of
-    /// unreleased names — admin-gated, and empty with the prod registry.
+    /// unreleased names — admin-gated, and (DEV-2742) listing the real
+    /// Season 1 defs at every wall clock: the registry is code, not
+    /// clock-dependent.
     #[sqlx::test(migrations = "../migrations")]
-    async fn release_preview_is_admin_gated_and_empty_today(db: PgPool) {
+    async fn release_preview_is_admin_gated(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
             .expect("asset router")
@@ -3190,7 +3245,9 @@ mod tests {
             .status(),
             StatusCode::FORBIDDEN
         );
-        // Admin sees the empty prod registry, and the dashboard links it.
+        // Admin sees the real Season 1 defs from all three families (the
+        // sanctioned exception — present at every wall clock), and the
+        // dashboard links the page.
         let admin_session = create_user_session(&db, 164582, true).await;
         let admin_cookie = signed_session_cookie(&state, admin_session);
         let page = body(
@@ -3204,7 +3261,9 @@ mod tests {
             .await,
         )
         .await;
-        assert!(page.contains("No scheduled releases."));
+        assert!(page.contains("survive_box"), "challenge defs list: {page}");
+        assert!(page.contains("giant_slayer"), "moment defs list");
+        assert!(page.contains("season_1"), "set defs list");
         assert!(page.contains("← Back to Admin"));
         let dashboard =
             body(code_request(&app, Method::GET, "/admin", Some(&admin_cookie), "").await).await;

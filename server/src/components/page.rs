@@ -693,9 +693,10 @@ mod tests {
 
     #[test]
     fn challenges_nav_hidden_by_default() {
-        // The flag defaults off: with an empty/unreleased PRODUCTION the
-        // output is byte-identical to today — no Challenges link anywhere.
-        // valid only while PRODUCTION has nothing live; DEV-2742 must convert
+        // The flag defaults off: `Page` reads no registry — the
+        // default-off behavior is pinned regardless of what PRODUCTION
+        // holds (DEV-2742: the flag is derived from `release.live(now)`
+        // per request in the page factory, never here).
         let html = test_page().render().into_string();
         assert_eq!(html.matches(r#"href="/challenges""#).count(), 0);
         assert!(!html.contains(">Challenges</a>"));
