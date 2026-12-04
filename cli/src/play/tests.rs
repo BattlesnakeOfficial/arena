@@ -1366,6 +1366,7 @@ mod run_game_tests {
             let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &names);
             cfg.width = 19;
             cfg.height = 19;
+            cfg.timeout_ms = 2000; // 16 concurrent move connections under load
             cfg.max_turns = Some(25);
             let (out, log, outcome) = run_with_output(&cfg).await;
 

@@ -592,12 +592,12 @@ fn rivers_maps_complete_at_their_sizes() {
             out.stderr
         );
         assert!(
-            !out.stderr.contains("Request to"),
+            !out.stderr.to_lowercase().contains("request to"),
             "{map_id}: {}",
             out.stderr
         );
         assert!(
-            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
             out.stdout
         );
@@ -771,12 +771,12 @@ fn islands_maps_complete_at_their_sizes() {
             out.stderr
         );
         assert!(
-            !out.stderr.contains("Request to"),
+            !out.stderr.to_lowercase().contains("request to"),
             "{map_id}: {}",
             out.stderr
         );
         assert!(
-            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [")),
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
             out.stdout
         );
