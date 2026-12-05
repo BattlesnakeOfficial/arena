@@ -1032,6 +1032,97 @@ mod run_game_tests {
                 "{mode_args:?} frames 2→3: the first scattered cell did not happen"
             );
         }
+
+        // The spiral row (DEV-2792): the same row-local shape with
+        // `max_turns = 7` — one hazard every 3 turns from turn 3, so
+        // the run crosses the first two spiral steps (turns 3 and 6)
+        // and the replay comparison covers the growing hazards, not
+        // just the setup.
+        {
+            let mode_args = ("standard", Some("hz_spiral"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = SPIRAL_SEED;
+            cfg.max_turns = Some(7);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the first spiral hazard at turn 3 and the
+            // walk's first square at turn 6.
+            assert_eq!(o1.final_turn, 7, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(3) > count(2),
+                "{mode_args:?} frames 2→3: the first spiral hazard did not happen"
+            );
+            assert!(
+                count(6) > count(5),
+                "{mode_args:?} frames 5→6: the walk's first square did not happen"
+            );
+        }
+
+        // The scatter row (DEV-2792): the same row-local shape with
+        // `max_turns = 5` — one cell every 2 turns from turn 2, so the
+        // run crosses the first two scatter steps (turns 2 and 4).
+        {
+            let mode_args = ("standard", Some("hz_scatter"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = SCATTER_SEED;
+            cfg.max_turns = Some(5);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the first two scattered cells.
+            assert_eq!(o1.final_turn, 5, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(2) > count(1),
+                "{mode_args:?} frames 1→2: the first scattered cell did not happen"
+            );
+            assert!(
+                count(4) > count(3),
+                "{mode_args:?} frames 3→4: the second scattered cell did not happen"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -1081,6 +1172,20 @@ mod run_game_tests {
     /// change ever makes this seed die before frame 3, re-pin it —
     /// never drop the event asserts.
     const EXPAND_SCATTER_SEED: i64 = 42;
+
+    /// The spiral row's seed (§4 and the wire test below), same
+    /// rationale as `GROW_BOX_SEED`: pinned by a real run — both
+    /// square-walking snakes stay off the growing spiral through
+    /// turn 7. If a rules change ever makes this seed die before
+    /// frame 6, re-pin it — never drop the event asserts.
+    const SPIRAL_SEED: i64 = 42;
+
+    /// The scatter row's seed (§4 and the wire test below), same
+    /// rationale as `GROW_BOX_SEED`: pinned by a real run — both
+    /// square-walking snakes stay off the scattered cells through
+    /// turn 5. If a rules change ever makes this seed die before
+    /// frame 4, re-pin it — never drop the event asserts.
+    const SCATTER_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1701,22 +1806,30 @@ mod run_game_tests {
             }
         }
 
-        // The expanding hazard maps (DEV-2815) at 11x11 through the real
-        // `run_game` path, with the same per-row settings that keep the
-        // game alive to the 40-turn cap (damage 0, no chance spawns, no
-        // minimum food — health decays 1/turn and 40 < 100). The event
-        // checks: expand_box grows at frames 1 and 21 ONLY (frame 41
-        // does not exist under `max_turns` 40 — do not add a 41
-        // assertion); expand_scatter grows at 1, 3, 5, 7. On 11x11 both
-        // maps' Y ranges are on-board, so ring 1 / the first cells are
-        // always visible — the CLI-level proof that the hooks fire
-        // mid-game, not only at turn 1.
+        // The expanding hazard maps (DEV-2815) and the dynamic hazard
+        // maps (DEV-2792) at 11x11 through the real `run_game` path,
+        // with the same per-row settings that keep the game alive to
+        // the 40-turn cap (damage 0, no chance spawns, no minimum food
+        // — health decays 1/turn and 40 < 100). The event checks:
+        // expand_box grows at frames 1 and 21 ONLY (frame 41 does not
+        // exist under `max_turns` 40 — do not add a 41 assertion);
+        // expand_scatter grows at 1, 3, 5, 7; the spiral grows at every
+        // spawn turn 3, 6, …, 39 (13 pairs); the scatter at every spawn
+        // turn 2, 4, …, 40 (20 pairs). On 11x11 both dynamic maps'
+        // cells up to turn 40 are on-board (the spiral starts in
+        // [3,7]², so ring 1 sits in [1,9]²), so every listed spawn
+        // turn's hazard count grows — the CLI-level proof that the
+        // hooks fire mid-game, not only at the first spawn.
+        let spiral_steps: Vec<(i64, i64)> = (1..=13).map(|i| (3 * i, 3 * i - 1)).collect();
+        let scatter_steps: Vec<(i64, i64)> = (1..=20).map(|i| (2 * i, 2 * i - 1)).collect();
         for (map_id, steps) in [
             ("hz_expand_box", [(1i64, 0i64), (21, 20)].as_slice()),
             (
                 "hz_expand_scatter",
                 [(1i64, 0i64), (3, 2), (5, 4), (7, 6)].as_slice(),
             ),
+            ("hz_spiral", spiral_steps.as_slice()),
+            ("hz_scatter", scatter_steps.as_slice()),
         ] {
             let server = square_walk_server().await;
             let urls = vec![server.uri(), server.uri()];
@@ -1908,6 +2021,92 @@ mod run_game_tests {
         for (i, frame) in frames.iter().enumerate().skip(1) {
             assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
         }
+    }
+
+    /// A dynamic map game's wire (DEV-2792): `game.map` is the map id
+    /// on every frame, the ruleset pair is standard/cli, the turn-3
+    /// frame carries the first spiral hazard, and a LATER frame
+    /// carries strictly more hazards than turn 3 — the growth event
+    /// actually happened on the wire (the deliberate contrast with
+    /// the static test above, whose hazards are equal across frames).
+    #[tokio::test]
+    async fn hz_dynamic_map_games_send_growing_hazards_on_the_wire() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_spiral")), &urls, &["A", "B"]);
+        cfg.max_turns = Some(25);
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 3, "{outcome:?}");
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_spiral", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["version"], "cli", "frame {i}");
+        }
+
+        let count = |turn: i64| -> usize {
+            frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no frame at turn {turn} (final turn {})",
+                        outcome.final_turn
+                    )
+                })["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let first = count(3);
+        assert!(
+            first >= 1,
+            "turn 3: the first spiral hazard must be on the wire"
+        );
+        assert!(
+            frames.iter().any(|f| {
+                f["turn"].as_i64().is_some_and(|t| t > 3)
+                    && f["board"]["hazards"]
+                        .as_array()
+                        .is_some_and(|h| h.len() > first)
+            }),
+            "no later frame carries more hazards than turn 3 — the growth event \
+             did not happen on the wire"
+        );
+    }
+
+    /// The scatter's first hazard lands exactly on turn 2 (DEV-2792):
+    /// the turn-1 frame is clean and the turn-2 frame carries exactly
+    /// one hazard — the schedule, on the wire.
+    #[tokio::test]
+    async fn hz_scatter_first_hazard_lands_on_turn_2() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_scatter")), &urls, &["A", "B"]);
+        cfg.max_turns = Some(4);
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 2, "{outcome:?}");
+        let frames = parse_play_frames(&out);
+        let count = |turn: i64| -> usize {
+            frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no frame at turn {turn} (final turn {})",
+                        outcome.final_turn
+                    )
+                })["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(1), 0, "turn 1: no hazards before the first spawn");
+        assert_eq!(count(2), 1, "turn 2: exactly one hazard");
     }
 
     /// A rivers map game's wire (DEV-2797): `game.map` is the map id on

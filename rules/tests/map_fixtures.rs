@@ -690,6 +690,57 @@ fn go_fixture_files_match_the_driver() {
             "hz_rivers_bridges_xl_25x25_4snakes_max.json",
             "hz_rivers_bridges_xl_25x25_4snakes_setup_max.json",
             "hz_rivers_bridges_xl_25x25_4snakes_setup_min.json",
+            "hz_scatter_11x11_30t_min.json",
+            "hz_scatter_11x11_game_max.json",
+            "hz_scatter_11x11_game_min.json",
+            "hz_scatter_11x11_hooks_max.json",
+            "hz_scatter_11x11_hooks_min.json",
+            "hz_scatter_11x19_30t_min.json",
+            "hz_scatter_11x19_hooks_max.json",
+            "hz_scatter_11x19_hooks_min.json",
+            "hz_scatter_13x13_30t_min.json",
+            "hz_scatter_15x15_30t_min.json",
+            "hz_scatter_17x17_30t_min.json",
+            "hz_scatter_19x11_30t_min.json",
+            "hz_scatter_19x11_hooks_max.json",
+            "hz_scatter_19x11_hooks_min.json",
+            "hz_scatter_19x19_30t_min.json",
+            "hz_scatter_21x21_30t_min.json",
+            "hz_scatter_23x23_30t_min.json",
+            "hz_scatter_25x25_30t_min.json",
+            "hz_scatter_7x7_30t_min.json",
+            "hz_scatter_7x7_hooks_max.json",
+            "hz_scatter_7x7_hooks_min.json",
+            "hz_scatter_7x7_long_max.json",
+            "hz_scatter_7x7_long_min.json",
+            "hz_scatter_8x8_30t_min.json",
+            "hz_scatter_9x9_30t_min.json",
+            "hz_spiral_11x11_30t_min.json",
+            "hz_spiral_11x11_game_max.json",
+            "hz_spiral_11x11_game_min.json",
+            "hz_spiral_11x11_hooks_max.json",
+            "hz_spiral_11x11_hooks_min.json",
+            "hz_spiral_11x19_30t_min.json",
+            "hz_spiral_11x19_hooks_max.json",
+            "hz_spiral_11x19_hooks_min.json",
+            "hz_spiral_13x13_30t_min.json",
+            "hz_spiral_15x15_30t_min.json",
+            "hz_spiral_17x17_30t_min.json",
+            "hz_spiral_19x11_30t_min.json",
+            "hz_spiral_19x11_hooks_max.json",
+            "hz_spiral_19x11_hooks_min.json",
+            "hz_spiral_19x19_30t_min.json",
+            "hz_spiral_20x20_30t_min.json",
+            "hz_spiral_21x21_30t_min.json",
+            "hz_spiral_23x23_30t_min.json",
+            "hz_spiral_25x25_30t_min.json",
+            "hz_spiral_7x7_30t_min.json",
+            "hz_spiral_7x7_hooks_max.json",
+            "hz_spiral_7x7_hooks_min.json",
+            "hz_spiral_7x7_long_max.json",
+            "hz_spiral_7x7_long_min.json",
+            "hz_spiral_8x8_30t_min.json",
+            "hz_spiral_9x9_30t_min.json",
             "royale_11x11_min.json",
             "snail_mode_11x11_min.json",
             "standard_11x11_12snakes_min.json",
@@ -1926,6 +1977,378 @@ fn fixtures_cover_their_event_classes() {
     let sixteen = load_fixture(&dir.join("hz_expand_scatter_19x19_16snakes_min.json"));
     assert_eq!(sixteen.stopped, "turn_limit");
     assert_eq!(sixteen.frames[0].snakes.len(), 16);
+
+    // DEV-2792 event classes — the dynamic hazard maps (checked
+    // against the loaded fixture JSON like the blocks above, so a
+    // generator regression can't silently degrade the set):
+    //
+    // Every frame-lookup helper fails loudly when the frame is
+    // missing (a silently-absent frame would be a vacuous pass).
+    fn frame_at<'a>(file: &str, fixture: &'a FixtureJson, k: i32) -> &'a FrameJson {
+        fixture
+            .frames
+            .iter()
+            .find(|f| f.turn == k)
+            .unwrap_or_else(|| {
+                panic!(
+                    "fixture {file} ended at turn {} before the asserted turn {k}",
+                    fixture.frames.last().unwrap().turn
+                )
+            })
+    }
+
+    // The 27 sweep/any-size fixtures (20 square sweep + 7 any-size):
+    // frame 0 starts clean (dynamic maps lay no hazards at setup),
+    // the first-spawn frame carries exactly 1 hazard (turn 3 spiral /
+    // turn 2 scatter), and the hazard count is non-decreasing,
+    // increases only on schedule turns, and by at most 1 per step.
+    // Go's recorded truth, kept as truth: the two non-square SPIRAL
+    // games (19x11, 11x19) die in a mutual head-collision at turn 2 —
+    // before the first spawn — so their pin is the turn-2 frame still
+    // being clean plus `game_over` at exactly turn 2 (never a silent
+    // skip of the turn-3 assertion).
+    let sweep_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| {
+            (f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_")) && f.contains("_30t_min")
+        })
+        .collect();
+    let mut sweep_files = sweep_files;
+    sweep_files.sort();
+    assert_eq!(
+        sweep_files.len(),
+        27,
+        "expected 27 dynamic-map sweep fixtures (20 sweep + 7 any-size)"
+    );
+    for file in &sweep_files {
+        let fixture = load_fixture(&dir.join(file));
+        let final_turn = fixture.frames.last().unwrap().turn;
+        let is_spiral = file.starts_with("hz_spiral_");
+        let first_spawn = if is_spiral { 3 } else { 2 };
+
+        assert!(
+            fixture.frames[0].hazards.is_empty(),
+            "{file}: dynamic maps start clean — no hazards at setup"
+        );
+
+        if final_turn >= first_spawn {
+            assert_eq!(
+                frame_at(file, &fixture, first_spawn).hazards.len(),
+                1,
+                "{file}: the first-spawn frame (turn {first_spawn})"
+            );
+        } else {
+            assert_eq!(fixture.stopped, "game_over", "{file}");
+            assert_eq!(final_turn, first_spawn - 1, "{file}");
+            assert!(
+                frame_at(file, &fixture, final_turn).hazards.is_empty(),
+                "{file}: no hazards before the first spawn turn"
+            );
+        }
+
+        let period = if is_spiral { 3 } else { 2 };
+        for pair in fixture.frames.windows(2) {
+            let (before, after) = (&pair[0], &pair[1]);
+            assert!(
+                after.hazards.len() >= before.hazards.len(),
+                "{file} frame {}: hazard count dropped",
+                after.turn
+            );
+            let grew = after.hazards.len() > before.hazards.len();
+            assert!(
+                !grew || after.turn % period == 0,
+                "{file} frame {}: hazard count grew off-schedule \
+                 ({} -> {})",
+                after.turn,
+                before.hazards.len(),
+                after.hazards.len()
+            );
+            assert!(
+                after.hazards.len() - before.hazards.len() <= 1,
+                "{file} frame {}: more than one hazard in a step",
+                after.turn
+            );
+        }
+    }
+
+    // The long fixtures (hazard damage 0, 105/98 turns on 7x7):
+    // spiral long min ends game_over at turn 100 with 33 hazards
+    // (center + rings 0–1 complete + ring 2's first 8 on-board
+    // squares — both snakes eliminated by the hazard stage, cause
+    // `hazard` at health 0); spiral long max stalls at exactly 25
+    // hazards from turn 75 — the off-board skip event: under MaxRand
+    // the start (4,4) puts ring 2's entire top row and right column
+    // off the 7x7 board, so every reachable ring-2 schedule turn
+    // (78–99) produces no new hazard; the scatter longs run to the
+    // turn limit at 98 with exactly 49 = W·H hazards, unique,
+    // on-board (the complete fill).
+    let spiral_long_min = load_fixture(&dir.join("hz_spiral_7x7_long_min.json"));
+    assert_eq!(spiral_long_min.stopped, "game_over");
+    assert_eq!(spiral_long_min.frames.last().unwrap().turn, 100);
+    let long_min_count = spiral_long_min.frames.last().unwrap().hazards.len();
+    assert!(
+        long_min_count > 25,
+        "spiral_long_min: ring 2's on-board adds must happen (got {long_min_count})"
+    );
+    assert_eq!(long_min_count, 33, "spiral_long_min: Go's recorded count");
+
+    let spiral_long_max = load_fixture(&dir.join("hz_spiral_7x7_long_max.json"));
+    assert_eq!(spiral_long_max.stopped, "game_over");
+    assert_eq!(spiral_long_max.frames.last().unwrap().turn, 100);
+    for f in &spiral_long_max.frames {
+        if f.turn >= 75 {
+            assert_eq!(
+                f.hazards.len(),
+                25,
+                "spiral_long_max frame {}: the off-board skip broke the stall at 25",
+                f.turn
+            );
+        }
+    }
+
+    for name in [
+        "hz_scatter_7x7_long_min.json",
+        "hz_scatter_7x7_long_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+        assert_eq!(fixture.frames.last().unwrap().turn, 98, "{name}");
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.hazards.len(), 49, "{name}: the complete fill");
+        let on_board: BTreeSet<(i32, i32)> = last.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(on_board.len(), 49, "{name}: unique on-board fill");
+    }
+
+    // The game fixtures: each Min game ends game_over with at least
+    // one elimination; the scatter Max game runs to the turn limit
+    // with BOTH snakes alive (expected under MaxRand — the chance
+    // roll fires every turn, food covers the board, the snakes keep
+    // eating; do not require eliminations from the max games); and
+    // across the two Min games at least one elimination carries
+    // cause `hazard` (the EliminationCause::Hazard -> "hazard"
+    // go_slug mapping pinned through fixtures).
+    for name in [
+        "hz_spiral_11x11_game_min.json",
+        "hz_scatter_11x11_game_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "game_over", "{name}");
+        assert!(
+            fixture
+                .frames
+                .iter()
+                .any(|f| f.snakes.iter().any(|s| !s.eliminated_cause.is_empty())),
+            "{name}: at least one snake must be eliminated"
+        );
+    }
+    let scatter_game_max = load_fixture(&dir.join("hz_scatter_11x11_game_max.json"));
+    assert_eq!(scatter_game_max.stopped, "turn_limit");
+    assert_eq!(scatter_game_max.frames.last().unwrap().turn, 60);
+    assert!(
+        scatter_game_max
+            .frames
+            .last()
+            .unwrap()
+            .snakes
+            .iter()
+            .all(|s| s.eliminated_cause.is_empty()),
+        "scatter_game_max: both snakes stay alive under MaxRand"
+    );
+    assert_eq!(
+        scatter_game_max.frames.last().unwrap().hazards.len(),
+        30,
+        "scatter_game_max: Go's recorded hazard count"
+    );
+    let min_game_hazard_death = [
+        "hz_spiral_11x11_game_min.json",
+        "hz_scatter_11x11_game_min.json",
+    ]
+    .iter()
+    .any(|name| {
+        let fixture = load_fixture(&dir.join(name));
+        fixture
+            .frames
+            .iter()
+            .any(|f| f.snakes.iter().any(|s| s.eliminated_cause == "hazard"))
+    });
+    assert!(
+        min_game_hazard_death,
+        "the dynamic-map Min games must contain at least one hazard elimination"
+    );
+
+    // Every frame of every new fixture keeps all hazards on-board
+    // (the spiral filters with `is_on_board`, the scatter indexes the
+    // board's own cells — a violation is a port bug).
+    let new_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_"))
+        .collect();
+    let mut new_files = new_files;
+    new_files.sort();
+    assert_eq!(new_files.len(), 51, "expected 51 DEV-2792 fixtures");
+    for file in &new_files {
+        let fixture = load_fixture(&dir.join(file));
+        for f in &fixture.frames {
+            assert!(
+                f.hazards
+                    .iter()
+                    .all(|p| 0 <= p.x && p.x < fixture.width && 0 <= p.y && p.y < fixture.height),
+                "{file} frame {}: off-board hazard",
+                f.turn
+            );
+        }
+    }
+
+    // The hooks-only fixtures (16): the whole-walk proof — every
+    // recorded pair non-decreasing, growth only across schedule
+    // turns and (scatter) exactly one per schedule turn, the turn-3
+    // (spiral) / turn-2 (scatter) frame carrying exactly 1 hazard,
+    // the final frame filling the board exactly (W*H unique on-board
+    // hazards) at Go's recorded final turns (spiral: 366/246/870/678/
+    // 2526/2190/2526/2190; scatter: 99/243/419/419, min and max
+    // alike), and the spiral 19x11-max mid-pin — 198 at turn 2109,
+    // so the last ring is part off-board.
+    let hooks_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| {
+            (f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_")) && f.contains("_hooks_")
+        })
+        .collect();
+    let mut hooks_files = hooks_files;
+    hooks_files.sort();
+    assert_eq!(
+        hooks_files.len(),
+        16,
+        "expected 16 DEV-2792 hooks-only fixtures"
+    );
+    for file in &hooks_files {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(!fixture.record_turns.is_empty(), "{file}");
+        let is_spiral = file.starts_with("hz_spiral_");
+        let (w, h) = (fixture.width, fixture.height);
+        let terminal = (w * h) as usize;
+
+        assert!(
+            fixture.frames[0].hazards.is_empty(),
+            "{file}: no hazards at setup"
+        );
+        let first_spawn = if is_spiral { 3 } else { 2 };
+        assert_eq!(
+            frame_at(file, &fixture, first_spawn).hazards.len(),
+            1,
+            "{file}: the first-spawn frame"
+        );
+
+        // The recorded turns (frame 0, record_turns, the final frame),
+        // strictly increasing — the same selection the comparator uses.
+        let mut recorded: Vec<i32> = vec![0];
+        recorded.extend(&fixture.record_turns);
+        recorded.push(fixture.turns);
+        assert!(
+            recorded.windows(2).all(|w| w[0] < w[1]),
+            "{file}: recorded turns not strictly increasing"
+        );
+        let period = if is_spiral { 3 } else { 2 };
+        let count = |t: i32| -> usize { frame_at(file, &fixture, t).hazards.len() };
+        for pair in recorded.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (before, after) = (count(a), count(b));
+            assert!(
+                after >= before,
+                "{file}: count dropped {before} -> {after} between turns {a} and {b}"
+            );
+            let scheduled = (a + 1..=b).filter(|t| t % period == 0).count();
+            if is_spiral {
+                // At most one add per schedule turn; off-board squares
+                // may skip a schedule turn (a stall is allowed).
+                assert!(
+                    after - before <= scheduled,
+                    "{file}: grew {before} -> {after} across {scheduled} schedule \
+                     turns between {a} and {b}"
+                );
+            } else {
+                // The scatter adds exactly one on every schedule turn
+                // (every cell is on-board) — exact per-step parity.
+                assert_eq!(
+                    after - before,
+                    scheduled,
+                    "{file}: count {before} -> {after} across {scheduled} \
+                     schedule turns between {a} and {b}"
+                );
+            }
+            if after > before {
+                assert!(
+                    scheduled > 0,
+                    "{file}: grew {before} -> {after} with no schedule turn \
+                     between turns {a} and {b}"
+                );
+            }
+        }
+
+        // The final frame: the exact recorded turn, the full-board
+        // fill (unique, on-board).
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.turn, fixture.turns, "{file}");
+        assert_eq!(last.hazards.len(), terminal, "{file}: the full board");
+        let on_board: BTreeSet<(i32, i32)> = last.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(on_board.len(), terminal, "{file}: unique on-board fill");
+    }
+
+    // The recorded final turns, exactly (Go's output is truth):
+    // spiral 7x7 min/max 366/246, 11x11 870/678, 19x11 and 11x19
+    // 2526/2190; scatter 7x7 99, 11x11 243, 19x11 and 11x19 419
+    // (min and max alike). Plus the 19x11 spiral max mid-pin: 198
+    // hazards at turn 2109 (the last ring is part off-board).
+    for (file, final_turn) in [
+        ("hz_spiral_7x7_hooks_min.json", 366),
+        ("hz_spiral_7x7_hooks_max.json", 246),
+        ("hz_spiral_11x11_hooks_min.json", 870),
+        ("hz_spiral_11x11_hooks_max.json", 678),
+        ("hz_spiral_19x11_hooks_min.json", 2526),
+        ("hz_spiral_19x11_hooks_max.json", 2190),
+        ("hz_spiral_11x19_hooks_min.json", 2526),
+        ("hz_spiral_11x19_hooks_max.json", 2190),
+        ("hz_scatter_7x7_hooks_min.json", 99),
+        ("hz_scatter_7x7_hooks_max.json", 99),
+        ("hz_scatter_11x11_hooks_min.json", 243),
+        ("hz_scatter_11x11_hooks_max.json", 243),
+        ("hz_scatter_19x11_hooks_min.json", 419),
+        ("hz_scatter_19x11_hooks_max.json", 419),
+        ("hz_scatter_11x19_hooks_min.json", 419),
+        ("hz_scatter_11x19_hooks_max.json", 419),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(fixture.turns, final_turn, "{file}: the recorded -turns");
+        assert_eq!(
+            fixture.frames.last().unwrap().turn,
+            final_turn,
+            "{file}: the final frame's turn"
+        );
+    }
+    let spiral_19x11_max = load_fixture(&dir.join("hz_spiral_19x11_hooks_max.json"));
+    assert_eq!(
+        frame_at("hz_spiral_19x11_hooks_max.json", &spiral_19x11_max, 2109)
+            .hazards
+            .len(),
+        198,
+        "the 19x11 spiral max mid-pin: the last ring is part off-board"
+    );
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -2479,6 +2902,8 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_grow_box").unwrap(),
         rules::maps::get_map("hz_expand_box").unwrap(),
         rules::maps::get_map("hz_expand_scatter").unwrap(),
+        rules::maps::get_map("hz_spiral").unwrap(),
+        rules::maps::get_map("hz_scatter").unwrap(),
         rules::maps::get_map("hz_hazard_pits").unwrap(),
         &PROBE,
     ];
