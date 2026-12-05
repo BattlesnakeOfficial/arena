@@ -1666,7 +1666,7 @@ mod tests {
         }
     }
 
-    /// R3 — invariant (`Seeded`), the scatter's half: seeds 0..64 and
+    /// R3 — invariant (`Seeded`), the box's half: seeds 0..64 and
     /// the fixture sizes (including the non-square shapes where the
     /// Width-for-Y quirk shows up, and 4x4/5x5 — the smallest boards
     /// whose `Range` bounds are legal, covering `go_range` there).

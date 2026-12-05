@@ -1293,6 +1293,8 @@ fn tiny_board_growing_maps_error_like_go() {
             "11",
             "-H",
             "3",
+            "-r",
+            "7",
             "--max-turns",
             "5",
             "-u",
@@ -1301,6 +1303,16 @@ fn tiny_board_growing_maps_error_like_go() {
         &[],
     );
     assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("invalid argument to Intn"),
+        "{}",
+        out.stderr
+    );
 }
 
 /// Same `-r` replays byte-identically for a hazard_pits map game

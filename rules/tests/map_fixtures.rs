@@ -1728,7 +1728,7 @@ fn fixtures_cover_their_event_classes() {
     // duplicate on-board points — the "already full / out of rings"
     // no-op pin. The two 19x11 Max files are the ones with off-board
     // starts, and must take the quirk branches.
-    let expand_hooks: Vec<String> = std::fs::read_dir(&dir)
+    let mut expand_hooks: Vec<String> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
         .filter_map(|entry| {
             let path = entry.expect("dir entry").path();
@@ -1737,6 +1737,7 @@ fn fixtures_cover_their_event_classes() {
         })
         .filter(|f| f.starts_with("hz_expand_") && f.contains("_hooks_"))
         .collect();
+    expand_hooks.sort();
     assert_eq!(
         expand_hooks.len(),
         38,
