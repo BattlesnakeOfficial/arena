@@ -498,8 +498,16 @@ pub struct ShareActionForm {
 
 /// POST /achievements/{slug}/{user_id}/share-action — record a share
 /// action from the page's share buttons. Returns 204; callers are JS.
+///
+/// The `sharer` property separates the page owner's own shares from
+/// visitor re-shares. Before the Bluesky/X links, native/copy/download
+/// were owner-only, so every event was an owner share by construction;
+/// visitors can now click the social links, and the hype loop's key
+/// metric ("do visitors re-share?") needs the distinction. Derived
+/// server-side from the session viewer, never posted by the client.
 pub async fn share_action(
     State(state): State<AppState>,
+    OptionalUser(viewer): OptionalUser,
     Path((slug, user_id)): Path<(String, String)>,
     Form(form): Form<ShareActionForm>,
 ) -> ServerResult<StatusCode, StatusCode> {
@@ -512,6 +520,13 @@ pub async fn share_action(
     ) {
         return Ok(StatusCode::BAD_REQUEST);
     }
+    // The clicker, not the earn: "owner" when the signed-in viewer is
+    // the page's owner; "visitor" for signed-in others and guests.
+    let sharer = if viewer.as_ref().is_some_and(|v| v.user_id == user_id) {
+        "owner"
+    } else {
+        "visitor"
+    };
     cja::product_event!(
         name: "share_action",
         user_id: None,
@@ -520,6 +535,7 @@ pub async fn share_action(
             slug = achievement.slug(),
             owner_id = %user_id,
             channel = %form.channel,
+            sharer = sharer,
         }
     );
     Ok(StatusCode::NO_CONTENT)
@@ -1590,5 +1606,72 @@ mod tests {
         );
         let reply = get(&state, &format!("{base}/cta-click"), &[]).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn share_action_records_the_clicker_as_owner_or_visitor(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = user(&pool, 2120903).await;
+        seed_earn(&pool, owner, "first_win", None, None, false).await;
+        let base = format!("/achievements/first_win/{owner}");
+        // Signed-in but not the page's owner: a visitor like a guest is.
+        let stranger = user(&pool, 2120904).await;
+
+        // The owner's own click, carrying their session cookie.
+        let cookie = session_cookie(&state, &pool, owner).await;
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[(axum::http::header::COOKIE.as_str(), cookie.as_str())],
+            Some("channel=bluesky"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // A signed-in visitor's click.
+        let cookie = session_cookie(&state, &pool, stranger).await;
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[(axum::http::header::COOKIE.as_str(), cookie.as_str())],
+            Some("channel=x"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // A guest's click: no cookie at all.
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[],
+            Some("channel=copy"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // One event per click, keyed to the page's owner, each carrying
+        // the clicker's role: the hype loop separates owner shares from
+        // visitor re-shares on this field alone.
+        let actions = crate::test_capture::Capture::shared().events_with_field(
+            "share_action",
+            "owner_id",
+            &owner.to_string(),
+        );
+        assert_eq!(actions.len(), 3);
+        let sharer_for = |channel: &str| {
+            actions
+                .iter()
+                .find(|fields| fields.get("channel").map(String::as_str) == Some(channel))
+                .and_then(|fields| fields.get("sharer"))
+                .map(String::as_str)
+        };
+        assert_eq!(sharer_for("bluesky"), Some("owner"));
+        assert_eq!(sharer_for("x"), Some("visitor"));
+        assert_eq!(sharer_for("copy"), Some("visitor"));
+        assert!(actions.iter().all(|fields| !fields.contains_key("user_id")));
     }
 }
