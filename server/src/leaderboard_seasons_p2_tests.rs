@@ -203,6 +203,10 @@ async fn player(pool: &PgPool, github_id: i64) -> Player {
 async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_001).await;
+    // A second owner: under the same-owner exclusion (DEV-2871) two snakes of
+    // one user never share a game, so the control league needs two distinct
+    // owners to schedule its one game.
+    let q = player(&pool, 9_266_011).await;
 
     // League A: Preseason ended, no successor. League B: only a future season.
     let ended = league(&pool, "Gap Ended").await;
@@ -304,7 +308,8 @@ async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
             assert!(m.disabled_at.is_none());
         }
     }
-    for snake_id in p.snakes {
+    // Two distinct owners, one snake each: exactly one full game.
+    for snake_id in [p.snakes[0], q.snakes[0]] {
         leaderboard::get_or_create_entry(&pool, live, snake_id)
             .await
             .unwrap()
@@ -385,9 +390,12 @@ async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
 async fn season_boundaries_are_half_open_and_games_carry_their_season(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_002).await;
+    // A second owner: the same-owner exclusion (DEV-2871) needs two distinct
+    // owners for the matchmaker to schedule this league's one game.
+    let q = player(&pool, 9_266_012).await;
     let lb = league(&pool, "Boundaries").await;
     end_open_seasons(&pool, lb).await;
-    for snake_id in p.snakes {
+    for snake_id in [p.snakes[0], q.snakes[0]] {
         register(&pool, lb, snake_id).await;
     }
 
@@ -472,17 +480,24 @@ async fn waiting_game_is_held_and_running_game_is_rated_across_season_end(pool: 
     state.scoring = std::sync::Arc::new(crate::scoring::default_registry());
     // Separate players per league: a shared snake would make the older held
     // waiter outrank the rated game for it, and the claim would be Busy.
+    // Each league pairs two DISTINCT owners (the same-owner exclusion,
+    // DEV-2871, would otherwise defer every same-owner pair).
     let held_player = player(&pool, 9_266_003).await;
+    let held_partner = player(&pool, 9_266_023).await;
     let rated_player = player(&pool, 9_266_013).await;
+    let rated_partner = player(&pool, 9_266_033).await;
     let held_lb = league(&pool, "Held").await;
     let rated_lb = league(&pool, "Rated").await;
-    for (lb, p) in [(held_lb, &held_player), (rated_lb, &rated_player)] {
-        for snake_id in p.snakes {
-            leaderboard::get_or_create_entry(&pool, lb, snake_id)
-                .await
-                .unwrap()
-                .expect("entry");
-        }
+    for (lb, snake_id) in [
+        (held_lb, held_player.snakes[0]),
+        (held_lb, held_partner.snakes[0]),
+        (rated_lb, rated_player.snakes[0]),
+        (rated_lb, rated_partner.snakes[0]),
+    ] {
+        leaderboard::get_or_create_entry(&pool, lb, snake_id)
+            .await
+            .unwrap()
+            .expect("entry");
     }
     crate::leaderboard_matchmaker::run_matchmaker(&state)
         .await
