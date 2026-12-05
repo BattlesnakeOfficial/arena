@@ -36,8 +36,8 @@ use crate::{
         notification_email, passkey,
         rate_limit::{self, MAX_SIGNUPS_PER_EMAIL_PER_DAY, MAX_SIGNUPS_PER_IP_PER_HOUR},
         session::clear_post_login_redirect,
-        user::{self, get_user_by_id},
-        username::{validate_username, username_available},
+        user::get_user_by_id,
+        username::{username_available, validate_username},
     },
     routes::{
         auth::{CurrentSession, OptionalUser},
@@ -113,11 +113,7 @@ pub struct SignupStartRequest {
 /// `*.run.app` path XFF is attacker-controlled, so the by-IP bucket is
 /// best-effort there — the per-email 24h cap is the key-independent bound.
 fn client_ip(headers: &HeaderMap) -> Option<String> {
-    let header = headers
-        .get(header::X_FORWARDED_FOR)?
-        .to_str()
-        .ok()?
-        .trim();
+    let header = headers.get("x-forwarded-for")?.to_str().ok()?.trim();
     if header.is_empty() {
         return None;
     }
@@ -156,10 +152,17 @@ pub async fn passkey_start(
         }
     };
     if !username_available(&state.db, &username).await? {
-        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "That username is taken."));
+        return Ok(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "That username is taken.",
+        ));
     }
 
-    if body.email.bytes().any(|byte| byte == b'\r' || byte == b'\n') {
+    if body
+        .email
+        .bytes()
+        .any(|byte| byte == b'\r' || byte == b'\n')
+    {
         return Ok(json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Enter a valid email address.",
@@ -226,11 +229,7 @@ pub async fn passkey_start(
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
-    (
-        status,
-        axum::Json(serde_json::json!({"error": message})),
-    )
-        .into_response()
+    (status, axum::Json(serde_json::json!({"error": message}))).into_response()
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -292,7 +291,11 @@ pub async fn passkey_finish(
     // One transaction: user + passkey + verification request, or nothing.
     let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
     let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
-    let mut tx = state.db.begin().await.wrap_err("Failed to begin signup tx")?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .wrap_err("Failed to begin signup tx")?;
     let user_id = sqlx::query_scalar!(
         "INSERT INTO users (user_id, username) VALUES ($1, $2) RETURNING user_id",
         envelope.user_handle,
@@ -387,32 +390,26 @@ mod tests {
         assert_eq!(client_ip(&headers), None);
 
         headers.insert(
-            header::X_FORWARDED_FOR,
+            "x-forwarded-for",
             header::HeaderValue::from_static("203.0.113.10"),
         );
         assert_eq!(client_ip(&headers).as_deref(), Some("203.0.113.10"));
 
-        headers.insert(
-            header::X_FORWARDED_FOR,
-            header::HeaderValue::from_static("a, b"),
-        );
+        headers.insert("x-forwarded-for", header::HeaderValue::from_static("a, b"));
         assert_eq!(client_ip(&headers).as_deref(), Some("a"));
 
         headers.insert(
-            header::X_FORWARDED_FOR,
+            "x-forwarded-for",
             header::HeaderValue::from_static("a, b, c"),
         );
         assert_eq!(client_ip(&headers).as_deref(), Some("b"));
 
-        headers.insert(
-            header::X_FORWARDED_FOR,
-            header::HeaderValue::from_static("   "),
-        );
+        headers.insert("x-forwarded-for", header::HeaderValue::from_static("   "));
         assert_eq!(client_ip(&headers), None);
 
         // Blank entries are skipped, not counted.
         headers.insert(
-            header::X_FORWARDED_FOR,
+            "x-forwarded-for",
             header::HeaderValue::from_static("  , 203.0.113.10 , 10.0.0.1"),
         );
         assert_eq!(client_ip(&headers).as_deref(), Some("203.0.113.10"));

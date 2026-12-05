@@ -1265,9 +1265,12 @@ mod tests {
         assert!(!needs_email_verification(&pool, native).await?);
 
         // A pending (unconfirmed) request alone doesn't count.
-        sqlx::query!("UPDATE users SET notification_email = NULL WHERE user_id = $1", native)
-            .execute(&pool)
-            .await?;
+        sqlx::query!(
+            "UPDATE users SET notification_email = NULL WHERE user_id = $1",
+            native
+        )
+        .execute(&pool)
+        .await?;
         let request: Uuid = sqlx::query_scalar(
             "INSERT INTO notification_email_requests (user_id, email) VALUES ($1, 'pending@example.com') RETURNING request_id",
         )

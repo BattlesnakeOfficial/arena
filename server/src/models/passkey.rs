@@ -615,9 +615,7 @@ mod tests {
     /// challenge is invisible to the logged-in consume path (the refused
     /// consume must not burn it).
     #[sqlx::test(migrations = "../migrations")]
-    async fn signup_and_logged_in_challenges_never_cross_consume(
-        pool: PgPool,
-    ) -> cja::Result<()> {
+    async fn signup_and_logged_in_challenges_never_cross_consume(pool: PgPool) -> cja::Result<()> {
         let sid = session(&pool).await?;
         let uid = user(&pool, "cross-consume").await?;
         let state = crate::state::AppState::test_from_pool(pool.clone());
@@ -659,28 +657,15 @@ mod tests {
         let bob = user(&pool, "tx-bob").await?;
 
         let mut tx = pool.begin().await?;
-        insert_credential_tx(
-            &mut tx,
-            alice,
-            "cred-tx",
-            &serde_json::json!({}),
-            "Key",
-        )
-        .await?;
+        insert_credential_tx(&mut tx, alice, "cred-tx", &serde_json::json!({}), "Key").await?;
         tx.commit().await?;
         assert_eq!(passkey_count(&pool, alice).await?, 1);
 
         // A duplicate credential id (any owner) propagates as an error the
         // caller classifies — the tx aborts, so nothing else lands.
         let mut tx = pool.begin().await?;
-        let result = insert_credential_tx(
-            &mut tx,
-            bob,
-            "cred-tx",
-            &serde_json::json!({}),
-            "Again",
-        )
-        .await;
+        let result =
+            insert_credential_tx(&mut tx, bob, "cred-tx", &serde_json::json!({}), "Again").await;
         assert!(result.is_err(), "duplicate must propagate");
         drop(tx);
         assert_eq!(passkey_count(&pool, bob).await?, 0);

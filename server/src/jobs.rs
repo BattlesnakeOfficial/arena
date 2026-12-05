@@ -143,8 +143,7 @@ impl Job<AppState> for SendNotificationEmailJob {
                 // holds the users-row FOR NO KEY UPDATE lock; a pool query
                 // on the same row would block).
                 let needs_signup_copy =
-                    crate::models::user::needs_email_verification(&mut *tx, event.user_id)
-                        .await?;
+                    crate::models::user::needs_email_verification(&mut *tx, event.user_id).await?;
                 Some(if needs_signup_copy {
                     messages::signup_email_verification(&url)
                 } else {

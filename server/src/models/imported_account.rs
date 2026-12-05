@@ -2386,13 +2386,13 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn claim_candidates_by_email_branches_and_counts(
-        pool: PgPool,
-    ) -> cja::Result<()> {
+    async fn claim_candidates_by_email_branches_and_counts(pool: PgPool) -> cja::Result<()> {
         // 0 rows for an unknown email.
-        assert!(claim_candidates_by_email(&pool, "nobody@example.com")
-            .await?
-            .is_empty());
+        assert!(
+            claim_candidates_by_email(&pool, "nobody@example.com")
+                .await?
+                .is_empty()
+        );
 
         // One account, mixed case, with 2 staged snakes → 1 row, count 2.
         let single = sqlx::query!(
@@ -2470,9 +2470,11 @@ mod tests {
             candidates.iter().filter(|c| c.snake_count > 0).collect();
         assert_eq!(with_snakes.len(), 1);
         assert_eq!(with_snakes[0].imported_account_id, single);
-        assert!(candidates
-            .iter()
-            .any(|c| c.imported_account_id == second && c.snake_count == 0));
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.imported_account_id == second && c.snake_count == 0)
+        );
 
         // Claimed rows are excluded.
         let claimant = create_user(&pool, 9210).await?;

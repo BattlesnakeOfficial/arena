@@ -79,13 +79,11 @@ async fn signup(
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER, "{username}");
     assert_eq!(response.headers()[header::LOCATION], "/");
-    let user_id: Uuid = sqlx::query_scalar!(
-        "SELECT user_id FROM users WHERE username = $1",
-        username,
-    )
-    .fetch_one(fx.db())
-    .await
-    .unwrap();
+    let user_id: Uuid =
+        sqlx::query_scalar!("SELECT user_id FROM users WHERE username = $1", username,)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
     let new_session = fx.newest_session_of(user_id).await.unwrap();
     (user_id, new_session)
 }
@@ -136,7 +134,10 @@ async fn signup_page_renders_form_and_links_login(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_string(response).await;
     assert!(body.contains(r#"id="passkey-signup-form""#), "{body}");
-    assert!(body.contains(r#"action="/signup/passkey/finish""#), "{body}");
+    assert!(
+        body.contains(r#"action="/signup/passkey/finish""#),
+        "{body}"
+    );
     assert!(body.contains(r#"name="username""#), "{body}");
     assert!(body.contains(r#"type="email""#), "{body}");
     assert!(body.contains(r#"id="passkey-signup-btn""#), "{body}");
@@ -162,13 +163,13 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let ccr: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
     assert_eq!(
-        ccr["publicKey"]["user"]["name"].as_deref(),
+        ccr["publicKey"]["user"]["name"].as_str(),
         Some("native-one"),
         "{ccr}"
     );
     // The ceremony asks for a discoverable credential.
     assert_eq!(
-        ccr["publicKey"]["authenticatorSelection"]["residentKey"].as_deref(),
+        ccr["publicKey"]["authenticatorSelection"]["residentKey"].as_str(),
         Some("preferred"),
         "{ccr}"
     );
@@ -191,12 +192,11 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/");
 
     // The user row, the passkey, and the verification request all exist.
-    let user_id: Uuid = sqlx::query_scalar!(
-        "SELECT user_id FROM users WHERE username = 'native-one'"
-    )
-    .fetch_one(fx.db())
-    .await
-    .unwrap();
+    let user_id: Uuid =
+        sqlx::query_scalar!("SELECT user_id FROM users WHERE username = 'native-one'")
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
     let credential_id = URL_SAFE_NO_PAD.encode(credential.raw_id.as_ref());
     let passkey_owner: Uuid = sqlx::query_scalar!(
         "SELECT user_id FROM passkey_credentials WHERE credential_id = $1",
@@ -206,7 +206,7 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(passkey_owner, user_id);
-    let (pending_request_email,): (String,) = sqlx::query_as!(
+    let pending_request_email: String = sqlx::query_scalar!(
         "SELECT r.email FROM notification_email_requests r
          JOIN users u ON u.pending_notification_email_request_id = r.request_id
          WHERE u.user_id = $1",
@@ -218,7 +218,7 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     assert_eq!(pending_request_email, "native@example.com");
 
     // The verification email is queued (same join the claim tests use).
-    let queued: (String, String, String) = sqlx::query_as!(
+    let queued = sqlx::query!(
         "SELECT n.kind, e.recipient_override, j.name
          FROM notifications n
          JOIN notification_emails e USING (notification_id)
@@ -229,14 +229,12 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     .fetch_one(fx.db())
     .await
     .unwrap();
+    assert_eq!(queued.kind, "notification_email_confirmation");
     assert_eq!(
-        queued,
-        (
-            "notification_email_confirmation".into(),
-            "native@example.com".into(),
-            "SendNotificationEmailJob".into(),
-        )
+        queued.recipient_override.as_deref(),
+        Some("native@example.com")
     );
+    assert_eq!(queued.name, "SendNotificationEmailJob");
 
     // The session was rotated and is signed in as the new user.
     assert!(
@@ -281,8 +279,16 @@ async fn signup_start_rejects_taken_reserved_and_invalid_names(pool: PgPool) {
         // (username, email, expected message)
         ("ALICE", "x@example.com", "That username is taken."),
         ("admin", "x@example.com", "That username is reserved."),
-        ("no spaces", "x@example.com", "Use letters, numbers, and hyphens."),
-        ("-lead", "x@example.com", "Usernames can't start or end with a hyphen."),
+        (
+            "no spaces",
+            "x@example.com",
+            "Use letters, numbers, and hyphens.",
+        ),
+        (
+            "-lead",
+            "x@example.com",
+            "Usernames can't start or end with a hyphen.",
+        ),
         (
             "double--hyphen",
             "x@example.com",
@@ -300,7 +306,11 @@ async fn signup_start_rejects_taken_reserved_and_invalid_names(pool: PgPool) {
     ];
     for (username, email, message) in cases {
         let response = start(&fx, session_id, username, email).await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{username}");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{username}"
+        );
         assert_eq!(error_of(response).await, *message, "{username}/{email}");
     }
 
@@ -395,7 +405,11 @@ async fn signup_finish_requires_a_live_challenge_and_matching_fields(pool: PgPoo
         .post_form(
             "/signup/passkey/finish",
             session_id,
-            &[("username", "ghost"), ("email", "g@example.com"), ("credential", "{}")],
+            &[
+                ("username", "ghost"),
+                ("email", "g@example.com"),
+                ("credential", "{}"),
+            ],
         )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -512,12 +526,11 @@ async fn signup_finish_username_race_flashes_taken(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(passkeys, 0);
-    let requests: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notification_email_requests"#
-    )
-    .fetch_one(fx.db())
-    .await
-    .unwrap();
+    let requests: i64 =
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM notification_email_requests"#)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
     assert_eq!(requests, 0);
 }
 
@@ -525,8 +538,8 @@ async fn signup_finish_username_race_flashes_taken(pool: PgPool) {
 async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
-    let (user_id, session_id) = signup(&fx, &mut authenticator, "gated-user", "gated@example.com")
-        .await;
+    let (user_id, session_id) =
+        signup(&fx, &mut authenticator, "gated-user", "gated@example.com").await;
     let board = leaderboard_id(fx.db()).await;
 
     // Web snake creation: flash + redirect, nothing created.
@@ -669,7 +682,7 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
     let snakes: i64 = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1",
+        r#"SELECT COUNT(*) AS "count!" FROM battlesnakes WHERE user_id = $1"#,
         user_id,
     )
     .fetch_one(fx.db())
@@ -686,7 +699,7 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let entries: i64 = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM leaderboard_registrations WHERE battlesnake_id = $1",
+        r#"SELECT COUNT(*) AS "count!" FROM leaderboard_registrations WHERE battlesnake_id = $1"#,
         seeded_snake,
     )
     .fetch_one(fx.db())
@@ -722,7 +735,7 @@ async fn github_user_is_not_gated(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
     let snakes: i64 = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1",
+        r#"SELECT COUNT(*) AS "count!" FROM battlesnakes WHERE user_id = $1"#,
         user_id,
     )
     .fetch_one(fx.db())
@@ -777,7 +790,11 @@ async fn signed_in_visitor_is_refused(pool: PgPool) {
         .post_form(
             "/signup/passkey/finish",
             session_id,
-            &[("username", "x"), ("email", "x@example.com"), ("credential", "{}")],
+            &[
+                ("username", "x"),
+                ("email", "x@example.com"),
+                ("credential", "{}"),
+            ],
         )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);

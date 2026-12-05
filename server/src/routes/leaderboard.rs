@@ -1216,7 +1216,11 @@ pub async fn join_leaderboard(
 
     // Native accounts must verify their email before joining a ladder
     // (DEV-2852): the web twin of the API opt-in gate.
-    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+    if crate::models::user::needs_email_verification(&state.db, user.user_id)
+        .await
+        .wrap_err("Failed to check email-verification gate")
+        .with_redirect(redirect.clone())?
+    {
         flasher
             .error("Verify your email address before joining a ladder.")
             .await

@@ -119,7 +119,11 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     assert!(body.contains("last used never"), "{body}");
     assert!(body.contains("2 hours ago"), "{body}");
     assert!(body.contains(r#"id="passkey-add-btn""#), "{body}");
-    assert_eq!(body.matches(r#"<script src="/assets/passkeys-"#).count(), 1, "{body}");
+    assert_eq!(
+        body.matches(r#"<script src="/assets/passkeys-"#).count(),
+        1,
+        "{body}"
+    );
     assert!(body.contains(r#" defer></script>"#), "{body}");
 
     // Identity-less user: the note, plus their passkey still renders.
@@ -165,15 +169,15 @@ async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverab
     assert_eq!(selection["residentKey"], "preferred", "{ccr}");
     assert_eq!(selection["requireResidentKey"], false, "{ccr}");
     // The challenge row is a registration bound to this user.
-    let (kind, bound): (String, Option<Uuid>) = sqlx::query_as!(
-        r#"SELECT kind, user_id AS "bound?" FROM webauthn_challenges WHERE session_id = $1"#,
+    let bound_row = sqlx::query!(
+        r#"SELECT kind, user_id FROM webauthn_challenges WHERE session_id = $1"#,
         session_id,
     )
     .fetch_one(fx.db())
     .await
     .unwrap();
-    assert_eq!(kind, "registration");
-    assert_eq!(bound, Some(user_id));
+    assert_eq!(bound_row.kind, "registration");
+    assert_eq!(bound_row.user_id, Some(user_id));
 
     // 21 passkeys: the exclude list is capped at exactly 20 (the newest).
     for n in 0..20 {

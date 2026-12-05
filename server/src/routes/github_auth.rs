@@ -1,4 +1,5 @@
 use axum::{
+    Form,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
@@ -15,8 +16,7 @@ use crate::{
         session::{
             PendingGithubSignup, clear_github_oauth_state, clear_post_login_redirect,
             disassociate_user_from_session, get_pending_github_signup,
-            set_github_oauth_state_with_cli, set_pending_github_signup,
-            take_pending_github_signup,
+            set_github_oauth_state_with_cli, set_pending_github_signup, take_pending_github_signup,
         },
         user::{self, GithubLoginOutcome},
     },
@@ -198,38 +198,33 @@ pub async fn github_auth_callback(
         is_cli_auth,
     };
 
-    let (user, identity, is_new_user) =
-        match user::login_with_github(&state.db, github_user, None)
-            .await
-            .wrap_err("Failed to log in with GitHub")?
-        {
-            GithubLoginOutcome::Created { user, identity } => (user, identity, true),
-            GithubLoginOutcome::Existing { user, identity } => (user, identity, false),
-            GithubLoginOutcome::UsernameTaken { login } => {
-                if current_session.user.is_some() {
-                    // Signed-in users keep today's refusal: creating a second
-                    // account mid-session is out of scope (decision 1: no
-                    // merges in v1).
-                    Flasher::new(current_session.session.session_id, state.db.clone())
+    let (user, identity, is_new_user) = match user::login_with_github(&state.db, github_user, None)
+        .await
+        .wrap_err("Failed to log in with GitHub")?
+    {
+        GithubLoginOutcome::Created { user, identity } => (user, identity, true),
+        GithubLoginOutcome::Existing { user, identity } => (user, identity, false),
+        GithubLoginOutcome::UsernameTaken { login } => {
+            if current_session.user.is_some() {
+                // Signed-in users keep today's refusal: creating a second
+                // account mid-session is out of scope (decision 1: no
+                // merges in v1).
+                Flasher::new(current_session.session.session_id, state.db.clone())
                         .error(format!(
                             "Could not create your account: the username \"{login}\" is already taken on Battlesnake."
                         ))
                         .await?;
-                    return Ok(Redirect::to("/").into_response());
-                }
-                // Anonymous visitors get the pick-a-username prompt instead:
-                // the verified GitHub identity rides the session until the
-                // prompt's POST completes the signup (the same auto-claim +
-                // complete_login tail, CLI bit included).
-                set_pending_github_signup(
-                    &state.db,
-                    current_session.session.session_id,
-                    &pending,
-                )
-                .await?;
-                return Ok(Redirect::to("/auth/github/username").into_response());
+                return Ok(Redirect::to("/").into_response());
             }
-        };
+            // Anonymous visitors get the pick-a-username prompt instead:
+            // the verified GitHub identity rides the session until the
+            // prompt's POST completes the signup (the same auto-claim +
+            // complete_login tail, CLI bit included).
+            set_pending_github_signup(&state.db, current_session.session.session_id, &pending)
+                .await?;
+            return Ok(Redirect::to("/auth/github/username").into_response());
+        }
+    };
 
     // Zero-friction migration path: if an imported play account carries
     // this GitHub ID, claim it now. Errors are logged, not fatal — login

@@ -280,7 +280,16 @@ pub async fn create_entry(
 
     // Native accounts must verify their email before joining a ladder
     // (DEV-2852): the API opt-in twin of the web gate.
-    if crate::models::user::needs_email_verification(&state.db, auth.user_id).await? {
+    if crate::models::user::needs_email_verification(&state.db, auth.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to check email-verification gate: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            )
+        })?
+    {
         return Err((
             StatusCode::FORBIDDEN,
             "Verify your email address before joining a ladder.".to_string(),

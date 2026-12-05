@@ -181,13 +181,14 @@ impl Fx {
             serde_json::from_str(&body_string(response).await).unwrap();
 
         // The stored state is production's discoverable login state.
-        let (state, kind): (String, String) = sqlx::query_as!(
+        let row = sqlx::query!(
             "SELECT state, kind FROM webauthn_challenges WHERE session_id = $1",
             session_id,
         )
         .fetch_one(self.db())
         .await
         .unwrap();
+        let (state, kind) = (row.state, row.kind);
         assert_eq!(kind, "authentication");
         serde_json::from_str::<DiscoverableAuthentication>(&state)
             .expect("stored state is a DiscoverableAuthentication");
@@ -220,10 +221,13 @@ impl Fx {
     }
 
     pub async fn session_exists(&self, session_id: Uuid) -> bool {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE session_id = $1"#, session_id)
-            .fetch_one(self.db())
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE session_id = $1"#,
+            session_id
+        )
+        .fetch_one(self.db())
+        .await
+        .unwrap()
             == 1
     }
 
@@ -239,10 +243,13 @@ impl Fx {
     }
 
     pub async fn session_count_of(&self, user_id: Uuid) -> i64 {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE user_id = $1"#, user_id)
-            .fetch_one(self.db())
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE user_id = $1"#,
+            user_id
+        )
+        .fetch_one(self.db())
+        .await
+        .unwrap()
     }
 }
 
@@ -294,7 +301,7 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     assert_eq!(rcr["mediation"], "conditional");
     assert_eq!(rcr["publicKey"]["rpId"], "localhost");
 
-    let (user_id, kind, is_cli, ttl_secs): (Option<Uuid>, String, bool, f64) = sqlx::query_as!(
+    let row = sqlx::query!(
         r#"SELECT user_id, kind, is_cli_auth,
                 EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS "ttl_secs!"
          FROM webauthn_challenges WHERE session_id = $1"#,
@@ -303,6 +310,8 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     .fetch_one(fx.db())
     .await
     .unwrap();
+    let (user_id, kind, is_cli, ttl_secs): (Option<Uuid>, String, bool, f64) =
+        (row.user_id, row.kind, row.is_cli_auth, row.ttl_secs);
     assert_eq!(user_id, None);
     assert_eq!(kind, "authentication");
     assert!(!is_cli);
@@ -392,13 +401,14 @@ async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     let credential_id = fx
         .register(owner_session, &mut authenticator, "YubiKey")
         .await;
-    let (owner, name): (Uuid, String) = sqlx::query_as!(
+    let row = sqlx::query!(
         "SELECT user_id, name FROM passkey_credentials WHERE credential_id = $1",
         credential_id,
     )
     .fetch_one(fx.db())
     .await
     .unwrap();
+    let (owner, name): (Uuid, String) = (row.user_id, row.name);
     assert_eq!(owner, user_id);
     assert_eq!(name, "YubiKey");
 
@@ -474,14 +484,15 @@ async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
         let db = fx.db().clone();
         let credential_id = credential_id.clone();
         async move {
-            sqlx::query_as::<_, (i64, Option<chrono::DateTime<chrono::Utc>>)>(
+            let row = sqlx::query!(
                 r#"SELECT (passkey->'cred'->>'counter')::bigint AS "counter!", last_used_at
                  FROM passkey_credentials WHERE credential_id = $1"#,
+                credential_id,
             )
-            .bind(&credential_id)
             .fetch_one(&db)
             .await
-            .unwrap()
+            .unwrap();
+            (row.counter, row.last_used_at)
         }
     };
     let (before, last_used) = counter(&fx).await;
@@ -557,10 +568,13 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
     let mut authenticator = authenticator();
     let (_user_id, credential_id) = user_with_passkey(&fx, 2_851_108, &mut authenticator).await;
     // The credential is revoked out from under the authenticator.
-    sqlx::query!("DELETE FROM passkey_credentials WHERE credential_id = $1", credential_id)
-        .execute(fx.db())
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM passkey_credentials WHERE credential_id = $1",
+        credential_id
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
 
     let session_id = fx.anonymous_session().await;
     let credential = fx
@@ -661,10 +675,13 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
 
     // The concurrent revoke: delete the row while the finish's update is
     // blocked, then release the lock.
-    sqlx::query!("DELETE FROM passkey_credentials WHERE passkey_id = $1", passkey_id)
-        .execute(&mut *holder)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM passkey_credentials WHERE passkey_id = $1",
+        passkey_id
+    )
+    .execute(&mut *holder)
+    .await
+    .unwrap();
     holder.commit().await.unwrap();
 
     let response = finish.await.unwrap();
@@ -785,11 +802,12 @@ async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
         .await;
     let response = fx.finish_login(session_id, &credential).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let tokens: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM api_tokens WHERE name = 'arena-cli'"#)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let tokens: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM api_tokens WHERE name = 'arena-cli'"#
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert_eq!(tokens, 0);
 }
 
@@ -921,7 +939,11 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
         body.contains(r#"autocomplete="username webauthn""#),
         "{body}"
     );
-    assert_eq!(body.matches(r#"<script src="/assets/passkeys-"#).count(), 1, "{body}");
+    assert_eq!(
+        body.matches(r#"<script src="/assets/passkeys-"#).count(),
+        1,
+        "{body}"
+    );
     assert!(body.contains(r#" defer></script>"#), "{body}");
     assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");

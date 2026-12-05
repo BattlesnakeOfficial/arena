@@ -182,11 +182,9 @@ pub async fn confirm_notification_email(
             .await?
             .confirmed_email;
         let has_candidates = match email.as_deref() {
-            Some(email) => {
-                !imported_account::claim_candidates_by_email(&state.db, email)
-                    .await?
-                    .is_empty()
-            }
+            Some(email) => !imported_account::claim_candidates_by_email(&state.db, email)
+                .await?
+                .is_empty(),
             None => false,
         };
         if has_candidates {
@@ -580,6 +578,7 @@ mod tests {
     };
     use sqlx::PgPool;
     use tower::ServiceExt as _;
+    use uuid::Uuid;
 
     #[sqlx::test(migrations = "../migrations")]
     async fn settings_and_unsubscribe_routes(pool: PgPool) -> cja::Result<()> {
@@ -1117,9 +1116,11 @@ mod tests {
     async fn clearing_a_confirmed_email_is_refused_for_passkey_only_users(
         pool: PgPool,
     ) -> cja::Result<()> {
-        use crate::routes::test_support::{create_native_user_session, session_user_id, signed_session_cookie};
+        use crate::routes::test_support::{
+            create_native_user_session, session_user_id, signed_session_cookie,
+        };
         let state = AppState::test_from_pool(pool.clone());
-        let app = crate::routes::routes(state)
+        let app = crate::routes::routes(state.clone())
             .expect("asset router")
             .into_router();
 
@@ -1137,8 +1138,14 @@ mod tests {
         )
         .execute(&pool)
         .await?;
-        let response = request(&app, Some(&cookie), Method::POST, "/settings/notification-email", "email=")
-            .await;
+        let response = request(
+            &app,
+            Some(&cookie),
+            Method::POST,
+            "/settings/notification-email",
+            "email=",
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/me");
         let flash: Option<String> =
@@ -1148,7 +1155,9 @@ mod tests {
                 .await?;
         assert_eq!(
             flash.as_deref(),
-            Some("Passkey-only accounts need a verified email — replace it with a different address instead of clearing it.")
+            Some(
+                "Passkey-only accounts need a verified email — replace it with a different address instead of clearing it."
+            )
         );
         let email: Option<String> = sqlx::query_scalar!(
             "SELECT notification_email FROM users WHERE user_id = $1",
@@ -1175,8 +1184,14 @@ mod tests {
         )
         .await?;
         tx.commit().await?;
-        let response = request(&app, Some(&pending_cookie), Method::POST, "/settings/notification-email", "email=")
-            .await;
+        let response = request(
+            &app,
+            Some(&pending_cookie),
+            Method::POST,
+            "/settings/notification-email",
+            "email=",
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/me");
         let email: Option<String> = sqlx::query_scalar!(
@@ -1195,5 +1210,4 @@ mod tests {
         assert_eq!(pending, None);
         Ok(())
     }
-
 }

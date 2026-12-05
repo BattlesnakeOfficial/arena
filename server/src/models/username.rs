@@ -126,9 +126,18 @@ mod tests {
             Err("Usernames are at most 39 characters.")
         );
 
-        assert_eq!(validate_username("no spaces"), Err("Use letters, numbers, and hyphens."));
-        assert_eq!(validate_username("ümlaut"), Err("Use letters, numbers, and hyphens."));
-        assert_eq!(validate_username("snake_1"), Err("Use letters, numbers, and hyphens."));
+        assert_eq!(
+            validate_username("no spaces"),
+            Err("Use letters, numbers, and hyphens.")
+        );
+        assert_eq!(
+            validate_username("ümlaut"),
+            Err("Use letters, numbers, and hyphens.")
+        );
+        assert_eq!(
+            validate_username("snake_1"),
+            Err("Use letters, numbers, and hyphens.")
+        );
 
         assert_eq!(
             validate_username("-lead"),
@@ -144,9 +153,18 @@ mod tests {
             Err("Usernames can't contain two hyphens in a row.")
         );
 
-        assert_eq!(validate_username("admin"), Err("That username is reserved."));
-        assert_eq!(validate_username("ADMIN"), Err("That username is reserved."));
-        assert_eq!(validate_username("Admin"), Err("That username is reserved."));
+        assert_eq!(
+            validate_username("admin"),
+            Err("That username is reserved.")
+        );
+        assert_eq!(
+            validate_username("ADMIN"),
+            Err("That username is reserved.")
+        );
+        assert_eq!(
+            validate_username("Admin"),
+            Err("That username is reserved.")
+        );
         assert_eq!(validate_username("mod"), Err("That username is reserved."));
         assert_eq!(
             validate_username("webmaster"),

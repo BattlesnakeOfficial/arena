@@ -10,9 +10,14 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    components::page_factory::PageFactory, django_password, errors::ServerResult, flasher::Flasher,
-    models::imported_account::{self, ClaimCandidate}, models::notification_email,
-    routes::auth::CurrentUser, state::AppState,
+    components::page_factory::PageFactory,
+    django_password,
+    errors::ServerResult,
+    flasher::Flasher,
+    models::imported_account::{self, ClaimCandidate},
+    models::notification_email,
+    routes::auth::CurrentUser,
+    state::AppState,
 };
 
 /// Attempts per arena user per hour: stops one account from enumerating
@@ -706,7 +711,7 @@ pub async fn claim_verified_account(
     .await
     .wrap_err("Failed to fetch play account for verified claim")?;
     let matches = account.is_some_and(|row| {
-        row.claimed_by_user_id.is_none() && row.email_lower == confirmed.to_lowercase()
+        row.claimed_by_user_id.is_none() && row.email_lower == Some(confirmed.to_lowercase())
     });
     if !matches {
         flasher
@@ -761,8 +766,7 @@ mod tests {
     use crate::{
         models::claim_email_token,
         routes::test_support::{
-            create_native_user_session, create_user_session, session_user_id,
-            signed_session_cookie,
+            create_native_user_session, create_user_session, session_user_id, signed_session_cookie,
         },
         state::AppState,
     };
@@ -1219,7 +1223,7 @@ mod tests {
         pool: &PgPool,
         username: &str,
         email: &str,
-    ) -> (uuid::Uuid, uuid::Uuid, String, String) {
+    ) -> cja::Result<(uuid::Uuid, uuid::Uuid, String, String)> {
         let session = create_native_user_session(pool, username).await;
         let user_id = session_user_id(pool, session).await;
         let cookie = signed_session_cookie(state, session);
@@ -1234,7 +1238,7 @@ mod tests {
         )
         .execute(pool)
         .await?;
-        (session, user_id, cookie, secret)
+        Ok((session, user_id, cookie, secret))
     }
 
     async fn flash_of(pool: &PgPool, session_id: uuid::Uuid) -> Option<String> {
@@ -1274,7 +1278,7 @@ mod tests {
         let app = app(&state);
         let (session, _user_id, cookie, secret) =
             native_user_with_pending(&state, &pool, "claim-no-match", "claim-no@example.com")
-                .await;
+                .await?;
 
         let response = post_form(
             &app,
@@ -1294,7 +1298,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
         let (session, user_id, cookie, secret) =
-            native_user_with_pending(&state, &pool, "claim-one", "play-9@example.com").await;
+            native_user_with_pending(&state, &pool, "claim-one", "play-9@example.com").await?;
         let account_id = seed_account_with_email(
             &pool,
             "claim-one-user",
@@ -1323,18 +1327,21 @@ mod tests {
         assert!(body.contains("@play-9"), "{body}");
         assert!(body.contains("2 snake(s)"), "{body}");
         assert_eq!(
-            body.matches(&format!(r#"action="/claim/verified/{account_id}""#)).count(),
+            body.matches(&format!(r#"action="/claim/verified/{account_id}""#))
+                .count(),
             1,
             "{body}"
         );
 
         // POST the button: the claim tail matches the other paths.
-        let response = post_form(&app, &format!("/claim/verified/{account_id}"), &cookie, "")
-            .await;
+        let response = post_form(&app, &format!("/claim/verified/{account_id}"), &cookie, "").await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
         assert!(
-            flash_of(&pool, session).await.unwrap().contains("Welcome back"),
+            flash_of(&pool, session)
+                .await
+                .unwrap()
+                .contains("Welcome back"),
             "flash"
         );
         assert_claim_materialized(&pool, account_id, user_id, 2, 1).await?;
@@ -1350,7 +1357,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
         let (_session, _user_id, cookie, secret) =
-            native_user_with_pending(&state, &pool, "claim-two", "play-9@example.com").await;
+            native_user_with_pending(&state, &pool, "claim-two", "play-9@example.com").await?;
         let with_snakes = seed_account_with_email(
             &pool,
             "claim-two-a",
@@ -1402,7 +1409,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
         let (_session, user_id, cookie, secret) =
-            native_user_with_pending(&state, &pool, "claim-picker", "play-9@example.com").await;
+            native_user_with_pending(&state, &pool, "claim-picker", "play-9@example.com").await?;
         let first = seed_account_with_email(
             &pool,
             "claim-picker-a",
@@ -1469,7 +1476,7 @@ mod tests {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
         let (session, user_id, cookie, secret) =
-            native_user_with_pending(&state, &pool, "claim-mismatch", "mine@example.com").await;
+            native_user_with_pending(&state, &pool, "claim-mismatch", "mine@example.com").await?;
         let other = seed_account_with_email(
             &pool,
             "claim-mismatch-user",
@@ -1519,12 +1526,11 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(claimed, None);
-        let snakes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .fetch_one(&pool)
-        .await?;
+        let snakes: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(snakes, 0);
         Ok(())
     }
@@ -1574,5 +1580,4 @@ mod tests {
         assert_claim_materialized(&pool, account_id, user_id, 1, 0).await?;
         Ok(())
     }
-
 }

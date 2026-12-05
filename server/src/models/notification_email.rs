@@ -1,3 +1,4 @@
+use color_eyre::eyre::Context as _;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -452,8 +453,8 @@ mod tests {
         let mut tx = pool.begin().await?;
         assert!(!clear_unless_sole_verified_email(&mut tx, native).await?);
         tx.commit().await?;
-        let settings = settings(&pool, native).await?;
-        assert_eq!(settings.confirmed_email.as_deref(), Some("native@example.com"));
+        let after = settings(&pool, native).await?;
+        assert_eq!(after.confirmed_email.as_deref(), Some("native@example.com"));
 
         // GitHub-linked user with a confirmed email: cleared.
         crate::routes::test_support::set_github_email(&pool, native, Some("gh@example.com")).await;
@@ -469,9 +470,9 @@ mod tests {
         let mut tx = pool.begin().await?;
         assert!(clear_unless_sole_verified_email(&mut tx, pending_only).await?);
         tx.commit().await?;
-        let cleared = settings(&pool, pending_only).await?;
-        assert_eq!(cleared.confirmed_email, None);
-        assert_eq!(cleared.pending_email, None);
+        let pending_after = settings(&pool, pending_only).await?;
+        assert_eq!(pending_after.confirmed_email, None);
+        assert_eq!(pending_after.pending_email, None);
         Ok(())
     }
 

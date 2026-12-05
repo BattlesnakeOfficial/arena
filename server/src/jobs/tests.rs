@@ -2811,16 +2811,13 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
     );
 
     let mut tx = pool.begin().await?;
-    let confirmation_id = match notification_email::request_confirmation(
-        &mut tx,
-        user_id,
-        "signup@example.com",
-    )
-    .await?
-    {
-        ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
-        _ => panic!("native signup request must enqueue"),
-    };
+    let confirmation_id =
+        match notification_email::request_confirmation(&mut tx, user_id, "signup@example.com")
+            .await?
+        {
+            ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
+            _ => panic!("native signup request must enqueue"),
+        };
     tx.commit().await?;
     SendNotificationEmailJob {
         notification_id: confirmation_id,
@@ -2845,7 +2842,10 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
         assert!(body.contains("Verify this address"), "{body}");
         assert!(body.contains("create snakes"), "{body}");
         assert!(body.contains("join ladders"), "{body}");
-        assert!(body.contains("/settings/notification-email/confirm?token="), "{body}");
+        assert!(
+            body.contains("/settings/notification-email/confirm?token="),
+            "{body}"
+        );
         assert!(!body.contains("optional Battlesnake emails"), "{body}");
     }
     let outcome = sqlx::query_scalar!(
@@ -2860,16 +2860,13 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
     // old "optional" copy.
     let github_user = crate::routes::test_support::create_user(&pool, 2_852_201, false).await;
     let mut tx = pool.begin().await?;
-    let control_id = match notification_email::request_confirmation(
-        &mut tx,
-        github_user,
-        "github@example.com",
-    )
-    .await?
-    {
-        ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
-        _ => panic!("control request must enqueue"),
-    };
+    let control_id =
+        match notification_email::request_confirmation(&mut tx, github_user, "github@example.com")
+            .await?
+        {
+            ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
+            _ => panic!("control request must enqueue"),
+        };
     tx.commit().await?;
     SendNotificationEmailJob {
         notification_id: control_id,

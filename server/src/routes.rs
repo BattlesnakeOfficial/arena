@@ -91,9 +91,9 @@ pub mod security;
 #[cfg(test)]
 mod security_tests;
 pub mod settings;
+pub mod signup;
 #[cfg(test)]
 mod signup_tests;
-pub mod signup;
 pub mod stats;
 pub mod studio;
 #[cfg(test)]
@@ -348,10 +348,7 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Verified-email claim offer (DEV-2852 decision 7)
         .route("/claim/verified", get(claim::verified_claim_page))
-        .route(
-            "/claim/verified/{id}",
-            post(claim::claim_verified_account),
-        )
+        .route("/claim/verified/{id}", post(claim::claim_verified_account))
         // Public snake directory (browse + challenge)
         .route("/snakes", get(battlesnake::list_public_battlesnakes))
         .route(

@@ -444,7 +444,10 @@ mod tests {
         // seeded rows are outside; the 2 earlier same-IP rows from this test
         // are still inside 1h, plus this one = 3. The 25h-old row also fell
         // out of the 24h WHERE scope entirely.
-        assert_eq!(counts.by_ip, 3, "backdated rows slide out of the by-IP window");
+        assert_eq!(
+            counts.by_ip, 3,
+            "backdated rows slide out of the by-IP window"
+        );
         Ok(())
     }
 
@@ -489,7 +492,9 @@ mod tests {
              VALUES ($1, 'prune@example.com', NOW() - INTERVAL '25 hours'),
                     ($1, 'prune@example.com', NOW())",
             hash_ip("203.0.113.99"),
-        ).execute(&pool).await?;
+        )
+        .execute(&pool)
+        .await?;
 
         prune_old_attempts(&pool).await?;
 
