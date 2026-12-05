@@ -46,7 +46,8 @@ pub struct PasskeyOptionsRequest {
 
 /// POST /auth/passkey/options — discoverable login challenge. Response body
 /// is webauthn-rs's `RequestChallengeResponse` JSON (`publicKey` object,
-/// `allowCredentials: []`, `mediation: "conditional"`).
+/// `allowCredentials: []`, `mediation: "conditional"`, which the login page
+/// ignores: it runs a modal ceremony from the button).
 pub async fn options(
     State(state): State<AppState>,
     current_session: CurrentSession,
@@ -96,6 +97,7 @@ pub async fn finish(
     // burns the in-flight ceremony; the user just retries.
     let Some(challenge) = passkey::consume_authentication_challenge(&state.db, session_id).await?
     else {
+        tracing::warn!(%session_id, "Passkey finish with no pending challenge");
         return refuse(&state, session_id, EXPIRED_MESSAGE).await;
     };
 
@@ -110,6 +112,7 @@ pub async fn finish(
     // Identify the signer by the asserted credential id.
     let credential_id = URL_SAFE_NO_PAD.encode(credential.get_credential_id());
     let Some(row) = passkey::find_by_credential_id(&state.db, &credential_id).await? else {
+        tracing::warn!(%credential_id, "Passkey finish with an unregistered credential");
         return refuse(&state, session_id, UNKNOWN_PASSKEY_MESSAGE).await;
     };
     // Registration stores user_unique_id = users.user_id; an assertion that
