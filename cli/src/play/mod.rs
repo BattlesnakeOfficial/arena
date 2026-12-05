@@ -98,10 +98,22 @@ pub struct PlayArgs {
     #[arg(long = "minimumFood", default_value_t = 1)]
     pub minimum_food: i32,
     /// Health damage a snake will take when ending its turn in a hazard
-    #[arg(long = "hazardDamagePerTurn", default_value_t = 14)]
+    // Go's int flag (pflag) accepts negatives; healing_pools heals with
+    // a negative value.
+    #[arg(
+        long = "hazardDamagePerTurn",
+        default_value_t = 14,
+        allow_negative_numbers = true
+    )]
     pub hazard_damage_per_turn: i32,
     /// In Royale mode, the number of turns between generating new hazards
-    #[arg(long = "shrinkEveryNTurns", default_value_t = 25)]
+    // Go accepts negatives; for healing_pools ≤ 0 means pools never
+    // disappear. Royale still refuses < 1 in validate.
+    #[arg(
+        long = "shrinkEveryNTurns",
+        default_value_t = 25,
+        allow_negative_numbers = true
+    )]
     pub shrink_every_n_turns: i32,
     /// Stop the game at this turn. Omitted: no limit, the game runs until
     /// it's over.

@@ -208,6 +208,31 @@ fn negative_max_turns_parses() {
     assert_eq!(args.max_turns, Some(-5));
 }
 
+/// Go's int flags (pflag) accept negatives in both the space and `=`
+/// forms; clap needs the opt-in. `--hazardDamagePerTurn -10` is how
+/// healing_pools heals (DEV-2795) — both forms must parse to `-10`.
+#[test]
+fn negative_hazard_damage_parses_in_space_and_equals_forms() {
+    let args = parse_flags(&["-u", "http://a", "--hazardDamagePerTurn", "-10"])
+        .expect("space-form negative hazard damage parses");
+    assert_eq!(args.hazard_damage_per_turn, -10);
+    let args = parse_flags(&["-u", "http://a", "--hazardDamagePerTurn=-10"])
+        .expect("equals-form negative hazard damage parses");
+    assert_eq!(args.hazard_damage_per_turn, -10);
+}
+
+/// Same opt-in for `--shrinkEveryNTurns`: a negative means "pools never
+/// disappear" for healing_pools, and parses in both forms.
+#[test]
+fn negative_shrink_every_n_turns_parses() {
+    let args = parse_flags(&["-u", "http://a", "--shrinkEveryNTurns", "-3"])
+        .expect("space-form negative shrink parses");
+    assert_eq!(args.shrink_every_n_turns, -3);
+    let args = parse_flags(&["-u", "http://a", "--shrinkEveryNTurns=-3"])
+        .expect("equals-form negative shrink parses");
+    assert_eq!(args.shrink_every_n_turns, -3);
+}
+
 #[test]
 fn timeout_zero_normalizes_to_500() {
     let args = parse_flags(&["-u", "http://a", "-t", "0"]).expect("parses");
@@ -280,6 +305,32 @@ fn royale_with_zero_shrink_is_rejected_up_front() {
         ..base_args()
     };
     assert!(validate(&args, false).is_ok());
+}
+
+/// A negative `--shrinkEveryNTurns` passes `validate` for a map game
+/// (healing_pools: pools never disappear) and reaches
+/// `PlayConfig.royale_shrink` verbatim — while Royale keeps its own
+/// `< 1` refusal with the exact text (both sides of the guard).
+#[test]
+fn negative_shrink_passes_through_for_map_games_but_not_royale() {
+    let args = PlayArgs {
+        map: Some("healing_pools".into()),
+        shrink_every_n_turns: -1,
+        ..base_args()
+    };
+    let cfg = validate(&args, false).expect("map game accepts a negative shrink");
+    assert_eq!(cfg.royale_shrink, -1);
+
+    let args = PlayArgs {
+        gametype: "royale".into(),
+        shrink_every_n_turns: -1,
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "shrinkEveryNTurns must be at least 1 in royale games (got -1)"
+    );
 }
 
 /// DEV-2789: any board size passes validation — tiny, big, non-square.
@@ -1123,6 +1174,67 @@ mod run_game_tests {
                 "{mode_args:?} frames 3→4: the second scattered cell did not happen"
             );
         }
+
+        // The healing pools row (DEV-2795): the same row-local shape
+        // on 19x19 (four pools) with healing settings — damage −10,
+        // food 0/0, `royale_shrink = 3` and `max_turns = 8`, so two
+        // seeded removals land inside the run (post-turns 3 and 6 →
+        // frames 4 and 7). The replay identity covers the removal
+        // draws themselves: the Rust port draws the index from
+        // `MapRand::Seeded(map_seed + turn)`, so the same seed must
+        // remove the same pool twice.
+        {
+            let mode_args = ("standard", Some("healing_pools"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.width = 19;
+            cfg.height = 19;
+            cfg.seed = HEALING_POOLS_SEED;
+            cfg.royale_shrink = 3;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: -10,
+            };
+            cfg.max_turns = Some(8);
+
+            let (out1, log1, o1) = run_with_output(&cfg).await;
+            let (out2, log2, o2) = run_with_output(&cfg).await;
+            assert_no_client_warnings(&log1, "healing_pools run 1");
+            assert_no_client_warnings(&log2, "healing_pools run 2");
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the game ran to the cap, and both
+            // seeded removals happened — the identity above provably
+            // covered a seeded removal draw, twice.
+            assert_eq!(o1.final_turn, 8, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(4) < count(3),
+                "{mode_args:?} frames 3→4: the first removal did not happen"
+            );
+            assert!(
+                count(7) < count(6),
+                "{mode_args:?} frames 6→7: the second removal did not happen"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -1186,6 +1298,14 @@ mod run_game_tests {
     /// turn 5. If a rules change ever makes this seed die before
     /// frame 4, re-pin it — never drop the event asserts.
     const SCATTER_SEED: i64 = 42;
+
+    /// The healing pools row's seed (§4 and the periodic-removal test
+    /// below), same rationale as `GROW_BOX_SEED`: pinned by a real run
+    /// — both square-walking snakes stay alive on 19x19 through turn
+    /// 14 with damage −10 (heals only). If a rules change ever makes
+    /// this seed die before the row's last removal frame, re-pin it —
+    /// never drop the event asserts.
+    const HEALING_POOLS_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1880,6 +2000,75 @@ mod run_game_tests {
             }
         }
 
+        // The healing pools map (DEV-2795) at 11x11 through the real
+        // `run_game` path, with its own settings — healing damage −10,
+        // no food (0/0, the loop's survival setting: the same seed and
+        // the same standard setup give the same snakes the DEV-2815
+        // rows survive 40 turns with), and `royale_shrink = 5` so two
+        // removals land inside `max_turns = 25` (post-turns 5 and 10 →
+        // frames 6 and 11). `reconstruct_map_game` reads
+        // `cfg.settings`/`cfg.royale_shrink`, so both sides get them.
+        {
+            let map_id = "healing_pools";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.royale_shrink = 5;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: -10,
+            };
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            // Event coverage: the run reaches the turn limit, and the
+            // pools come off exactly on the post-turn 5/10 schedule —
+            // this proves the CLI's post hook ran the removal AND that
+            // the seed reached the removal draw (a run that stops
+            // early fails here, not vacuously).
+            assert_eq!(outcome.final_turn, 25, "{map_id}: stopped early");
+            let frames = parse_play_frames(&out);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{map_id}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            for turn in 0..=25 {
+                let expected = if turn <= 5 {
+                    2
+                } else if turn <= 10 {
+                    1
+                } else {
+                    0
+                };
+                assert_eq!(
+                    count(turn),
+                    expected,
+                    "{map_id} frame {turn}: the pool removal schedule (post 5, post 10)"
+                );
+            }
+        }
+
         // The probe row through the private seam (an unregistered map).
         let server = square_walk_server().await;
         let urls = vec![server.uri(), server.uri()];
@@ -2370,6 +2559,82 @@ mod run_game_tests {
 
         // The run covered the whole cycle shape, not just the fill.
         assert_eq!(outcome.final_turn, 26, "{outcome:?}");
+    }
+
+    /// The healing pools removal is seed-replayable and periodic
+    /// (DEV-2795): two runs of the same seed produce identical frames
+    /// (the Rust port draws the removal index from the map's seeded
+    /// source — Go's unseeded global `math/rand` can't offer this),
+    /// and on 19x19 with `royale_shrink = 3` the four pools come off
+    /// exactly at post-turns 3, 6, 9 and 12 — the per-frame count list
+    /// [4,4,4,4,3,3,3,2,2,2,1,1,1,0,0] pins `Turn % shrink` keyed off
+    /// the PRE-increment turn (an off-by-one gives [4,4,4,3,…]) and
+    /// the CLI-level wiring of `--shrinkEveryNTurns` into
+    /// `MapSettings`. The list over turns 0..=14 doubles as the
+    /// liveness assert: a game that ends early fails it, which is the
+    /// intended behaviour, not a flake (the CYCLE walk chases the
+    /// tail forever in Standard; only hunger at ~turn 100 ends it).
+    #[tokio::test]
+    async fn healing_pools_pool_removal_is_seed_replayable_and_periodic() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("healing_pools")), &urls, &["A", "B"]);
+        cfg.seed = HEALING_POOLS_SEED;
+        cfg.width = 19;
+        cfg.height = 19;
+        cfg.royale_shrink = 3;
+        cfg.settings.hazard_damage_per_turn = -10;
+        cfg.max_turns = Some(14);
+
+        let (out1, log1, o1) = run_with_output(&cfg).await;
+        let (out2, log2, o2) = run_with_output(&cfg).await;
+
+        assert_eq!(o1.final_turn, o2.final_turn);
+        assert_eq!(
+            strip_latency(&out1),
+            strip_latency(&out2),
+            "same seed, same removal draws: the frames must be identical"
+        );
+
+        // Inline, NOT `assert_no_client_warnings`: this test needs the
+        // wider warning list — `Failed to decode JSON from` is the
+        // exact warning a mock whose `/move` branch never fired
+        // produces, and one timeout changes the game (the fallback
+        // move repeats the snake's last direction), so a same-seed
+        // frame comparison only means anything with zero timeouts on
+        // both runs.
+        for (log, run) in [(&log1, "run 1"), (&log2, "run 2")] {
+            let text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+            let warned: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    l.starts_with("Request to ")
+                        || l.starts_with("Got non-ok status code from")
+                        || l.starts_with("Failed to decode JSON from")
+                })
+                .collect();
+            assert!(
+                warned.is_empty(),
+                "healing_pools {run}: client warning lines — a mock problem, \
+                 not a board diff: {warned:?}"
+            );
+        }
+
+        // The periodic schedule, every frame.
+        assert_eq!(o1.final_turn, 14, "{o1:?}: the game ended early");
+        let frames = parse_play_frames(&out1);
+        let expected_counts = [4, 4, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1, 0, 0];
+        for (turn, expected) in (0..=14).zip(expected_counts) {
+            let frame = frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn as i64))
+                .unwrap_or_else(|| panic!("no frame at turn {turn} (final {o1:?})"));
+            let actual = frame["board"]["hazards"].as_array().unwrap().len();
+            assert_eq!(
+                actual, expected as usize,
+                "turn {turn}: pool count (removals at post 3, 6, 9, 12)"
+            );
+        }
     }
 
     /// 16 snakes on the islands lg map (DEV-2798, the player ceiling):
