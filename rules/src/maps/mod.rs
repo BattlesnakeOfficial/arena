@@ -79,6 +79,7 @@ pub mod meta;
 pub mod rivers_and_bridges;
 pub mod rng;
 pub mod royale;
+pub mod sinkholes;
 pub mod snail_mode;
 pub mod standard;
 
@@ -191,6 +192,7 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
     &hazard_pits::HazardPitsMap as &dyn GameMap,
     &healing_pools::HealingPoolsMap as &dyn GameMap,
+    &sinkholes::SinkholesMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -232,7 +234,8 @@ mod tests {
                 "hz_islands_bridges",
                 "hz_islands_bridges_lg",
                 "hz_hazard_pits",
-                "healing_pools"
+                "healing_pools",
+                "sinkholes"
             ]
         );
         // Unique.
@@ -408,6 +411,17 @@ mod tests {
                 "Healing Pools",
                 "Battlesnake",
                 "A simple map that spawns fixed single cell hazard areas based on the map size.",
+                1,
+                1,
+                8,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19)]),
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "sinkholes",
+                "Sinkholes",
+                "Battlesnake",
+                "Spawns a rounded sinkhole on the board that grows every N turns, layering additional hazard squares over previously spawned ones.",
                 1,
                 1,
                 8,
