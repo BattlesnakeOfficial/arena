@@ -2663,12 +2663,9 @@ mod tests {
             .collect();
         let signed_moment_clears: HashSet<(String, String)> =
             [("giant_slayer".to_string(), "base".to_string())].into();
-        let auth_states: [(
-            Option<&crate::models::user::User>,
-            &HashSet<String>,
-            &HashSet<(String, String)>,
-            &str,
-        ); 2] = [
+        // (auth_states' element type is inferred — an explicit
+        // annotation here trips clippy::type_complexity.)
+        let auth_states = [
             (None, &no_challenge_clears, &no_clears, "guest"),
             (
                 Some(&signed_user),
@@ -3503,7 +3500,7 @@ mod tests {
         // Season One's data.
         assert_eq!(
             crate::customizations::sets::validate_registry(
-                &[revealed.clone()],
+                std::slice::from_ref(&revealed),
                 &challenges,
                 &moments
             ),
@@ -3521,7 +3518,7 @@ mod tests {
             &no_earns,
             &challenges,
             &moments,
-            &[revealed.clone()],
+            std::slice::from_ref(&revealed),
             &HashSet::new(),
             &HashSet::new(),
             now,
@@ -3560,7 +3557,7 @@ mod tests {
             &no_earns,
             &challenges,
             &moments,
-            &[revealed.clone()],
+            std::slice::from_ref(&revealed),
             &HashSet::new(),
             &HashSet::new(),
             now,
@@ -3581,7 +3578,7 @@ mod tests {
             &no_earns,
             &[],
             &moments,
-            &[revealed.clone()],
+            std::slice::from_ref(&revealed),
             &HashSet::new(),
             &HashSet::new(),
             now,
@@ -3597,7 +3594,7 @@ mod tests {
             &no_earns,
             &challenges,
             &[],
-            &[revealed.clone()],
+            std::slice::from_ref(&revealed),
             &HashSet::new(),
             &HashSet::new(),
             now,
@@ -3851,12 +3848,9 @@ mod tests {
             .collect();
         let signed_moment_clears: HashSet<(String, String)> =
             [("giant_slayer".to_string(), "base".to_string())].into();
-        let auth_states: [(
-            Option<&crate::models::user::User>,
-            &HashSet<String>,
-            &HashSet<(String, String)>,
-            &str,
-        ); 2] = [
+        // (auth_states' element type is inferred — an explicit
+        // annotation here trips clippy::type_complexity.)
+        let auth_states = [
             (None, &no_challenge_clears, &no_clears, "guest"),
             (
                 Some(&signed_user),
