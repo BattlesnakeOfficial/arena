@@ -80,6 +80,7 @@ fn valid_maps() -> String {
 /// | `standard` | `hz_islands_bridges_lg` | Standard (map game) | `standard` | `hz_islands_bridges_lg` |
 /// | `standard` | `hz_hazard_pits` | Standard (map game) | `standard` | `hz_hazard_pits` |
 /// | `standard` | `healing_pools` | Standard (map game) | `standard` | `healing_pools` |
+/// | `standard` | `sinkholes` | Standard (map game) | `standard` | `sinkholes` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -313,6 +314,19 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "standard".into(),
             wire_map: "healing_pools".into(),
             map: Some("healing_pools"),
+        },
+        // The sinkholes map (DEV-2796): the standard ruleset with the
+        // map layer driving setup and the per-turn hooks (a stacked
+        // hazard sinkhole growing from the centre every
+        // --shrinkEveryNTurns turns, 10 when <= 0). Go's `SetupBoard`
+        // never calls `Meta().Validate`, so the CLI's snake-count
+        // pre-flight still runs for it (see `validate`) — any size and
+        // up to 16 snakes run, exactly as in Go.
+        ("standard", Some("sinkholes")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "sinkholes".into(),
+            map: Some("sinkholes"),
         },
         (g, Some(m))
             if [
@@ -643,10 +657,18 @@ mod tests {
                 "healing_pools",
                 Some("healing_pools"),
             ),
+            (
+                "standard",
+                Some("sinkholes"),
+                GameMode::Standard,
+                "standard",
+                "sinkholes",
+                Some("sinkholes"),
+            ),
         ];
-        // 31 rows: the table in the plan counts `-m` omitted and the row
+        // 32 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 31);
+        assert_eq!(expected.len(), 32);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -687,6 +709,11 @@ mod tests {
             // game type; DEV-2814 flips these rows.
             ("solo", "healing_pools"),
             ("royale", "healing_pools"),
+            // DEV-2796: sinkholes carries the same DEV-2814 gate.
+            // Rejected until DEV-2814 pairs map-layer maps with every
+            // game type; DEV-2814 flips these rows.
+            ("solo", "sinkholes"),
+            ("royale", "sinkholes"),
             // DEV-2793: grow_box carries the same DEV-2814 gate.
             ("solo", "hz_grow_box"),
             // DEV-2815: expand_box and expand_scatter carry the same
@@ -717,7 +744,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
                 ),
                 "{g} {m}: {err}"
             );
@@ -761,7 +788,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
                 ),
                 "{m}: {err}"
             );
@@ -786,7 +813,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
                 ),
                 "{g} {m}: {err}"
             );
@@ -803,7 +830,7 @@ mod tests {
             "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns, hz_spiral, hz_scatter, \
              hz_grow_box, hz_expand_box, hz_expand_scatter, hz_rivers_bridges, \
              hz_rivers_bridges_lg, hz_rivers_bridges_xl, \
-             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools"
+             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
         );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
         let ids = rules::maps::ids();
@@ -828,7 +855,8 @@ mod tests {
                 "hz_islands_bridges",
                 "hz_islands_bridges_lg",
                 "hz_hazard_pits",
-                "healing_pools"
+                "healing_pools",
+                "sinkholes"
             ]
         );
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
@@ -857,6 +885,7 @@ mod tests {
             "hz_islands_bridges_lg",
             "hz_hazard_pits",
             "healing_pools",
+            "sinkholes",
         ] {
             let r = resolve("standard", Some(id));
             assert_eq!(r.map, Some(id), "{id}");

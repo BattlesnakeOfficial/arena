@@ -480,3 +480,50 @@ past `turn == shrinkEveryNTurns` can change which pool goes. The
 harness compares hazards exactly only through that turn and checks
 removal invariants after it. 7x7 (one pool) and `-turns <= shrink`
 fixtures are byte-stable.
+
+## DEV-2796: the sinkholes map
+
+`sinkholes` — a stacked hazard "sinkhole" that opens at the board
+centre on turn 1 (the pre-increment turn, no `+1`) and adds a full
+filled square (minus its four corners) on top of the earlier ones
+every `shrinkEveryNTurns` turns (10 when `<= 0`); hazards stack as
+duplicates and damage applies once per entry. The hazard part draws
+no RNG, so every command regenerates byte-identically (each file was
+regenerated and diffed at capture; a real diff is generator
+nondeterminism — stop and investigate). The three listed sizes at
+shrink 3 (full spread), the CLI-default cadence 25, the `<= 0` path
+(cadence 10, Go's `TestSinkholesMap` setting as a game), and the
+any-size cases 8x8 / 5x5 / 19x11 / 11x19 (off-board points stay in
+the raw list):
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map sinkholes -width 7  -height 7  -snakes 2 -turns 15 -shrinkEveryNTurns 3 -rand min -out ../maps/sinkholes_7x7_shrink3_min.json
+go run . -map sinkholes -width 7  -height 7  -snakes 2 -turns 15 -shrinkEveryNTurns 3 -rand max -out ../maps/sinkholes_7x7_shrink3_max.json
+go run . -map sinkholes -width 11 -height 11 -snakes 2 -turns 20 -shrinkEveryNTurns 3 -rand min -out ../maps/sinkholes_11x11_shrink3_min.json
+go run . -map sinkholes -width 11 -height 11 -snakes 2 -turns 20 -shrinkEveryNTurns 3 -rand max -out ../maps/sinkholes_11x11_shrink3_max.json
+go run . -map sinkholes -width 19 -height 19 -snakes 2 -turns 25 -shrinkEveryNTurns 3 -rand min -out ../maps/sinkholes_19x19_shrink3_min.json
+go run . -map sinkholes -width 19 -height 19 -snakes 2 -turns 25 -shrinkEveryNTurns 3 -rand max -out ../maps/sinkholes_19x19_shrink3_max.json
+go run . -map sinkholes -width 11 -height 11 -snakes 2 -turns 30 -shrinkEveryNTurns 25 -rand min -out ../maps/sinkholes_11x11_shrink25_min.json
+go run . -map sinkholes -width 7  -height 7  -snakes 2 -turns 25 -shrinkEveryNTurns 0 -rand min -out ../maps/sinkholes_7x7_shrink0_min.json
+go run . -map sinkholes -width 8  -height 8  -snakes 2 -turns 8  -shrinkEveryNTurns 1 -rand min -out ../maps/sinkholes_8x8_shrink1_min.json
+go run . -map sinkholes -width 5  -height 5  -snakes 2 -hooksOnly -turns 8  -shrinkEveryNTurns 1 -rand min -out ../maps/sinkholes_5x5_hooks_min.json
+go run . -map sinkholes -width 19 -height 11 -snakes 2 -hooksOnly -turns 10 -shrinkEveryNTurns 1 -rand min -out ../maps/sinkholes_19x11_hooks_min.json
+go run . -map sinkholes -width 19 -height 11 -snakes 2 -hooksOnly -turns 10 -shrinkEveryNTurns 1 -rand max -out ../maps/sinkholes_19x11_hooks_max.json
+go run . -map sinkholes -width 11 -height 19 -snakes 2 -hooksOnly -turns 10 -shrinkEveryNTurns 1 -rand min -out ../maps/sinkholes_11x19_hooks_min.json
+go run . -map sinkholes -width 19 -height 19 -snakes 2 -hooksOnly -turns 180 -shrinkEveryNTurns 25 -recordTurns 1,2,26,27,51,52,76,77,101,102,126,127,151,152,176,177 -rand min -out ../maps/sinkholes_19x19_hooks_min.json
+```
+
+Hooks-only substitution for 5x5, 19x11 and 11x19: Go's own games for
+those sizes end on head/wall collisions at turn 1–2 (the randomly
+placed CYCLE snakes die before any layer past the centre — a
+game-over the map can't avoid and `_nodmg` can't fix, since the
+deaths are collisions, not hazard damage), so hooks-only files cover
+their progressions instead. 8x8's game survives long enough to carry
+the full spread (149 raw / 135 on-board at frame 6), so it stays a
+game fixture. The two shrink3 Max games end `game_over` (7x7 at turn
+13 with both snakes dying `hazard`; 11x11 at turn 17) — both on or
+after their "nothing grows past here" frames (11 and 17), so they
+are kept as-is, no `_nodmg` regeneration. The long 19x19 cadence-25
+progression is captured with `-recordTurns` (the growth turns plus
+their +1s, and the stop frame 177 which must add nothing).

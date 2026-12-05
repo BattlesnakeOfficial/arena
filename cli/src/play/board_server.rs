@@ -1252,6 +1252,58 @@ mod tests {
         assert_eq!(with_author("")["Author"], "");
     }
 
+    /// `build_frame` filters off-board hazards via `on_board_hazards()`
+    /// and keeps duplicates (DEV-2796): a game whose board holds
+    /// `(-2,-1)`, `(8,4)` and `(2,2)` twice on an 8x8 board ((8,4) is
+    /// off-board at width 8) gives frame hazards exactly `[(2,2),
+    /// (2,2)]` — the stacked entries survive, the off-board ones don't
+    /// (Go sends raw hazards on the wire; arena's on-board-only choice
+    /// is the DEV-2793 precedent).
+    #[test]
+    fn build_frame_filters_off_board_hazards_and_keeps_duplicates() {
+        let snake = rules::Snake {
+            id: "snk_0".to_string(),
+            body: vec![Point::new(1, 1); 3],
+            health: 100,
+            eliminated_cause: rules::EliminationCause::NotEliminated,
+            eliminated_by: String::new(),
+            eliminated_on_turn: 0,
+        };
+        let game = engine_core::EngineGame {
+            board: rules::BoardState {
+                turn: 6,
+                width: 8,
+                height: 8,
+                food: vec![],
+                snakes: vec![snake],
+                hazards: vec![
+                    Point::new(-2, -1),
+                    Point::new(8, 4),
+                    Point::new(2, 2),
+                    Point::new(2, 2),
+                ],
+            },
+            meta: engine_core::GameMeta {
+                game_id: "GAME_ID".into(),
+                mode: GameMode::Standard,
+                game_over_rule: GameMode::Standard.default_game_over_rule(),
+                timeout: 500,
+                settings: StandardSettings {
+                    food_spawn_chance: 0,
+                    minimum_food: 0,
+                    hazard_damage_per_turn: 14,
+                },
+                royale: None,
+                source: GameSource::Custom,
+            },
+            snake_names: std::collections::HashMap::new(),
+        };
+
+        let frame = build_frame(&game, &HashMap::new(), &HashMap::new());
+        let hazards: Vec<(i32, i32)> = frame.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(hazards, vec![(2, 2), (2, 2)]);
+    }
+
     /// A8: hazards reach Royale and Snail Mode frames (engine-direct, no
     /// HTTP); every other mode's frames carry none.
     #[test]
