@@ -464,9 +464,10 @@ struct RoundSelection {
 
 /// One matchmaker round that never places two snakes of the same owner in a
 /// game (anti-collusion, DEV-2871). Non-reserved snakes are placed by
-/// first-fit into the rank-banded groups; a snake that cannot join any group
-/// without pairing is deferred to a later round. Identical to the previous
-/// rank-banded chunking when every pool snake has a distinct owner.
+/// first-fit into the rank-banded groups; a snake that fits nowhere is
+/// repaired into a group by a rank-local swap when one exists, and only then
+/// deferred to a later round. Identical to the previous rank-banded chunking
+/// when every pool snake has a distinct owner.
 fn select_round(
     rng: &mut impl rand::Rng,
     pool: &[MatchmakingEntry],
@@ -511,17 +512,32 @@ fn select_round(
     } else {
         0
     };
-    // Reserved window minus same-owner conflicts: a rank whose owner already
-    // appears earlier in the window is demoted to the regular jitter pool
-    // (first-fit places it near its rank), and the remainder game fills its
-    // slot with a normal owner-constrained filler instead. The first window
-    // rank is never demoted, so `reserved` is non-empty when `remainder` is.
-    let reserved: Vec<usize> = (reserved_start..reserved_start + remainder)
-        .filter(|&rank| {
-            let owner = sorted[rank].owner_id;
-            !(reserved_start..rank).any(|p| sorted[p].owner_id == owner)
-        })
-        .collect();
+    // Reserved ranks for the remainder game: the first `remainder` ranks
+    // walking upward from `reserved_start`, SKIPPING (not demoting) any rank
+    // whose owner already appears in `reserved`; if the walk runs off the
+    // bottom of the ladder it continues from `reserved_start - 1` toward
+    // rank 0. Skipped ranks stay in the jitter pool, so exactly `remainder`
+    // ranks are reserved whenever enough distinct owners exist and the
+    // regular groups' slot count closes exactly. With no owner conflicts
+    // this is the previous contiguous window, and RNG consumption is
+    // unchanged.
+    let mut reserved: Vec<usize> = Vec::with_capacity(remainder);
+    let mut rank = reserved_start;
+    while reserved.len() < remainder && rank < n {
+        let owner = sorted[rank].owner_id;
+        if !reserved.iter().any(|&p| sorted[p].owner_id == owner) {
+            reserved.push(rank);
+        }
+        rank += 1;
+    }
+    let mut rank = reserved_start;
+    while reserved.len() < remainder && rank > 0 {
+        rank -= 1;
+        let owner = sorted[rank].owner_id;
+        if !reserved.iter().any(|&p| sorted[p].owner_id == owner) {
+            reserved.push(rank);
+        }
+    }
 
     let rank_jitter = if match_size == 2 {
         DUEL_RANK_JITTER
@@ -534,19 +550,74 @@ fn select_round(
         .collect();
     assigned.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
+    // Groups carry each member's original rank (stripped before returning).
     // First-fit placement: each snake joins the first band with room and no
     // same-owner snake. With all-distinct owners this is exactly the old
-    // chunks(match_size). A snake that fits nowhere is simply not placed.
+    // chunks(match_size). A snake that fits nowhere is collected for the
+    // swap repair below.
     let num_groups = (n - remainder) / match_size;
-    let mut groups: Vec<Vec<MatchmakingEntry>> = vec![Vec::new(); num_groups];
+    let mut groups: Vec<Vec<(usize, MatchmakingEntry)>> = vec![Vec::new(); num_groups];
+    let mut unplaced: Vec<(usize, MatchmakingEntry)> = Vec::new();
     for (rank, _) in &assigned {
         let snake = sorted[*rank].clone();
-        for group in groups.iter_mut() {
-            if group.len() < match_size && !group.iter().any(|p| p.owner_id == snake.owner_id) {
-                group.push(snake);
-                break;
+        let home = groups
+            .iter_mut()
+            .find(|g| g.len() < match_size && !g.iter().any(|(_, p)| p.owner_id == snake.owner_id));
+        match home {
+            Some(group) => group.push((*rank, snake)),
+            None => unplaced.push((*rank, snake)),
+        }
+    }
+
+    // Conflict-free swap repair: first-fit only ever displaces a snake
+    // down-band, so an owner with several snakes clustered at the bottom of
+    // the ladder has no group left below and would starve (up to 79% of
+    // rounds for the worst snake on today's prod pools). An unplaced snake
+    // x instead takes the place of a snake y in the nearest group g that
+    // holds no x-owner snake, provided y's owner is absent from an open
+    // group h (h holds x's owner — that is exactly why first-fit could not
+    // place x there directly). Only regular groups participate; the
+    // remainder game is built afterwards. Bounded O(unplaced × groups ×
+    // match_size), and it only places more snakes, so deferral tightness is
+    // preserved: swap sources are always full, and open groups only gain.
+    for (x_rank, x) in std::mem::take(&mut unplaced) {
+        let open: Vec<usize> = (0..groups.len())
+            .filter(|&h| groups[h].len() < match_size)
+            .collect();
+        'outer: for &h in &open {
+            let mut order: Vec<usize> = (0..groups.len()).filter(|&g| g != h).collect();
+            order.sort_by_key(|&g| g.abs_diff(h));
+            for g in order {
+                if groups[g].iter().any(|(_, p)| p.owner_id == x.owner_id) {
+                    continue;
+                }
+                // Choose y: owner absent from h, nearest to x in original
+                // rank (ties to the lower rank = the stronger snake).
+                let mut best: Option<(usize, usize, usize)> = None; // (rank dist, y rank, index)
+                for (k, (y_rank, y)) in groups[g].iter().enumerate() {
+                    if groups[h].iter().any(|(_, p)| p.owner_id == y.owner_id) {
+                        continue;
+                    }
+                    let candidate = (y_rank.abs_diff(x_rank), *y_rank, k);
+                    let better = match best {
+                        None => true,
+                        Some(b) => candidate < b,
+                    };
+                    if better {
+                        best = Some(candidate);
+                    }
+                }
+                if let Some((_, _, k)) = best {
+                    let y = groups[g].remove(k);
+                    groups[g].push((x_rank, x));
+                    groups[h].push(y);
+                    break 'outer;
+                }
             }
         }
+        // A snake with no available swap stays unplaced: it is still a
+        // filler candidate for the remainder game, and finalize_deferred
+        // derives the round's deferred set from game membership.
     }
 
     if remainder > 0 {
@@ -556,36 +627,46 @@ fn select_round(
         let mut fillers: Vec<(usize, f64)> = assigned
             .iter()
             .map(|(rank, _)| {
-                // Distance to the ORIGINAL reserved window (demotions don't
-                // move it). remainder > 0 guarantees the window is non-empty.
-                let distance = (reserved_start..reserved_start + remainder)
-                    .map(|r| rank.abs_diff(r))
+                // Distance to the reserved ranks — the post-skip window the
+                // remainder game actually draws from.
+                let distance = reserved
+                    .iter()
+                    .map(|r| rank.abs_diff(*r))
                     .min()
                     .unwrap_or(usize::MAX);
                 (*rank, distance as f64 + rng.gen_range(0.0..FILLER_NOISE))
             })
             .collect();
         fillers.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut final_group: Vec<MatchmakingEntry> =
-            reserved.iter().map(|rank| sorted[*rank].clone()).collect();
-        // The accumulating game covers reserved-vs-filler and filler-vs-filler
-        // conflicts; a candidate may already play in a regular group (fillers
-        // duplicate by design, serialized at dispatch). A demoted reserved
-        // rank is a candidate like any other; the owner filter always
-        // rejects it (its owner is in `reserved` by construction).
+        let mut final_group: Vec<(usize, MatchmakingEntry)> = reserved
+            .iter()
+            .map(|&rank| (rank, sorted[rank].clone()))
+            .collect();
+        // The accumulating game covers reserved-vs-filler and
+        // filler-vs-filler conflicts (the skip window already keeps the
+        // reserved ranks owner-distinct); a candidate may already play in a
+        // regular group (fillers duplicate by design, serialized at
+        // dispatch).
         for (rank, _) in fillers {
             if final_group.len() >= match_size {
                 break;
             }
             let candidate = &sorted[rank];
-            if !final_group.iter().any(|p| p.owner_id == candidate.owner_id) {
-                final_group.push(candidate.clone());
+            if !final_group
+                .iter()
+                .any(|(_, p)| p.owner_id == candidate.owner_id)
+            {
+                final_group.push((rank, candidate.clone()));
             }
         }
         groups.push(final_group);
     }
 
-    finalize_deferred(pool, groups)
+    let games = groups
+        .into_iter()
+        .map(|g| g.into_iter().map(|(_, entry)| entry).collect())
+        .collect();
+    finalize_deferred(pool, games)
 }
 
 /// Drop sub-MIN games and compute the deferred snakes: pool members that
@@ -643,6 +724,55 @@ mod tests {
 
     fn make_entry(display_score: f64) -> MatchmakingEntry {
         make_owned_entry(display_score, Uuid::new_v4())
+    }
+
+    /// Build a pool whose entry i has score 100 − 0.5·i (so index = rank)
+    /// and owner `owners[i]` (equal values = one owner).
+    fn ranked_pool(owners: &[usize]) -> Vec<MatchmakingEntry> {
+        owners
+            .iter()
+            .enumerate()
+            .map(|(i, &o)| {
+                make_owned_entry(100.0 - i as f64 * 0.5, Uuid::from_u64_pair(o as u64, 0))
+            })
+            .collect()
+    }
+
+    /// Assert the round's hard invariants: no game pairs two same-owner
+    /// snakes, sizes stay within bounds, and every deferred snake faced only
+    /// full or owner-blocked games (the tightness property).
+    fn assert_owner_exclusion_invariants(selection: &RoundSelection, match_size: usize) {
+        for game in &selection.games {
+            let mut owner_ids: Vec<Uuid> = game.iter().map(|p| p.owner_id).collect();
+            owner_ids.sort_unstable();
+            owner_ids.dedup();
+            assert_eq!(owner_ids.len(), game.len(), "same-owner pair in a game");
+            assert!(game.len() >= MIN_MATCH_SIZE && game.len() <= match_size);
+        }
+        for d in &selection.deferred {
+            for game in &selection.games {
+                let has_room = game.len() < match_size;
+                let owner_conflict = game.iter().any(|p| p.owner_id == d.owner_id);
+                assert!(
+                    !has_room || owner_conflict,
+                    "deferred snake had a same-owner-free open game"
+                );
+            }
+        }
+    }
+
+    /// Do the two named snakes appear together in some game of the round?
+    fn pair_shares_a_game(
+        selection: &RoundSelection,
+        a: &MatchmakingEntry,
+        b: &MatchmakingEntry,
+    ) -> bool {
+        selection.games.iter().any(|g| {
+            g.iter()
+                .any(|p| p.entry.leaderboard_entry_id == a.entry.leaderboard_entry_id)
+                && g.iter()
+                    .any(|p| p.entry.leaderboard_entry_id == b.entry.leaderboard_entry_id)
+        })
     }
 
     fn seeded_rng() -> rand::rngs::StdRng {
@@ -854,6 +984,103 @@ mod tests {
         assert!(game.iter().any(|p| p.owner_id == owner_b));
         assert_eq!(selection.deferred.len(), 2);
         assert!(selection.deferred.iter().all(|d| d.owner_id == owner_a));
+    }
+
+    /// DEV-2871 coordinator revision: the live collusion shape — the
+    /// ladder's #1 and #2 snakes share an owner (on Standard 11x11 today,
+    /// #1 Phobos Phlox and #2 Deimos Denim are both skalermo's). They must
+    /// never land in the same game, on any seed.
+    #[test]
+    fn top_two_same_owner_never_share_a_game() {
+        // 7 entries, match_size 4: one regular 4-slot group plus a
+        // remainder game. The displaced #2 can legitimately defer (a
+        // 7-snake pool with one 4-slot group), so only the hard invariants
+        // are asserted on this scenario.
+        let owners: Vec<usize> = (0..7).map(|i| if i < 2 { 0 } else { i }).collect();
+        let entries = ranked_pool(&owners);
+        for seed in 0..500u64 {
+            let selection = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, 4);
+            assert_owner_exclusion_invariants(&selection, 4);
+            assert!(
+                !pair_shares_a_game(&selection, &entries[0], &entries[1]),
+                "#1 and #2 shared a game (seed {seed})"
+            );
+        }
+
+        // 10 entries, match_size 2: five full games, no remainder game —
+        // the pair splits across the first two games and nothing defers
+        // (0 of 20,000 seeds in the coordinator's harness).
+        let owners: Vec<usize> = (0..10).map(|i| if i < 2 { 0 } else { i }).collect();
+        let entries = ranked_pool(&owners);
+        for seed in 0..500u64 {
+            let selection = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, 2);
+            assert_owner_exclusion_invariants(&selection, 2);
+            assert!(
+                !pair_shares_a_game(&selection, &entries[0], &entries[1]),
+                "#1 and #2 shared a game (seed {seed})"
+            );
+            assert!(
+                selection.deferred.is_empty(),
+                "seed {seed} deferred {} snakes; one same-owner pair in a full \
+                 10-snake match-size-2 pool always schedules",
+                selection.deferred.len()
+            );
+        }
+    }
+
+    /// DEV-2871 coordinator revision: first-fit only ever displaces a snake
+    /// down-band, so an owner with several snakes clustered at the BOTTOM
+    /// of the ladder has no group left below and starves (today that hits
+    /// byte-the-bot's four DEV-1954 probes — up to 79% of Royale rounds).
+    /// The swap repair places them: nothing defers on these prod-shaped
+    /// layouts, structurally — every other group is swap-eligible. (Plan-2
+    /// first-fit deferred in 19,848 / 19,998 / 6,495 of 20,000 rounds on
+    /// them.) If any seed defers, find the mechanism — do not change seeds
+    /// and do not weaken this assertion.
+    #[test]
+    fn bottom_clustered_owner_is_not_starved() {
+        // (match_size, owner per rank; rank = 0-based ladder position)
+        let layouts: Vec<(usize, Vec<usize>)> = vec![
+            // Standard-shaped, n=123: the #1/#2 collusion pair plus a
+            // 4-snake owner at 1-based ranks 116-119.
+            {
+                let mut owners: Vec<usize> = (0..123).collect();
+                owners[1] = 0;
+                owners[115..119].fill(115);
+                (4, owners)
+            },
+            // Royale-shaped, n=81: one owner holds 1-based ranks
+            // 77, 79, 80, 81.
+            {
+                let mut owners: Vec<usize> = (0..81).collect();
+                for r in [76usize, 78, 79, 80] {
+                    owners[r] = 76;
+                }
+                (4, owners)
+            },
+            // Duels-shaped, n=120: one owner holds 1-based ranks 115-118.
+            {
+                let mut owners: Vec<usize> = (0..120).collect();
+                owners[114..118].fill(114);
+                (2, owners)
+            },
+        ];
+        for (match_size, owners) in &layouts {
+            let entries = ranked_pool(owners);
+            for seed in 0..500u64 {
+                let selection = select_round(
+                    &mut rand::rngs::StdRng::seed_from_u64(seed),
+                    &entries,
+                    *match_size,
+                );
+                assert_owner_exclusion_invariants(&selection, *match_size);
+                assert!(
+                    selection.deferred.is_empty(),
+                    "seed {seed} starved a bottom-clustered snake ({} deferred)",
+                    selection.deferred.len()
+                );
+            }
+        }
     }
 
     proptest! {
