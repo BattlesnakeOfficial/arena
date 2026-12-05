@@ -955,7 +955,19 @@ fn hazard_pits_map_game_completes_and_renders_hazards() {
         "{}",
         out.stderr
     );
-    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+    // Carry-over from arena#395 review: the lowercase form (MockSnake
+    // lowercases nothing, but a future header-casing change must not
+    // slip past) plus the non-ok check the rivers/islands tests carry.
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
     assert!(
         out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
         "no non-empty hazards point list in the viewmap:\n{}",
@@ -1052,12 +1064,25 @@ fn hazard_pits_refuses_what_go_refuses() {
     }
     let out = run_play(&args, &[]);
     assert_eq!(out.status, 0, "{}", out.stderr);
+    // Carry-over from arena#395 review: the exact completion line from
+    // a real `-r 42` run (6 turns to the cap, a draw) proves the game
+    // was live — not just that some completion line exists.
     assert!(
-        out.stderr.contains("Game completed after"),
-        "the exactly-max row: no completion line:\n{}",
+        out.stderr
+            .contains("Game completed after 6 turns. It was a draw."),
+        "the exactly-max row: no live completion line:\n{}",
         out.stderr
     );
-    assert!(!out.stderr.contains("Request to"), "{}", out.stderr);
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
 }
 
 /// DEV-2794: `--shrinkEveryNTurns 0` is Go's integer-divide-by-zero
