@@ -73,7 +73,7 @@ test.describe('Profile Page', () => {
     await expect(authenticatedPage).toHaveURL('/');
 
     // Should show the logged-out hero sign-in CTA (scoped to main; nav has its own)
-    await expect(authenticatedPage.locator('main').getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    await expect(authenticatedPage.locator('main').getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   });
 
   test('profile page requires authentication', async ({ page }) => {

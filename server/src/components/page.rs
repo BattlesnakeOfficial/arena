@@ -357,7 +357,7 @@ impl Page {
                     div class="sheet" {
                         (self.nav_links())
                         @if self.user.is_none() {
-                            a class="cta" href="/auth/github" { "Sign in with GitHub" }
+                            a class="cta" href="/login" { "Sign in" }
                         }
                     }
                 }
@@ -377,7 +377,7 @@ impl Page {
                         span class="nav-user-name" { (user.public_name()) }
                     }
                 } @else {
-                    a class="btn solid" href="/auth/github" { "Sign in with GitHub" }
+                    a class="btn solid" href="/login" { "Sign in" }
                 }
             }
         }

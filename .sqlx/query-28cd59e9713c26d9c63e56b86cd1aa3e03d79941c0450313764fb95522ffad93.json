@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM webauthn_challenges\n        WHERE session_id = $1 AND kind = 'authentication' AND expires_at > NOW()\n        RETURNING state, is_cli_auth\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_cli_auth",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "is_cli_auth"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "28cd59e9713c26d9c63e56b86cd1aa3e03d79941c0450313764fb95522ffad93"
+}

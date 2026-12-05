@@ -163,7 +163,7 @@ test.describe('Head & Tail Studio', () => {
   test('loads logged out with a default head card and tail card, both on every board', async ({ page }) => {
     await openStudio(page);
     expect(page.url()).toContain(STUDIO); // no redirect to a sign-in page
-    expect(await page.locator('a[href="/auth/github"]').count(), 'signed out').toBeGreaterThan(0);
+    expect(await page.locator('a[href="/login"]').count(), 'signed out').toBeGreaterThan(0);
     await expect(page.locator('#studio-status')).toHaveText('Try it with your own drawing.');
     await expect(page.getByRole('heading', { level: 2, name: 'Your snake' })).toBeVisible();
 

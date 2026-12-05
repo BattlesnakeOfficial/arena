@@ -1033,6 +1033,30 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
 .cz-set-members { display: grid; gap: 12px; min-width: 0; margin: 0 0 12px; }
 .cz-set-member { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cz-set-member-name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+/* DEV-2864: unreleased slots inside a visible set card — the teaser
+   silhouette + countdown and the dated locked placeholder reuse
+   .cz-coming-art (the Coming-soon silhouette) at member-row size; the
+   locked completion reward reuses it at swatch size. No <img>, no art
+   file, nothing that names or depicts an unreleased item. The scoped
+   .sr-only rule is required because the existing .sr-only rules are
+   container-scoped (.cz-step-marker/.cz-coming-card) and the set-card
+   rows carry sr-only text of their own. */
+.cz-set-member .cz-coming-art { width: 44px; flex: none; }
+.cz-set-member .cz-coming-art::after { font-size: 20px; }
+.cz-set-member .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.cz-set-reward-locked { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 16px; }
+.cz-set-reward-locked .cz-coming-art { width: 64px; flex: none; }
+.cz-set-reward-locked .cz-coming-art::after { font-size: 28px; }
+.cz-set-reward-note { color: var(--muted); overflow-wrap: anywhere; }
+/* 375px guard: the row's text already wraps — .cz-set-member-name and
+   .cz-coming-countdown carry overflow-wrap: anywhere (DEV-2119/DEV-2126
+   rules above) and .cz-set-member itself flex-wraps — so this min-width
+   is the belt-and-braces flex-shrink guard (the .ach-share-owner > div
+   pattern): the row is a grid item of .cz-set-members and must be
+   allowed to shrink, or a long date string could force the card past
+   375px (the e2e spec asserts page-level scrollWidth <= clientWidth at
+   375px, and from Jan 1 it covers this card at the real clock). */
+.cz-set-member { min-width: 0; }
 @media (max-width: 640px) {
   .cz-set-members { gap: 10px; }
 }

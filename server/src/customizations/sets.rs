@@ -6,6 +6,12 @@
 //! transaction-scoped advisory lock (see
 //! [`award_completed_sets_in_tx`]).
 //!
+//! DEV-2864: a set's achievements-page CARD may appear earlier than its
+//! award gate — [`SetDef::reveal_at`] is the display-only "card visible
+//! from" instant (Season One: the season's first drop), while `release`
+//! stays the single award gate. Placeholder rows inside a visible card
+//! leak nothing (no names, slugs, descriptions, art).
+//!
 //! Membership lives HERE, in [`SetDef::members`] — the single source of
 //! truth for membership and rewards. A challenge's `set: Some(slug)`
 //! tag is a one-way hint ("this challenge has no reward of its own; the
@@ -50,7 +56,28 @@ pub struct SetDef {
     /// (family, slug) counts.
     pub members: &'static [SetMember],
     pub reward: SetReward,
+    /// The award gate: completing and granting never happen before
+    /// `release` (unchanged by DEV-2864).
     pub release: Release,
+    /// DEV-2864: the instant the achievements-page card first renders —
+    /// at or after the first member's release, at or before `release`.
+    /// `None`: the card follows `release` itself (the pre-DEV-2864
+    /// behavior). Awarding never keys on this field.
+    pub reveal_at: Option<DateTime<Utc>>,
+}
+
+impl SetDef {
+    /// The instant the achievements card first renders (DEV-2864):
+    /// `reveal_at` when set, else the set's own `release_at`. `None`
+    /// for a live set with no `reveal_at` — always visible. Never
+    /// after `release_at` (`validate_registry` enforces reveal ≤
+    /// release).
+    pub fn card_visible_from(&self) -> Option<DateTime<Utc>> {
+        match self.reveal_at {
+            Some(at) => Some(at),
+            None => self.release.schedule().map(|schedule| schedule.release_at),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +123,9 @@ const STARTER_LADDER: SetDef = SetDef {
         tail: None,
     },
     release: Release::scheduled(Some(season1::TEASER_DEC_28), season1::RELEASE_JAN_01),
+    // DEV-2864: the card follows the set's own release (all members
+    // release with the set) — the pre-DEV-2864 behavior.
+    reveal_at: None,
 };
 
 const SEASON_ONE: SetDef = SetDef {
@@ -133,6 +163,10 @@ const SEASON_ONE: SetDef = SetDef {
         tail: None,
     },
     release: Release::scheduled(Some(season1::TEASER_FEB_01), season1::RELEASE_FEB_05),
+    // DEV-2864: the card is visible from the season's FIRST drop (Jan 1)
+    // with dated placeholders for unreleased members; awarding stays
+    // gated on `release` (Feb 5) above.
+    reveal_at: Some(season1::RELEASE_JAN_01),
 };
 
 /// Structural invariants (definition-time, CI-enforced via
@@ -150,7 +184,11 @@ const SEASON_ONE: SetDef = SetDef {
 /// (the Season One drops) are legal. A live (unscheduled) set with
 /// any scheduled member is rejected outright (DEV-2126): live sets
 /// render member names and counts immediately (the Sets card,
-/// DEV-2841's reward line), so a scheduled member would leak.
+/// DEV-2841's reward line), so a scheduled member would leak. DEV-2864
+/// adds the reveal rules: `reveal_at` (the card-visible instant) must
+/// be at or before the set's `release`, at or after the first
+/// scheduled member's release, and absent on a live set (a reveal
+/// would hide a completable set).
 ///
 /// Reward items must resolve to a servable customization PNG URL — the
 /// same belt-and-braces guard the other families carry. Unreachable
@@ -273,6 +311,25 @@ pub fn validate_registry(
                 }
                 _ => {}
             }
+            // DEV-2864: the reveal rules — the card-visible instant may
+            // move a set's CARD earlier than its award gate, never
+            // later, and never before its first member's drop.
+            if let Some(reveal) = def.reveal_at {
+                if reveal > schedule.release_at {
+                    return Err(format!(
+                        "set {} reveal_at {reveal} is after its release {}",
+                        def.slug, schedule.release_at
+                    ));
+                }
+                if let Some(first) = member_release_ats.iter().min()
+                    && *first > reveal
+                {
+                    return Err(format!(
+                        "set {} reveal_at {reveal} precedes its first member release {first}",
+                        def.slug
+                    ));
+                }
+            }
         }
         // A LIVE (unscheduled) set renders immediately — the DEV-2126 Sets
         // card prints member names and an "N of M" count, and DEV-2841's
@@ -282,6 +339,14 @@ pub fn validate_registry(
         // itself be unscheduled (symmetric with the scheduled-set rules
         // above, which need scheduled members with max release == the set's).
         if def.release.schedule().is_none() {
+            // DEV-2864: a live set's card renders immediately; a
+            // reveal_at would hide a completable set. Fail closed.
+            if let Some(reveal) = def.reveal_at {
+                return Err(format!(
+                    "set {} is live but carries reveal_at {reveal}",
+                    def.slug
+                ));
+            }
             for member in def.members {
                 let member_scheduled = match member.family {
                     SetFamily::Challenge => challenges
@@ -686,6 +751,7 @@ mod tests {
             members: Box::leak(members.into_boxed_slice()),
             reward: SetReward { head, tail: None },
             release,
+            reveal_at: None,
         }
     }
 
@@ -754,6 +820,10 @@ mod tests {
             PRODUCTION[1].release.schedule().map(|s| s.release_at),
             Some(season1::RELEASE_FEB_05)
         );
+        // DEV-2864: the reveal pins — Starter follows its own release,
+        // Season One's card is visible from its first drop (Jan 1).
+        assert_eq!(PRODUCTION[0].reveal_at, None);
+        assert_eq!(PRODUCTION[1].reveal_at, Some(season1::RELEASE_JAN_01));
     }
 
     #[test]
@@ -1088,6 +1158,133 @@ mod tests {
         );
     }
 
+    /// The DEV-2864 reveal rules: `reveal_at` (the card-visible instant)
+    /// may move the CARD earlier than the award gate — never later than
+    /// `release`, never before the first scheduled member's release,
+    /// and never onto a live set (a reveal would hide a completable
+    /// set). The positive shapes pin the Starter ladder (reveal ==
+    /// release == first member) and Season One (reveal == first member,
+    /// release == last member).
+    #[test]
+    fn validate_registry_rejects_bad_reveal() {
+        let scheduled_member = ChallengeDef {
+            slug: "scheduled_member",
+            name: "Scheduled member",
+            description: "Releases with the set.",
+            reward: Some(ChallengeReward {
+                head: Head::Frog,
+                tail: None,
+            }),
+            set: None,
+            base: ChallengeTierDef {
+                name: "Base",
+                setup: SoloSetup { board: "7x7" },
+                check: ChallengeCheck::SurviveTurns { turns: 10 },
+            },
+            hard: None,
+            release: Release::scheduled(None, utc(1_800_000_000)),
+        };
+        let later_member = ChallengeDef {
+            slug: "later_member",
+            release: Release::scheduled(None, utc(1_800_000_000) + chrono::Duration::hours(2)),
+            ..scheduled_member.clone()
+        };
+        let one_member_sets = |reveal_at: Option<DateTime<Utc>>| {
+            vec![SetDef {
+                reveal_at,
+                ..fixture_set(
+                    "one_member",
+                    vec![SetMember {
+                        family: SetFamily::Challenge,
+                        slug: "scheduled_member",
+                    }],
+                    Head::Frog,
+                    Release::scheduled(None, utc(1_800_000_000)),
+                )
+            }]
+        };
+        let two_member_sets = |reveal_at: Option<DateTime<Utc>>| {
+            vec![SetDef {
+                reveal_at,
+                ..fixture_set(
+                    "two_members",
+                    vec![
+                        SetMember {
+                            family: SetFamily::Challenge,
+                            slug: "scheduled_member",
+                        },
+                        SetMember {
+                            family: SetFamily::Challenge,
+                            slug: "later_member",
+                        },
+                    ],
+                    Head::Frog,
+                    Release::scheduled(None, utc(1_800_000_000) + chrono::Duration::hours(2)),
+                )
+            }]
+        };
+
+        // The Starter shape: reveal == release == first member — Ok.
+        assert_eq!(
+            validate_registry(
+                &one_member_sets(Some(utc(1_800_000_000))),
+                std::slice::from_ref(&scheduled_member),
+                &[]
+            ),
+            Ok(())
+        );
+
+        // reveal after release: rejected.
+        assert!(
+            validate_registry(
+                &one_member_sets(Some(utc(1_800_000_000) + chrono::Duration::hours(1))),
+                std::slice::from_ref(&scheduled_member),
+                &[]
+            )
+            .unwrap_err()
+            .contains("is after its release")
+        );
+
+        // Two members (set release = the max, so the equality rule
+        // passes): reveal before the first member — rejected.
+        let both = [scheduled_member.clone(), later_member.clone()];
+        assert!(
+            validate_registry(
+                &two_member_sets(Some(utc(1_800_000_000) - chrono::Duration::seconds(1))),
+                &both,
+                &[]
+            )
+            .unwrap_err()
+            .contains("precedes its first member release")
+        );
+        // reveal == first member (the Season One shape) — Ok.
+        assert_eq!(
+            validate_registry(&two_member_sets(Some(utc(1_800_000_000))), &both, &[]),
+            Ok(())
+        );
+
+        // A LIVE set with reveal_at: rejected — the card renders
+        // immediately; a reveal would hide a completable set.
+        let live_challenges = [member_challenge("c1", None)];
+        let live_reveal = SetDef {
+            reveal_at: Some(utc(1_800_000_000)),
+            ..fixture_set(
+                "live_reveal",
+                vec![SetMember {
+                    family: SetFamily::Challenge,
+                    slug: "c1",
+                }],
+                Head::Frog,
+                Release::LIVE,
+            )
+        };
+        assert!(
+            validate_registry(&[live_reveal], &live_challenges, &[])
+                .unwrap_err()
+                .contains("is live but carries reveal_at")
+        );
+    }
+
     /// Completion inserts one set_clear, one grant (source 'set'), and
     /// exactly one notification; a second call is a no-op.
     #[sqlx::test(migrations = "../migrations")]
@@ -1267,6 +1464,66 @@ mod tests {
             Head::Frog,
             Release::scheduled(None, chrono::Utc::now() + chrono::Duration::hours(1)),
         );
+        seed_clear(&pool, user_id, "m1").await;
+
+        let mut tx = pool.begin().await.unwrap();
+        let receipts =
+            award_completed_sets_in_tx(&mut tx, &[set], user_id, "https://arena.example")
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+
+        assert!(receipts.is_empty());
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM set_clears WHERE user_id = $1",
+                user_id
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
+                user_id
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1",
+                user_id
+            )
+            .await,
+            0
+        );
+    }
+
+    /// DEV-2864: a REVEALED set — the card-visible instant has passed —
+    /// with its award gate still in the future never completes or
+    /// grants, even with every member cleared: `reveal_at` is
+    /// display-only; awarding keys on `release` alone. The sibling of
+    /// [`future_release_set_never_awards`], differing only in the
+    /// passed reveal.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn revealed_set_before_release_never_awards(pool: PgPool) {
+        let user_id = user(&pool, 274_2006).await;
+        let set = SetDef {
+            reveal_at: Some(chrono::Utc::now() - chrono::Duration::hours(1)),
+            ..fixture_set(
+                "revealed_future_set",
+                vec![SetMember {
+                    family: SetFamily::Challenge,
+                    slug: "m1",
+                }],
+                Head::Frog,
+                Release::scheduled(None, chrono::Utc::now() + chrono::Duration::hours(1)),
+            )
+        };
         seed_clear(&pool, user_id, "m1").await;
 
         let mut tx = pool.begin().await.unwrap();

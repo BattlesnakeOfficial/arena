@@ -182,16 +182,18 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     // The achievements page still renders every Getting Started
     // achievement name. Challenge names render there legitimately once
     // their set is fully live (DEV-2126's Sets card member rows — the
-    // Starter Ladder's from 2027-01-01T17:00Z, Season One's from
-    // 2027-02-05T17:00Z; released challenges otherwise live on
-    // DEV-2118's `/challenges` surface and the teaser carries no
-    // names), so the name/slug absence moved to the pure
-    // `achievements_body` level with injected pre-release `now`s in
-    // `routes::customizations` tests (the season1 teaser countdown
-    // test's `forbidden_at` gate and the sets-section release gate),
-    // as did the nav-link and Challenges-heading absences (the body
-    // excludes the nav shell). What stays true at every wall clock:
-    // the internal table/event identifiers never render.
+    // Starter Ladder's from 2027-01-01T17:00Z; the Season One card is
+    // visible from 2027-01-01T17:00Z with member names appearing only
+    // as each member's own release passes (DEV-2864); released
+    // challenges otherwise live on DEV-2118's `/challenges` surface and
+    // the teaser carries no names), so the name/slug absence moved to
+    // the pure `achievements_body` level with injected pre-release
+    // `now`s in `routes::customizations` tests (the season1 teaser
+    // countdown test's `forbidden_at` gate and the sets-section
+    // release gate), as did the nav-link and Challenges-heading
+    // absences (the body excludes the nav shell). What stays true at
+    // every wall clock: the internal table/event identifiers never
+    // render.
     let html = get_ok(&state, None, "/customizations/achievements").await;
     for achievement in Achievement::GETTING_STARTED {
         assert!(

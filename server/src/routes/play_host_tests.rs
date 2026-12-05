@@ -767,7 +767,7 @@ async fn other_hosts_are_unchanged(pool: PgPool) {
         (game.as_str(), StatusCode::NOT_FOUND),
         ("/leaderboard/standard", StatusCode::NOT_FOUND),
         ("/webhook/github/", StatusCode::NOT_FOUND),
-        ("/login", StatusCode::NOT_FOUND),
+        ("/login", StatusCode::OK),
         ("/rankings?page=2", StatusCode::OK),
     ] {
         let (got, location) = send(&wired, "GET", path, Some(ARENA)).await;

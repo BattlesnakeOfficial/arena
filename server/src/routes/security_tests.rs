@@ -1,0 +1,459 @@
+//! Settings > Security routes (DEV-2851): page, registration start/finish,
+//! rename, revoke.
+
+use axum::http::{StatusCode, header};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::passkey_auth_tests::{Fx, authenticator, body_string, user_of_session};
+use crate::{models::passkey, routes::test_support::create_user_session};
+
+/// A user with no `github_identities` row, signed in on a fresh session.
+/// Returns (user_id, session_id).
+async fn identityless_user_session(pool: &PgPool, username: &str) -> (Uuid, Uuid) {
+    let user_id: Uuid =
+        sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(username)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let session_id: Uuid =
+        sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    (user_id, session_id)
+}
+
+/// A stored passkey row (opaque JSON — enough for page/rename/revoke).
+async fn seed_passkey(pool: &PgPool, user_id: Uuid, credential_id: &str, name: &str) -> Uuid {
+    match passkey::insert_credential(pool, user_id, credential_id, &serde_json::json!({}), name)
+        .await
+        .unwrap()
+    {
+        passkey::InsertOutcome::Inserted { passkey_id } => passkey_id,
+        passkey::InsertOutcome::AlreadyRegistered => panic!("duplicate {credential_id}"),
+    }
+}
+
+async fn passkey_name(pool: &PgPool, passkey_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT name FROM passkey_credentials WHERE passkey_id = $1")
+        .bind(passkey_id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn passkey_count(pool: &PgPool, user_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn start_json(fx: &Fx, session_id: Uuid) -> serde_json::Value {
+    let response = fx
+        .post_json(
+            "/settings/security/passkeys/start",
+            Some(session_id),
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_str(&body_string(response).await).unwrap()
+}
+
+fn assert_back_to_security(response: &axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/settings/security");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn security_page_requires_sign_in(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let response = fx.get_anonymous("/settings/security").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = body_string(response).await;
+    assert!(body.contains("Sign in required"), "{body}");
+    assert!(body.contains(r#"href="/login""#), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn security_page_lists_github_and_passkeys(pool: PgPool) {
+    let fx = Fx::new(pool);
+
+    // GitHub-linked user with two passkeys.
+    let session_id = create_user_session(fx.db(), 2_851_201, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    let laptop = seed_passkey(fx.db(), user_id, "cred-page-a", "Laptop").await;
+    let phone = seed_passkey(fx.db(), user_id, "cred-page-b", "Phone").await;
+    sqlx::query("UPDATE passkey_credentials SET last_used_at = NOW() - INTERVAL '2 hours' WHERE passkey_id = $1")
+        .bind(phone)
+        .execute(fx.db())
+        .await
+        .unwrap();
+
+    let response = fx.get("/settings/security", session_id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_string(response).await;
+    assert!(body.contains("GitHub — @test-user-2851201"), "{body}");
+    assert!(body.contains("Managed by GitHub sign-in."), "{body}");
+    assert!(!body.contains("GitHub isn't linked."), "{body}");
+    for (id, name) in [(laptop, "Laptop"), (phone, "Phone")] {
+        assert!(body.contains(name), "{body}");
+        assert!(
+            body.contains(&format!(
+                r#"action="/settings/security/passkeys/{id}/rename""#
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                r#"action="/settings/security/passkeys/{id}/revoke""#
+            )),
+            "{body}"
+        );
+    }
+    assert!(body.contains("last used never"), "{body}");
+    assert!(body.contains("2 hours ago"), "{body}");
+    assert!(body.contains(r#"id="passkey-add-btn""#), "{body}");
+    assert!(body.contains("passkeys"), "{body}");
+
+    // Identity-less user: the note, plus their passkey still renders.
+    let (other, other_session) = identityless_user_session(fx.db(), "no-github-page").await;
+    let key = seed_passkey(fx.db(), other, "cred-page-c", "Security Key").await;
+    let body = body_string(fx.get("/settings/security", other_session).await).await;
+    assert!(body.contains("GitHub isn't linked."), "{body}");
+    assert!(!body.contains("Managed by GitHub sign-in."), "{body}");
+    assert!(body.contains("Security Key"), "{body}");
+    assert!(
+        body.contains(&format!(
+            r#"action="/settings/security/passkeys/{key}/revoke""#
+        )),
+        "{body}"
+    );
+    assert!(!body.contains("Laptop"), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverable_hint(
+    pool: PgPool,
+) {
+    let fx = Fx::new(pool);
+    let anonymous = fx
+        .post_json(
+            "/settings/security/passkeys/start",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let session_id = create_user_session(fx.db(), 2_851_202, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    // A real base64url credential id ("AQID" = [1, 2, 3]).
+    seed_passkey(fx.db(), user_id, "AQID", "Old key").await;
+
+    let ccr = start_json(&fx, session_id).await;
+    let exclude = ccr["publicKey"]["excludeCredentials"].as_array().unwrap();
+    assert_eq!(exclude.len(), 1, "{ccr}");
+    assert_eq!(exclude[0]["id"], "AQID");
+    let selection = &ccr["publicKey"]["authenticatorSelection"];
+    assert_eq!(selection["residentKey"], "preferred", "{ccr}");
+    assert_eq!(selection["requireResidentKey"], false, "{ccr}");
+    // The challenge row is a registration bound to this user.
+    let (kind, bound): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT kind, user_id FROM webauthn_challenges WHERE session_id = $1")
+            .bind(session_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(kind, "registration");
+    assert_eq!(bound, Some(user_id));
+
+    // 21 passkeys: the exclude list is capped at exactly 20 (the newest).
+    for n in 0..20 {
+        let id = base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            [n as u8 + 10, 0xAB],
+        );
+        seed_passkey(fx.db(), user_id, &id, "More").await;
+    }
+    sqlx::query("UPDATE passkey_credentials SET created_at = NOW() - INTERVAL '1 day' WHERE credential_id = 'AQID'")
+        .execute(fx.db())
+        .await
+        .unwrap();
+    let ccr = start_json(&fx, session_id).await;
+    let exclude = ccr["publicKey"]["excludeCredentials"].as_array().unwrap();
+    assert_eq!(exclude.len(), passkey::EXCLUDE_CREDENTIALS_LIMIT as usize);
+    assert!(
+        exclude.iter().all(|c| c["id"] != "AQID"),
+        "the oldest key is the one dropped: {ccr}"
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_finish_without_challenge_flashes(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let session_id = create_user_session(fx.db(), 2_851_203, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+
+    let response = fx
+        .post_form(
+            "/settings/security/passkeys/finish",
+            session_id,
+            &[("name", "Key"), ("credential", "{}")],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_count(fx.db(), user_id).await, 0);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Your add-passkey request expired — try again.")
+    );
+}
+
+/// The registration finish names the passkey with the shared name rule and
+/// refuses a too-long name without storing anything.
+#[sqlx::test(migrations = "../migrations")]
+async fn register_finish_applies_the_name_rule(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let session_id = create_user_session(fx.db(), 2_851_207, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    let mut authenticator = authenticator();
+
+    let blank = fx.register(session_id, &mut authenticator, "   ").await;
+    let name: String =
+        sqlx::query_scalar("SELECT name FROM passkey_credentials WHERE credential_id = $1")
+            .bind(&blank)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(name, "Passkey");
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Passkey added.")
+    );
+
+    // Too long: a full valid ceremony, refused on the name.
+    let start = fx
+        .post_json(
+            "/settings/security/passkeys/start",
+            Some(session_id),
+            serde_json::json!({}),
+        )
+        .await;
+    let ccr = serde_json::from_str(&body_string(start).await).unwrap();
+    let credential = authenticator
+        .do_registration(super::passkey_auth_tests::origin(), ccr)
+        .unwrap();
+    let long = "x".repeat(passkey::MAX_PASSKEY_NAME_LEN + 1);
+    let response = fx
+        .post_form(
+            "/settings/security/passkeys/finish",
+            session_id,
+            &[
+                ("name", long.as_str()),
+                ("credential", &serde_json::to_string(&credential).unwrap()),
+            ],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_count(fx.db(), user_id).await, 1);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Passkey names can be at most 100 characters.")
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_finish_survives_user_switch(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let alice_session = create_user_session(fx.db(), 2_851_204, false).await;
+    let alice = user_of_session(fx.db(), alice_session).await;
+    let bob_session = create_user_session(fx.db(), 2_851_214, false).await;
+    let bob = user_of_session(fx.db(), bob_session).await;
+
+    // A real registration state started by alice, sitting on bob's session
+    // (a ceremony started before the session's user changed).
+    let (_ccr, reg_state) = fx
+        .state
+        .webauthn
+        .start_passkey_registration(alice, "alice", "alice", None)
+        .unwrap();
+    passkey::store_registration_challenge(
+        fx.db(),
+        bob_session,
+        alice,
+        &serde_json::to_string(&reg_state).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let response = fx
+        .post_form(
+            "/settings/security/passkeys/finish",
+            bob_session,
+            &[("name", "Key"), ("credential", "{}")],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(
+        fx.flash(bob_session).await.as_deref(),
+        Some("Your add-passkey request expired — try again.")
+    );
+    assert_eq!(passkey_count(fx.db(), bob).await, 0);
+    assert_eq!(passkey_count(fx.db(), alice).await, 0);
+    // The refused consume left alice's ceremony in place (bound, unburnt).
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM webauthn_challenges WHERE session_id = $1")
+            .bind(bob_session)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(remaining, 1);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn duplicate_registration_is_refused(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let session_id = create_user_session(fx.db(), 2_851_208, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    let mut authenticator = authenticator();
+
+    let start = fx
+        .post_json(
+            "/settings/security/passkeys/start",
+            Some(session_id),
+            serde_json::json!({}),
+        )
+        .await;
+    let ccr = serde_json::from_str(&body_string(start).await).unwrap();
+    let credential = authenticator
+        .do_registration(super::passkey_auth_tests::origin(), ccr)
+        .unwrap();
+    let credential_id = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        credential.raw_id.as_ref(),
+    );
+    // Someone already holds this credential id.
+    let other = crate::routes::test_support::create_user(fx.db(), 2_851_218, false).await;
+    seed_passkey(fx.db(), other, &credential_id, "Theirs").await;
+
+    let response = fx
+        .post_form(
+            "/settings/security/passkeys/finish",
+            session_id,
+            &[
+                ("name", "Mine"),
+                ("credential", &serde_json::to_string(&credential).unwrap()),
+            ],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_count(fx.db(), user_id).await, 0);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("That passkey is already registered on Battlesnake.")
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn rename_and_revoke_route_round_trip(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let session_id = create_user_session(fx.db(), 2_851_205, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    let mine = seed_passkey(fx.db(), user_id, "cred-rt-a", "Old name").await;
+    let other = crate::routes::test_support::create_user(fx.db(), 2_851_215, false).await;
+    let theirs = seed_passkey(fx.db(), other, "cred-rt-b", "Theirs").await;
+    let rename = |id: Uuid| format!("/settings/security/passkeys/{id}/rename");
+    let revoke = |id: Uuid| format!("/settings/security/passkeys/{id}/revoke");
+
+    let response = fx
+        .post_form(&rename(mine), session_id, &[("name", " Laptop ")])
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_name(fx.db(), mine).await.as_deref(), Some("Laptop"));
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Passkey renamed.")
+    );
+
+    let response = fx
+        .post_form(&rename(mine), session_id, &[("name", "")])
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(
+        passkey_name(fx.db(), mine).await.as_deref(),
+        Some("Passkey")
+    );
+
+    let exactly_max = "y".repeat(passkey::MAX_PASSKEY_NAME_LEN);
+    fx.post_form(&rename(mine), session_id, &[("name", &exactly_max)])
+        .await;
+    assert_eq!(passkey_name(fx.db(), mine).await, Some(exactly_max.clone()));
+
+    let too_long = "z".repeat(passkey::MAX_PASSKEY_NAME_LEN + 1);
+    let response = fx
+        .post_form(&rename(mine), session_id, &[("name", &too_long)])
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_name(fx.db(), mine).await, Some(exactly_max));
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Passkey names can be at most 100 characters.")
+    );
+
+    // Someone else's passkey: untouched.
+    let response = fx
+        .post_form(&rename(theirs), session_id, &[("name", "Mine now")])
+        .await;
+    assert_back_to_security(&response);
+    assert_eq!(
+        passkey_name(fx.db(), theirs).await.as_deref(),
+        Some("Theirs")
+    );
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("That passkey no longer exists.")
+    );
+    let response = fx.post_form(&revoke(theirs), session_id, &[]).await;
+    assert_back_to_security(&response);
+    assert!(passkey_name(fx.db(), theirs).await.is_some());
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("That passkey no longer exists.")
+    );
+
+    // Own passkey (the user also has GitHub): removed.
+    let response = fx.post_form(&revoke(mine), session_id, &[]).await;
+    assert_back_to_security(&response);
+    assert!(passkey_name(fx.db(), mine).await.is_none());
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Passkey removed. You can no longer sign in with it.")
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn revoke_last_method_is_refused_on_the_page(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (user_id, session_id) = identityless_user_session(fx.db(), "only-passkey").await;
+    let only = seed_passkey(fx.db(), user_id, "cred-only", "Only key").await;
+
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{only}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert!(passkey_name(fx.db(), only).await.is_some());
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("You can't remove your last login method — add another passkey first.")
+    );
+}

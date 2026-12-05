@@ -214,7 +214,7 @@ test.describe('Public Snakes Directory', () => {
 
     const signIn = row!.getByRole('link', { name: 'Sign in to challenge' });
     await expect(signIn).toBeVisible();
-    await expect(signIn).toHaveAttribute('href', '/auth/github');
+    await expect(signIn).toHaveAttribute('href', '/login');
     await expect(row!.getByRole('button', { name: 'Challenge' })).toHaveCount(0);
   });
 

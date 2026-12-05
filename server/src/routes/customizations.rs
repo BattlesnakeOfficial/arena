@@ -51,7 +51,7 @@ fn guest_sign_in_note() -> Markup {
     html! {
         p class="cz-note" {
             "Browsing as a guest — "
-            a href="/auth/github" { "sign in" }
+            a href="/login" { "sign in" }
             " to see which cosmetics your account has unlocked."
         }
     }
@@ -270,14 +270,17 @@ fn moment_tier_row(
     }
 }
 
-/// A set card renders only when the set AND every member def are live
-/// at `now` and every member resolves in the passed registries —
-/// fail-closed (DEV-2126 hard rule). `sets::validate_registry`
-/// already rejects a live set with scheduled members, but that check is
-/// CI-enforced, not boot-enforced, so this is the renderer's own gate:
-/// a drifted or invalid registry shape renders NO card (no partial
-/// rows, no partial count) rather than leaking a hidden member's name
-/// or inflating the "N of M" count. The gate is `live`, never a teaser
+/// A set is FULLY live at `now` (DEV-2126): the set's release has
+/// passed AND every member def is live AND every member resolves in
+/// the passed registries — fail-closed. This is the predicate for
+/// real-reward rendering and the award-open arm of `set_card_visible`
+/// (the card VISIBILITY gate, DEV-2864); it is NOT the card gate
+/// itself anymore. `sets::validate_registry` already rejects a live
+/// set with scheduled members, but that check is CI-enforced, not
+/// boot-enforced, so this is the renderer's own gate: a drifted or
+/// invalid registry shape renders NO card (no partial rows, no
+/// partial count) rather than leaking a hidden member's name or
+/// inflating the "N of M" count. Neither predicate is a teaser
 /// predicate — a set's teaser instant deliberately reveals nothing.
 fn set_fully_live(
     def: &SetDef,
@@ -298,6 +301,39 @@ fn set_fully_live(
         })
 }
 
+/// A set's achievements card is VISIBLE at `now` (DEV-2864): the
+/// reveal instant has passed (`SetDef::card_visible_from`), and —
+/// the renderer's twin of `validate_registry`'s rule — a set whose
+/// release is live must have every member live too (award-open:
+/// today's exact gate, `set_fully_live`). For an award-closed
+/// (scheduled, not yet released) set: every member must resolve in
+/// the passed registries — fail-closed: drift renders NO card (no
+/// partial rows, no partial count, no slug fallback). Unreleased
+/// members of a visible scheduled set render teaser silhouettes or
+/// dated placeholders inside the card (see `set_card`).
+fn set_card_visible(
+    def: &SetDef,
+    challenges: &[customizations::challenges::ChallengeDef],
+    moments: &[MomentDef],
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    // The reveal check is redundant for award-open sets with
+    // reveal_at: None — kept deliberately, not an oversight to
+    // "simplify" away: one entry condition for both arms.
+    if !def.card_visible_from().is_none_or(|from| now >= from) {
+        return false;
+    }
+    if def.release.live(now) {
+        // Award-open: today's exact gate.
+        return set_fully_live(def, challenges, moments, now);
+    }
+    // Award-closed: placeholders allowed, drift is not.
+    def.members.iter().all(|member| match member.family {
+        SetFamily::Challenge => challenges.iter().any(|c| c.slug == member.slug),
+        SetFamily::Moment => moments.iter().any(|m| m.slug == member.slug),
+    })
+}
+
 /// The reward items of a set are all owned (grant-based, the page-wide
 /// convention: `achievement_unlocked`/`moment_card`'s rows) — the
 /// set-level Unlocked/Locked badge.
@@ -313,25 +349,25 @@ fn set_reward_unlocked(def: &SetDef, granted: &HashSet<(String, String)>) -> boo
         .is_none_or(|tail| item_unlocked(&tail.def(), Tail::KIND, tail.slug(), granted))
 }
 
-/// A member's display name, resolved against the family registries.
-/// `sets::validate_registry` guarantees resolution in production, and
-/// the `set_fully_live` gate requires it before any card renders, so
-/// the `None` arm is unreachable belt-and-braces — it renders nothing,
-/// never a slug.
-fn member_name(
+/// One resolved member of a visible set card: its display name and
+/// its release schedule. `sets::validate_registry` guarantees
+/// resolution in production, and the `set_card_visible` gate requires
+/// it before any card renders, so the `None` arm is unreachable
+/// belt-and-braces — the caller renders nothing for it, never a slug.
+fn member_def<'a>(
     member: &customizations::sets::SetMember,
-    challenges: &[customizations::challenges::ChallengeDef],
-    moments: &[MomentDef],
-) -> Option<&'static str> {
+    challenges: &'a [customizations::challenges::ChallengeDef],
+    moments: &'a [MomentDef],
+) -> Option<(&'static str, &'a customizations::release::Release)> {
     match member.family {
         SetFamily::Challenge => challenges
             .iter()
             .find(|def| def.slug == member.slug)
-            .map(|def| def.name),
+            .map(|def| (def.name, &def.release)),
         SetFamily::Moment => moments
             .iter()
             .find(|def| def.slug == member.slug)
-            .map(|def| def.name),
+            .map(|def| (def.name, &def.release)),
     }
 }
 
@@ -366,15 +402,94 @@ fn set_member_row(name: &str, unlocked: bool) -> Markup {
     }
 }
 
-/// A fully-live set's card (DEV-2126): name + set-reward badge, the
-/// set's description, the "{n} of {total} cleared" progress line
-/// (signed-in only), one member row per member (Unlocked only for a
-/// signed-in player with a base clear — a guest always sees Locked,
-/// whatever facts were threaded, matching the response seam's empty
-/// guest facts), then the reward swatches via `ladder_reward` (same as
-/// `moment_card`'s tier rewards).
-/// Seven parameters — at clippy's default `too_many_arguments`
-/// threshold, not over it, so no allow attribute.
+/// One member slot of a visible set card (DEV-2864): the real row once
+/// the member is live; inside its teaser window, the Coming-soon
+/// silhouette + countdown; before that, a locked placeholder with the
+/// drop date only. None of the latter two ever carries a name, slug,
+/// description, tier name, or art.
+fn set_member_slot(
+    name: &str,
+    release: &customizations::release::Release,
+    cleared: bool,
+    signed_in: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Markup {
+    if release.live(now) {
+        return set_member_row(name, signed_in && cleared);
+    }
+    let Some(schedule) = release.schedule() else {
+        return html! {}; // unreachable: not live implies a schedule
+    };
+    if release.teaser(now) {
+        set_member_teaser_row(schedule.release_at)
+    } else {
+        set_member_placeholder_row(schedule.release_at)
+    }
+}
+
+/// The teaser-window slot: the exact "Coming soon" silhouette markup
+/// (cz-coming-art, aria-hidden, sr-only generic text) plus the
+/// countdown <time>. achievement-teaser.js upgrades the server UTC
+/// fallback to local time client-side (it queries the whole document).
+fn set_member_teaser_row(release_at: chrono::DateTime<chrono::Utc>) -> Markup {
+    html! {
+        div class="cz-set-member cz-set-member-coming" {
+            div class="cz-coming-art" aria-hidden="true" { }
+            span class="sr-only" { "A new unlock is coming to Battlesnake" }
+            time class="cz-coming-countdown"
+                datetime=(release_at.to_rfc3339())
+                data-countdown-until=(release_at.timestamp()) {
+                "Unlocks " (release_at.format("%Y-%m-%d %H:%M UTC"))
+            }
+        }
+    }
+}
+
+/// The pre-teaser slot: a locked placeholder carrying the drop date
+/// only (server-rendered UTC). No name, slug, description, tier name,
+/// or art. The "???" glyph is aria-hidden with an sr-only
+/// "Unannounced" so screen readers hear "Unannounced · drops Fri
+/// Jan 8", not the literal question marks.
+fn set_member_placeholder_row(release_at: chrono::DateTime<chrono::Utc>) -> Markup {
+    html! {
+        div class="cz-set-member" {
+            span class="cz-set-member-name" {
+                span aria-hidden="true" { "???" }
+                span class="sr-only" { "Unannounced" }
+                " · drops " (release_at.format("%a %b %-d"))
+            }
+            span class="badge" { "Locked" }
+        }
+    }
+}
+
+/// The completion-reward slot while the set's release (the award gate)
+/// hasn't passed: the Coming-soon silhouette plus a generic line saying
+/// a prize waits for finishing the set. No reward name, slug, code
+/// line, or art URL.
+fn set_reward_locked() -> Markup {
+    html! {
+        div class="cz-set-reward-locked" {
+            div class="cz-coming-art" aria-hidden="true" { }
+            span class="cz-set-reward-note" { "Finish the set to earn a hidden reward." }
+        }
+    }
+}
+
+/// A visible set's card (DEV-2126, DEV-2864): name + set-reward badge,
+/// the set's description, the progress line — "N of M cleared · K
+/// still to come" for signed-in players (K = members not yet live;
+/// plain "N of M" once K = 0), "K still to come" for guests while
+/// K > 0 — one member slot per member in DROP order (member
+/// `release_at` ascending; ties keep registry order): a real
+/// Unlocked/Locked row once live, the Coming-soon silhouette inside
+/// the member's teaser window, a dated locked placeholder before it
+/// (Unlocked only for a signed-in player with a base clear). The
+/// reward: real swatches via `ladder_reward` while fully live, else
+/// the locked silhouette (`set_reward_locked`).
+/// Eight parameters — one over clippy's `too_many_arguments`
+/// threshold, like `achievements_body`.
+#[allow(clippy::too_many_arguments)] // registry + per-user facts + now threaded for test injection
 fn set_card(
     def: &SetDef,
     challenges: &[customizations::challenges::ChallengeDef],
@@ -383,14 +498,35 @@ fn set_card(
     moment_clears: &HashSet<(String, String)>,
     granted: &HashSet<(String, String)>,
     signed_in: bool,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> Markup {
-    let cleared = def
+    // Resolve members (the visible gate guarantees resolution;
+    // belt-and-braces: an unresolved row renders nothing).
+    let mut members: Vec<(&'static str, &customizations::release::Release, bool)> = def
         .members
         .iter()
-        .filter(|member| member_cleared(member, challenge_clears, moment_clears))
-        .count();
+        .filter_map(|member| {
+            let (name, release) = member_def(member, challenges, moments)?;
+            Some((
+                name,
+                release,
+                member_cleared(member, challenge_clears, moment_clears),
+            ))
+        })
+        .collect();
+    // Drop order: member release_at ascending; a LIVE member (no
+    // schedule) is already out and sorts first; ties keep member
+    // order (sort_by_key is stable).
+    members.sort_by_key(|(_, release, _)| release.schedule().map(|s| s.release_at));
+
     let total = def.members.len();
-    let unlocked = set_reward_unlocked(def, granted);
+    let cleared = members.iter().filter(|(.., cleared)| *cleared).count();
+    let still_to_come = members
+        .iter()
+        .filter(|(_, release, _)| !release.live(now))
+        .count();
+    let reward_real = set_fully_live(def, challenges, moments, now);
+    let unlocked = reward_real && set_reward_unlocked(def, granted);
     html! {
         div class="cz-item cz-set" {
             div class="cz-step-heading" {
@@ -401,22 +537,29 @@ fn set_card(
             }
             p class="cz-step-description" { (def.description) }
             @if signed_in {
-                p class="cz-set-progress" { (cleared) " of " (total) " cleared" }
+                p class="cz-set-progress" {
+                    (cleared) " of " (total) " cleared"
+                    @if still_to_come > 0 { " · " (still_to_come) " still to come" }
+                }
+            } @else if still_to_come > 0 {
+                p class="cz-set-progress" { (still_to_come) " still to come" }
             }
             div class="cz-set-members" {
-                @for member in def.members {
-                    @if let Some(name) = member_name(member, challenges, moments) {
-                        (set_member_row(
-                            name,
-                            signed_in && member_cleared(member, challenge_clears, moment_clears),
-                        ))
-                    }
+                // Destructure through the reference: the tuple
+                // (&'static str, &Release, bool) is Copy, so
+                // `&(name, release, cleared)` binds values directly.
+                @for &(name, release, cleared) in &members {
+                    (set_member_slot(name, release, cleared, signed_in, now))
                 }
             }
             div class="cz-step-rewards" {
-                (ladder_reward(Head::KIND, def.reward.head.slug(), &def.reward.head.image_url(), &def.reward.head.def()))
-                @if let Some(tail) = def.reward.tail {
-                    (ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+                @if reward_real {
+                    (ladder_reward(Head::KIND, def.reward.head.slug(), &def.reward.head.image_url(), &def.reward.head.def()))
+                    @if let Some(tail) = def.reward.tail {
+                        (ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+                    }
+                } @else {
+                    (set_reward_locked())
                 }
             }
         }
@@ -429,9 +572,9 @@ fn set_card(
 /// (byte-identical), a "More achievements" grid for released non-ladder
 /// achievements, a Moments section for released moment definitions
 /// (DEV-2819; per-tier Unlocked/Locked from `moment_clears`), a Sets
-/// section for fully-live set definitions (DEV-2126; per-member
-/// Unlocked/Locked from base-tier clears), then the
-/// "Coming soon" teaser section — the ONLY player-facing pre-release
+/// section for visible set definitions (DEV-2126; visible from the set's
+/// reveal instant, DEV-2864, with placeholders for unreleased members),
+/// then the "Coming soon" teaser section — the ONLY player-facing pre-release
 /// presence, carrying no name, slug, rule, or art: a CSS silhouette
 /// plus a countdown (server-rendered UTC fallback;
 /// achievement-teaser.js renders local time + remaining).
@@ -462,15 +605,16 @@ fn achievements_body(
     // is registry-driven, so new definitions need no change here).
     let live_moments: Vec<&MomentDef> =
         moments.iter().filter(|def| def.release.live(now)).collect();
-    // Released sets (DEV-2126): one progress card per fully-live set,
-    // registry order — future seasons need no change here. The gate is
-    // the set's OWN release AND every member's (`set_fully_live`,
-    // fail-closed), never a teaser predicate: a set's teaser instant
-    // deliberately reveals nothing here (sets never join the teaser
-    // list).
-    let live_sets: Vec<&SetDef> = sets
+    // Visible sets (DEV-2126, DEV-2864): one card per set whose reveal
+    // instant has passed — registry order; a season opts in via
+    // `SetDef::reveal_at` (default: the set's own release). Fail-closed on
+    // drift (`set_card_visible`); unreleased members render teaser
+    // silhouettes or dated placeholders inside the card. A set's own
+    // teaser instant still reveals nothing here (sets never join the
+    // teaser list).
+    let visible_sets: Vec<&SetDef> = sets
         .iter()
-        .filter(|def| set_fully_live(def, challenges, moments, now))
+        .filter(|def| set_card_visible(def, challenges, moments, now))
         .collect();
     // Teaser windows: release instants only — no names, no slugs.
     let mut teaser_items: Vec<chrono::DateTime<chrono::Utc>> = Vec::new();
@@ -548,12 +692,12 @@ fn achievements_body(
                 }
             }
         }
-        @if !live_sets.is_empty() {
+        @if !visible_sets.is_empty() {
             section class="cz-ladder-section" {
                 h2 { "Sets" }
                 div class="cz-grid cz-sets-grid" {
-                    @for def in &live_sets {
-                        (set_card(def, challenges, moments, challenge_clears, moment_clears, granted, user.is_some()))
+                    @for def in &visible_sets {
+                        (set_card(def, challenges, moments, challenge_clears, moment_clears, granted, user.is_some(), now))
                     }
                 }
             }
@@ -1022,7 +1166,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let page = html(response).await;
         assert!(page.contains("Getting Started"));
-        assert!(page.contains("href=\"/auth/github\""));
+        assert!(page.contains("<a href=\"/login\">sign in</a>"));
         assert!(page.contains(
             "To wear these rewards, have your snake declare them from its root endpoint."
         ));
@@ -1669,6 +1813,7 @@ mod tests {
                 tail,
             },
             release,
+            reveal_at: None,
         }
     }
 
@@ -2474,20 +2619,25 @@ mod tests {
     /// challenge defs), 1 each in the Jan 15 / Jan 29 / Jan 8 / Jan 22 /
     /// Feb 5 windows — sets never join the teaser list. Forbidden
     /// strings are PER WINDOW (CI round 1): challenges render on this
-    /// page only as member rows of fully-live sets (names only);
-    /// everything else challenge-related stays off this page
-    /// (DEV-2118's surface), and a moment not yet live at `now` is
-    /// hidden everywhere — but a RELEASED moment legitimately renders
-    /// in DEV-2819's Moments section (name, description, tiers, reward
-    /// art via the gated route), so only the unreleased ones are
-    /// forbidden. Review round 2 extended the per-window list to each
-    /// UNRELEASED Season 1 item's art path, code line, hyphenated slug,
-    /// and display name, and to each unreleased set's name, slug, and
-    /// description, so the art-path leak checks survive the first
-    /// moment going live (Jan 8), when the blanket art-route needle
-    /// must drop. No "Coming
-    /// soon" outside a window. The pure body excludes the nav shell, so
-    /// this is also where the no-"Challenges"-heading and
+    /// page only as member rows of CARD-VISIBLE sets (DEV-2864 — names
+    /// only once the challenge's own release is live too); everything
+    /// else challenge-related stays off this page (DEV-2118's surface),
+    /// and a moment not yet live at `now` is hidden everywhere — but a
+    /// RELEASED moment legitimately renders in DEV-2819's Moments
+    /// section (name, description, tiers, reward art via the gated
+    /// route), so only the unreleased ones are forbidden. Review round 2
+    /// extended the per-window list to each UNRELEASED Season 1 item's
+    /// art path, code line, hyphenated slug, and display name, and to
+    /// each not-yet-card-visible set's name, slug, and description, so
+    /// the art-path leak checks survive the first moment going live
+    /// (Jan 8), when the blanket art-route needle must drop. The sweep
+    /// runs against BOTH auth states at every instant (DEV-2864): the
+    /// signed-in player carries base clears on members still unreleased
+    /// at the early instants — a clear must never turn a placeholder or
+    /// teaser slot into a named row. No "Coming soon" outside a window
+    /// (the Season One card's in-card teaser slots are `cz-set-member`
+    /// rows, never the section). The pure body excludes the nav shell,
+    /// so this is also where the no-"Challenges"-heading and
     /// no-"Moments"-heading absence checks live (moved off the route
     /// level, which the nav link made wall-clock-dependent).
     #[test]
@@ -2500,35 +2650,63 @@ mod tests {
         let no_clears: HashSet<(String, String)> = HashSet::new();
         let no_challenge_clears: HashSet<String> = HashSet::new();
 
+        // The sweep runs against BOTH auth states at every instant the
+        // test checks. The signed-in player carries base clears on
+        // members still unreleased at the early instants (max_snake Jan
+        // 15, giant_slayer Jan 8) — impossible in production, deliberate
+        // here: a clear must never turn a placeholder or teaser slot
+        // into a named row.
+        let signed_user = test_user();
+        let signed_challenge_clears: HashSet<String> = ["survive_box", "max_snake"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let signed_moment_clears: HashSet<(String, String)> =
+            [("giant_slayer".to_string(), "base".to_string())].into();
+        // (auth_states' element type is inferred — an explicit
+        // annotation here trips clippy::type_complexity.)
+        let auth_states = [
+            (None, &no_challenge_clears, &no_clears, "guest"),
+            (
+                Some(&signed_user),
+                &signed_challenge_clears,
+                &signed_moment_clears,
+                "signed-in",
+            ),
+        ];
+
         // Forbidden strings computed per `now` from the REAL registries:
-        // every challenge unless a fully-live set lists it as a member
-        // (a fully-live set's member rows render the member's name),
-        // every moment not yet live at `now`, and — only while no moment
-        // and no set is live (a released moment or a live set prints its
-        // reward swatch from it) — the gated art-route blanket. Once any
-        // moment is live that blanket must drop, so the per-item needles
+        // every challenge unless it renders as a REAL member row — a
+        // member of a CARD-VISIBLE set at `now` whose own release is
+        // also live (DEV-2864: e.g. survive_box is allowed from Jan 1
+        // inside the visible Season One card, while max_snake stays
+        // forbidden until Jan 15) — every moment not yet live at `now`,
+        // and every SET that is not card-visible (a visible set's
+        // name/slug/description are the card's own copy from its
+        // reveal). Once any moment is live or any set card visible the
+        // blanket art-route needle must drop, so the per-item needles
         // carry the art check instead: every Season 1 item still
-        // unreleased at `now` (`release > now`) forbids its art path, its
-        // `"{kind}: {slug}"` code line, its bare hyphenated slug
+        // unreleased at `now` (`release > now`) forbids its art path,
+        // its `"{kind}: {slug}"` code line, its bare hyphenated slug
         // (moment def slugs are snake_case, so the moment-name needles
         // never cover the hyphenated art-file names), and its catalog
-        // display name. Sets join the page only once fully live
-        // (DEV-2126): a set that is unreleased or not fully live must
-        // not leak its name, slug, or description. Released items are
-        // NOT forbidden — a live moment's reward swatch legitimately
-        // renders all of these for its own items.
-        // Derived from the registries so future defs are covered
-        // automatically.
+        // display name — unless a card-visible set's name equals it
+        // (Head::SeasonOne's display name "Season One" is the same
+        // string the set card legitimately prints from Jan 1; the
+        // per-item sweep never pushed descriptions). Released items
+        // are NOT forbidden — a live moment's reward swatch legitimately
+        // renders all of these for its own items. Derived from the
+        // registries so future defs are covered automatically.
         let forbidden_at = |now: chrono::DateTime<chrono::Utc>| -> Vec<String> {
             let mut forbidden: Vec<String> = Vec::new();
             for def in challenges {
-                let in_live_set = sets.iter().any(|set| {
-                    set_fully_live(set, challenges, moments, now)
+                let in_visible_set = sets.iter().any(|set| {
+                    set_card_visible(set, challenges, moments, now)
                         && set.members.iter().any(|member| {
                             member.family == SetFamily::Challenge && member.slug == def.slug
                         })
                 });
-                if !in_live_set {
+                if !(in_visible_set && def.release.live(now)) {
                     forbidden.extend([def.name, def.slug, def.description].map(String::from));
                 }
             }
@@ -2537,11 +2715,11 @@ mod tests {
                     forbidden.extend([def.name, def.slug, def.description].map(String::from));
                 }
             }
-            // Sets join the page only once fully live (DEV-2126): a set
-            // that is unreleased or not fully live must not leak its
-            // name, slug, or description.
+            // Sets join the page once their CARD is visible (DEV-2864):
+            // a set that is not card-visible must not leak its name,
+            // slug, or description.
             for def in sets {
-                if !set_fully_live(def, challenges, moments, now) {
+                if !set_card_visible(def, challenges, moments, now) {
                     forbidden.extend([def.name, def.slug, def.description].map(String::from));
                 }
             }
@@ -2550,94 +2728,126 @@ mod tests {
                     forbidden.push(art.to_string());
                     forbidden.push(format!("{kind}: {slug}"));
                     forbidden.push(slug.to_string());
-                    forbidden.push(season1_display_name(kind, slug).to_string());
+                    // The display name collides with a card-visible
+                    // set's name (Head::SeasonOne "Season One" == the
+                    // Season One set's name): push it only when no
+                    // card-visible set prints that string.
+                    let printed_by_visible_set = sets.iter().any(|set| {
+                        set_card_visible(set, challenges, moments, now)
+                            && set.name == season1_display_name(kind, slug)
+                    });
+                    if !printed_by_visible_set {
+                        forbidden.push(season1_display_name(kind, slug).to_string());
+                    }
                 }
             }
-            // The blanket fires only while no moment AND no fully-live set
-            // prints gated art (a released moment or a live set's reward
-            // swatch does).
+            // The blanket fires only while no moment AND no card-visible
+            // set prints gated art (a released moment's or a fully-live
+            // set's reward swatch does; a visible-but-locked card
+            // prints none — but its sibling Starter card might be fully
+            // live, and fully-live ⊆ card-visible).
             if !moments.iter().any(|def| def.release.live(now))
                 && !sets
                     .iter()
-                    .any(|def| set_fully_live(def, challenges, moments, now))
+                    .any(|def| set_card_visible(def, challenges, moments, now))
             {
                 forbidden.push("/media/customizations/".to_string());
             }
             forbidden
         };
 
-        // Pre-teaser (Dec 15): nothing at all — no teaser, no Moments.
-        let before = achievements_body(
-            None,
-            &no_grants,
-            &no_earns,
-            challenges,
-            moments,
-            sets,
-            &no_challenge_clears,
-            &no_clears,
-            PRE_SEASON,
-        )
-        .into_string();
-        assert!(!before.contains("Coming soon"));
-        assert!(!before.contains("cz-coming"));
-        assert!(!before.contains("data-countdown-until"));
-        assert!(
-            !before.contains("Moments"),
-            "no Moments section pre-release"
-        );
-        assert!(
-            !before.contains("Challenges"),
-            "no Challenges heading (pure body)"
-        );
-        for needle in &forbidden_at(PRE_SEASON) {
-            assert!(!before.contains(needle), "pre-teaser leaked {needle:?}");
+        // Pre-teaser (Dec 15): nothing at all — no teaser, no Moments —
+        // for both auth states (a clear on an unreleased member must not
+        // summon anything).
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let before = achievements_body(
+                user,
+                &no_grants,
+                &no_earns,
+                challenges,
+                moments,
+                sets,
+                challenge_clears,
+                moment_clears,
+                PRE_SEASON,
+            )
+            .into_string();
+            if user.is_none() {
+                // Structural assertions, guest-only:
+                assert!(!before.contains("Coming soon"));
+                assert!(!before.contains("cz-coming"));
+                assert!(!before.contains("data-countdown-until"));
+                assert!(
+                    !before.contains("Moments"),
+                    "no Moments section pre-release"
+                );
+                assert!(
+                    !before.contains("Challenges"),
+                    "no Challenges heading (pure body)"
+                );
+            }
+            for needle in &forbidden_at(PRE_SEASON) {
+                assert!(
+                    !before.contains(needle),
+                    "pre-teaser leaked {needle:?} ({auth})"
+                );
+            }
         }
 
         // Dec 29 (inside the first teaser window): exactly 4 cards —
-        // the four Jan-1 challenge defs. Sets never join the list (the
-        // starter set's teaser is its members').
+        // the four Jan-1 challenge defs — for both auth states. Sets
+        // never join the list (the starter set's teaser is its
+        // members').
         let dec_29 = crate::customizations::release::utc(1_798_500_000);
-        let window = achievements_body(
-            None,
-            &no_grants,
-            &no_earns,
-            challenges,
-            moments,
-            sets,
-            &no_challenge_clears,
-            &no_clears,
-            dec_29,
-        )
-        .into_string();
-        assert!(window.contains("Coming soon"));
-        assert_eq!(
-            window.matches("cz-coming-card").count(),
-            4,
-            "four Jan-1 defs"
-        );
-        assert_eq!(
-            window
-                .matches("data-countdown-until=\"1798822800\"")
-                .count(),
-            4,
-            "all four count down to Jan 1 17:00Z"
-        );
-        assert!(window.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
-        let teaser_section = window
-            .split("cz-coming-section")
-            .nth(1)
-            .expect("teaser section")
-            .split("</section>")
-            .next()
-            .expect("teaser section end");
-        assert!(!teaser_section.contains("<img"));
-        for needle in &forbidden_at(dec_29) {
-            assert!(!window.contains(needle), "teaser window leaked {needle:?}");
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let window = achievements_body(
+                user,
+                &no_grants,
+                &no_earns,
+                challenges,
+                moments,
+                sets,
+                challenge_clears,
+                moment_clears,
+                dec_29,
+            )
+            .into_string();
+            if user.is_none() {
+                assert!(window.contains("Coming soon"));
+                assert_eq!(
+                    window.matches("cz-coming-card").count(),
+                    4,
+                    "four Jan-1 defs"
+                );
+                assert_eq!(
+                    window
+                        .matches("data-countdown-until=\"1798822800\"")
+                        .count(),
+                    4,
+                    "all four count down to Jan 1 17:00Z"
+                );
+                assert!(window.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
+                let teaser_section = window
+                    .split("cz-coming-section")
+                    .nth(1)
+                    .expect("teaser section")
+                    .split("</section>")
+                    .next()
+                    .expect("teaser section end");
+                assert!(!teaser_section.contains("<img"));
+            }
+            for needle in &forbidden_at(dec_29) {
+                assert!(
+                    !window.contains(needle),
+                    "teaser window leaked {needle:?} ({auth})"
+                );
+            }
         }
 
         // The moment windows: exactly 1 card each (the DEV-2819 cross-family
-        // teaser list picks the moment defs up too).
+        // teaser list picks the moment defs up too) — the in-card teaser
+        // slot is a `cz-set-member`, not a `cz-coming-card`, so the count
+        // is unaffected by the visible Season One card. Both auth states.
         let one_day = chrono::Duration::hours(24);
         for (now, label) in [
             (
@@ -2661,29 +2871,36 @@ mod tests {
                 "double_kill",
             ),
         ] {
-            let page = achievements_body(
-                None,
-                &no_grants,
-                &no_earns,
-                challenges,
-                moments,
-                sets,
-                &no_challenge_clears,
-                &no_clears,
-                now,
-            )
-            .into_string();
-            assert_eq!(
-                page.matches("cz-coming-card").count(),
-                1,
-                "one card in the {label} window"
-            );
-            // Per-window: a moment released before this window (e.g.
-            // Giant Slayer from Jan 8, inside the Jan 11-15 window)
-            // legitimately shows in the Moments section — only the
-            // still-unreleased defs are forbidden here.
-            for needle in &forbidden_at(now) {
-                assert!(!page.contains(needle), "{label} window leaked {needle:?}");
+            for (user, challenge_clears, moment_clears, auth) in auth_states {
+                let page = achievements_body(
+                    user,
+                    &no_grants,
+                    &no_earns,
+                    challenges,
+                    moments,
+                    sets,
+                    challenge_clears,
+                    moment_clears,
+                    now,
+                )
+                .into_string();
+                if user.is_none() {
+                    assert_eq!(
+                        page.matches("cz-coming-card").count(),
+                        1,
+                        "one card in the {label} window"
+                    );
+                }
+                // Per-window: a moment released before this window (e.g.
+                // Giant Slayer from Jan 8, inside the Jan 11-15 window)
+                // legitimately shows in the Moments section — only the
+                // still-unreleased defs are forbidden here.
+                for needle in &forbidden_at(now) {
+                    assert!(
+                        !page.contains(needle),
+                        "{label} window leaked {needle:?} ({auth})"
+                    );
+                }
             }
         }
 
@@ -2735,55 +2952,66 @@ mod tests {
             );
         }
 
-        // Jan 2: no teaser section (the next one opens Monday Jan 4),
-        // still no challenge names, and the ladder is intact. No moment
-        // is live yet (first release Jan 8), so all moment names stay
-        // forbidden here.
+        // Jan 2: no teaser SECTION (the next one opens Monday Jan 4 — the
+        // Season One card's locked-reward silhouette legitimately prints
+        // `cz-coming-art` from Jan 1, so only the section's own markers
+        // assert absence), still no "Challenges" heading, and the ladder
+        // is intact. survive_box's name legitimately renders from Jan 1
+        // (a real member row of the visible Season One card); the
+        // retargeted sweep covers the rest. No moment is live yet (first
+        // release Jan 8). The sweep loops both auth states like every
+        // other swept instant.
         let jan_2 = crate::customizations::release::utc(1_798_900_000);
-        let after = achievements_body(
-            None,
-            &no_grants,
-            &no_earns,
-            challenges,
-            moments,
-            sets,
-            &no_challenge_clears,
-            &no_clears,
-            jan_2,
-        )
-        .into_string();
-        assert!(!after.contains("Coming soon"));
-        assert!(!after.contains("cz-coming"));
-        assert!(
-            !after.contains("Challenges"),
-            "no Challenges heading (pure body)"
-        );
-        for needle in &forbidden_at(jan_2) {
-            assert!(
-                !after.contains(needle),
-                "post-release page leaked {needle:?}"
-            );
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let after = achievements_body(
+                user,
+                &no_grants,
+                &no_earns,
+                challenges,
+                moments,
+                sets,
+                challenge_clears,
+                moment_clears,
+                jan_2,
+            )
+            .into_string();
+            if user.is_none() {
+                assert!(!after.contains("Coming soon"));
+                assert!(!after.contains("cz-coming-section"));
+                assert!(
+                    !after.contains("Challenges"),
+                    "no Challenges heading (pure body)"
+                );
+                // Non-vacuity pins: the card is really there, with its
+                // placeholder row carrying the max_snake drop date.
+                assert!(after.contains("Season One"), "Season One card at Jan 2");
+                assert!(after.contains("???"), "a placeholder row at Jan 2");
+                assert!(after.contains("drops Fri Jan 15"), "max_snake drop date");
+                for achievement in Achievement::GETTING_STARTED {
+                    assert!(after.contains(achievement.def().name));
+                }
+                // The Starter Ladder set went fully live Jan 1 17:00Z (all
+                // three starter members release with it), so Jan 2 renders
+                // its Sets card: the set's name, its three member names,
+                // its description, its code line, and its gated reward art
+                // (the head's `image_override`). Season One's card is
+                // covered by the non-vacuity pins above plus the sweep.
+                assert!(after.contains("<h2>Sets</h2>"), "Sets section at Jan 2");
+                assert!(after.contains("Starter Ladder"));
+                for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
+                    assert!(after.contains(member_name), "{member_name} member row");
+                }
+                assert!(after.contains("Finish the three starter challenges."));
+                assert!(after.contains("head: starter-ladder"));
+                assert!(after.contains("/media/customizations/heads/starter-ladder.svg"));
+            }
+            for needle in &forbidden_at(jan_2) {
+                assert!(
+                    !after.contains(needle),
+                    "post-release page leaked {needle:?} ({auth})"
+                );
+            }
         }
-        for achievement in Achievement::GETTING_STARTED {
-            assert!(after.contains(achievement.def().name));
-        }
-
-        // The Starter Ladder set went fully live Jan 1 17:00Z (all three
-        // starter members release with it), so Jan 2 renders its Sets
-        // card: the section heading, the set's name, its three member
-        // names, its description, its code line, and its gated reward
-        // art (the head's `image_override`). Season One stays hidden —
-        // `forbidden_at(jan_2)` covers its needles, and survive_box is
-        // live as a challenge but challenges render only inside live
-        // sets (the conditional above skips exactly these three).
-        assert!(after.contains("<h2>Sets</h2>"), "Sets section at Jan 2");
-        assert!(after.contains("Starter Ladder"));
-        for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
-            assert!(after.contains(member_name), "{member_name} member row");
-        }
-        assert!(after.contains("Finish the three starter challenges."));
-        assert!(after.contains("head: starter-ladder"));
-        assert!(after.contains("/media/customizations/heads/starter-ladder.svg"));
     }
 
     /// DEV-2819's teaser list is family-ordered before its
@@ -3232,6 +3460,169 @@ mod tests {
         }
     }
 
+    /// The DEV-2864 card gate's award-closed arm (a revealed, scheduled
+    /// set) — never reached by the LIVE-set fixture tests: the card is
+    /// VISIBLE from `reveal_at` (an hour ago) while the award gate is
+    /// still a day out, with one released member (a real row), one
+    /// still-to-come member (a dated placeholder, no name), the locked
+    /// reward silhouette, and the "still to come" progress line — for
+    /// guests and signed-in alike. Registry-driven (not Season One's
+    /// data): any set definition gets this treatment. Drift (a member
+    /// missing from a registry) fails the whole card closed, and
+    /// `reveal_at: None` still means "follow the set's own release".
+    #[test]
+    fn sets_section_visible_from_reveal_at() {
+        use crate::customizations::release::Release;
+        let now = chrono::Utc::now();
+        // One member already released — SCHEDULED IN THE PAST, not
+        // Release::LIVE, so the registry shape stays validator-legal
+        // (reveal >= the first member release; a LIVE member
+        // contributes no release_at to that minimum) — one member still
+        // to come, the set releasing with its last member, the card
+        // revealed an hour ago.
+        let challenges = [set_member_challenge(Release::scheduled(
+            None,
+            now - chrono::Duration::hours(2),
+        ))];
+        let moments = [set_member_moment(Release::scheduled(
+            None,
+            now + chrono::Duration::hours(24),
+        ))];
+        let revealed = SetDef {
+            reveal_at: Some(now - chrono::Duration::hours(1)),
+            ..fixture_set(
+                Release::scheduled(None, now + chrono::Duration::hours(24)),
+                None,
+            )
+        };
+        // The shape is a legal future-season registry — the
+        // registry-driven claim, pinned: any set definition, not
+        // Season One's data.
+        assert_eq!(
+            crate::customizations::sets::validate_registry(
+                std::slice::from_ref(&revealed),
+                &challenges,
+                &moments
+            ),
+            Ok(())
+        );
+        let no_grants: HashSet<(String, String)> = HashSet::new();
+        let no_earns: HashSet<String> = HashSet::new();
+
+        // Positive, guest: the card renders with one real row, one
+        // dated placeholder, the locked reward, and the guest count
+        // line.
+        let guest = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            std::slice::from_ref(&revealed),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert!(guest.contains("<h2>Sets</h2>"), "Sets section renders");
+        let section = sets_section(&guest);
+        assert!(section.contains("Fixture Season"));
+        assert!(section.contains("Fixture season description."));
+        let card = set_card_html(section, "Fixture Season");
+        // The released challenge: a REAL row, Locked (no clears).
+        assert!(member_row_html(card, "Fixture Set Member").contains("badge\">Locked"));
+        // The still-to-come moment: a placeholder carrying the drop
+        // date only — no name, no teaser (teaser_at is None).
+        assert_eq!(card.matches("???").count(), 1, "one placeholder glyph");
+        assert!(card.contains(&format!(
+            "drops {}",
+            (now + chrono::Duration::hours(24)).format("%a %b %-d")
+        )));
+        assert!(!guest.contains("Fixture Set Moment"), "moment name hidden");
+        // The reward: the locked silhouette — no art, no code line.
+        assert!(card.contains("Finish the set to earn a hidden reward."));
+        assert!(!card.contains("head: antelope"));
+        assert!(!card.contains("snakes/heads/antelope.svg"));
+        // Guest count line: "still to come", no cleared count.
+        assert!(card.contains("1 still to come"));
+        assert!(!card.contains("of 2 cleared"));
+        for achievement in Achievement::GETTING_STARTED {
+            assert!(guest.contains(achievement.def().name));
+        }
+
+        // Signed-in, no clears: the full count line.
+        let signed = achievements_body(
+            Some(&test_user()),
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            std::slice::from_ref(&revealed),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        let signed_card = set_card_html(sets_section(&signed), "Fixture Season");
+        assert!(signed_card.contains("0 of 2 cleared · 1 still to come"));
+
+        // Drift, challenge arm: the challenge registry is empty — the
+        // card fails closed (no partial rows, no inflated count). This
+        // is what keeps Season One drift-safe Jan 1 → Feb 5: with the
+        // resolution check dropped, `set_card`'s filter_map would
+        // silently skip the unresolved row while `total` still counts
+        // it — a partial card with an inflated "N of M".
+        let challenge_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &[],
+            &moments,
+            std::slice::from_ref(&revealed),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&challenge_drift);
+        assert!(!challenge_drift.contains("Fixture Set Member"));
+
+        // Drift, moment arm: the moment registry is empty.
+        let moment_drift = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &[],
+            std::slice::from_ref(&revealed),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&moment_drift);
+        assert!(!moment_drift.contains("Fixture Set Member"));
+
+        // `reveal_at: None` control: the card follows the set's own
+        // release (a day out) — nothing renders.
+        let control = achievements_body(
+            None,
+            &no_grants,
+            &no_earns,
+            &challenges,
+            &moments,
+            &[fixture_set(
+                Release::scheduled(None, now + chrono::Duration::hours(24)),
+                None,
+            )],
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        )
+        .into_string();
+        assert_no_set_content(&control);
+    }
+
     /// A fully-live set's card (DEV-2126): the set's name/description,
     /// the signed-in "{n} of {total} cleared" line, per-member
     /// Unlocked/Locked badges from base-tier clears (the award
@@ -3370,6 +3761,7 @@ mod tests {
                 tail: None,
             },
             release: Release::LIVE,
+            reveal_at: None,
         };
         let set_three = SetDef {
             slug: "fixture_set_three",
@@ -3387,6 +3779,7 @@ mod tests {
                 tail: None,
             },
             release: Release::scheduled(None, now + chrono::Duration::hours(24)),
+            reveal_at: None,
         };
         let sets = [fixture_set(Release::LIVE, None), set_two, set_three];
 
@@ -3423,103 +3816,510 @@ mod tests {
         assert!(!page.contains("Fixture season three description."));
     }
 
-    /// The real registries at the real release instants (guest): the
-    /// Starter Ladder card appears Jan 1 with its three member names,
-    /// description, code line, and gated reward art; Season One appears
-    /// Feb 5 with all six member names and its art — and no teaser
-    /// section remains after the last release.
+    /// The real registries at the real release instants, BOTH auth
+    /// states (DEV-2864): the Season One card is VISIBLE from its first
+    /// drop (Jan 1 17:00Z) — set name and description, one real member
+    /// row (the Jan 1 drop), dated locked placeholders for the five
+    /// later drops, the locked reward silhouette, and the "still to
+    /// come" count — while every still-unreleased member's name, slug,
+    /// description, tier names, art path, and code line stays absent at
+    /// every instant, for guests AND for a signed-in player carrying
+    /// base clears on unreleased members (impossible in production; a
+    /// clear must never turn a placeholder or teaser slot into a named
+    /// row — only the numeric count line may reflect it). Before the
+    /// reveal: nothing at all. From Feb 5 (the award gate): all six
+    /// real rows, the real reward swatch, no "still to come".
     #[test]
-    fn season1_sets_section_follows_set_release() {
+    fn season1_sets_section_visible_from_first_drop() {
+        use crate::customizations::season1;
         let challenges = season1_challenges();
         let moments = season1_moments();
         let sets = crate::customizations::sets::production_registry();
-        let no_grants: HashSet<(String, String)> = HashSet::new();
-        let no_earns: HashSet<String> = HashSet::new();
         let no_challenge_clears: HashSet<String> = HashSet::new();
         let no_clears: HashSet<(String, String)> = HashSet::new();
-        let member_name = |slug: &str| {
-            challenges
-                .iter()
-                .find(|def| def.slug == slug)
-                .map(|def| def.name)
-                .or_else(|| {
-                    moments
-                        .iter()
-                        .find(|def| def.slug == slug)
-                        .map(|def| def.name)
-                })
-                .unwrap_or_else(|| panic!("member {slug} unresolved"))
-        };
-        let season_one_members = [
-            "survive_box",
-            "max_snake",
-            "corners_frame",
-            "giant_slayer",
-            "clean_sweep",
-            "double_kill",
+        // The same signed-in facts as the teaser test: base clears on
+        // survive_box + max_snake (challenges) and giant_slayer (moment)
+        // — the latter two unreleased at the early instants, which is
+        // impossible in production and exactly the point.
+        let signed_user = test_user();
+        let signed_challenge_clears: HashSet<String> = ["survive_box", "max_snake"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let signed_moment_clears: HashSet<(String, String)> =
+            [("giant_slayer".to_string(), "base".to_string())].into();
+        // (auth_states' element type is inferred — an explicit
+        // annotation here trips clippy::type_complexity.)
+        let auth_states = [
+            (None, &no_challenge_clears, &no_clears, "guest"),
+            (
+                Some(&signed_user),
+                &signed_challenge_clears,
+                &signed_moment_clears,
+                "signed-in",
+            ),
         ];
 
-        // Jan 1 + 1h: the Starter Ladder set is fully live (all three
-        // starter members release with it); Season One is not.
-        let jan_1 = crate::customizations::season1::RELEASE_JAN_01 + chrono::Duration::hours(1);
-        let early = achievements_body(
-            None,
-            &no_grants,
-            &no_earns,
-            challenges,
-            moments,
-            sets,
-            &no_challenge_clears,
-            &no_clears,
-            jan_1,
-        )
-        .into_string();
-        assert!(early.contains("<h2>Sets</h2>"));
-        let early_section = sets_section(&early);
-        assert!(early_section.contains("Starter Ladder"));
-        for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
-            assert!(
-                early_section.contains(member_name),
-                "{member_name} member row"
-            );
-        }
-        assert!(early_section.contains("Finish the three starter challenges."));
-        assert!(early_section.contains("head: starter-ladder"));
-        assert!(early_section.contains("/media/customizations/heads/starter-ladder.svg"));
-        // Season One: nothing — survive_box is live as a challenge, but
-        // challenges render on this page only inside live sets.
-        assert!(!early.contains("Season One"));
-        assert!(!early.contains("season-one"));
-        assert!(!early.contains("Clear the base tier of all six Season 1 drops."));
-        for slug in season_one_members {
-            let name = member_name(slug);
-            assert!(!early.contains(name), "{name} leaked before Season One");
+        let render_season1_page =
+            |user: Option<&crate::models::user::User>,
+             challenge_clears: &HashSet<String>,
+             moment_clears: &HashSet<(String, String)>,
+             now: chrono::DateTime<chrono::Utc>| {
+                achievements_body(
+                    user,
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    challenges,
+                    moments,
+                    sets,
+                    challenge_clears,
+                    moment_clears,
+                    now,
+                )
+                .into_string()
+            };
+
+        // The no-leak needles at `now`, derived from the REAL registries
+        // so future defs are covered automatically: every Season One
+        // member still unreleased at `now` contributes its name,
+        // snake_case slug, description, and tier names (base + hard when
+        // defined); every Season 1 catalog item still unreleased at
+        // `now` (`release > now`) contributes its kebab-case slug, its
+        // art path (and bare filename), and its "{kind}: {slug}" code
+        // line — the season-one item's code line and art path are
+        // exactly the "head: season-one" / season-one.svg needles, and
+        // its release (Feb 5) is the reward's. Member needles key on
+        // the member's OWN release, so each drops the instant its
+        // member goes live. The SET's name/slug/description are NOT
+        // needles (the card prints them from Jan 1 by design; the
+        // before-reveal block asserts them explicitly), and item
+        // display names are NOT needles (the season-one display name
+        // collides with the set name). Empty at RELEASE_FEB_05 by
+        // construction — the Feb 5 block's real-row/art assertions
+        // carry the positive side there.
+        let needles_at = |now: chrono::DateTime<chrono::Utc>| -> Vec<String> {
+            let season_one = sets
+                .iter()
+                .find(|def| def.slug == "season_1")
+                .expect("season_1 set in the production registry");
+            let mut needles: Vec<String> = Vec::new();
+            for member in season_one.members {
+                // (name, description, tier names, release), resolved
+                // from the member's family registry — tier names are
+                // the base tier's plus the hard tier's when defined.
+                let (name, description, tiers, release) =
+                    match member.family {
+                        SetFamily::Challenge => challenges
+                            .iter()
+                            .find(|def| def.slug == member.slug)
+                            .map(|def| {
+                                let mut tiers = vec![def.base.name];
+                                tiers.extend(def.hard.iter().map(|tier| tier.name));
+                                (def.name, def.description, tiers, &def.release)
+                            }),
+                        SetFamily::Moment => moments
+                            .iter()
+                            .find(|def| def.slug == member.slug)
+                            .map(|def| {
+                                let mut tiers = vec![def.base.name];
+                                tiers.extend(def.hard.as_ref().map(|tier| tier.name));
+                                (def.name, def.description, tiers, &def.release)
+                            }),
+                    }
+                    .unwrap_or_else(|| panic!("member {} unresolved", member.slug));
+                if !release.live(now) {
+                    needles.push(name.to_string());
+                    needles.push(member.slug.to_string());
+                    needles.push(description.to_string());
+                    needles.extend(tiers.into_iter().map(String::from));
+                }
+            }
+            for (kind, slug, release, art, _description) in season1_items() {
+                if release > now {
+                    needles.push(art.to_string());
+                    // The bare filename too (a substring of the path, so
+                    // it keeps the bare-filename assertions honest).
+                    needles.push(art.rsplit('/').next().expect("art filename").to_string());
+                    needles.push(format!("{kind}: {slug}"));
+                    needles.push(slug.to_string());
+                }
+            }
+            needles
+        };
+
+        // 1. Before the reveal — nothing at all, both auth states: no
+        // Season One card (no set card at all: Starter Ladder isn't
+        // visible before Jan 1 17:00Z either), no set copy, and the
+        // full needle sweep (all six members unreleased).
+        for now in [
+            crate::customizations::release::utc(1_798_718_400), // 2026-12-31T12:00Z
+            crate::customizations::release::utc(1_798_822_799), // 2027-01-01T16:59:59Z
+        ] {
+            for (user, challenge_clears, moment_clears, auth) in auth_states {
+                let page = render_season1_page(user, challenge_clears, moment_clears, now);
+                assert!(
+                    !page.contains("Season One"),
+                    "no card before reveal ({auth})"
+                );
+                assert!(
+                    !page.contains("season_1"),
+                    "no set slug before reveal ({auth})"
+                );
+                assert!(
+                    !page.contains("Clear the base tier of all six Season 1 drops."),
+                    "no set description before reveal ({auth})"
+                );
+                assert!(
+                    !page.contains("cz-set"),
+                    "no set card before reveal ({auth})"
+                );
+                assert!(
+                    !page.contains("cz-set-progress"),
+                    "no count line before reveal ({auth})"
+                );
+                for needle in &needles_at(now) {
+                    assert!(
+                        !page.contains(needle),
+                        "pre-reveal leaked {needle:?} ({auth})"
+                    );
+                }
+            }
         }
 
-        // Feb 5 + 1h: both cards; the last release has passed, so no
-        // "Coming soon" section remains.
-        let feb_5 = crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1);
-        let late = achievements_body(
-            None,
-            &no_grants,
-            &no_earns,
-            challenges,
-            moments,
-            sets,
-            &no_challenge_clears,
-            &no_clears,
-            feb_5,
-        )
-        .into_string();
-        assert!(!late.contains("Coming soon"));
-        let late_section = sets_section(&late);
-        assert!(late_section.contains("Starter Ladder"));
-        assert!(late_section.contains("Season One"));
-        for slug in season_one_members {
-            let name = member_name(slug);
-            assert!(late_section.contains(name), "{name} member row");
+        // 2. RELEASE_JAN_01 exactly: the card is there with both cards
+        // in registry order (Starter Ladder first); Survive the Box (the
+        // Jan 1 drop) is a real row and the other five are dated
+        // placeholders; the reward is the locked silhouette; the count
+        // line is right for both viewers.
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let page = render_season1_page(
+                user,
+                challenge_clears,
+                moment_clears,
+                season1::RELEASE_JAN_01,
+            );
+            assert!(
+                page.contains("<h2>Sets</h2>"),
+                "Sets section at Jan 1 ({auth})"
+            );
+            let section = sets_section(&page);
+            assert!(
+                section.find("Starter Ladder").expect("starter card")
+                    < section.find("Season One").expect("season one card"),
+                "cards render in registry order"
+            );
+            assert!(section.contains("Starter Ladder"));
+            for member_name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
+                assert!(section.contains(member_name), "{member_name} member row");
+            }
+            assert!(section.contains("Finish the three starter challenges."));
+            assert!(section.contains("head: starter-ladder"));
+            assert!(section.contains("/media/customizations/heads/starter-ladder.svg"));
+            let card = set_card_html(section, "Season One");
+            assert!(
+                card.contains("Clear the base tier of all six Season 1 drops."),
+                "set description ({auth})"
+            );
+            if user.is_none() {
+                // Survive the Box: a REAL row, Locked.
+                assert!(
+                    member_row_html(card, "Survive the Box").contains("badge\">Locked"),
+                    "Survive the Box real row ({auth})"
+                );
+                // The other five: dated placeholders, no names.
+                assert_eq!(card.matches("???").count(), 5, "five placeholders");
+                for date in [
+                    "drops Fri Jan 8",
+                    "drops Fri Jan 15",
+                    "drops Fri Jan 22",
+                    "drops Fri Jan 29",
+                    "drops Fri Feb 5",
+                ] {
+                    assert_eq!(card.matches(date).count(), 1, "one {date} placeholder");
+                }
+                // The reward: the locked silhouette — no name, no code
+                // line, no art.
+                assert!(card.contains("Finish the set to earn a hidden reward."));
+                assert!(!card.contains("head: season-one"));
+                assert!(!card.contains("season-one"));
+                assert!(!card.contains("season-one.svg"));
+                // Guest count line: "still to come", no cleared count.
+                assert!(card.contains("5 still to come"));
+                assert!(!card.contains("of 6 cleared"));
+                // Nothing is in a teaser window at Jan 1 17:00Z (the
+                // next teaser opens Jan 4).
+                assert!(
+                    !page.contains("data-countdown-until"),
+                    "no teaser windows at Jan 1"
+                );
+            } else {
+                // 3 base clears (survive_box + max_snake + giant_slayer),
+                // 5 still to come; the Survive the Box row is Unlocked;
+                // the max_snake slot is STILL the dated placeholder
+                // despite its clear.
+                assert!(card.contains("3 of 6 cleared · 5 still to come"));
+                assert!(member_row_html(card, "Survive the Box").contains("badge ok\">Unlocked"));
+                assert!(
+                    card.contains("drops Fri Jan 15"),
+                    "max_snake stays a placeholder"
+                );
+            }
+            // The sweep for BOTH viewers: the five unreleased members'
+            // names, slugs, descriptions, tier names, art, and code
+            // lines absent.
+            for needle in &needles_at(season1::RELEASE_JAN_01) {
+                assert!(!page.contains(needle), "Jan 1 leaked {needle:?} ({auth})");
+            }
         }
-        assert!(late_section.contains("/media/customizations/heads/season-one.svg"));
+
+        // 3. TEASER_JAN_04 exactly: the giant_slayer slot is the teaser
+        // silhouette with a countdown to Jan 8 — and still no "Giant
+        // Slayer" anywhere, guest or signed-in (the base clear must not
+        // turn the teaser slot into a named row).
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let page = render_season1_page(
+                user,
+                challenge_clears,
+                moment_clears,
+                season1::TEASER_JAN_04,
+            );
+            let section = sets_section(&page);
+            let card = set_card_html(section, "Season One");
+            // Exactly one countdown inside the Season One card — to
+            // Jan 8 17:00Z.
+            assert_eq!(
+                card.matches("data-countdown-until=\"1799427600\"").count(),
+                1,
+                "one giant_slayer countdown in the card ({auth})"
+            );
+            assert!(card.contains("Unlocks 2027-01-08 17:00 UTC"));
+            // 4 remaining placeholders.
+            assert_eq!(card.matches("???").count(), 4, "four placeholders");
+            if user.is_none() {
+                // The count line is unchanged: giant_slayer isn't live
+                // until Jan 8.
+                assert!(card.contains("5 still to come"));
+                // The Coming soon section also renders (1 card) — the
+                // page-wide countdown count is 2.
+                assert!(page.contains("Coming soon"));
+                assert_eq!(
+                    page.matches("data-countdown-until").count(),
+                    2,
+                    "card slot + teaser section"
+                );
+            } else {
+                assert!(card.contains("3 of 6 cleared · 5 still to come"));
+            }
+            for needle in &needles_at(season1::TEASER_JAN_04) {
+                assert!(!page.contains(needle), "Jan 4 leaked {needle:?} ({auth})");
+            }
+        }
+
+        // 4. RELEASE_JAN_08 exactly: Giant Slayer is a real row (and its
+        // own Moments card renders, DEV-2819); the count updates; the
+        // max_snake slot is still a dated placeholder even for the
+        // player holding a max_snake base clear.
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let page = render_season1_page(
+                user,
+                challenge_clears,
+                moment_clears,
+                season1::RELEASE_JAN_08,
+            );
+            let section = sets_section(&page);
+            let card = set_card_html(section, "Season One");
+            if user.is_none() {
+                assert!(
+                    member_row_html(card, "Giant Slayer").contains("badge\">Locked"),
+                    "Giant Slayer real row"
+                );
+                assert!(
+                    page.contains("<h2>Moments</h2>"),
+                    "Giant Slayer's own Moments card"
+                );
+                assert_eq!(card.matches("???").count(), 4, "four placeholders");
+                assert!(card.contains("4 still to come"));
+                // The next teaser is Jan 11: no countdowns anywhere.
+                assert!(!page.contains("data-countdown-until"));
+            } else {
+                assert!(
+                    member_row_html(card, "Giant Slayer").contains("badge ok\">Unlocked"),
+                    "cleared + live => Unlocked"
+                );
+                assert!(card.contains("3 of 6 cleared · 4 still to come"));
+                // The max_snake clear must not turn its placeholder into
+                // a named row.
+                assert!(
+                    card.contains("drops Fri Jan 15"),
+                    "max_snake stays a placeholder"
+                );
+            }
+            // giant_slayer's needles have dropped with its release; the
+            // Moments card legitimately prints its name, description,
+            // tier names, art, and code lines for both viewers.
+            for needle in &needles_at(season1::RELEASE_JAN_08) {
+                assert!(!page.contains(needle), "Jan 8 leaked {needle:?} ({auth})");
+            }
+        }
+
+        // 5. RELEASE_FEB_05 exactly (the award gate): all six real rows
+        // in drop order, the real reward swatch, no placeholders, no
+        // "still to come", no silhouettes.
+        for (user, challenge_clears, moment_clears, auth) in auth_states {
+            let page = render_season1_page(
+                user,
+                challenge_clears,
+                moment_clears,
+                season1::RELEASE_FEB_05,
+            );
+            assert!(!page.contains("Coming soon"));
+            let section = sets_section(&page);
+            assert!(section.contains("Starter Ladder"));
+            let card = set_card_html(section, "Season One");
+            // All six real rows, in drop order (release_at ascending).
+            let drop_order = [
+                "Survive the Box",
+                "Giant Slayer",
+                "Maximum Snake",
+                "Clean Sweep",
+                "Occupy 4 Corners",
+                "Double Kill",
+            ];
+            let mut last = 0;
+            for name in drop_order {
+                let at = card
+                    .find(name)
+                    .unwrap_or_else(|| panic!("{name} row missing ({auth})"));
+                assert!(at > last, "{name} out of drop order");
+                last = at;
+                assert!(
+                    card[..at].rfind("cz-set-member").is_some(),
+                    "{name} has a member row"
+                );
+            }
+            assert!(!card.contains("??"), "no placeholders remain");
+            assert!(!page.contains("still to come"));
+            assert!(!page.contains("cz-coming"), "no silhouettes remain");
+            // The real reward.
+            assert!(card.contains("head: season-one"));
+            assert!(card.contains("/media/customizations/heads/season-one.svg"));
+            if user.is_none() {
+                // No count line for guests once K = 0.
+                assert!(!card.contains("cz-set-progress"));
+            } else {
+                assert!(card.contains("3 of 6 cleared"));
+            }
+            // Empty by construction — the sweep still genuinely runs at
+            // this instant.
+            for needle in &needles_at(season1::RELEASE_FEB_05) {
+                assert!(!page.contains(needle), "Feb 5 leaked {needle:?} ({auth})");
+            }
+        }
+    }
+
+    /// The Season One card's progress line timeline (DEV-2864),
+    /// signed-in with its own clears (distinct from the timeline test's
+    /// facts): the count follows base-tier clears; a hard-only moment
+    /// clear never counts (the award predicate is base-only); guests
+    /// see only "K still to come" while K > 0 and no line at all once
+    /// K = 0.
+    #[test]
+    fn season1_set_card_progress_line() {
+        use crate::customizations::season1;
+        let user = test_user();
+        let no_clears: HashSet<(String, String)> = HashSet::new();
+        let no_challenge_clears: HashSet<String> = HashSet::new();
+        let render = |challenge_clears: &HashSet<String>,
+                      moment_clears: &HashSet<(String, String)>,
+                      now: chrono::DateTime<chrono::Utc>| {
+            achievements_body(
+                Some(&user),
+                &HashSet::new(),
+                &HashSet::new(),
+                season1_challenges(),
+                season1_moments(),
+                crate::customizations::sets::production_registry(),
+                challenge_clears,
+                moment_clears,
+                now,
+            )
+            .into_string()
+        };
+        fn card_of(page: &str) -> &str {
+            set_card_html(sets_section(page), "Season One")
+        }
+
+        // Jan 1, no clears: 0 of 6, the released member Locked.
+        let page = render(&no_challenge_clears, &no_clears, season1::RELEASE_JAN_01);
+        let card = card_of(&page);
+        assert!(card.contains("0 of 6 cleared · 5 still to come"));
+        assert!(member_row_html(card, "Survive the Box").contains("badge\">Locked"));
+
+        // Jan 1, one clear: the count and the row badge both move.
+        let one: HashSet<String> = ["survive_box".to_string()].into();
+        let page = render(&one, &no_clears, season1::RELEASE_JAN_01);
+        let card = card_of(&page);
+        assert!(card.contains("1 of 6 cleared · 5 still to come"));
+        assert!(member_row_html(card, "Survive the Box").contains("badge ok\">Unlocked"));
+
+        // Jan 8, the challenge clear + the giant_slayer BASE clear: 2 of
+        // 6. A HARD-only variant keeps the row Locked and the count at
+        // 1 (the award predicate is base-only).
+        let base_moment: HashSet<(String, String)> =
+            [("giant_slayer".to_string(), "base".to_string())].into();
+        let page = render(&one, &base_moment, season1::RELEASE_JAN_08);
+        let card = card_of(&page);
+        assert!(card.contains("2 of 6 cleared · 4 still to come"));
+        assert!(member_row_html(card, "Giant Slayer").contains("badge ok\">Unlocked"));
+
+        let hard_moment: HashSet<(String, String)> =
+            [("giant_slayer".to_string(), "hard".to_string())].into();
+        let page = render(&one, &hard_moment, season1::RELEASE_JAN_08);
+        let card = card_of(&page);
+        assert!(card.contains("1 of 6 cleared · 4 still to come"));
+        assert!(member_row_html(card, "Giant Slayer").contains("badge\">Locked"));
+
+        // Feb 5, all six base clears: 6 of 6, no "still to come".
+        let all: HashSet<String> = ["survive_box", "max_snake", "corners_frame"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let all_moments: HashSet<(String, String)> = [
+            ("giant_slayer", "base"),
+            ("clean_sweep", "base"),
+            ("double_kill", "base"),
+        ]
+        .into_iter()
+        .map(|(slug, tier)| (slug.to_string(), tier.to_string()))
+        .collect();
+        let page = render(&all, &all_moments, season1::RELEASE_FEB_05);
+        let card = card_of(&page);
+        assert!(card.contains("6 of 6 cleared"));
+        assert!(!card.contains("still to come"));
+
+        // Guests: "K still to come" while K > 0, no cleared count; no
+        // line at all once K = 0 (today's behavior).
+        let guest = |now: chrono::DateTime<chrono::Utc>| {
+            achievements_body(
+                None,
+                &HashSet::new(),
+                &HashSet::new(),
+                season1_challenges(),
+                season1_moments(),
+                crate::customizations::sets::production_registry(),
+                &no_challenge_clears,
+                &no_clears,
+                now,
+            )
+            .into_string()
+        };
+        let guest_jan_1 = guest(season1::RELEASE_JAN_01);
+        let guest_card = card_of(&guest_jan_1);
+        assert!(guest_card.contains("5 still to come"));
+        assert!(!guest_card.contains("of 6 cleared"));
+        let guest_feb_5 = guest(season1::RELEASE_FEB_05);
+        let guest_card = card_of(&guest_feb_5);
+        assert!(!guest_card.contains("cz-set-progress"));
     }
 
     /// Base-tier challenge clears only — the exact predicate the award

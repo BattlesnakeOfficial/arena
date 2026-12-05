@@ -126,7 +126,7 @@ pub fn claim_options() -> Markup {
                 strong { "With GitHub: " }
                 "it links automatically when you sign in here with the same GitHub "
                 "account. Nothing came over? "
-                a href="/auth/github" { "Sign in with GitHub again" }
+                a href="/login" { "Sign in again" }
                 "."
             }
             li {
@@ -971,7 +971,7 @@ mod tests {
         let page = profile_html(&app, &cookie).await;
         assert!(page.contains(PROMPT_TITLE));
         for target in [
-            r#"href="/auth/github""#,
+            r#"href="/login""#,
             r#"href="/claim""#,
             r#"href="/claim/email""#,
             r#"action="/claim/dismiss-prompt""#,

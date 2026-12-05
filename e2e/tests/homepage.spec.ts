@@ -57,7 +57,7 @@ test.describe('Homepage - Authenticated User', () => {
     await authenticatedPage.goto('/');
 
     // Sign-in link should NOT be visible anywhere for authenticated users
-    await expect(authenticatedPage.getByRole('link', { name: 'Sign in with GitHub' })).not.toBeVisible();
+    await expect(authenticatedPage.getByRole('link', { name: 'Sign in', exact: true })).not.toBeVisible();
   });
 });
 
