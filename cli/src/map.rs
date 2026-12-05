@@ -270,6 +270,17 @@ Board Sizes (WxH): 11x11
 Tags: food-placement hazard-placement snake-placement
 ";
 
+    const GOLDEN_HEALING_POOLS: &str = "\
+Name: Healing Pools
+Author: Battlesnake
+Description: A simple map that spawns fixed single cell hazard areas based on the map size.
+Version: 1
+Min Players: 1
+Max Players: 8
+Board Sizes (WxH): 7x7 11x11 19x19
+Tags: hazard-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -295,6 +306,7 @@ Tags: food-placement hazard-placement snake-placement
             "hz_islands_bridges" => GOLDEN_HZ_ISLANDS_BRIDGES,
             "hz_islands_bridges_lg" => GOLDEN_HZ_ISLANDS_BRIDGES_LG,
             "hz_hazard_pits" => GOLDEN_HZ_HAZARD_PITS,
+            "healing_pools" => GOLDEN_HEALING_POOLS,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),
