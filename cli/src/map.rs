@@ -145,6 +145,29 @@ Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
 Tags: hazard-placement
 ";
 
+    const GOLDEN_HZ_SPIRAL: &str = "\
+Name: hz_spiral
+Author: altersaddle
+Description: Generates a dynamic hazard map that grows in a spiral pattern clockwise from a random point on
+ the map. Each 2 turns a new hazard square is added to the map
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
+    const GOLDEN_HZ_SCATTER: &str = "\
+Name: hz_scatter
+Author: 
+Description: Fills the entire board with hazard squares that are set to appear on regular turn schedule. Each square is picked at random.
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
     const GOLDEN_HZ_RIVERS_BRIDGES: &str = "\
 Name: hz_rivers_bridges
 Author: Battlesnake
@@ -261,6 +284,8 @@ Tags: food-placement hazard-placement snake-placement
             "hz_inner_wall" => GOLDEN_HZ_INNER_WALL,
             "hz_rings" => GOLDEN_HZ_RINGS,
             "hz_columns" => GOLDEN_HZ_COLUMNS,
+            "hz_spiral" => GOLDEN_HZ_SPIRAL,
+            "hz_scatter" => GOLDEN_HZ_SCATTER,
             "hz_grow_box" => GOLDEN_HZ_GROW_BOX,
             "hz_expand_box" => GOLDEN_HZ_EXPAND_BOX,
             "hz_expand_scatter" => GOLDEN_HZ_EXPAND_SCATTER,
