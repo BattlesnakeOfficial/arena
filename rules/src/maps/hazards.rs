@@ -5,7 +5,7 @@
 //! through the shared `damage_hazards` stage, not the map.
 
 use crate::maps::meta::{BoardSizes, TAG_HAZARD_PLACEMENT};
-use crate::maps::rng::MapRng;
+use crate::maps::rng::{MapRng, shuffle_slice};
 use crate::maps::standard::StandardMap;
 use crate::maps::{GameMap, MapMeta, MapSettings};
 use crate::types::{BoardState, Point, RulesError};
@@ -27,6 +27,15 @@ pub struct ColumnsHazardsMap;
 /// From a random start point (turn 1), one random side of the hazard
 /// box grows by one row/column every 12 turns until the board is full.
 pub struct DirectionalExpandingBoxMap;
+
+/// Go's `ExpandingBoxMap` — `hz_expand_box`. A random start point
+/// (turn 1), then one full concentric ring every 20 turns.
+pub struct ExpandingBoxMap;
+
+/// Go's `ExpandingScatterMap` — `hz_expand_scatter`. A random start
+/// point (turn 1), then one cell every 2 turns, ring by ring, each
+/// ring's cells in shuffled order.
+pub struct ExpandingScatterMap;
 
 impl GameMap for InnerBorderHazardsMap {
     fn id(&self) -> &'static str {
@@ -320,6 +329,265 @@ impl GameMap for DirectionalExpandingBoxMap {
         }
         Ok(())
     }
+}
+
+impl GameMap for ExpandingBoxMap {
+    fn id(&self) -> &'static str {
+        "hz_expand_box"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_expand_box",
+            author: "",
+            description: "Generates an area of hazard that expands from a random point \
+             on the board outward in concentric rings on a periodic turn schedule.",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: the standard setup, delegated (expand never
+    /// calls `Meta().Validate` — its refusals are exactly the standard
+    /// setup's).
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        StandardMap.setup_board(width, height, snake_ids, settings)
+    }
+
+    /// Go `PostUpdateBoard` (maps/hazards.go), a literal
+    /// transliteration, op for op: the standard food hook first, then
+    /// the ring growth on the 20-turn schedule. The start point is
+    /// re-derived from the same `GetRand(0)` stream on EVERY call — no
+    /// per-game state, by design (Go has none either). Both ranges
+    /// use Width (Go's `Range(2, Width-2)` twice) — kept so a wide,
+    /// short board's `startY` can land off the board, exactly as Go's
+    /// does; the off-board point is pushed raw and later rings are
+    /// clipped by `is_on_board`.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)?;
+
+        let current_turn = board.turn + 1;
+        let start_turn = 1; // first hazard appears on turn 1
+        let spawn_every_n_turns = 20;
+
+        // no-op if we're not on a turn that spawns hazards
+        if (current_turn - start_turn) % spawn_every_n_turns != 0 {
+            return Ok(());
+        }
+
+        // no-op if we have spawned the entire board already — the RAW
+        // hazard-list length (off-board point included; on a wide
+        // board the raw count hits W*H one ring before the on-board
+        // set does — Go's check, kept)
+        if board.hazards.len() == (board.width * board.height) as usize {
+            return Ok(());
+        }
+
+        let mut rng = settings.rand_for(0);
+        let start_x = go_range(&mut *rng, 2, board.width - 2)?;
+        let start_y = go_range(&mut *rng, 2, board.width - 2)?; // Width — Go's
+
+        if current_turn == start_turn {
+            // may be off-board on wide boards — pushed raw, as Go does
+            board.hazards.push(Point::new(start_x, start_y));
+            return Ok(());
+        }
+
+        // determine number of rings in spiral
+        let num_rings = max_int(
+            start_x,
+            &[start_y, board.width - start_x, board.height - start_y],
+        );
+
+        // no-op when iterations exceed the max rings
+        if current_turn / spawn_every_n_turns > num_rings {
+            return Ok(());
+        }
+
+        let ring = current_turn / spawn_every_n_turns - 1;
+        let offset = ring + 1;
+
+        board.hazards.extend(ring_points(
+            board.width,
+            board.height,
+            start_x,
+            start_y,
+            offset,
+        ));
+        Ok(())
+    }
+}
+
+impl GameMap for ExpandingScatterMap {
+    fn id(&self) -> &'static str {
+        "hz_expand_scatter"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_expand_scatter",
+            author: "",
+            description: "Builds an expanding hazard area that grows from a central \
+             point in rings that are randomly filled in on a regular turn \
+             schedule.",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: the standard setup, delegated (scatter never
+    /// calls `Meta().Validate`).
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        StandardMap.setup_board(width, height, snake_ids, settings)
+    }
+
+    /// Go `PostUpdateBoard` (maps/hazards.go), a literal
+    /// transliteration, op for op: the standard food hook first, then
+    /// one scattered cell every 2 turns. The start point is re-derived
+    /// from the same `GetRand(0)` stream on EVERY call; every ring of
+    /// `all_positions` is SHUFFLED on every call (Go shuffles
+    /// unconditionally inside the ring loop — same stream position,
+    /// so the shuffle is deterministic per turn). Both ranges use
+    /// Width (Go's `Range(1, Width-1)` twice), so `startY` can land off
+    /// the board on wide boards — the raw full check then stops the
+    /// scatter one on-board cell short of full, exactly as Go's does.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)?;
+
+        let current_turn = board.turn + 1;
+        let start_turn = 1; // first hazard appears on turn 1
+        let spawn_every_n_turns = 2;
+
+        // no-op if we're not on a turn that spawns hazards
+        if (current_turn - start_turn) % spawn_every_n_turns != 0 {
+            return Ok(());
+        }
+
+        // no-op if we have spawned the entire board already — the RAW
+        // hazard-list length (off-board point included — Go's check,
+        // kept; with an on-board count the 19x11 off-board start would
+        // fill its 209th cell, diverging from Go)
+        if board.hazards.len() == (board.width * board.height) as usize {
+            return Ok(());
+        }
+
+        let mut rng = settings.rand_for(0);
+        let start_x = go_range(&mut *rng, 1, board.width - 1)?;
+        let start_y = go_range(&mut *rng, 1, board.width - 1)?; // Width — Go's
+
+        if current_turn == start_turn {
+            // may be off-board on wide boards — pushed raw, as Go does
+            board.hazards.push(Point::new(start_x, start_y));
+            return Ok(());
+        }
+
+        // determine number of rings in spiral
+        let num_rings = max_int(
+            start_x,
+            &[start_y, board.width - start_x, board.height - start_y],
+        );
+
+        let mut all_positions: Vec<Point> = Vec::new();
+        for ring in 0..num_rings {
+            let mut positions = ring_points(board.width, board.height, start_x, start_y, ring + 1);
+            // shuffle the positions so they are added scattered/randomly
+            shuffle_slice(&mut *rng, &mut positions);
+            all_positions.extend(positions);
+        }
+
+        let chosen = (current_turn / spawn_every_n_turns - 1) as usize;
+        let chosen_point = all_positions.get(chosen).ok_or_else(|| {
+            RulesError::Ruleset(format!(
+                "hz_expand_scatter: no position {chosen} of {}",
+                all_positions.len()
+            ))
+        })?;
+        board.hazards.push(*chosen_point);
+        Ok(())
+    }
+}
+
+/// Go's `maxInt` (maps/helpers.go): the max of `n1` and `rest`.
+/// `pub(crate)` with DEV-2792's signature so its `hz_spiral` port can
+/// reuse it.
+pub(crate) fn max_int(n1: i32, rest: &[i32]) -> i32 {
+    let mut max = n1;
+    for &v in rest {
+        if v > max {
+            max = v;
+        }
+    }
+    max
+}
+
+/// Go's `isOnBoard` (maps/helpers.go): `x`/`y` inside `[0, w)` / `[0, h)`.
+/// `pub(crate)` with DEV-2792's signature so its `hz_spiral` port can
+/// reuse it.
+pub(crate) fn is_on_board(w: i32, h: i32, x: i32, y: i32) -> bool {
+    if x >= w || x < 0 {
+        return false;
+    }
+    if y >= h || y < 0 {
+        return false;
+    }
+    true
+}
+
+/// The on-board cells of the square ring at Chebyshev distance
+/// `offset` around (`start_x`, `start_y`), in Go's literal loop
+/// order: `x` from `start_x-offset` to `start_x+offset` (outer), `y`
+/// from `start_y-offset` to `start_y+offset` (inner), keeping cells
+/// where `is_on_board` and Go's verbatim predicate
+/// `((x == sx-o || x == sx+o) && sy-o <= y <= sy+o)
+/// || ((y == sy-o || y == sy+o) && sx-o <= x <= sx+o)`. Go inlines
+/// this loop twice (`ExpandingBoxMap` and `ExpandingScatterMap`).
+/// A ring around an arbitrary centre, clipped to the board, with no
+/// errors — a different shape from `draw_ring` (an inset ring
+/// relative to the board edges with its own error guards); neither
+/// replaces the other.
+fn ring_points(width: i32, height: i32, start_x: i32, start_y: i32, offset: i32) -> Vec<Point> {
+    let mut ring = Vec::new();
+    for x in start_x - offset..=start_x + offset {
+        for y in start_y - offset..=start_y + offset {
+            if is_on_board(width, height, x, y)
+                && (((x == start_x - offset || x == start_x + offset)
+                    && y >= start_y - offset
+                    && y <= start_y + offset)
+                    || ((y == start_y - offset || y == start_y + offset)
+                        && x >= start_x - offset
+                        && x <= start_x + offset))
+            {
+                ring.push(Point::new(x, y));
+            }
+        }
+    }
+    ring
 }
 
 /// Go's `Rand.Range(min, max)` (inclusive): checks `max < min` FIRST,
@@ -1085,5 +1353,568 @@ mod tests {
         assert_eq!(m.max_players, 16);
         assert_eq!(m.board_sizes, BoardSizes::Odd { min: 7, max: 25 });
         assert_eq!(m.tags, &[TAG_HAZARD_PLACEMENT]);
+    }
+
+    // -------------------------------------------------------------------
+    // `hz_expand_box` / `hz_expand_scatter` (DEV-2815) — Go's
+    // `ExpandingBoxMap` and `ExpandingScatterMap`
+    // -------------------------------------------------------------------
+
+    /// Chebyshev distance from `start` to (`x`, `y`) — the box/scatter
+    /// rings are its level sets (test-local helper).
+    fn cheb(start: Point, x: i32, y: i32) -> i32 {
+        (start.x - x).abs().max((start.y - y).abs())
+    }
+
+    /// R1 — Go-test port (invariant, `Seeded`). Ports Go's
+    /// `TestExpandingBoxMap`: `WithSeed(2)`, an 11x11 board with NO
+    /// snakes (Go's `NewBoardState(11,11)` never calls
+    /// `InitializeSnakes`), `state.Turn = i; PostUpdateBoard` for 1000
+    /// iterations — the turn is SET, never incremented, exactly as Go
+    /// does — then 121 hazards.
+    ///
+    /// `Seeded(2)` is ChaCha8, not Go's `math/rand` seed 2. The
+    /// property, "eventually fills 11x11", holds for any seed on a
+    /// square board, which is why Go's assertion ports unchanged.
+    #[test]
+    fn expanding_box_map_fills_the_board() {
+        let s = settings(MapRand::Seeded(2));
+        let mut board = ExpandingBoxMap.setup_board(11, 11, &[], &s).unwrap();
+        for i in 0..1000 {
+            board.turn = i;
+            ExpandingBoxMap.post_update_board(&mut board, &s).unwrap();
+        }
+        assert!(!board.hazards.is_empty());
+        assert_eq!(
+            board.hazards.len(),
+            121,
+            "hazards should eventually fill the entire map"
+        );
+    }
+
+    /// R1 — Go-test port (invariant, `Seeded`). Ports Go's
+    /// `TestExpandingScatterMap` with the same shape (turn SET, never
+    /// incremented; 121 hazards on 11x11). `Seeded(2)` is ChaCha8, not
+    /// Go's seed 2 — the "eventually fills" property holds for any
+    /// seed on a square board.
+    #[test]
+    fn expanding_scatter_map_fills_the_board() {
+        let s = settings(MapRand::Seeded(2));
+        let mut board = ExpandingScatterMap.setup_board(11, 11, &[], &s).unwrap();
+        for i in 0..1000 {
+            board.turn = i;
+            ExpandingScatterMap
+                .post_update_board(&mut board, &s)
+                .unwrap();
+        }
+        assert!(!board.hazards.is_empty());
+        assert_eq!(
+            board.hazards.len(),
+            121,
+            "hazards should eventually fill the entire map"
+        );
+    }
+
+    /// R2 — exact (MinRand, hand-derived and cross-checked against Go
+    /// runs at 87e094e): the start and the first ring on 11x11. Frame 1
+    /// lays `(2,2)` (both `Range(2, 9)` draws return the min); frame 21
+    /// adds ring 1 — the 3x3 perimeter around the start, in Go's loop
+    /// order (x outer, y inner). An off-turn call leaves the hazards
+    /// unchanged (the schedule no-op).
+    #[test]
+    fn expand_box_exact_min_steps_match_go() {
+        let s = settings(MapRand::Min);
+        let mut board = ExpandingBoxMap.setup_board(11, 11, &[], &s).unwrap();
+
+        let step_to = |t: i32, board: &mut BoardState| {
+            board.turn = t - 1;
+            ExpandingBoxMap.post_update_board(board, &s).unwrap();
+        };
+
+        step_to(1, &mut board);
+        assert_eq!(pts(&board.hazards), [(2, 2)], "turn 1: the start point");
+
+        step_to(21, &mut board);
+        assert_eq!(
+            pts(&board.hazards),
+            [
+                (2, 2),
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (2, 1),
+                (2, 3),
+                (3, 1),
+                (3, 2),
+                (3, 3)
+            ],
+            "turn 21: ring 1, Go's loop order"
+        );
+
+        // Off-turn: current_turn 6 is not on the 20-turn schedule.
+        let before = board.hazards.clone();
+        board.turn = 5;
+        ExpandingBoxMap.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards, before, "turn 6: off-schedule no-op");
+    }
+
+    /// R2 — exact (Min/MaxRand, cross-checked against Go): the first
+    /// three cells. Min 11x11: the start `(1,1)`, then `all_positions`
+    /// (ring 1 unshuffled under MinRand — Go's MinRand.Shuffle is a
+    /// no-op) in loop order, one cell per odd turn. Max 7x7: the start
+    /// `(6,6)`, and MaxRand's rotate-by-one shuffle moves ring 1's
+    /// second cell to the front. An off-turn call changes nothing.
+    #[test]
+    fn expand_scatter_exact_steps_and_off_turn_noop_match_go() {
+        // Min 11x11: start (1,1); ring 1's loop order is
+        // (0,0),(0,1),(0,2),(1,0),(1,2),(2,0),(2,1),(2,2).
+        let s = settings(MapRand::Min);
+        let mut board = ExpandingScatterMap.setup_board(11, 11, &[], &s).unwrap();
+
+        board.turn = 0; // current_turn 1
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(pts(&board.hazards), [(1, 1)], "turn 1: the start point");
+
+        board.turn = 2; // current_turn 3: chosen 0
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(pts(&board.hazards), [(1, 1), (0, 0)], "turn 3: first cell");
+
+        board.turn = 4; // current_turn 5: chosen 1
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(
+            pts(&board.hazards),
+            [(1, 1), (0, 0), (0, 1)],
+            "turn 5: second cell"
+        );
+
+        // Off-turn: current_turn 4 is even — not on the 2-turn schedule.
+        let before = board.hazards.clone();
+        board.turn = 3;
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(board.hazards, before, "turn 4: off-schedule no-op");
+
+        // Max 7x7: start (6,6); ring 1 is (5,5),(5,6),(6,5) in loop
+        // order, and MaxRand's shuffle rotates it to
+        // (5,6),(6,5),(5,5).
+        let s = settings(MapRand::Max);
+        let mut board = ExpandingScatterMap.setup_board(7, 7, &[], &s).unwrap();
+
+        board.turn = 0;
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(pts(&board.hazards), [(6, 6)], "turn 1: the MaxRand start");
+
+        board.turn = 2;
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(pts(&board.hazards), [(6, 6), (5, 6)], "turn 3: first cell");
+
+        board.turn = 4;
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(
+            pts(&board.hazards),
+            [(6, 6), (5, 6), (6, 5)],
+            "turn 5: second cell"
+        );
+    }
+
+    /// R3 — invariant (`Seeded`), the box's half: drive the hooks-only
+    /// loop (setup with ZERO snakes, so assertions isolate the hazard
+    /// logic) with incrementing `board.turn` to one full period past
+    /// full, asserting the growth invariants at every turn:
+    ///
+    /// * Hazards change only on schedule turns `(turn + 1 - 1) % 20 == 0`.
+    /// * The first hazard appears at `board.turn == 0`, inside Go's
+    ///   `Range` bounds `[2, W-2] × [2, W-2]` — BOTH use Width (Go's
+    ///   quirk), so the start can be off-board when `H < W`.
+    /// * After the step at frame `20k+1`, the on-board set equals all
+    ///   on-board cells within Chebyshev distance `k` of the start
+    ///   (saturating to the whole board past the farthest distance).
+    /// * On-board hazards never repeat a point; the raw count is the
+    ///   on-board count plus the off-board start (0 or 1 entries).
+    /// * The last raw-count change is exactly at `20*maxdist+1`, and
+    ///   the terminal counts are raw `W*H` (on-board start) or raw
+    ///   `W*H + 1` with on-board `W*H` (off-board start) — the later
+    ///   schedule turns are no-ops (the raw-full check, or the
+    ///   ring-exceeded check for off-board starts).
+    fn expanding_box_progression_invariants(seed: u64, width: i32, height: i32) {
+        let s = settings(MapRand::Seeded(seed));
+        let mut board = ExpandingBoxMap.setup_board(width, height, &[], &s).unwrap();
+        assert!(board.hazards.is_empty(), "setup lays no hazards");
+
+        // Frame 1: the start point (raw — may be off-board on wide boards).
+        board.turn = 0;
+        ExpandingBoxMap.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards.len(), 1, "frame 1 lays exactly the start");
+        let start = board.hazards[0];
+        assert!(
+            (2..=width - 2).contains(&start.x) && (2..=width - 2).contains(&start.y),
+            "seed {seed} {width}x{height}: start ({},{}) outside Go's Range bounds \
+             (both use Width)",
+            start.x,
+            start.y
+        );
+        let start_on_board = is_on_board(width, height, start.x, start.y);
+
+        // The farthest on-board Chebyshev distance from the start — the
+        // last ring with on-board cells; full happens at 20*maxdist+1.
+        let max_dist = (0..width)
+            .flat_map(|x| (0..height).map(move |y| cheb(start, x, y)))
+            .max()
+            .unwrap();
+        let full_turn = 20 * max_dist + 1;
+        let final_turn = full_turn + 20; // one period past full
+
+        let on_board_count = |hazards: &[Point]| -> usize {
+            hazards
+                .iter()
+                .filter(|p| is_on_board(width, height, p.x, p.y))
+                .count()
+        };
+
+        let mut prev = board.hazards.clone();
+        let mut last_change_turn = 1;
+        for current_turn in 2..=final_turn {
+            board.turn = current_turn - 1;
+            ExpandingBoxMap
+                .post_update_board(&mut board, &s)
+                .unwrap_or_else(|e| {
+                    panic!("seed {seed} {width}x{height} turn {current_turn}: {e}")
+                });
+
+            let on_schedule = (current_turn - 1) % 20 == 0;
+            if !on_schedule {
+                assert_eq!(
+                    board.hazards, prev,
+                    "seed {seed} {width}x{height} turn {current_turn}: \
+                     hazards changed off-schedule"
+                );
+                continue;
+            }
+
+            // After the step at frame 20k+1: the on-board set equals all
+            // on-board cells within Chebyshev distance k of the start.
+            let k = (current_turn - 1) / 20;
+            let mut expected: Vec<(i32, i32)> = (0..width)
+                .flat_map(|x| (0..height).map(move |y| (x, y)))
+                .filter(|&(x, y)| cheb(start, x, y) <= k)
+                .collect();
+            let mut actual: Vec<(i32, i32)> = board
+                .hazards
+                .iter()
+                .filter(|p| is_on_board(width, height, p.x, p.y))
+                .map(|p| (p.x, p.y))
+                .collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(
+                actual, expected,
+                "seed {seed} {width}x{height} turn {current_turn}: on-board set \
+                 != cells within distance {k} of ({},{})",
+                start.x, start.y
+            );
+
+            // No duplicate on-board points; the raw count is the
+            // on-board count plus the off-board start (0 or 1).
+            let mut unique = actual.clone();
+            unique.dedup();
+            assert_eq!(
+                unique.len(),
+                actual.len(),
+                "seed {seed} {width}x{height} turn {current_turn}: repeated point"
+            );
+            let off_board_entries = if start_on_board { 0 } else { 1 };
+            assert_eq!(
+                board.hazards.len(),
+                actual.len() + off_board_entries,
+                "seed {seed} {width}x{height} turn {current_turn}: raw count"
+            );
+
+            if board.hazards != prev {
+                last_change_turn = current_turn;
+            }
+            prev = board.hazards.clone();
+        }
+
+        // The last growth is exactly the full turn; the terminal counts
+        // follow the start's on-board-ness (Go's raw-full quirk).
+        assert_eq!(
+            last_change_turn, full_turn,
+            "seed {seed} {width}x{height}: the last growth was not the full turn"
+        );
+        let terminal_on_board = on_board_count(&board.hazards);
+        if start_on_board {
+            assert_eq!(board.hazards.len(), (width * height) as usize);
+            assert_eq!(terminal_on_board, (width * height) as usize);
+        } else {
+            // Only possible when H < W (start_y drawn from Width's range).
+            assert!(height < width, "off-board start on a tall board?");
+            assert_eq!(board.hazards.len(), (width * height) as usize + 1);
+            assert_eq!(terminal_on_board, (width * height) as usize);
+        }
+    }
+
+    /// R3 — invariant (`Seeded`), the box's half: seeds 0..64 and
+    /// the fixture sizes (including the non-square shapes where the
+    /// Width-for-Y quirk shows up, and 4x4/5x5 — the smallest boards
+    /// whose `Range` bounds are legal, covering `go_range` there).
+    #[test]
+    fn expand_box_seeded_invariants_hold() {
+        for seed in 0..64u64 {
+            for (w, h) in [
+                (7, 7),
+                (11, 11),
+                (25, 25),
+                (8, 8),
+                (19, 11),
+                (11, 19),
+                (5, 5),
+                (4, 4),
+            ] {
+                expanding_box_progression_invariants(seed, w, h);
+            }
+        }
+    }
+
+    /// R3 — invariant (`Seeded`), the scatter's half: the same seeds and
+    /// sizes, with the scatter's own invariants:
+    ///
+    /// * Hazards change only on schedule turns `(turn + 1 - 1) % 2 == 0`.
+    /// * The first hazard appears at `board.turn == 0`, inside Go's
+    ///   `Range` bounds `[1, W-1] × [1, W-1]` — BOTH use Width.
+    /// * Each spawn turn before the terminal state adds exactly one
+    ///   point; a schedule turn that adds nothing must be at the
+    ///   terminal raw count `W*H` (the raw-full check fired).
+    /// * Chebyshev distance from the start doesn't decrease along
+    ///   `hazards[1..]` — the ring-by-ring `all_positions` order.
+    /// * The last spawn is exactly at frame `2*W*H - 1`; the terminal
+    ///   on-board count is `W*H` (on-board start) or `W*H - 1` with raw
+    ///   `W*H` (off-board start — one cell never fills, Go's quirk).
+    fn expanding_scatter_progression_invariants(seed: u64, width: i32, height: i32) {
+        let s = settings(MapRand::Seeded(seed));
+        let mut board = ExpandingScatterMap
+            .setup_board(width, height, &[], &s)
+            .unwrap();
+        assert!(board.hazards.is_empty(), "setup lays no hazards");
+        let raw_full = (width * height) as usize;
+
+        // Frame 1: the start point (raw — may be off-board on wide boards).
+        board.turn = 0;
+        ExpandingScatterMap
+            .post_update_board(&mut board, &s)
+            .unwrap();
+        assert_eq!(board.hazards.len(), 1, "frame 1 lays exactly the start");
+        let start = board.hazards[0];
+        assert!(
+            (1..=width - 1).contains(&start.x) && (1..=width - 1).contains(&start.y),
+            "seed {seed} {width}x{height}: start ({},{}) outside Go's Range bounds \
+             (both use Width)",
+            start.x,
+            start.y
+        );
+        let start_on_board = is_on_board(width, height, start.x, start.y);
+
+        // The last spawn is at frame 2*W*H - 1; one period past is +2.
+        let last_spawn_turn = 2 * raw_full as i32 - 1;
+        let final_turn = last_spawn_turn + 2;
+
+        let on_board_count = |hazards: &[Point]| -> usize {
+            hazards
+                .iter()
+                .filter(|p| is_on_board(width, height, p.x, p.y))
+                .count()
+        };
+
+        let mut prev = board.hazards.clone();
+        let mut last_change_turn = 1;
+        for current_turn in 2..=final_turn {
+            board.turn = current_turn - 1;
+            ExpandingScatterMap
+                .post_update_board(&mut board, &s)
+                .unwrap_or_else(|e| {
+                    panic!("seed {seed} {width}x{height} turn {current_turn}: {e}")
+                });
+
+            let on_schedule = (current_turn - 1) % 2 == 0;
+            if !on_schedule {
+                assert_eq!(
+                    board.hazards, prev,
+                    "seed {seed} {width}x{height} turn {current_turn}: \
+                     hazards changed off-schedule"
+                );
+                continue;
+            }
+
+            if board.hazards.len() > prev.len() {
+                last_change_turn = current_turn;
+                assert_eq!(
+                    board.hazards.len(),
+                    prev.len() + 1,
+                    "seed {seed} {width}x{height} turn {current_turn}: \
+                     a spawn must add exactly one point"
+                );
+            } else {
+                // A no-op schedule turn is legal only at the terminal
+                // raw count — the raw-full check fired.
+                assert_eq!(
+                    board.hazards.len(),
+                    raw_full,
+                    "seed {seed} {width}x{height} turn {current_turn}: \
+                     no-op before the board is full"
+                );
+            }
+
+            // Chebyshev distance from the start doesn't decrease along
+            // hazards[1..] (the ring-by-ring all_positions order).
+            let distances: Vec<i32> = board
+                .hazards
+                .iter()
+                .map(|p| cheb(start, p.x, p.y))
+                .collect();
+            assert!(
+                distances.windows(2).skip(1).all(|w| w[0] <= w[1]),
+                "seed {seed} {width}x{height} turn {current_turn}: distance \
+                 decreased along hazards[1..]: {distances:?}"
+            );
+
+            // No duplicate on-board points; the raw count is the
+            // on-board count plus the off-board start (0 or 1).
+            let actual: Vec<(i32, i32)> = board
+                .hazards
+                .iter()
+                .filter(|p| is_on_board(width, height, p.x, p.y))
+                .map(|p| (p.x, p.y))
+                .collect();
+            let mut unique = actual.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(
+                unique.len(),
+                actual.len(),
+                "seed {seed} {width}x{height} turn {current_turn}: repeated point"
+            );
+            let off_board_entries = if start_on_board { 0 } else { 1 };
+            assert_eq!(
+                board.hazards.len(),
+                actual.len() + off_board_entries,
+                "seed {seed} {width}x{height} turn {current_turn}: raw count"
+            );
+
+            prev = board.hazards.clone();
+        }
+
+        // The last spawn is exactly at 2*W*H - 1; the terminal counts
+        // follow the start's on-board-ness.
+        assert_eq!(
+            last_change_turn, last_spawn_turn,
+            "seed {seed} {width}x{height}: the last spawn was not 2*W*H - 1"
+        );
+        let terminal_on_board = on_board_count(&board.hazards);
+        assert_eq!(
+            board.hazards.len(),
+            raw_full,
+            "seed {seed} {width}x{height}: terminal raw count"
+        );
+        if start_on_board {
+            assert_eq!(terminal_on_board, raw_full);
+        } else {
+            // Only possible when H < W (start_y drawn from Width's range).
+            assert!(height < width, "off-board start on a tall board?");
+            assert_eq!(terminal_on_board, raw_full - 1, "one cell never fills");
+        }
+    }
+
+    /// R3 — invariant (`Seeded`), the scatter's half: seeds 0..64 and
+    /// the fixture sizes (4x4/5x5 cover the smallest legal ranges —
+    /// no `Err` is ever returned, which covers the `.get()` guard and
+    /// `go_range` there).
+    #[test]
+    fn expand_scatter_seeded_invariants_hold() {
+        for seed in 0..64u64 {
+            for (w, h) in [
+                (7, 7),
+                (11, 11),
+                (25, 25),
+                (8, 8),
+                (19, 11),
+                (11, 19),
+                (5, 5),
+                (4, 4),
+            ] {
+                expanding_scatter_progression_invariants(seed, w, h);
+            }
+        }
+    }
+
+    /// R5 — exact (Min): `setup_board` is the standard setup (same
+    /// snakes, same food, no hazards) and inherits its refusals — the
+    /// 16-snake `TooManySnakes` cap. No `MapMeta::validate` call
+    /// exists (neither map calls `Meta().Validate`; grep'd in the
+    /// gates step — see the PR).
+    #[test]
+    fn expanding_maps_setup_delegate_to_standard() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+
+        for map in [&ExpandingBoxMap as &dyn GameMap, &ExpandingScatterMap] {
+            let expected = StandardMap.setup_board(11, 11, &ids, &s).unwrap();
+            let actual = map.setup_board(11, 11, &ids, &s).unwrap();
+            assert_eq!(actual, expected, "{}", map.id());
+            assert!(
+                actual.hazards.is_empty(),
+                "{}: setup lays no hazards",
+                map.id()
+            );
+
+            let seventeen: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+            let err = map.setup_board(11, 11, &seventeen, &s).unwrap_err();
+            assert_eq!(err, RulesError::TooManySnakes, "{}", map.id());
+        }
+    }
+
+    /// R6 — exact: each map's `meta()` equals Go's `maps/hazards.go`
+    /// values (no Author — `map info` prints an empty author line).
+    #[test]
+    fn expanding_maps_metadata_matches_go() {
+        let cases: [(&dyn GameMap, &str, &str); 2] = [
+            (
+                &ExpandingBoxMap,
+                "hz_expand_box",
+                "Generates an area of hazard that expands from a random point \
+                 on the board outward in concentric rings on a periodic turn \
+                 schedule.",
+            ),
+            (
+                &ExpandingScatterMap,
+                "hz_expand_scatter",
+                "Builds an expanding hazard area that grows from a central point \
+                 in rings that are randomly filled in on a regular turn \
+                 schedule.",
+            ),
+        ];
+        for (map, id, description) in cases {
+            let m = map.meta();
+            assert_eq!(map.id(), id);
+            assert_eq!(m.name, id);
+            assert_eq!(m.author, "");
+            assert_eq!(m.description, description);
+            assert_eq!(m.version, 2);
+            assert_eq!(m.min_players, 1);
+            assert_eq!(m.max_players, 16);
+            assert_eq!(m.board_sizes, BoardSizes::Odd { min: 7, max: 25 });
+            assert_eq!(m.tags, &[TAG_HAZARD_PLACEMENT]);
+        }
     }
 }

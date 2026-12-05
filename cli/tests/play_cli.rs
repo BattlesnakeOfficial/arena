@@ -1128,69 +1128,99 @@ fn hazard_pits_shrink_zero_errors_with_go_panic_text() {
 
 // --- DEV-2793: hz_grow_box ---
 
-/// A full `-m hz_grow_box` game against the localhost MockSnake (which
-/// answers CYCLE[turn % 4] for every snake, so both snakes square-walk
-/// from their starts): exit 0, a completion line, a clean transport
-/// (the lowercase `request to` form and the non-ok check — MockSnake
-/// closes every connection, so a keep-alive pooling bug would show),
-/// and a non-empty hazards point list in the `-v` viewmap
-/// (`Hazards ░: [{` — actual points, not bare glyph presence; the
-/// start point appears at turn 1 and 16 turns cover the growths at
-/// 1 and 13).
+/// A full `-m hz_grow_box` / `hz_expand_box` / `hz_expand_scatter`
+/// game against the localhost MockSnake (which answers CYCLE[turn % 4]
+/// for every snake, so both snakes square-walk from their starts):
+/// exit 0, a completion line, a clean transport (the lowercase
+/// `request to` form and the non-ok check — MockSnake closes every
+/// connection, so a keep-alive pooling bug would show), and a
+/// non-empty hazards point list in the `-v` viewmap (`Hazards ░: [{` —
+/// actual points, not bare glyph presence; the growth frames are 1
+/// and 13 for `grow_box`, 1 and 21 for `expand_box`, and every odd
+/// turn for `expand_scatter`, whose 16 turns grow 8 cells).
 #[test]
 fn growing_hazard_map_games_complete_and_render_hazards() {
-    let snake = MockSnake::spawn();
-    let out = run_play(
-        &[
-            "play",
-            "-m",
-            "hz_grow_box",
-            "-n",
-            "A",
-            "-u",
-            &snake.url(),
-            "-n",
-            "B",
-            "-u",
-            &snake.url(),
-            "-r",
-            "42",
-            "--max-turns",
-            "16",
-            "-v",
-        ],
-        &[],
-    );
-    assert_eq!(out.status, 0, "{}", out.stderr);
-    assert!(
-        out.stderr.contains("Game completed after"),
-        "no completion line:\n{}",
-        out.stderr
-    );
-    assert!(
-        !out.stderr.to_lowercase().contains("request to"),
-        "{}",
-        out.stderr
-    );
-    assert!(
-        !out.stderr.contains("Got non-ok status code from"),
-        "{}",
-        out.stderr
-    );
-    assert!(
-        out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
-        "no non-empty hazards point list in the viewmap:\n{}",
-        out.stdout
-    );
+    for map_id in ["hz_grow_box", "hz_expand_box", "hz_expand_scatter"] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "16",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Got non-ok status code from"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+
+        // The per-run strengthening (arena#398 review carry-over):
+        // the exact completion line — N captured from a real run of
+        // these exact arguments, never derived by hand (grow_box;
+        // expand_box's next ring lands at turn 21, past the 16-turn
+        // cap, so its row pins the same line) — or, where the map
+        // grows past the turn-1 start within 16 turns, a `Hazards ░:`
+        // line with at least two points (expand_scatter: one cell
+        // every 2 turns).
+        if map_id == "hz_expand_scatter" {
+            assert!(
+                out.stdout
+                    .lines()
+                    .any(|l| l.starts_with("Hazards ░: [{") && l.matches('{').count() >= 2),
+                "{map_id}: no Hazards line with 2+ points in the viewmap:\n{}",
+                out.stdout
+            );
+        } else {
+            assert!(
+                out.stderr.contains("Game completed after 16 turns"),
+                "{map_id}: the exact completion line is wrong — capture N from this run:\n{}",
+                out.stderr
+            );
+        }
+    }
 }
 
-/// DEV-2793: hz_grow_box on a 3-wide/tall board errors exactly where
-/// Go's CLI dies — Go's seeded `Range(2, 1)` panics with `invalid
-/// argument to Intn` in the turn-0 post hook (verified against the
-/// generator at 87e094e with seed 7 on 3x3, 11x3 and 3x11: the panic
-/// lands after /start and the first move round). Arena errors instead
-/// of panicking (E4): exit 1, the merged wrapper + Go's panic text
-/// exactly once, and never a Rust panic message.
+/// DEV-2793/DEV-2815: `hz_grow_box` and `hz_expand_box` on 3-wide/tall
+/// boards error exactly where Go's CLI dies — Go's seeded
+/// `Range(2, 1)` panics with `invalid argument to Intn` in the turn-0
+/// post hook (verified against the generator at 87e094e with seed 7:
+/// `grow_box` panics at 3x3, 11x3 and 3x11 — it uses Width and Height;
+/// `expand_box` panics at 3x3 and 3x11 but RUNS at 11x3, because BOTH
+/// its ranges use Width, so a 3-tall board never narrows them — the
+/// panic lands after /start and the first move round). Arena errors
+/// instead of panicking (E4): exit 1, the merged wrapper + Go's panic
+/// text exactly once, and never a Rust panic message.
 #[test]
 fn tiny_board_growing_maps_error_like_go() {
     let snake = MockSnake::spawn();
@@ -1219,6 +1249,70 @@ fn tiny_board_growing_maps_error_like_go() {
     );
     assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
     assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+
+    // DEV-2815: expand_box at 3x11 — Width is 3, so both ranges are
+    // `Range(2, 1)` and the turn-0 post hook errors with Go's panic
+    // text (verified: `go run . -map hz_expand_box -width 3 -height 11
+    // -snakes 1 -turns 2 -rand 7` dies with `invalid argument to
+    // Intn`).
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_expand_box",
+            "-W",
+            "3",
+            "-H",
+            "11",
+            "-u",
+            &snake.url(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stderr
+            .matches("Error post-updating board with game map: invalid argument to Intn")
+            .count(),
+        1,
+        "the merged wrapper + Go's panic text, exactly once:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+
+    // DEV-2815: expand_box at 11x3 RUNS — both Y ranges use Width
+    // (Go's quirk, kept), so a 3-tall board never narrows them (same
+    // verified generator run: 11x3 with seed 7 completes).
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_expand_box",
+            "-W",
+            "11",
+            "-H",
+            "3",
+            "-r",
+            "7",
+            "--max-turns",
+            "5",
+            "-u",
+            &snake.url(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("invalid argument to Intn"),
+        "{}",
+        out.stderr
+    );
 }
 
 /// Same `-r` replays byte-identically for a hazard_pits map game

@@ -550,6 +550,49 @@ fn go_fixture_files_match_the_driver() {
             "hz_columns_7x7_setup_min.json",
             "hz_columns_8x8_setup_min.json",
             "hz_columns_9x9_setup_min.json",
+            "hz_expand_box_11x11_hooks_max.json",
+            "hz_expand_box_11x11_hooks_min.json",
+            "hz_expand_box_11x11_max.json",
+            "hz_expand_box_11x11_min.json",
+            "hz_expand_box_11x19_hooks_max.json",
+            "hz_expand_box_11x19_hooks_min.json",
+            "hz_expand_box_13x13_hooks_min.json",
+            "hz_expand_box_15x15_hooks_min.json",
+            "hz_expand_box_17x17_hooks_min.json",
+            "hz_expand_box_19x11_hooks_max.json",
+            "hz_expand_box_19x11_hooks_min.json",
+            "hz_expand_box_19x19_hooks_min.json",
+            "hz_expand_box_21x21_hooks_min.json",
+            "hz_expand_box_23x23_hooks_min.json",
+            "hz_expand_box_25x25_hooks_min.json",
+            "hz_expand_box_5x5_hooks_max.json",
+            "hz_expand_box_5x5_hooks_min.json",
+            "hz_expand_box_7x7_hooks_min.json",
+            "hz_expand_box_8x8_hooks_max.json",
+            "hz_expand_box_8x8_hooks_min.json",
+            "hz_expand_box_9x9_hooks_min.json",
+            "hz_expand_scatter_11x11_hooks_max.json",
+            "hz_expand_scatter_11x11_hooks_min.json",
+            "hz_expand_scatter_11x11_max.json",
+            "hz_expand_scatter_11x11_min.json",
+            "hz_expand_scatter_11x19_hooks_max.json",
+            "hz_expand_scatter_11x19_hooks_min.json",
+            "hz_expand_scatter_13x13_hooks_min.json",
+            "hz_expand_scatter_15x15_hooks_min.json",
+            "hz_expand_scatter_17x17_hooks_min.json",
+            "hz_expand_scatter_19x11_hooks_max.json",
+            "hz_expand_scatter_19x11_hooks_min.json",
+            "hz_expand_scatter_19x19_16snakes_min.json",
+            "hz_expand_scatter_19x19_hooks_min.json",
+            "hz_expand_scatter_21x21_hooks_min.json",
+            "hz_expand_scatter_23x23_hooks_min.json",
+            "hz_expand_scatter_25x25_hooks_min.json",
+            "hz_expand_scatter_5x5_hooks_max.json",
+            "hz_expand_scatter_5x5_hooks_min.json",
+            "hz_expand_scatter_7x7_hooks_min.json",
+            "hz_expand_scatter_8x8_hooks_max.json",
+            "hz_expand_scatter_8x8_hooks_min.json",
+            "hz_expand_scatter_9x9_hooks_min.json",
             "hz_grow_box_11x11_hooks_max.json",
             "hz_grow_box_11x11_hooks_min.json",
             "hz_grow_box_11x11_max.json",
@@ -1658,6 +1701,231 @@ fn fixtures_cover_their_event_classes() {
             "grow_max: no raw-count increase at frame {t}"
         );
     }
+
+    // DEV-2815 event classes — the expanding hazard maps (same
+    // checked-against-loaded-JSON shape, so a generator regression
+    // can't silently degrade the set):
+    //
+    // The hooks-only files (38: 10 odd Min + 11x11 Max + 8 any-size
+    // per map): empty at turn 0, exactly one RAW hazard at turn 1, and
+    // a monotone progression between the recorded pairs — every
+    // adjacent recorded pair either grows strictly (a scheduled growth
+    // turn crossed, before-count below the terminal count), holds
+    // exactly (a constant segment, or the full board's no-op), or, for
+    // box files whose frame-1 start is off the board (the 19x11 Max
+    // file, whose rings 1-6 are entirely off-board), merely never
+    // drops (`>=` — the one documented exception). The terminal raw
+    // counts: box `W*H` (on-board start) or `W*H + 1` (off-board —
+    // the raw-length full check counts the off-board start); scatter
+    // `W*H` always, with on-board `W*H - 1` when the start is off the
+    // board (one cell never fills). One known square-board equality
+    // pair: 5x5 `hz_expand_box` MinRand is full at frame 41, so its
+    // (60,61) pair is an equality pair (verified against Go: raw 25 at
+    // both 60 and 61 — the full check returns before drawing ring 3,
+    // which is empty anyway); 5x5 MaxRand's frame 61 is the full step
+    // and stays strict. The final frame (the -turns value, at least a
+    // full growth period past full) holds the terminal counts with no
+    // duplicate on-board points — the "already full / out of rings"
+    // no-op pin. The two 19x11 Max files are the ones with off-board
+    // starts, and must take the quirk branches.
+    let mut expand_hooks: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("hz_expand_") && f.contains("_hooks_"))
+        .collect();
+    expand_hooks.sort();
+    assert_eq!(
+        expand_hooks.len(),
+        38,
+        "expected 38 expanding hooks-only fixtures (2 x (10 odd Min + 11x11 Max + 8 any-size))"
+    );
+    let mut off_board_files: Vec<&str> = Vec::new();
+    for file in &expand_hooks {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(!fixture.record_turns.is_empty(), "{file}");
+        let (w, h) = (fixture.width, fixture.height);
+        let is_box = file.starts_with("hz_expand_box_");
+        let every = if is_box { 20 } else { 2 };
+
+        let frame = |t: i32| {
+            fixture
+                .frames
+                .iter()
+                .find(|f| f.turn == t)
+                .unwrap_or_else(|| panic!("{file}: no frame at turn {t}"))
+        };
+        let count = |t: i32| frame(t).hazards.len();
+
+        // The start point from frame 1 (raw — off-board on 19x11 Max).
+        let start = {
+            let p = &frame(1).hazards[0];
+            (p.x, p.y)
+        };
+        let start_on_board = 0 <= start.0 && start.0 < w && 0 <= start.1 && start.1 < h;
+        if !start_on_board {
+            off_board_files.push(file);
+            // Only possible when H < W: startY is drawn from Width's range.
+            assert!(h < w, "{file}: off-board start on a tall board?");
+        }
+        let cells = (w * h) as usize;
+        let terminal_raw = if is_box {
+            cells + usize::from(!start_on_board)
+        } else {
+            cells
+        };
+        let terminal_on_board = cells - usize::from(!is_box && !start_on_board);
+
+        // The full turn (box: 20*maxdist+1 over on-board cells; scatter:
+        // 2*W*H-1) and the one-period-past-full -turns value.
+        let max_dist = (0..w)
+            .flat_map(|x| (0..h).map(move |y| (start.0 - x).abs().max((start.1 - y).abs())))
+            .max()
+            .unwrap();
+        let full_turn = if is_box {
+            20 * max_dist + 1
+        } else {
+            2 * (w * h) - 1
+        };
+        assert!(
+            fixture.turns >= full_turn + every,
+            "{file}: -turns {} is not a full growth period past full ({full_turn})",
+            fixture.turns
+        );
+
+        assert_eq!(count(0), 0, "{file}: no hazards at setup");
+        assert_eq!(count(1), 1, "{file}: the start point at turn 1");
+
+        // The progression over the RECORDED turns (frame 0, the
+        // record_turns entries, the final -turns frame), mirroring the
+        // grow_box block: a pair either crosses a scheduled growth
+        // turn — then it grows strictly while below the terminal count
+        // and holds exactly at it (the box's off-board-start exception
+        // aside), or crosses none and the count must be exactly equal
+        // (nothing added off-schedule between recorded frames).
+        let mut recorded: Vec<i32> = vec![0];
+        recorded.extend(&fixture.record_turns);
+        recorded.push(fixture.turns);
+        assert!(
+            recorded.windows(2).all(|p| p[0] < p[1]),
+            "{file}: recorded turns not strictly increasing"
+        );
+        for pair in recorded.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (before, after) = (count(a), count(b));
+            let crossed = (a + 1..=b).any(|t| (t - 1) % every == 0);
+            if crossed {
+                if before >= terminal_raw {
+                    assert_eq!(
+                        after, before,
+                        "{file}: grew past full between turns {a} and {b}"
+                    );
+                } else if is_box && !start_on_board {
+                    // The documented exception: the box's early rings
+                    // can be entirely off-board (19x11 Max: raw stays 1
+                    // through frame 121).
+                    assert!(
+                        after >= before,
+                        "{file}: hazard count dropped {before} -> {after} \
+                         across turns {a} -> {b}"
+                    );
+                } else {
+                    assert!(
+                        after > before,
+                        "{file}: no growth across turns {a} -> {b} \
+                         (before-count {before} < terminal {terminal_raw})"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    before, after,
+                    "{file}: count changed {before} -> {after} with no scheduled \
+                     turn between turns {a} and {b}"
+                );
+            }
+        }
+
+        // The final frame: no duplicate on-board points, the terminal
+        // on-board count, the terminal raw count (the full / out-of-
+        // rings no-op pin — a map that kept growing would exceed it).
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.turn, fixture.turns, "{file}");
+        let on_board: Vec<(i32, i32)> = last
+            .hazards
+            .iter()
+            .filter(|p| 0 <= p.x && p.x < w && 0 <= p.y && p.y < h)
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert_eq!(
+            on_board.len(),
+            terminal_on_board,
+            "{file}: terminal on-board count"
+        );
+        assert_eq!(
+            last.hazards.len(),
+            terminal_raw,
+            "{file}: terminal raw count"
+        );
+        let mut unique = on_board.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            on_board.len(),
+            "{file}: duplicate on-board hazards"
+        );
+    }
+    // The off-board-start quirk is exercised, and only by the two
+    // 19x11 MaxRand files.
+    assert_eq!(
+        off_board_files,
+        [
+            "hz_expand_box_19x11_hooks_max.json",
+            "hz_expand_scatter_19x11_hooks_max.json"
+        ],
+        "the off-board-start quirk files"
+    );
+
+    // The expanding game fixtures: every `game_over` game ends in a
+    // hazard elimination (the terminal transition — keep at least one
+    // per map); the box Max game grows at frames 21, 41 and 61 (the
+    // game ends at turn 66, so frame 61 exists); the 16-snake game's
+    // frame 0 carries 16 snakes.
+    for map_id in ["hz_expand_box", "hz_expand_scatter"] {
+        let game = load_fixture(&dir.join(format!("{map_id}_11x11_min.json")));
+        assert_eq!(game.stopped, "game_over", "{map_id} min game");
+        assert!(
+            game.frames
+                .iter()
+                .any(|f| f.snakes.iter().any(|s| s.eliminated_cause == "hazard")),
+            "{map_id} min game: at least one snake must die of hazard damage"
+        );
+    }
+    let expand_box_max = load_fixture(&dir.join("hz_expand_box_11x11_max.json"));
+    assert_eq!(expand_box_max.stopped, "game_over");
+    for t in [21, 41, 61] {
+        let before = expand_box_max
+            .frames
+            .iter()
+            .find(|f| f.turn == t - 1)
+            .unwrap_or_else(|| panic!("expand_box max: no frame at turn {}", t - 1));
+        let after = expand_box_max
+            .frames
+            .iter()
+            .find(|f| f.turn == t)
+            .unwrap_or_else(|| panic!("expand_box max: no frame at turn {t}"));
+        assert!(
+            after.hazards.len() > before.hazards.len(),
+            "expand_box max: no raw-count increase at frame {t}"
+        );
+    }
+    let sixteen = load_fixture(&dir.join("hz_expand_scatter_19x19_16snakes_min.json"));
+    assert_eq!(sixteen.stopped, "turn_limit");
+    assert_eq!(sixteen.frames[0].snakes.len(), 16);
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -2209,6 +2477,8 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_rings").unwrap(),
         rules::maps::get_map("hz_columns").unwrap(),
         rules::maps::get_map("hz_grow_box").unwrap(),
+        rules::maps::get_map("hz_expand_box").unwrap(),
+        rules::maps::get_map("hz_expand_scatter").unwrap(),
         rules::maps::get_map("hz_hazard_pits").unwrap(),
         &PROBE,
     ];
