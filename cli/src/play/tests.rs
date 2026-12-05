@@ -896,6 +896,53 @@ mod run_game_tests {
                 "{mode_args:?} frame 26: the first pit fill"
             );
         }
+
+        // The grow-box row (DEV-2793): the same row-local shape as the
+        // hazard-pits row above — square-walking snakes, a fixed seed,
+        // and a row-local `max_turns = 15` so the run crosses the first
+        // growth (`post(12)` → frame 13) and the replay comparison
+        // covers the growing hazards, not just the setup. The table
+        // rows above keep their uncapped always-up behavior
+        // byte-identical; this stays row-local only.
+        {
+            let mode_args = ("standard", Some("hz_grow_box"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = GROW_BOX_SEED;
+            cfg.max_turns = Some(15);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the replayed game was live at frame 13,
+            // and the hazard count grew across the 12→13 boundary —
+            // the identity above is not a vacuous comparison of two
+            // early deaths.
+            assert_eq!(o1.final_turn, 15, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(13) > count(12),
+                "{mode_args:?} frames 12→13: the first growth did not happen"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -922,6 +969,14 @@ mod run_game_tests {
     /// rules change ever makes this seed die before the rows' event
     /// frames, re-pin it — never drop the event asserts.
     const HAZARD_PITS_SEED: i64 = 42;
+
+    /// The grow-box rows' shared seed (§4 and the wire test below),
+    /// same rationale as `HAZARD_PITS_SEED`: pinned by a real run —
+    /// both square-walking snakes stay off the growing hazards through
+    /// turn 15 (the run reaches the row's `max_turns`). If a rules
+    /// change ever makes this seed die before frame 13, re-pin it —
+    /// never drop the event asserts.
+    const GROW_BOX_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1479,6 +1534,67 @@ mod run_game_tests {
                 21,
                 "{map_id} frame 26: the first pit fill"
             );
+        }
+
+        // The growing hazard map (DEV-2793) at 11x11 through the real
+        // `run_game` path, with per-row settings that keep the game
+        // alive to the 40-turn cap: hazard damage 0, no chance spawns,
+        // no minimum food (health decays 1/turn and 40 < 100, so the
+        // tail-chasing snakes survive whatever the seed; at most one
+        // setup-food meal per snake is survivable). The cap crosses
+        // grow-box steps 13/25/37 — the event check below asserts the
+        // hazard count strictly grows at each listed frame, so an
+        // early stop can't pass vacuously.
+        {
+            let map_id = "hz_grow_box";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: 0,
+            };
+            cfg.max_turns = Some(40);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            // Event coverage: the on-board hazard count strictly grows
+            // at every listed frame (1 = the start point; 13/25/37 = the
+            // first three growth steps).
+            let frames = parse_play_frames(&out);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{map_id}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            for (after, before) in [(1, 0), (13, 12), (25, 24), (37, 36)] {
+                assert!(
+                    count(after) > count(before),
+                    "{map_id} frames {before}→{after}: hazard count {} did not grow \
+                     (the frames-equal-frames check alone could pass vacuously \
+                     if both loops stopped early)",
+                    count(before)
+                );
+            }
         }
 
         // The probe row through the private seam (an unregistered map).

@@ -1,0 +1,1493 @@
+{
+  "map": "hz_grow_box",
+  "width": 11,
+  "height": 11,
+  "snakes": [
+    "s0",
+    "s1"
+  ],
+  "rand": "min",
+  "turns": 40,
+  "settings": {
+    "foodSpawnChance": 15,
+    "minimumFood": 1,
+    "hazardDamagePerTurn": 14,
+    "shrinkEveryNTurns": 25
+  },
+  "frames": [
+    {
+      "turn": 0,
+      "moves": [],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 84,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "health": 83,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 4,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            }
+          ],
+          "health": 82,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 5,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            }
+          ],
+          "health": 81,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 6,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 66,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 7,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "health": 65,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 8,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            }
+          ],
+          "health": 64,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 9,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            }
+          ],
+          "health": 63,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 10,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 48,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 11,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "health": 47,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            }
+          ],
+          "health": 89,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 12,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            }
+          ],
+          "health": 46,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            }
+          ],
+          "health": 88,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 13,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            }
+          ],
+          "health": 45,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            }
+          ],
+          "health": 87,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 14,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 30,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 86,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 15,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            }
+          ],
+          "health": 29,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            }
+          ],
+          "health": 85,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 16,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 2
+            }
+          ],
+          "health": 28,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 8
+            }
+          ],
+          "health": 84,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 17,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 2,
+              "y": 1
+            }
+          ],
+          "health": 13,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 8
+            }
+          ],
+          "health": 83,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 18,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 0,
+          "y": 2
+        },
+        {
+          "x": 0,
+          "y": 8
+        },
+        {
+          "x": 5,
+          "y": 5
+        }
+      ],
+      "hazards": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 1,
+          "y": 2
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 2
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 0,
+          "eliminatedCause": "hazard",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 18
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 2,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 9
+            },
+            {
+              "x": 1,
+              "y": 9
+            }
+          ],
+          "health": 82,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    }
+  ],
+  "stopped": "game_over"
+}

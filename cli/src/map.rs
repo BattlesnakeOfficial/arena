@@ -203,6 +203,17 @@ Board Sizes (WxH): 19x19
 Tags: food-placement hazard-placement snake-placement
 ";
 
+    const GOLDEN_HZ_GROW_BOX: &str = "\
+Name: hz_grow_box
+Author: 
+Description: Creates an area of hazard that expands from a point with one random side growing on a turn schedule.
+Version: 2
+Min Players: 1
+Max Players: 16
+Board Sizes (WxH): 7x7 9x9 11x11 13x13 15x15 17x17 19x19 21x21 23x23 25x25
+Tags: hazard-placement
+";
+
     const GOLDEN_HZ_HAZARD_PITS: &str = "\
 Name: hz_hazard_pits
 Author: Battlesnake
@@ -228,6 +239,7 @@ Tags: food-placement hazard-placement snake-placement
             "hz_inner_wall" => GOLDEN_HZ_INNER_WALL,
             "hz_rings" => GOLDEN_HZ_RINGS,
             "hz_columns" => GOLDEN_HZ_COLUMNS,
+            "hz_grow_box" => GOLDEN_HZ_GROW_BOX,
             "hz_rivers_bridges" => GOLDEN_HZ_RIVERS_BRIDGES,
             "hz_rivers_bridges_lg" => GOLDEN_HZ_RIVERS_BRIDGES_LG,
             "hz_rivers_bridges_xl" => GOLDEN_HZ_RIVERS_BRIDGES_XL,
