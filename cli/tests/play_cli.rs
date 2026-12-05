@@ -1101,6 +1101,101 @@ fn hazard_pits_shrink_zero_errors_with_go_panic_text() {
     assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
 }
 
+// --- DEV-2793: hz_grow_box ---
+
+/// A full `-m hz_grow_box` game against the localhost MockSnake (which
+/// answers CYCLE[turn % 4] for every snake, so both snakes square-walk
+/// from their starts): exit 0, a completion line, a clean transport
+/// (the lowercase `request to` form and the non-ok check — MockSnake
+/// closes every connection, so a keep-alive pooling bug would show),
+/// and a non-empty hazards point list in the `-v` viewmap
+/// (`Hazards ░: [{` — actual points, not bare glyph presence; the
+/// start point appears at turn 1 and 16 turns cover the growths at
+/// 1 and 13).
+#[test]
+fn growing_hazard_map_games_complete_and_render_hazards() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_grow_box",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-n",
+            "B",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+            "--max-turns",
+            "16",
+            "-v",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+        "no non-empty hazards point list in the viewmap:\n{}",
+        out.stdout
+    );
+}
+
+/// DEV-2793: hz_grow_box on a 3-wide/tall board errors exactly where
+/// Go's CLI dies — Go's seeded `Range(2, 1)` panics with `invalid
+/// argument to Intn` in the turn-0 post hook (verified against the
+/// generator at 87e094e with seed 7 on 3x3, 11x3 and 3x11: the panic
+/// lands after /start and the first move round). Arena errors instead
+/// of panicking (E4): exit 1, the merged wrapper + Go's panic text
+/// exactly once, and never a Rust panic message.
+#[test]
+fn tiny_board_growing_maps_error_like_go() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_grow_box",
+            "-W",
+            "3",
+            "-H",
+            "3",
+            "-u",
+            &snake.url(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stderr
+            .matches("Error post-updating board with game map: invalid argument to Intn")
+            .count(),
+        1,
+        "the merged wrapper + Go's panic text, exactly once:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+}
+
 /// Same `-r` replays byte-identically for a hazard_pits map game
 /// (DEV-2794): two binary runs with the pit cycle live (shrink 3,
 /// 12 turns), comparing the JSONL output with the measured `latency`

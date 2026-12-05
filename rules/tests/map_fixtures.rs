@@ -86,6 +86,17 @@ struct FixtureJson {
     rand: String,
     turns: i32,
     settings: SettingsJson,
+    /// The generator's `-hooksOnly` mode: setup, then the hooks loop
+    /// (pre → post → turn += 1, no ruleset, no moves, no game-over
+    /// check) — a progression no surviving game reaches. Both fields
+    /// are `omitempty` on the Go side, so game fixtures deserialize
+    /// unchanged.
+    #[serde(default, rename = "hooksOnly")]
+    hooks_only: bool,
+    /// The generator's `-recordTurns` list: the turns recorded besides
+    /// frame 0 and the final frame (non-empty implies `hooks_only`).
+    #[serde(default, rename = "recordTurns")]
+    record_turns: Vec<i32>,
     frames: Vec<FrameJson>,
     stopped: String,
 }
@@ -180,6 +191,38 @@ fn run_map_driver(
         });
     }
     Ok((frames, stopped))
+}
+
+/// Hooks-only progression — the generator's `-hooksOnly` loop and the
+/// shape of Go's own maps tests (see `TestDirectionalExpandingBoxMap`):
+/// setup, then `pre_update_board` → `post_update_board` → `turn += 1`
+/// every turn, with no ruleset stages, no moves and no game-over check
+/// (a board-filling progression no surviving game reaches). Records the
+/// board after every turn; the comparator selects the recorded subset.
+/// The stop reason is always `"turn_limit"` — the loop can't stop any
+/// other way.
+fn run_map_hooks_only(
+    map: &'static dyn GameMap,
+    width: i32,
+    height: i32,
+    snake_ids: &[String],
+    settings: &MapSettings,
+    turns: i32,
+) -> Result<(Vec<BoardState>, &'static str), String> {
+    let mut board = map
+        .setup_board(width, height, snake_ids, settings)
+        .map_err(|e| format!("setup_board: {e}"))?;
+
+    let mut boards = vec![board.clone()];
+    while board.turn < turns {
+        map.pre_update_board(&mut board, settings)
+            .map_err(|e| format!("pre_update_board: {e}"))?;
+        map.post_update_board(&mut board, settings)
+            .map_err(|e| format!("post_update_board: {e}"))?;
+        board.turn += 1;
+        boards.push(board.clone());
+    }
+    Ok((boards, "turn_limit"))
 }
 
 // ---------------------------------------------------------------------------
@@ -357,29 +400,82 @@ fn load_fixture(path: &Path) -> FixtureJson {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
-/// Run the driver on a fixture and compare every frame. Returns the
-/// mismatches across all frames (empty = the Rust layer reproduces
-/// Go's board).
+/// Run the driver on a fixture and compare every recorded frame.
+/// Returns the mismatches across all frames (empty = the Rust layer
+/// reproduces Go's board).
+///
+/// Hooks-only fixtures (the generator's `-hooksOnly` mode) run
+/// [`run_map_hooks_only`] instead of the game loop; a non-empty
+/// `record_turns` selects the frames compared — turn 0, the listed
+/// turns and the final `-turns` frame — so a 1,252-frame 25x25
+/// progression can be captured as a few sampled frames. Sampling is
+/// sound because hooks-only boards are append-only: with
+/// `-foodSpawnChance 0` food is frozen after setup and snakes never
+/// move, so a wrong hazard or food on any intermediate turn persists
+/// into the next recorded frame.
 fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     let map = rules::maps::get_map(&fixture.map)
         .unwrap_or_else(|| panic!("fixture map {:?} not registered", fixture.map));
     let settings = settings_from_fixture(fixture);
 
-    let (frames, stopped) = run_map_driver(
-        map,
-        fixture.width,
-        fixture.height,
-        &fixture.snakes,
-        &settings,
-        fixture.turns,
-    )
-    .unwrap_or_else(|e| panic!("driver failed: {e}"));
+    assert!(
+        fixture.record_turns.is_empty() || fixture.hooks_only,
+        "record_turns requires hooksOnly (the generator refuses the pair)"
+    );
+
+    // The turns the comparator selects: every driver frame (game
+    // fixtures and record-every-turn hooks-only fixtures), or the
+    // sampled turns for `-recordTurns` fixtures.
+    let listed = &fixture.record_turns;
+    let final_turn = fixture.turns;
+    let is_selected =
+        |turn: i32| listed.is_empty() || turn == 0 || listed.contains(&turn) || turn == final_turn;
+
+    // (turn, board, issued moves) for each selected driver frame —
+    // hooks-only frames carry no moves, exactly like frame 0 (their
+    // loop never runs a move round).
+    let (frames, stopped): (Vec<DriverFrame>, &str) = if fixture.hooks_only {
+        let (boards, s) = run_map_hooks_only(
+            map,
+            fixture.width,
+            fixture.height,
+            &fixture.snakes,
+            &settings,
+            fixture.turns,
+        )
+        .unwrap_or_else(|e| panic!("hooks-only driver failed: {e}"));
+        (
+            boards
+                .into_iter()
+                .map(|board| DriverFrame {
+                    board,
+                    moves: vec![],
+                })
+                .collect(),
+            s,
+        )
+    } else {
+        run_map_driver(
+            map,
+            fixture.width,
+            fixture.height,
+            &fixture.snakes,
+            &settings,
+            fixture.turns,
+        )
+        .unwrap_or_else(|e| panic!("driver failed: {e}"))
+    };
+    let selected: Vec<(i32, &BoardState, &[SnakeMove])> = frames
+        .iter()
+        .filter(|f| is_selected(f.board.turn))
+        .map(|f| (f.board.turn, &f.board, f.moves.as_slice()))
+        .collect();
 
     let mut mismatches = Vec::new();
-    if frames.len() != fixture.frames.len() {
+    if selected.len() != fixture.frames.len() {
         mismatches.push(format!(
             "frame count {} != {} (driver stopped={stopped})",
-            frames.len(),
+            selected.len(),
             fixture.frames.len()
         ));
     }
@@ -387,11 +483,11 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
         mismatches.push(format!("stopped {stopped:?} != {:?}", fixture.stopped));
     }
     let order = food_order(&fixture.map);
-    for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
+    for ((turn, actual, moves), expected) in selected.iter().zip(&fixture.frames) {
         mismatches.extend(compare_frame(
-            i,
-            &frame.board,
-            &frame.moves,
+            *turn as usize,
+            actual,
+            moves,
             expected,
             order,
         ));
@@ -399,14 +495,14 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
 
     // The family maps' (rivers/islands) hazard lists are static and laid
     // in Go's listed order (the wire order of board.hazards) — every
-    // frame must match it exactly, not just as a multiset.
+    // recorded frame must match it exactly, not just as a multiset.
     if order == FoodOrder::Multiset {
-        for (i, (frame, expected)) in frames.iter().zip(&fixture.frames).enumerate() {
-            let actual: Vec<(i32, i32)> = frame.board.hazards.iter().map(|p| (p.x, p.y)).collect();
+        for ((turn, actual, _moves), expected) in selected.iter().zip(&fixture.frames) {
+            let actual: Vec<(i32, i32)> = actual.hazards.iter().map(|p| (p.x, p.y)).collect();
             let expected: Vec<(i32, i32)> = expected.hazards.iter().map(|p| (p.x, p.y)).collect();
             if actual != expected {
                 mismatches.push(format!(
-                    "frame {i}: hazards (order) {actual:?} != {expected:?}"
+                    "frame {turn}: hazards (order) {actual:?} != {expected:?}"
                 ));
             }
         }
@@ -454,6 +550,27 @@ fn go_fixture_files_match_the_driver() {
             "hz_columns_7x7_setup_min.json",
             "hz_columns_8x8_setup_min.json",
             "hz_columns_9x9_setup_min.json",
+            "hz_grow_box_11x11_hooks_max.json",
+            "hz_grow_box_11x11_hooks_min.json",
+            "hz_grow_box_11x11_max.json",
+            "hz_grow_box_11x11_min.json",
+            "hz_grow_box_11x19_hooks_max.json",
+            "hz_grow_box_11x19_hooks_min.json",
+            "hz_grow_box_13x13_hooks_min.json",
+            "hz_grow_box_15x15_hooks_min.json",
+            "hz_grow_box_17x17_hooks_min.json",
+            "hz_grow_box_19x11_hooks_max.json",
+            "hz_grow_box_19x11_hooks_min.json",
+            "hz_grow_box_19x19_hooks_min.json",
+            "hz_grow_box_21x21_hooks_min.json",
+            "hz_grow_box_23x23_hooks_min.json",
+            "hz_grow_box_25x25_hooks_min.json",
+            "hz_grow_box_5x5_hooks_max.json",
+            "hz_grow_box_5x5_hooks_min.json",
+            "hz_grow_box_7x7_hooks_min.json",
+            "hz_grow_box_8x8_hooks_max.json",
+            "hz_grow_box_8x8_hooks_min.json",
+            "hz_grow_box_9x9_hooks_min.json",
             "hz_hazard_pits_11x11_1snake_cycle_min.json",
             "hz_hazard_pits_11x11_4snakes_setup_min.json",
             "hz_hazard_pits_11x11_cycle_max.json",
@@ -774,6 +891,101 @@ fn fixture_comparator_discriminates() {
         mismatches.iter().any(|m| m.contains("frame 13: hazards")),
         "an added hazard entry must be reported: {mismatches:?}"
     );
+
+    // DEV-2793 discrimination — the hooks-only selection and pairing
+    // logic: (1) a dropped final frame, (2) a growth frame relabeled
+    // backwards across a growth boundary, (3) an appended hazard at a
+    // growth frame.
+    let name = "hz_grow_box_11x11_hooks_min.json";
+    let pristine = load_fixture(&dir.join(name));
+
+    // (1) Drop the last frame (the -turns frame): the selected driver
+    // frames outnumber the fixture's.
+    let mut fixture = load_fixture(&dir.join(name));
+    let dropped = fixture.frames.pop().expect("the fixture has frames");
+    assert_eq!(
+        dropped.turn, fixture.turns,
+        "the dropped frame was not the -turns frame — perturbation missed"
+    );
+    assert!(fixture.frames.len() < pristine.frames.len());
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame count")),
+        "a dropped final frame must be reported: {mismatches:?}"
+    );
+
+    // (2) Delete the frame recorded at turn 12 (and its record_turns
+    // entry), then relabel the frame recorded at turn 13 to turn 12:
+    // the fixture claims the step-13 hazard (1,2) is present at turn
+    // 12, where the driver's board has only the start (2,2) — a
+    // mismatch whether the comparator pairs frames by turn value or
+    // by position. (A relabel INSIDE a constant segment is vacuous —
+    // hooks-only boards are frozen between growth turns; the relabel
+    // must cross a growth boundary.)
+    let mut fixture = load_fixture(&dir.join(name));
+    let idx12 = fixture
+        .frames
+        .iter()
+        .position(|f| f.turn == 12)
+        .expect("a frame at turn 12");
+    fixture.frames.remove(idx12);
+    fixture.record_turns.retain(|&t| t != 12 && t != 13);
+    fixture.record_turns.push(12);
+    fixture.record_turns.sort_unstable();
+    let relabeled = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 13)
+        .expect("the turn-13 frame still to relabel");
+    relabeled.turn = 12;
+
+    // The perturbation landed (checked against the pristine fixture,
+    // never assumed): record_turns changed, no frame carries turn 13
+    // any more, and the relabeled frame's hazards contain (1,2).
+    assert_ne!(fixture.record_turns, pristine.record_turns);
+    assert!(!fixture.frames.iter().any(|f| f.turn == 13));
+    assert!(
+        fixture
+            .frames
+            .iter()
+            .find(|f| f.turn == 12)
+            .unwrap()
+            .hazards
+            .iter()
+            .any(|p| (p.x, p.y) == (1, 2))
+    );
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 12: hazards")),
+        "a backwards-relabeled growth frame must be reported: {mismatches:?}"
+    );
+
+    // (3) Append a hazard to the frame at turn 25 (a growth frame —
+    // not a constant segment, so the multiset diff is unambiguous).
+    let mut fixture = load_fixture(&dir.join(name));
+    let pristine25 = fixture
+        .frames
+        .iter()
+        .find(|f| f.turn == 25)
+        .expect("a frame at turn 25")
+        .hazards
+        .len();
+    let frame25 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 25)
+        .expect("a frame at turn 25");
+    frame25.hazards.push(PointJson { x: 9, y: 9 });
+    assert_eq!(frame25.hazards.len(), pristine25 + 1);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 25: hazards")),
+        "an appended hazard must be reported: {mismatches:?}"
+    );
+
+    // And the unperturbed grow fixture is clean (both sides of every
+    // guard above).
+    assert!(driver_matches_fixture(&pristine).is_empty());
 }
 
 /// Event-coverage assertions: each fixture actually exercises the
@@ -1287,6 +1499,165 @@ fn fixtures_cover_their_event_classes() {
         hazard_counts.windows(2).all(|w| w[0] <= w[1]),
         "long fixture: hazard count must be non-decreasing (4-phase fill)"
     );
+
+    // DEV-2793 event classes — the growing hazard map (checked against
+    // the loaded fixture JSON like the blocks above, so a generator
+    // regression can't silently degrade the set):
+    //
+    // The hooks-only files: empty at turn 0, exactly one raw hazard at
+    // turn 1, and a monotone-with-exact-steps progression between the
+    // recorded frames — every adjacent recorded pair either grows
+    // strictly (a scheduled 12-turn step crossed, before-count below
+    // the terminal count) or is exactly equal (a constant segment, or
+    // the full board's no-op), and a pair with NO scheduled turn
+    // strictly between its endpoints must be equal (nothing may be
+    // added off-schedule between recorded frames). The terminal count
+    // is W*H (grow has no off-board quirk), reached exactly at frame
+    // F = 12*(W+H-2)+1 — frame F-1 is below it — and the final frame
+    // (the -turns value, one full period past full) holds it unchanged
+    // with no duplicate on-board points.
+    let grow_hooks: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("hz_grow_box_") && f.contains("_hooks_"))
+        .collect();
+    assert_eq!(
+        grow_hooks.len(),
+        19,
+        "expected 19 grow_box hooks-only fixtures (10 odd Min + 11x11 Max + 8 any-size)"
+    );
+    for file in &grow_hooks {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(!fixture.record_turns.is_empty(), "{file}");
+        let (w, h) = (fixture.width, fixture.height);
+        let terminal = (w * h) as usize;
+        let full_turn = 12 * (w + h - 2) + 1;
+        assert_eq!(
+            fixture.turns,
+            full_turn + 12,
+            "{file}: -turns is one full period past full"
+        );
+
+        let frame = |t: i32| {
+            fixture
+                .frames
+                .iter()
+                .find(|f| f.turn == t)
+                .unwrap_or_else(|| panic!("{file}: no frame at turn {t}"))
+        };
+        let count = |t: i32| frame(t).hazards.len();
+
+        assert_eq!(count(0), 0, "{file}: no hazards at setup");
+        assert_eq!(count(1), 1, "{file}: the start point at turn 1");
+        assert_eq!(
+            count(full_turn),
+            terminal,
+            "{file}: full at exactly 12*(W+H-2)+1"
+        );
+        assert!(
+            count(full_turn - 1) < terminal,
+            "{file}: frame F-1 is below the terminal count"
+        );
+
+        // The progression over the RECORDED turns (frame 0, the
+        // record_turns entries, the final -turns frame). A pair either
+        // crosses a scheduled 12-turn step (a turn t with (t-1)%12 == 0
+        // inside (a, b]) — then it grows strictly while below the
+        // terminal count and holds exactly at it (the full board's
+        // no-op) — or crosses none, and the count must be exactly equal
+        // (nothing may be added off-schedule between recorded frames).
+        let mut recorded: Vec<i32> = vec![0];
+        recorded.extend(&fixture.record_turns);
+        recorded.push(fixture.turns);
+        assert!(
+            recorded.windows(2).all(|w| w[0] < w[1]),
+            "{file}: recorded turns not strictly increasing"
+        );
+        for pair in recorded.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (before, after) = (count(a), count(b));
+            let crossed = (a + 1..=b).any(|t| (t - 1) % 12 == 0);
+            if crossed {
+                if before < terminal {
+                    assert!(
+                        after > before,
+                        "{}: no growth across turns {a} -> {b} \
+                         (before-count {before} < terminal {terminal})",
+                        file
+                    );
+                } else {
+                    assert_eq!(
+                        after, before,
+                        "{}: grew past full between turns {a} and {b}",
+                        file
+                    );
+                }
+            } else {
+                assert_eq!(
+                    before, after,
+                    "{}: count changed {before} -> {after} with no scheduled \
+                     turn between turns {a} and {b}",
+                    file
+                );
+            }
+        }
+
+        // The final frame: no duplicate on-board points, the terminal
+        // on-board count (grow's points are always on-board).
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.turn, fixture.turns, "{file}");
+        let on_board: Vec<(i32, i32)> = last
+            .hazards
+            .iter()
+            .filter(|p| 0 <= p.x && p.x < w && 0 <= p.y && p.y < h)
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert_eq!(on_board.len(), terminal, "{file}: terminal on-board count");
+        let mut unique = on_board.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            on_board.len(),
+            "{file}: duplicate on-board hazards"
+        );
+    }
+
+    // The game fixtures: the Min game ends in a hazard elimination; the
+    // Max game runs to the turn limit with growth at every scheduled
+    // turn it covers (1, 13, 25, 37).
+    let grow_min = load_fixture(&dir.join("hz_grow_box_11x11_min.json"));
+    assert_eq!(grow_min.stopped, "game_over");
+    assert!(
+        grow_min
+            .frames
+            .iter()
+            .any(|f| f.snakes.iter().any(|s| s.eliminated_cause == "hazard")),
+        "grow_min: at least one snake must die of hazard damage"
+    );
+    let grow_max = load_fixture(&dir.join("hz_grow_box_11x11_max.json"));
+    assert_eq!(grow_max.stopped, "turn_limit");
+    for t in [1, 13, 25, 37] {
+        let before = grow_max
+            .frames
+            .iter()
+            .find(|f| f.turn == t - 1)
+            .unwrap_or_else(|| panic!("grow_max: no frame at turn {}", t - 1));
+        let after = grow_max
+            .frames
+            .iter()
+            .find(|f| f.turn == t)
+            .unwrap_or_else(|| panic!("grow_max: no frame at turn {t}"));
+        assert!(
+            after.hazards.len() > before.hazards.len(),
+            "grow_max: no raw-count increase at frame {t}"
+        );
+    }
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -1837,6 +2208,7 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_inner_wall").unwrap(),
         rules::maps::get_map("hz_rings").unwrap(),
         rules::maps::get_map("hz_columns").unwrap(),
+        rules::maps::get_map("hz_grow_box").unwrap(),
         rules::maps::get_map("hz_hazard_pits").unwrap(),
         &PROBE,
     ];
