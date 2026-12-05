@@ -1992,4 +1992,116 @@ mod tests {
             "map seeds 7 and 42 produced identical games"
         );
     }
+
+    /// `healing_pools` heals through the CLI's map hook loop and caps
+    /// at 100 (DEV-2795's end-to-end pin): 11x11, two snakes, damage
+    /// −10, shrink 10, `MapRand::Min`. Under Min the snakes start at
+    /// `(1,1)`/`(1,9)`, the pools are `(3,3)`/`(7,7)`, the food
+    /// `(0,2)`/`(0,8)`/`(5,5)` sits off the path, and the map-layer
+    /// chance roll never fires (Min's `intn(100)` = 0 → `100 < 15`),
+    /// so no food ever spawns or is eaten — the only health changes
+    /// are hunger and the pools. Snake 0 walks onto the pool
+    /// `(3,3)`, snake 1 walks away; then a second cycle from health
+    /// 98 pins the cap at 100. The snakes are found by HEAD LOOKUP,
+    /// never by vector index.
+    #[test]
+    fn healing_pool_heals_through_the_map_hook_loop() {
+        let map = rules::maps::get_map("healing_pools").unwrap();
+        let settings = rules::maps::MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: -10,
+            },
+            shrink_every_n_turns: 10,
+            rand: rules::maps::MapRand::Min,
+        };
+        let mut game = test_map_game(map, &settings);
+
+        // The setup facts this walk depends on (loud, not assumed).
+        assert_eq!(game.board.hazards, [Point::new(3, 3), Point::new(7, 7)]);
+        fn find(game: &EngineGame, head: (i32, i32)) -> &rules::types::Snake {
+            game.board
+                .snakes
+                .iter()
+                .find(|s| (s.head().x, s.head().y) == head)
+                .unwrap_or_else(|| panic!("no snake at {head:?}"))
+        }
+        let s0 = find(&game, (1, 1)).id.clone();
+        let s1 = find(&game, (1, 9)).id.clone();
+        let health = |game: &EngineGame, id: &str| {
+            game.board
+                .snakes
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .health
+        };
+        let body_len = |game: &EngineGame, id: &str| {
+            game.board
+                .snakes
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .body
+                .len()
+        };
+
+        // First cycle: health 50, Right/Right/Up/Up onto the pool (3,3).
+        for snake in &mut game.board.snakes {
+            if snake.id == s0 {
+                snake.health = 50;
+            }
+        }
+        for (m0, m1) in [
+            (Direction::Right, Direction::Down),
+            (Direction::Right, Direction::Down),
+            (Direction::Up, Direction::Down),
+            (Direction::Up, Direction::Down),
+        ] {
+            pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+            let moves = vec![(s0.clone(), m0), (s1.clone(), m1)];
+            advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+        }
+        // Health per turn: 49, 48, 47, then 46 + 10 = 56 on the pool.
+        assert_eq!(health(&game, &s0), 56, "the pool heals through the loop");
+        assert_eq!(body_len(&game, &s0), 3, "a heal never grows the snake");
+        assert_eq!(
+            health(&game, &s1),
+            96,
+            "the off-pool snake starves normally"
+        );
+        assert_eq!(find(&game, (3, 3)).id, s0);
+        assert_eq!(find(&game, (1, 5)).id, s1);
+
+        // Second cycle: health 98, a 4-cycle back onto the pool —
+        // Right (4,3), Up (4,4), Left (3,4), Down (3,3); never straight
+        // back onto the neck. 94 + 10 = 104, clamped to 100.
+        for snake in &mut game.board.snakes {
+            if snake.id == s0 {
+                snake.health = 98;
+            }
+        }
+        for (m0, m1) in [
+            (Direction::Right, Direction::Down),
+            (Direction::Up, Direction::Down),
+            (Direction::Left, Direction::Down),
+            (Direction::Down, Direction::Down),
+        ] {
+            pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+            let moves = vec![(s0.clone(), m0), (s1.clone(), m1)];
+            advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+        }
+        assert_eq!(
+            health(&game, &s0),
+            100,
+            "the heal caps at SNAKE_MAX_HEALTH (94 + 10 = 104 -> 100)"
+        );
+        assert_eq!(body_len(&game, &s0), 3);
+        assert_eq!(health(&game, &s1), 92);
+        assert_eq!(find(&game, (3, 3)).id, s0);
+        assert_eq!(find(&game, (1, 1)).id, s1);
+        // 8 turns played: no removal yet (shrink 10), both pools on.
+        assert_eq!(game.board.hazards, [Point::new(3, 3), Point::new(7, 7)]);
+    }
 }
