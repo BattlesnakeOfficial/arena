@@ -186,6 +186,16 @@ test('owner sees share actions and copy posts', async ({ authenticatedPage, mock
   await expect(authenticatedPage.locator('#share-native')).not.toBeVisible();
   await expect(authenticatedPage.locator('#share-url')).toHaveValue(new RegExp(`${path}$`));
 
+  // DEV-2866: the social anchors inside the owner's share block are real
+  // tap targets too. (.share-actions .btn sets 44px min-height at any
+  // viewport width; this test's default viewport is fine — the 375px
+  // wrap case is covered by the plan's visual check.)
+  const social = authenticatedPage.locator('.share-actions [data-share-channel]');
+  await expect(social).toHaveCount(2);
+  for (const link of await social.all()) {
+    expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(TAP_HEIGHT);
+  }
+
   await Promise.all([
     authenticatedPage.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/share-action'),
@@ -193,6 +203,64 @@ test('owner sees share actions and copy posts', async ({ authenticatedPage, mock
     copy.click(),
   ]);
   await expect(copy).toHaveText('Copied!');
+});
+
+test('Bluesky and X links post the share action and open a new tab', async ({ page }) => {
+  const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const login = `share_social_${stamp}`;
+  const [user] = await query<{ user_id: string }>(
+    `INSERT INTO users (username) VALUES ($1) RETURNING user_id`,
+    [login],
+  );
+  seededUsers.push({ id: user.user_id, own: true });
+  await seedEarn(user.user_id, 'first_win');
+  const path = `/achievements/first_win/${user.user_id}`;
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(path);
+  await page.evaluate(() => document.fonts.ready);
+
+  // Server-rendered hrefs: third-person text (guest view), both intents,
+  // the absolute page URL percent-encoded inside. The DOM attribute value
+  // has the entity decoded back to a real &.
+  const bluesky = page.locator('.share-links [data-share-channel="bluesky"]');
+  const x = page.locator('.share-links [data-share-channel="x"]');
+  const third = `${login}%20unlocked%20First%20Win%20on%20Battlesnake%21`;
+  const pageUrl = `http%3A%2F%2Flocalhost%3A3000%2Fachievements%2Ffirst_win%2F${user.user_id}`;
+  await expect(bluesky).toHaveAttribute(
+    'href',
+    `https://bsky.app/intent/compose?text=${third}%20${pageUrl}`,
+  );
+  await expect(x).toHaveAttribute(
+    'href',
+    `https://x.com/intent/post?text=${third}&url=${pageUrl}`,
+  );
+  for (const link of [bluesky, x]) {
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+
+  // Clicking records the share action and navigation still happens.
+  // The stub is registered on the CONTEXT, not the page: the click opens
+  // a popup (target=_blank), and only context-level routing intercepts
+  // the new page's request — page.route would let the popup navigate to
+  // the real bsky.app in CI.
+  await page.context().route('https://bsky.app/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: 'stub' }),
+  );
+  const [, request] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.waitForRequest(
+      (req) => req.method() === 'POST' && req.url().includes('/share-action'),
+    ),
+    bluesky.click(),
+  ]);
+  expect(request.postData()).toBe('channel=bluesky');
+
+  // Phone-sized tap targets in the new row.
+  for (const link of await page.locator('.share-links .btn').all()) {
+    expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(TAP_HEIGHT);
+  }
 });
 
 test('the ladder links Share only for earned steps', async ({ authenticatedPage, mockUser }) => {
