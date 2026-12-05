@@ -691,6 +691,169 @@ mod tests {
         Ok(())
     }
 
+    /// Seed `owners` users with `per_owner` snakes each on the named league,
+    /// display scores clustered per owner (owner o's snakes hold adjacent
+    /// ranks — the collusion shape DEV-2871 guards against). Returns every
+    /// entry id.
+    async fn clustered_owner_pool(
+        pool: &sqlx::PgPool,
+        name: &str,
+        owners: usize,
+        per_owner: usize,
+    ) -> cja::Result<std::collections::HashSet<Uuid>> {
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = $1",
+            name,
+        )
+        .fetch_one(pool)
+        .await?;
+        let mut ids = std::collections::HashSet::new();
+        for o in 0..owners {
+            let user_id = sqlx::query_scalar!(
+                "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+                format!("mm-clustered-owner-{o}"),
+            )
+            .fetch_one(pool)
+            .await?;
+            for i in 0..per_owner {
+                let battlesnake_id = sqlx::query_scalar!(
+                    "INSERT INTO battlesnakes (user_id, name, url)
+                     VALUES ($1, $2, 'http://example.com/snake')
+                     RETURNING battlesnake_id",
+                    user_id,
+                    format!("mm-clustered-{o}-{i}"),
+                )
+                .fetch_one(pool)
+                .await?;
+                let entry =
+                    leaderboard::get_or_create_entry(pool, leaderboard_id, battlesnake_id)
+                        .await?
+                        .expect("live snake joins");
+                sqlx::query!(
+                    "UPDATE leaderboard_entries SET display_score = $2
+                     WHERE leaderboard_entry_id = $1",
+                    entry.leaderboard_entry_id,
+                    100.0 - (o * per_owner + i) as f64,
+                )
+                .execute(pool)
+                .await?;
+                ids.insert(entry.leaderboard_entry_id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// DEV-2871: a leaderboard game must never contain two snakes owned by
+    /// the same arena user — clustered same-owner ranks (the collusion
+    /// shape) must not land in one game, across repeated rounds.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn same_owner_snakes_never_share_a_leaderboard_game(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let ids = clustered_owner_pool(&pool, "Standard 11x11", 4, 5).await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let lb = leaderboard::get_leaderboard_by_id(&pool, leaderboard_id)
+            .await?
+            .expect("test leaderboard exists");
+        let app_state = crate::state::AppState::test_from_pool(pool.clone());
+        // Two rounds: fresh jitter each, so a lucky first round can't hide a pair.
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+
+        // Matchmaker rows carry leaderboard_entry_id only (battlesnake_id
+        // stays NULL and is resolved via JOIN), so resolve the snake through
+        // leaderboard_entries — never gb.battlesnake_id.
+        let conflict_games: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "conflict_games!" FROM (
+                SELECT lg.game_id, b.user_id
+                FROM leaderboard_games lg
+                JOIN game_battlesnakes gb ON gb.game_id = lg.game_id
+                JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id
+                JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+                WHERE lg.leaderboard_id = $1
+                GROUP BY lg.game_id, b.user_id
+                HAVING COUNT(*) > 1
+            ) conflicts"#,
+            leaderboard_id,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            conflict_games, 0,
+            "a leaderboard game paired two snakes of one owner"
+        );
+
+        let games: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(DISTINCT lg.game_id) AS "games!" FROM leaderboard_games lg
+             WHERE lg.leaderboard_id = $1"#,
+            leaderboard_id,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(games > 0, "the rule must not freeze the ladder");
+
+        let covered: std::collections::HashSet<Uuid> = sqlx::query_scalar!(
+            "SELECT DISTINCT gb.leaderboard_entry_id FROM leaderboard_games lg
+             JOIN game_battlesnakes gb ON gb.game_id = lg.game_id
+             WHERE lg.leaderboard_id = $1",
+            leaderboard_id,
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(covered, ids, "every snake must appear in some game");
+        Ok(())
+    }
+
+    /// DEV-2871: two snakes of one owner on a match-size-2 league defer
+    /// rather than pairing — the ladder pauses instead of scheduling a
+    /// colluding duel.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn duels_same_owner_pair_defers_instead_of_pairing(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let user_id = sqlx::query_scalar!(
+            "INSERT INTO users (username) VALUES ('mm-duel-owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Duels 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        for i in 0..2 {
+            let battlesnake_id = sqlx::query_scalar!(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'http://example.com/snake')
+                 RETURNING battlesnake_id",
+                user_id,
+                format!("mm-duel-{i}"),
+            )
+            .fetch_one(&pool)
+            .await?;
+            leaderboard::get_or_create_entry(&pool, leaderboard_id, battlesnake_id)
+                .await?
+                .expect("live snake joins");
+        }
+        let lb = leaderboard::get_leaderboard_by_id(&pool, leaderboard_id)
+            .await?
+            .expect("test leaderboard exists");
+        let app_state = crate::state::AppState::test_from_pool(pool.clone());
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+        assert!(
+            game_sizes(&pool, leaderboard_id).await?.is_empty(),
+            "a same-owner pair must defer, not play"
+        );
+        Ok(())
+    }
+
     async fn seeded_mode(
         pool: &sqlx::PgPool,
         name: &str,
