@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::github::auth::GitHubUser;
 use crate::models::user::User;
 
 /// Session model for the application
@@ -286,6 +287,115 @@ pub async fn clear_post_login_redirect(pool: &PgPool, session_id: Uuid) -> cja::
     Ok(())
 }
 
+/// The verified GitHub identity of an anonymous signup whose login collided
+/// with an existing username (DEV-2852), stashed on the session between the
+/// OAuth callback redirect and the pick-a-username prompt's POST. Carries
+/// the five `GitHubUser` fields plus `is_cli_auth` — the callback captures
+/// that bit before `clear_github_oauth_state` resets it on the session row,
+/// so the ceremony's CLI-ness survives the stash. This is ceremony state,
+/// not account state (same home as `github_oauth_state`,
+/// `post_login_redirect`, `pending_form_data`); `rotate_session` never
+/// carries it (the pending is consumed before rotation) and logout clears
+/// it (see [`disassociate_user_from_session`]).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PendingGithubSignup {
+    pub github_id: i64,
+    pub github_login: String,
+    pub github_name: Option<String>,
+    pub github_email: Option<String>,
+    pub github_avatar_url: String,
+    /// The login ceremony was a CLI auth: completing the prompt must still
+    /// mint the `arena-cli` token (the callback's `is_cli_auth` bit,
+    /// captured before `clear_github_oauth_state` reset it).
+    pub is_cli_auth: bool,
+}
+
+impl From<&PendingGithubSignup> for GitHubUser {
+    fn from(pending: &PendingGithubSignup) -> Self {
+        // `is_cli_auth` is dropped in this direction: it belongs to the
+        // session ceremony, not the GitHub identity. (`GitHubUser` isn't
+        // Clone, hence the explicit reverse mapping — the callback builds
+        // the pending BEFORE `login_with_github` consumes the GitHubUser.)
+        GitHubUser {
+            id: pending.github_id,
+            login: pending.github_login.clone(),
+            name: pending.github_name.clone(),
+            email: pending.github_email.clone(),
+            avatar_url: pending.github_avatar_url.clone(),
+        }
+    }
+}
+
+/// Store a pending GitHub signup on the session (replaces any existing one).
+pub async fn set_pending_github_signup(
+    pool: &PgPool,
+    session_id: Uuid,
+    pending: &PendingGithubSignup,
+) -> cja::Result<()> {
+    let value =
+        serde_json::to_value(pending).wrap_err("Failed to serialize pending GitHub signup")?;
+    sqlx::query!(
+        "UPDATE sessions SET pending_github_signup = $2 WHERE session_id = $1",
+        session_id,
+        value,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to set pending GitHub signup")?;
+    Ok(())
+}
+
+/// Read the pending GitHub signup without consuming it (`None` when unset
+/// or the JSON is corrupt — corrupt JSON renders the prompt's "expired"
+/// path, the safest outcome).
+pub async fn get_pending_github_signup(
+    pool: &PgPool,
+    session_id: Uuid,
+) -> cja::Result<Option<PendingGithubSignup>> {
+    let row = sqlx::query_scalar!(
+        r#"SELECT pending_github_signup AS "pending?" FROM sessions WHERE session_id = $1"#,
+        session_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to fetch pending GitHub signup")?;
+    Ok(row
+        .flatten()
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// Atomically read-and-clear the pending GitHub signup (`None` when unset),
+/// the same locked-update shape as [`take_post_login_redirect`]: a
+/// double-POST resolves to exactly one completion. Corrupt JSON is
+/// consumed-and-dropped (`None`) — the prompt's "expired" path.
+pub async fn take_pending_github_signup(
+    pool: &PgPool,
+    session_id: Uuid,
+) -> cja::Result<Option<PendingGithubSignup>> {
+    let row = sqlx::query_scalar!(
+        r#"
+        WITH pending AS (
+            SELECT pending_github_signup
+            FROM sessions
+            WHERE session_id = $1
+            FOR UPDATE
+        )
+        UPDATE sessions s
+        SET pending_github_signup = NULL
+        FROM pending
+        WHERE s.session_id = $1
+        RETURNING pending.pending_github_signup AS "pending?"
+        "#,
+        session_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to take pending GitHub signup")?;
+    Ok(row
+        .flatten()
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
 /// Clear a flash message from a session
 pub async fn clear_flash_message(pool: &PgPool, session_id: Uuid) -> cja::Result<Session> {
     let session = sqlx::query_as!(
@@ -550,6 +660,7 @@ pub async fn disassociate_user_from_session(
             user_id = NULL,
             github_oauth_state = NULL,
             pending_form_data = NULL,
+            pending_github_signup = NULL,
             post_login_redirect = NULL,
             is_cli_auth = FALSE,
             expires_at = NOW() + INTERVAL '1 hour'

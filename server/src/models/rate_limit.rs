@@ -6,6 +6,8 @@ use color_eyre::eyre::Context as _;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use sha2::{Digest, Sha256};
+
 /// Record one game-creation attempt without checking anything. Used
 /// directly by paths that create games inside a job (tournament matches):
 /// they charge the responsible user's budget but must never fail a match
@@ -75,6 +77,78 @@ pub async fn record_and_count_game_creation_attempts(
 ) -> cja::Result<i64> {
     record_game_creation_attempt(pool, user_id, source).await?;
     count_recent_game_creation_attempts(pool, user_id, window_minutes).await
+}
+
+/// Counts of signup attempts in the trailing windows (DEV-2852): the
+/// per-IP 1-hour bucket and the per-email 24-hour bucket, each including
+/// the just-recorded row.
+#[derive(Debug)]
+pub struct SignupAttemptCounts {
+    pub by_ip: i64,
+    pub by_email: i64,
+}
+
+/// Signup starts per IP per hour (the plan's committed constant; not
+/// config — the risk model is fixed).
+pub const MAX_SIGNUPS_PER_IP_PER_HOUR: i64 = 10;
+/// Signup starts per email per 24 hours. The key-independent bound: on
+/// the attacker-controlled XFF path this is the limit that actually holds.
+pub const MAX_SIGNUPS_PER_EMAIL_PER_DAY: i64 = 10;
+
+/// Salt for the persisted signup-IP digest. Not a secret — a
+/// discriminator that keeps the stored value from being a plain raw-IP
+/// hash (matching arena's no-persisted-IPs policy: the row is a counting
+/// key, pruned at 24h, never reversible to an address by table reads).
+const IP_HASH_SALT: &[u8] = b"arena:signup_attempts:ip";
+
+/// `hex(sha256(salt || ip))` — the stored form of a signup IP. Crate-visible
+/// so route tests can compute seed digests.
+pub(crate) fn hash_ip(ip: &str) -> String {
+    let mut input = IP_HASH_SALT.to_vec();
+    input.extend_from_slice(ip.as_bytes());
+    hex::encode(Sha256::digest(&input))
+}
+
+/// Record one signup start `(ip_hash, email)` then count both windows in
+/// one statement — including the just-recorded row, so callers reject when
+/// a count is strictly greater than the limit. Record-before-check makes
+/// the limit race-safe (same pattern as the other attempt tables);
+/// rejected attempts still count. A NULL ip (no XFF, tests/dev) never
+/// matches the by-IP bucket, so those requests still count by email.
+pub async fn record_and_count_signup_attempts(
+    pool: &PgPool,
+    ip: Option<&str>,
+    email: &str,
+) -> cja::Result<SignupAttemptCounts> {
+    let ip_hash = ip.map(hash_ip);
+    sqlx::query!(
+        "INSERT INTO signup_attempts (ip_hash, email) VALUES ($1, $2)",
+        ip_hash,
+        email,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to record signup attempt")?;
+
+    let row = sqlx::query!(
+        r#"
+        SELECT COUNT(*) FILTER (WHERE ip_hash = $2 AND attempted_at > NOW() - INTERVAL '1 hour') AS "by_ip!",
+               COUNT(*) FILTER (WHERE lower(email) = lower($1) AND attempted_at > NOW() - INTERVAL '24 hours') AS "by_email!"
+        FROM signup_attempts
+        WHERE attempted_at > NOW() - INTERVAL '24 hours'
+          AND (ip_hash = $2 OR lower(email) = lower($1))
+        "#,
+        email,
+        ip_hash,
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count signup attempts")?;
+
+    Ok(SignupAttemptCounts {
+        by_ip: row.by_ip,
+        by_email: row.by_email,
+    })
 }
 
 /// Seconds until the user's game-creation budget frees up enough for the
@@ -155,10 +229,19 @@ pub async fn prune_old_attempts(pool: &PgPool) -> cja::Result<()> {
     .await
     .wrap_err("Failed to prune code attempts")?;
 
+    let signups = sqlx::query!(
+        "DELETE FROM signup_attempts WHERE attempted_at < NOW() - make_interval(hours => $1)",
+        PRUNE_RETENTION_HOURS,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to prune signup attempts")?;
+
     tracing::info!(
         customization_code_failed_attempts = codes.rows_affected(),
         game_creation_attempts = games.rows_affected(),
         claim_attempts = claims.rows_affected(),
+        signup_attempts = signups.rows_affected(),
         "Pruned rate-limit bookkeeping"
     );
 
@@ -315,6 +398,68 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
+    async fn signup_attempts_count_both_windows_and_slide(pool: PgPool) -> cja::Result<()> {
+        // A fresh insert counts itself in both buckets.
+        let counts =
+            record_and_count_signup_attempts(&pool, Some("203.0.113.10"), "a@example.com").await?;
+        assert_eq!((counts.by_ip, counts.by_email), (1, 1));
+
+        // Another email from the same IP: by_ip climbs, by_email isolated.
+        let counts =
+            record_and_count_signup_attempts(&pool, Some("203.0.113.10"), "b@example.com").await?;
+        assert_eq!((counts.by_ip, counts.by_email), (2, 1));
+
+        // Same email from a different IP: by_email climbs, by_ip isolated.
+        let counts =
+            record_and_count_signup_attempts(&pool, Some("198.51.100.7"), "a@example.com").await?;
+        assert_eq!((counts.by_ip, counts.by_email), (1, 2));
+
+        // Case-insensitive email matching.
+        let counts =
+            record_and_count_signup_attempts(&pool, Some("198.51.100.8"), "A@Example.com").await?;
+        assert_eq!(counts.by_email, 3, "emails match case-insensitively");
+
+        // NULL-ip rows never count by IP but do count by email.
+        let counts = record_and_count_signup_attempts(&pool, None, "a@example.com").await?;
+        assert_eq!((counts.by_ip, counts.by_email), (0, 4));
+
+        // Backdated rows slide out of their windows: a 2-hour-old row
+        // leaves the 1-hour by-IP bucket; a 25-hour-old row leaves both.
+        sqlx::query!(
+            "INSERT INTO signup_attempts (ip_hash, email, attempted_at)
+             VALUES ($1, 'old@example.com', NOW() - INTERVAL '2 hours'),
+                    ($1, 'veryold@example.com', NOW() - INTERVAL '25 hours')",
+            hash_ip("203.0.113.10"),
+        )
+        .execute(&pool)
+        .await?;
+        let counts = record_and_count_signup_attempts(&pool, None, "a@example.com").await?;
+        // The seeded rows share the IP but a different email: by_ip for a
+        // NULL-hash request never matches; by_email still counts a's rows.
+        assert_eq!((counts.by_ip, counts.by_email), (0, 5));
+        let counts =
+            record_and_count_signup_attempts(&pool, Some("203.0.113.10"), "fresh@example.com")
+                .await?;
+        // by_ip: rows with this ip_hash in the last hour. The 2h and 25h-old
+        // seeded rows are outside; the 2 earlier same-IP rows from this test
+        // are still inside 1h, plus this one = 3. The 25h-old row also fell
+        // out of the 24h WHERE scope entirely.
+        assert_eq!(counts.by_ip, 3, "backdated rows slide out of the by-IP window");
+        Ok(())
+    }
+
+    #[test]
+    fn hash_ip_is_stable_and_discriminating() {
+        assert_eq!(hash_ip("203.0.113.10"), hash_ip("203.0.113.10"));
+        assert_ne!(hash_ip("203.0.113.10"), hash_ip("198.51.100.7"));
+        // Distinct from a plain unsalted sha256 of the same input.
+        let plain = hex::encode(Sha256::digest(b"203.0.113.10"));
+        assert_ne!(hash_ip("203.0.113.10"), plain);
+        // Two different IPs hash to different digests.
+        assert_ne!(hash_ip("a"), hash_ip("b"));
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
     async fn prune_deletes_only_rows_past_retention(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 9005).await?;
 
@@ -339,6 +484,12 @@ mod tests {
             "INSERT INTO customization_code_failed_attempts (user_id, attempted_at) VALUES ($1, NOW() - INTERVAL '25 hours'), ($1, NOW())",
             user,
         ).execute(&pool).await?;
+        sqlx::query!(
+            "INSERT INTO signup_attempts (ip_hash, email, attempted_at)
+             VALUES ($1, 'prune@example.com', NOW() - INTERVAL '25 hours'),
+                    ($1, 'prune@example.com', NOW())",
+            hash_ip("203.0.113.99"),
+        ).execute(&pool).await?;
 
         prune_old_attempts(&pool).await?;
 
@@ -354,7 +505,10 @@ mod tests {
         let claims: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) as "c!" FROM claim_attempts"#)
             .fetch_one(&pool)
             .await?;
-        assert_eq!((games, claims, codes), (1, 1, 1));
+        let signups: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "c!" FROM signup_attempts"#)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((games, claims, codes, signups), (1, 1, 1, 1));
 
         Ok(())
     }

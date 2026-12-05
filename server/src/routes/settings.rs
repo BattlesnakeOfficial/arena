@@ -13,7 +13,8 @@ use crate::{
     errors::{ServerError, ServerResult, WithStatus},
     flasher::Flasher,
     models::api_token::{Permission, SnakeAccess},
-    models::notification_email::{self, ConfirmationRequestResult},
+    models::imported_account,
+    models::notification_email::{self, ConfirmationRequestResult, valid_mailbox},
     models::oauth,
     models::user::{SITE_THEMES, THEATER_THEMES, update_theme_preferences},
     notifications::{self, NotificationChannel, NotificationKind},
@@ -24,18 +25,6 @@ use crate::{
 #[derive(Deserialize)]
 pub struct NotificationEmailForm {
     email: String,
-}
-
-fn valid_mailbox(email: &str) -> bool {
-    if email.len() > 254
-        || email
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-    {
-        return false;
-    }
-    let mut parts = email.split('@');
-    matches!((parts.next(), parts.next(), parts.next()), (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty() && !local.contains([',', '<', '>']) && !domain.contains([',', '<', '>']))
 }
 
 fn request_status(result: &ConfirmationRequestResult) -> StatusCode {
@@ -67,6 +56,7 @@ pub async fn save_notification_email(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     page_factory: PageFactory,
+    flasher: Flasher,
     Form(form): Form<NotificationEmailForm>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     let email = form.email.trim();
@@ -83,8 +73,20 @@ pub async fn save_notification_email(
     }
     let mut tx = state.db.begin().await?;
     if email.is_empty() {
-        notification_email::clear(&mut tx, user.user_id).await?;
+        // The model's locked guard: a passkey-only account's confirmed email
+        // is their verification + recovery anchor and is refused; everyone
+        // else (GitHub-linked, or only a pending request) clears as before.
+        let cleared =
+            notification_email::clear_unless_sole_verified_email(&mut tx, user.user_id).await?;
         tx.commit().await?;
+        if !cleared {
+            flasher
+                .error(
+                    "Passkey-only accounts need a verified email — replace it with a different address instead of clearing it.",
+                )
+                .await?;
+            return Ok(Redirect::to("/me").into_response());
+        }
         return Ok(Redirect::to("/me").into_response());
     }
     if !valid_mailbox(email) {
@@ -173,7 +175,25 @@ pub async fn confirm_notification_email(
     Form(form): Form<ConfirmationPost>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     if notification_email::consume(&state.db, user.user_id, &form.token).await? {
-        Ok(Redirect::to("/me").into_response())
+        // Newly verified: offer any unclaimed play account matching that
+        // email (DEV-2852 decision 7) — post-login prompts are how claims
+        // actually get discovered. No match keeps the old /me behavior.
+        let email = notification_email::settings(&state.db, user.user_id)
+            .await?
+            .confirmed_email;
+        let has_candidates = match email.as_deref() {
+            Some(email) => {
+                !imported_account::claim_candidates_by_email(&state.db, email)
+                    .await?
+                    .is_empty()
+            }
+            None => false,
+        };
+        if has_candidates {
+            Ok(Redirect::to("/claim/verified").into_response())
+        } else {
+            Ok(Redirect::to("/me").into_response())
+        }
     } else {
         Ok((
             StatusCode::BAD_REQUEST,
@@ -1090,4 +1110,90 @@ mod tests {
         );
         Ok(())
     }
+    /// DEV-2852: clearing a CONFIRMED email is refused for passkey-only
+    /// accounts (it's their verification + recovery anchor); clearing a
+    /// pending-only email still works.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn clearing_a_confirmed_email_is_refused_for_passkey_only_users(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        use crate::routes::test_support::{create_native_user_session, session_user_id, signed_session_cookie};
+        let state = AppState::test_from_pool(pool.clone());
+        let app = crate::routes::routes(state)
+            .expect("asset router")
+            .into_router();
+
+        // Native user with a confirmed email: refused, unchanged.
+        let session_id = create_native_user_session(&pool, "clear-refused").await;
+        let user_id = session_user_id(&pool, session_id).await;
+        let cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session_id)
+        );
+        sqlx::query!(
+            "UPDATE users SET notification_email = 'kept@example.com' WHERE user_id = $1",
+            user_id,
+        )
+        .execute(&pool)
+        .await?;
+        let response = request(&app, Some(&cookie), Method::POST, "/settings/notification-email", "email=")
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/me");
+        let flash: Option<String> =
+            sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
+                .bind(session_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            flash.as_deref(),
+            Some("Passkey-only accounts need a verified email — replace it with a different address instead of clearing it.")
+        );
+        let email: Option<String> = sqlx::query_scalar!(
+            "SELECT notification_email FROM users WHERE user_id = $1",
+            user_id,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(email.as_deref(), Some("kept@example.com"));
+
+        // A pending-only native user: clearing still works (it just cancels
+        // a link they can re-request).
+        let pending_session = create_native_user_session(&pool, "clear-pending").await;
+        let pending_user = session_user_id(&pool, pending_session).await;
+        let pending_cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, pending_session)
+        );
+        let mut tx = pool.begin().await?;
+        crate::models::notification_email::request_confirmation(
+            &mut tx,
+            pending_user,
+            "pending@example.com",
+        )
+        .await?;
+        tx.commit().await?;
+        let response = request(&app, Some(&pending_cookie), Method::POST, "/settings/notification-email", "email=")
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/me");
+        let email: Option<String> = sqlx::query_scalar!(
+            "SELECT notification_email FROM users WHERE user_id = $1",
+            pending_user,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(email, None);
+        let pending: Option<Uuid> = sqlx::query_scalar!(
+            "SELECT pending_notification_email_request_id FROM users WHERE user_id = $1",
+            pending_user,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(pending, None);
+        Ok(())
+    }
+
 }

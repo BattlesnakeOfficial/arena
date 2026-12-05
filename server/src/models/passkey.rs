@@ -8,7 +8,7 @@
 
 use color_eyre::eyre::Context as _;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
 use webauthn_rs::prelude::Passkey;
 
@@ -64,6 +64,107 @@ pub(crate) fn normalize_passkey_name(input: &str) -> Result<String, &'static str
 pub struct ConsumedChallenge {
     pub state: String,
     pub is_cli_auth: bool,
+}
+
+/// A logged-out registration ceremony whose user row doesn't exist yet
+/// (native signup, DEV-2852): the handle the user WILL get plus the form
+/// state, stored as the `state` JSON of a `webauthn_challenges` row with
+/// `kind='registration'`, `user_id IS NULL`. The NULL/non-NULL `user_id`
+/// split keeps the signup consume path and the logged-in registration
+/// consume path disjoint.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SignupChallenge {
+    /// The `Uuid::new_v4()` generated at start and inserted as
+    /// `users.user_id` at finish — the handle baked into the credential
+    /// matches the row's PK, exactly what `passkey_auth.rs::finish`
+    /// checks at login.
+    pub user_handle: Uuid,
+    pub username: String,
+    pub email: String,
+    pub registration: webauthn_rs::prelude::PasskeyRegistration,
+}
+
+/// Replace any in-flight challenge with a SIGNUP registration challenge
+/// (`user_id NULL`, so the logged-in consume path never sees it).
+pub async fn store_signup_challenge(
+    pool: &PgPool,
+    session_id: Uuid,
+    challenge: &SignupChallenge,
+) -> cja::Result<()> {
+    let state =
+        serde_json::to_string(challenge).wrap_err("Failed to serialize signup challenge")?;
+    sqlx::query!(
+        r#"
+        INSERT INTO webauthn_challenges (session_id, user_id, state, kind, is_cli_auth, expires_at)
+        VALUES ($1, NULL, $2, 'registration', FALSE, NOW() + make_interval(secs => $3))
+        ON CONFLICT (session_id) DO UPDATE
+          SET state = EXCLUDED.state, kind = EXCLUDED.kind,
+              is_cli_auth = FALSE, user_id = NULL,
+              expires_at = EXCLUDED.expires_at, created_at = NOW()
+        "#,
+        session_id,
+        state,
+        CHALLENGE_TTL_SECS,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to store signup WebAuthn challenge")?;
+    Ok(())
+}
+
+/// Atomically consume (single use) a signup challenge — only a
+/// `kind='registration'` row whose `user_id IS NULL` and which hasn't
+/// expired. `None` = absent, expired, wrong kind, a logged-in
+/// registration, or already consumed. Corrupt JSON is a 500 (`wrap_err`),
+/// not a silent `None`.
+pub async fn consume_signup_challenge(
+    pool: &PgPool,
+    session_id: Uuid,
+) -> cja::Result<Option<SignupChallenge>> {
+    let row = sqlx::query_scalar!(
+        r#"
+        DELETE FROM webauthn_challenges
+        WHERE session_id = $1 AND kind = 'registration' AND user_id IS NULL AND expires_at > NOW()
+        RETURNING state
+        "#,
+        session_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to consume signup WebAuthn challenge")?;
+    row.map(|state| {
+        serde_json::from_str(&state)
+            .wrap_err_with(|| format!("Corrupt signup challenge for session {session_id}"))
+    })
+    .transpose()
+}
+
+/// Insert a verified credential INSIDE a caller-owned transaction (native
+/// signup: the user row and the verification request share the tx).
+/// Returns `cja::Result<()>` — any error (including the
+/// `passkey_credentials_credential_id_key` unique violation) propagates
+/// for the caller to classify.
+pub async fn insert_credential_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    user_id: Uuid,
+    credential_id: &str,
+    passkey: &Value,
+    name: &str,
+) -> cja::Result<()> {
+    sqlx::query!(
+        r#"
+        INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
+        VALUES ($1, $2, $3, $4)
+        "#,
+        user_id,
+        credential_id,
+        passkey,
+        name,
+    )
+    .execute(&mut **tx)
+    .await
+    .wrap_err("Failed to insert passkey")?;
+    Ok(())
 }
 
 /// Replace any in-flight challenge (either kind) for this session with a
@@ -472,6 +573,117 @@ mod tests {
             }
         })
         .await??;
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn signup_challenge_round_trip_and_single_use(pool: PgPool) -> cja::Result<()> {
+        let sid = session(&pool).await?;
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        let (_, reg_state) = state
+            .webauthn
+            .start_passkey_registration(Uuid::new_v4(), "signup-rs", "Signup RS", None)
+            .map_err(|e| color_eyre::eyre::eyre!("start failed: {e:?}"))?;
+        let challenge = SignupChallenge {
+            user_handle: Uuid::new_v4(),
+            username: "signup-rs".to_string(),
+            email: "signup-rs@example.com".to_string(),
+            registration: reg_state,
+        };
+        let expected = serde_json::to_value(&challenge).unwrap();
+
+        store_signup_challenge(&pool, sid, &challenge).await?;
+        let consumed = consume_signup_challenge(&pool, sid)
+            .await?
+            .expect("fresh signup challenge consumes");
+        assert_eq!(serde_json::to_value(&consumed).unwrap(), expected);
+        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
+
+        // Expiry: backdate then consume → None.
+        store_signup_challenge(&pool, sid, &challenge).await?;
+        backdate_challenge(&pool, sid).await?;
+        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
+
+        // An authentication challenge in the slot is the wrong kind.
+        store_authentication_challenge(&pool, sid, "auth", false).await?;
+        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
+        Ok(())
+    }
+
+    /// The NULL/non-NULL `user_id` split: a logged-in registration
+    /// challenge is invisible to the signup consume path, and a signup
+    /// challenge is invisible to the logged-in consume path (the refused
+    /// consume must not burn it).
+    #[sqlx::test(migrations = "../migrations")]
+    async fn signup_and_logged_in_challenges_never_cross_consume(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let sid = session(&pool).await?;
+        let uid = user(&pool, "cross-consume").await?;
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        let (_, reg_state) = state
+            .webauthn
+            .start_passkey_registration(uid, "cross", "Cross", None)
+            .map_err(|e| color_eyre::eyre::eyre!("start failed: {e:?}"))?;
+        let challenge = SignupChallenge {
+            user_handle: Uuid::new_v4(),
+            username: "cross".to_string(),
+            email: "cross@example.com".to_string(),
+            registration: reg_state,
+        };
+
+        // A logged-in registration challenge is NOT consumed by the signup path.
+        store_registration_challenge(&pool, sid, uid, "reg").await?;
+        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
+        // ...and it's still there for its own path.
+        assert_eq!(
+            consume_registration_challenge(&pool, sid, uid).await?,
+            Some("reg".to_string())
+        );
+
+        // A signup challenge is NOT consumed by the logged-in path.
+        store_signup_challenge(&pool, sid, &challenge).await?;
+        assert_eq!(consume_registration_challenge(&pool, sid, uid).await?, None);
+        // ...and it survives for the signup path (not burned).
+        let consumed = consume_signup_challenge(&pool, sid).await?;
+        assert!(consumed.is_some());
+        assert_eq!(consumed.unwrap().username, "cross");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn insert_credential_tx_inserts_and_propagates_duplicates(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let alice = user(&pool, "tx-alice").await?;
+        let bob = user(&pool, "tx-bob").await?;
+
+        let mut tx = pool.begin().await?;
+        insert_credential_tx(
+            &mut tx,
+            alice,
+            "cred-tx",
+            &serde_json::json!({}),
+            "Key",
+        )
+        .await?;
+        tx.commit().await?;
+        assert_eq!(passkey_count(&pool, alice).await?, 1);
+
+        // A duplicate credential id (any owner) propagates as an error the
+        // caller classifies — the tx aborts, so nothing else lands.
+        let mut tx = pool.begin().await?;
+        let result = insert_credential_tx(
+            &mut tx,
+            bob,
+            "cred-tx",
+            &serde_json::json!({}),
+            "Again",
+        )
+        .await;
+        assert!(result.is_err(), "duplicate must propagate");
+        drop(tx);
+        assert_eq!(passkey_count(&pool, bob).await?, 0);
         Ok(())
     }
 

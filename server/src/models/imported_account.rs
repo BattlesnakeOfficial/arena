@@ -428,6 +428,50 @@ pub async fn find_unclaimed_by_email(
     Ok(accounts)
 }
 
+/// One unclaimed play account matching a verified email case-insensitively
+/// (the verified-email claim offer, DEV-2852 decision 7), with its staged
+/// snake count for the offer branching: 1 candidate → single offer; 2 with
+/// exactly one having snakes → offer that one; otherwise a picker page.
+#[derive(Debug)]
+pub struct ClaimCandidate {
+    pub imported_account_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+    pub snake_count: i64,
+}
+
+/// Unclaimed `imported_accounts` matching `email` case-insensitively, with
+/// staged-snake counts (materialized or not — the count drives the offer
+/// branching, and a materialized snake implies the account is claimed).
+///
+/// SQLx nullability: the `ia.*` columns are base-table NOT NULL so they
+/// infer correctly despite the LEFT JOIN; `COUNT` needs the `!`. Do NOT
+/// add `s.*` columns without `?` annotations — LEFT JOIN nullability is a
+/// compile-clean, runtime-only failure.
+pub async fn claim_candidates_by_email(
+    pool: &PgPool,
+    email: &str,
+) -> cja::Result<Vec<ClaimCandidate>> {
+    let rows = sqlx::query_as!(
+        ClaimCandidate,
+        r#"
+        SELECT ia.imported_account_id, ia.username, ia.display_name, ia.email,
+               COUNT(s.imported_snake_id) AS "snake_count!"
+        FROM imported_accounts ia
+        LEFT JOIN imported_snakes s ON s.imported_account_id = ia.imported_account_id
+        WHERE lower(ia.email) = lower($1) AND ia.claimed_by_user_id IS NULL
+        GROUP BY ia.imported_account_id
+        ORDER BY ia.imported_at, ia.imported_account_id
+        "#,
+        email,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to look up claim candidates by email")?;
+    Ok(rows)
+}
+
 /// What a successful claim materialized.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ClaimSummary {
@@ -2338,6 +2382,104 @@ mod tests {
             .await?
             .expect("historical row claims");
         assert_eq!((summary.snakes_created, summary.grants_created), (1, 1));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn claim_candidates_by_email_branches_and_counts(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        // 0 rows for an unknown email.
+        assert!(claim_candidates_by_email(&pool, "nobody@example.com")
+            .await?
+            .is_empty());
+
+        // One account, mixed case, with 2 staged snakes → 1 row, count 2.
+        let single = sqlx::query!(
+            "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, display_name)
+             VALUES ('usr_single', 'act_single', 'PLAY-9@Example.com', 'play-9', 'Play 9')
+             RETURNING imported_account_id"
+        )
+        .fetch_one(&pool)
+        .await?
+        .imported_account_id;
+        for n in 0..2 {
+            sqlx::query!(
+                "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url)
+                 VALUES ($1, $2, 'Hissy', 'https://example.com/snake')",
+                single,
+                format!("snk_single_{n}"),
+            )
+            .execute(&pool)
+            .await?;
+        }
+        // A materialized snake counts too (the count is over staged rows,
+        // independent of the materialized flag).
+        let mat_user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username) VALUES ('mat-user-9211') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let mat_snake: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'mat-snake', 'https://example.com/snake') RETURNING battlesnake_id",
+        )
+        .bind(mat_user)
+        .fetch_one(&pool)
+        .await?;
+        let with_materialized = sqlx::query!(
+            "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, display_name)
+             VALUES ('usr_mat', 'act_mat', 'OTHER@Example.com', 'other', 'Other')
+             RETURNING imported_account_id"
+        )
+        .fetch_one(&pool)
+        .await?
+        .imported_account_id;
+        sqlx::query!(
+            "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url, materialized_battlesnake_id)
+             VALUES ($1, 'snk_mat', 'Hissy', 'https://example.com/snake', $2)",
+            with_materialized,
+            mat_snake,
+        )
+        .execute(&pool)
+        .await?;
+
+        let candidates = claim_candidates_by_email(&pool, "play-9@example.com").await?;
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].imported_account_id, single);
+        assert_eq!(candidates[0].username, "play-9");
+        assert_eq!(candidates[0].display_name, "Play 9");
+        assert_eq!(candidates[0].email, "PLAY-9@Example.com");
+        assert_eq!(candidates[0].snake_count, 2);
+
+        let others = claim_candidates_by_email(&pool, "other@example.com").await?;
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].snake_count, 1, "materialized snakes count");
+
+        // Two case-variant accounts, only one with snakes.
+        let second = sqlx::query!(
+            "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, display_name)
+             VALUES ('usr_dup', 'act_dup', 'play-9@example.com', 'play-9b', 'Play 9B')
+             RETURNING imported_account_id"
+        )
+        .fetch_one(&pool)
+        .await?
+        .imported_account_id;
+        let candidates = claim_candidates_by_email(&pool, "PLAY-9@EXAMPLE.COM").await?;
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        let with_snakes: Vec<&ClaimCandidate> =
+            candidates.iter().filter(|c| c.snake_count > 0).collect();
+        assert_eq!(with_snakes.len(), 1);
+        assert_eq!(with_snakes[0].imported_account_id, single);
+        assert!(candidates
+            .iter()
+            .any(|c| c.imported_account_id == second && c.snake_count == 0));
+
+        // Claimed rows are excluded.
+        let claimant = create_user(&pool, 9210).await?;
+        claim_account(&pool, single, claimant).await?;
+        let after = claim_candidates_by_email(&pool, "play-9@example.com").await?;
+        assert_eq!(after.len(), 1, "claimed row excluded: {after:?}");
+        assert_eq!(after[0].imported_account_id, second);
         Ok(())
     }
 }

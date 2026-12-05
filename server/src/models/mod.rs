@@ -29,3 +29,4 @@ pub mod tag;
 pub mod tournament;
 pub mod turn;
 pub mod user;
+pub mod username;

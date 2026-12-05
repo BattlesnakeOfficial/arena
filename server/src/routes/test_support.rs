@@ -180,6 +180,31 @@ pub async fn create_user_session(db: &sqlx::PgPool, github_id: i64, is_admin: bo
     session_id
 }
 
+/// Insert a Battlesnake-native user (no identity row — passkey-only shape);
+/// returns the user id. (DEV-2852)
+pub async fn create_native_user(db: &sqlx::PgPool, username: &str) -> Uuid {
+    sqlx::query_scalar!(
+        "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+        username,
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Insert a native user plus a session logged in as them; returns the
+/// session ID. (DEV-2852)
+pub async fn create_native_user_session(db: &sqlx::PgPool, username: &str) -> Uuid {
+    let user_id = create_native_user(db, username).await;
+    sqlx::query_scalar!(
+        "INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id",
+        user_id,
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
 /// The user a session is logged in as.
 pub async fn session_user_id(db: &sqlx::PgPool, session_id: Uuid) -> Uuid {
     sqlx::query_scalar("SELECT user_id FROM sessions WHERE session_id = $1")

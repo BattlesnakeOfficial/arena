@@ -81,6 +81,7 @@ pub async fn login_page(
                 a class="btn" href=(github_href) style="min-height: 44px; font-size: 16px;" {
                     "Sign in with GitHub"
                 }
+                p class="help" { "New to Battlesnake? " a href="/signup" { "Create an account" } }
             }
             script src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
         }),
