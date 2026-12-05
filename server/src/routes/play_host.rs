@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use crate::errors::{ServerResult, WithRedirect as _};
 use crate::models::{imported_account, leaderboard, user};
-use crate::routes::redirects::{LOCAL_REDIRECTS, REDIRECTS};
+use crate::routes::redirects::{LOCAL_REDIRECTS, REDIRECTS, append_query};
 use crate::routes::welcome_back;
 use crate::state::AppState;
 
@@ -321,10 +321,7 @@ fn location(state: &AppState, target: &str) -> Redirect {
 }
 
 fn with_query(url: &str, query: Option<&str>) -> Redirect {
-    match query.filter(|q| !q.is_empty()) {
-        Some(q) => Redirect::temporary(&format!("{url}?{q}")),
-        None => Redirect::temporary(url),
-    }
+    Redirect::temporary(&append_query(url, query))
 }
 
 fn ladder_name(slug: &str) -> Option<&'static str> {
