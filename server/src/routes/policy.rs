@@ -6,8 +6,9 @@ use crate::{components::page_factory::PageFactory, errors::ServerResult};
 
 const EFFECTIVE_DATE: &str = "July 2026";
 const PRIVACY_EFFECTIVE_DATE: &str = "November 2026";
-/// The legal operator of Battlesnake, stated on every policy page so
-/// business-verification reviewers can link the brand to COREYJA LLC.
+/// Links the Battlesnake brand to its legal operator for business-verification
+/// reviewers. Stated once, in the Terms; the site footer carries only the
+/// "© <year> COREYJA LLC" line.
 const OPERATOR_NOTICE: &str = "Battlesnake (arena.battlesnake.com) is operated by COREYJA LLC.";
 
 pub async fn conduct_page(
@@ -31,7 +32,6 @@ fn conduct_content() -> Markup {
         div style="max-width: 800px; margin: 0 auto;" {
             h1 { "Code of Conduct" }
             p style="color: #666;" { "Effective: " (EFFECTIVE_DATE) }
-            p { (OPERATOR_NOTICE) }
 
             h2 { "Our Standards" }
             p {
@@ -85,7 +85,6 @@ fn privacy_content() -> Markup {
         div style="max-width: 800px; margin: 0 auto;" {
             h1 { "Privacy Policy" }
             p style="color: #666;" { "Effective: " (PRIVACY_EFFECTIVE_DATE) }
-            p { (OPERATOR_NOTICE) }
 
             h2 { "Information We Collect" }
             p {
@@ -205,11 +204,11 @@ fn terms_content() -> Markup {
         div style="max-width: 800px; margin: 0 auto;" {
             h1 { "Terms of Service" }
             p style="color: #666;" { "Effective: " (EFFECTIVE_DATE) }
-            p { (OPERATOR_NOTICE) }
 
             h2 { "Acceptance" }
             p {
-                "By using Battlesnake, you agree to these terms. If you "
+                (OPERATOR_NOTICE)
+                " By using Battlesnake, you agree to these terms. If you "
                 "do not agree, do not use the service."
             }
 
@@ -270,7 +269,10 @@ mod tests {
         assert!(html.contains("Enforcement"));
         assert!(html.contains("Reporting"));
         assert!(html.contains(EFFECTIVE_DATE));
-        assert!(html.contains(OPERATOR_NOTICE));
+        assert!(
+            !html.contains("COREYJA"),
+            "operator is named only in the Terms"
+        );
     }
 
     #[test]
@@ -284,7 +286,10 @@ mod tests {
         assert!(html.contains("Contact"));
         assert!(html.contains(PRIVACY_EFFECTIVE_DATE));
         assert_eq!(PRIVACY_EFFECTIVE_DATE, "November 2026");
-        assert!(html.contains(OPERATOR_NOTICE));
+        assert!(
+            !html.contains("COREYJA"),
+            "operator is named only in the Terms"
+        );
         assert!(html.contains("PostHog (US cloud)"));
         assert!(html.contains("operational logs, traces, and product analytics"));
         assert!(html.contains(
@@ -321,10 +326,15 @@ mod tests {
         assert!(html.contains(r#"href="/privacy""#));
         assert!(html.contains(r#"href="/terms""#));
         let year = chrono::Utc::now().format("%Y");
-        let expected = format!("© {year} COREYJA LLC. Battlesnake is operated by COREYJA LLC.");
+        let expected = format!("© {year} COREYJA LLC<");
         assert!(
             html.contains(&expected),
-            "footer missing operator line for year {year}"
+            "footer missing copyright line for year {year}"
+        );
+        assert_eq!(
+            html.matches("COREYJA LLC").count(),
+            1,
+            "a regular page names the operator once, in the footer"
         );
     }
 }
