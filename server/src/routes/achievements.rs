@@ -436,7 +436,7 @@ pub async fn share_page(
                 div class="share-cta" {
                     a class="btn solid" href="/customizations/achievements" data-share-cta="achievements" { "See all achievements" }
                     @if viewer.is_none() {
-                        a class="btn" href="/auth/github" data-share-cta="get_started" { "Get started on Battlesnake" }
+                        a class="btn" href="/login" data-share-cta="get_started" { "Get started on Battlesnake" }
                     }
                 }
             }
@@ -941,7 +941,11 @@ mod tests {
         assert!(!reply.body.contains("/games/"), "no game to link");
         // A visitor sees CTAs, not the owner's share actions.
         assert!(reply.body.contains("/customizations/achievements"));
-        assert!(reply.body.contains("/auth/github"));
+        assert!(
+            reply
+                .body
+                .contains("href=\"/login\" data-share-cta=\"get_started\"")
+        );
         assert!(!reply.body.contains("share-actions"));
 
         let views = page_views(owner);

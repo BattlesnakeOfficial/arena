@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username)\n             VALUES ('mm-owner')\n             RETURNING user_id",
+  "query": "INSERT INTO users (username) VALUES ('mm-duel-owner') RETURNING user_id",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "7c3f4a7d0676a97acf4161020a17acd33a45d91171b6eef40c2dd9cae51c5aa1"
+  "hash": "c92d4bd1bcbf4c7fa0d43d402bd1d998f243ebc400b119b116d36b9f6ed2108a"
 }

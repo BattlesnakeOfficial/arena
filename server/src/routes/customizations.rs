@@ -51,7 +51,7 @@ fn guest_sign_in_note() -> Markup {
     html! {
         p class="cz-note" {
             "Browsing as a guest — "
-            a href="/auth/github" { "sign in" }
+            a href="/login" { "sign in" }
             " to see which cosmetics your account has unlocked."
         }
     }
@@ -1166,7 +1166,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let page = html(response).await;
         assert!(page.contains("Getting Started"));
-        assert!(page.contains("href=\"/auth/github\""));
+        assert!(page.contains("<a href=\"/login\">sign in</a>"));
         assert!(page.contains(
             "To wear these rewards, have your snake declare them from its root endpoint."
         ));

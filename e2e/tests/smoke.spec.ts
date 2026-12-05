@@ -13,6 +13,6 @@ test.describe('Smoke Tests', () => {
     await page.goto('/');
 
     // Hero sign-in CTA (scoped to main; the global nav has its own sign-in button)
-    await expect(page.locator('main').getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    await expect(page.locator('main').getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   });
 });

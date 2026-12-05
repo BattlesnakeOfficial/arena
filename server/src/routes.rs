@@ -57,6 +57,9 @@ mod github_auth_tests;
 pub mod health;
 pub mod highlights;
 pub mod leaderboard;
+pub mod login;
+#[cfg(test)]
+mod login_tests;
 #[cfg(test)]
 mod moment_leak_tests;
 #[cfg(test)]
@@ -67,6 +70,9 @@ pub mod oauth;
 mod oauth_tests;
 pub mod og;
 pub mod pagination;
+pub mod passkey_auth;
+#[cfg(test)]
+mod passkey_auth_tests;
 pub mod play_host;
 #[cfg(test)]
 mod play_host_tests;
@@ -81,6 +87,9 @@ pub mod redirects;
 #[cfg(test)]
 mod release_leak_tests;
 pub mod saved_games;
+pub mod security;
+#[cfg(test)]
+mod security_tests;
 pub mod settings;
 pub mod stats;
 pub mod studio;
@@ -275,6 +284,27 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/settings/authorized-apps/{id}/snakes",
             post(settings::edit_authorized_app_snakes),
+        )
+        // Sign-in page + passkey login and Security settings (DEV-2851)
+        .route("/login", get(login::login_page))
+        .route("/auth/passkey/options", post(passkey_auth::options))
+        .route("/auth/passkey/finish", post(passkey_auth::finish))
+        .route("/settings/security", get(security::security_page))
+        .route(
+            "/settings/security/passkeys/start",
+            post(security::register_start),
+        )
+        .route(
+            "/settings/security/passkeys/finish",
+            post(security::register_finish),
+        )
+        .route(
+            "/settings/security/passkeys/{id}/rename",
+            post(security::rename_passkey),
+        )
+        .route(
+            "/settings/security/passkeys/{id}/revoke",
+            post(security::revoke_passkey),
         )
         // Battlesnake routes
         .route("/customizations", get(customizations::list_customizations))
@@ -844,7 +874,7 @@ async fn root_page(
                                 "even while you sleep."
                             }
                             div class="cta-row" {
-                                a class="btn solid" href="/auth/github" { "Sign in with GitHub" }
+                                a class="btn solid" href="/login" { "Sign in" }
                                 a class="btn" href="/leaderboards" { "Browse leaderboards" }
                             }
                             div class="cta-note" { code { "$ curl -X POST your-server.dev/move → {\"move\": \"up\"}" } }
@@ -908,7 +938,7 @@ async fn root_page(
                             "search you think about in the shower. Battlesnake is open-ended by "
                             "design: how far you take it is up to you."
                         }
-                        a class="btn solid" href="/auth/github" { "Get started" }
+                        a class="btn solid" href="/login" { "Get started" }
                     }
                 }
             }
@@ -1186,6 +1216,7 @@ async fn profile_page(
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
                 a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
                 a href="/" class="btn" { "Back to Home" }
                 a href="/auth/logout" class="btn" { "Logout" }

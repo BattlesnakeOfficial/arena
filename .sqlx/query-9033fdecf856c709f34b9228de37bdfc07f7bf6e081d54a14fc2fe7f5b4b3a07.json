@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO webauthn_challenges (session_id, user_id, state, kind, is_cli_auth, expires_at)\n        VALUES ($1, $2, $3, 'registration', FALSE, NOW() + make_interval(secs => $4))\n        ON CONFLICT (session_id) DO UPDATE\n          SET state = EXCLUDED.state, kind = EXCLUDED.kind,\n              is_cli_auth = EXCLUDED.is_cli_auth, user_id = EXCLUDED.user_id,\n              expires_at = EXCLUDED.expires_at, created_at = NOW()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9033fdecf856c709f34b9228de37bdfc07f7bf6e081d54a14fc2fe7f5b4b3a07"
+}

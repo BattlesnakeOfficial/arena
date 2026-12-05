@@ -253,7 +253,7 @@ async fn sign_in_required_response(parts: &mut Parts, state: &AppState) -> Respo
                                 "You need to sign in to view this page."
                             }
                             div class="cta-row" {
-                                a class="btn solid" href="/auth/github" { "Sign in with GitHub" }
+                                a class="btn solid" href="/login" { "Sign in" }
                                 a class="btn" href="/" { "Back to Home" }
                             }
                         }

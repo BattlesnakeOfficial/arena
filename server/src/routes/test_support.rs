@@ -33,22 +33,24 @@ pub async fn create_user(db: &sqlx::PgPool, github_id: i64, is_admin: bool) -> U
 /// `github_id`) when the user was seeded without one. GitHub-derived reads
 /// (email resolution) come from the identity.
 pub async fn set_github_email(db: &sqlx::PgPool, user_id: Uuid, email: Option<&str>) {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO github_identities (user_id, github_id, github_login)
          SELECT user_id, (SELECT COALESCE(MAX(github_id), 0) + 1 FROM github_identities), username
          FROM users WHERE user_id = $1
          ON CONFLICT (user_id) DO NOTHING",
+        user_id,
     )
-    .bind(user_id)
     .execute(db)
     .await
     .unwrap();
-    sqlx::query("UPDATE github_identities SET github_email = $2 WHERE user_id = $1")
-        .bind(user_id)
-        .bind(email)
-        .execute(db)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE github_identities SET github_email = $2 WHERE user_id = $1",
+        user_id,
+        email,
+    )
+    .execute(db)
+    .await
+    .unwrap();
 }
 
 /// The real app router — cja's full stack (TraceLayer + CookieManagerLayer)

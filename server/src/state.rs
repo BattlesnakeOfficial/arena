@@ -53,6 +53,49 @@ pub struct AppState {
     pub object_store: std::sync::Arc<dyn crate::object_store::ObjectStore>,
     /// Read side of the game archive (see `archive.rs`).
     pub archive: crate::archive::ArchiveReader,
+    /// WebAuthn Relying Party for passkey login (DEV-2851), built once at
+    /// boot from `BASE_URL` (rp_id: see [`BATTLESNAKE_REGISTRABLE_DOMAIN`]).
+    pub webauthn: Arc<webauthn_rs::prelude::Webauthn>,
+}
+
+/// The registrable domain arena serves from, used as the WebAuthn rp_id
+/// whenever `BASE_URL`'s host is `battlesnake.com` or a subdomain of it.
+///
+/// A passkey's rp_id is baked into the credential at registration and can
+/// never be migrated, so passkeys are scoped to the registrable domain
+/// rather than the specific origin host (`arena.battlesnake.com`): if arena
+/// ever serves from `battlesnake.com` or another subdomain, every
+/// registered passkey keeps working, instead of locking out exactly the
+/// passkey-only users DEV-2852 (native signup) and DEV-2854 (GitHub unlink)
+/// create. Zero passkeys exist before this ships, so the choice is free
+/// now; changing the rp_id after launch would mean re-enrolling every
+/// passkey. Origins on any other host (localhost in dev and tests,
+/// non-battlesnake deployments) keep their own host as the rp_id.
+/// (PR #397 review, dq:webauthn-rp-id-host-scoped.)
+const BATTLESNAKE_REGISTRABLE_DOMAIN: &str = "battlesnake.com";
+
+/// WebAuthn Relying Party from BASE_URL: origin = base_url, rp_id = the
+/// registrable domain when serving from battlesnake.com (or a subdomain of
+/// it), otherwise the origin's own host.
+fn build_webauthn(config: &AppConfig) -> cja::Result<webauthn_rs::prelude::Webauthn> {
+    let origin = url::Url::parse(&config.base_url)
+        .wrap_err_with(|| format!("Invalid BASE_URL for WebAuthn origin: {}", config.base_url))?;
+    let host = origin
+        .domain()
+        .or_else(|| origin.host_str())
+        .ok_or_else(|| eyre!("BASE_URL has no domain usable as WebAuthn rp_id"))?;
+    let rp_id = if host == BATTLESNAKE_REGISTRABLE_DOMAIN
+        || host.ends_with(&format!(".{BATTLESNAKE_REGISTRABLE_DOMAIN}"))
+    {
+        BATTLESNAKE_REGISTRABLE_DOMAIN
+    } else {
+        host
+    };
+    webauthn_rs::prelude::WebauthnBuilder::new(rp_id, &origin)
+        .wrap_err("WebAuthn rp_id does not match BASE_URL origin")?
+        .rp_name("Battlesnake")
+        .build()
+        .wrap_err("Failed to build Webauthn instance")
 }
 
 const MIGRATION_LOCK_ID: i64 = 0xDB_DB_DB_DB_DB_DB_DB;
@@ -242,6 +285,7 @@ impl AppState {
             Some(bucket) => std::sync::Arc::new(crate::object_store::GcsObjectStore::new(bucket)),
             None => std::sync::Arc::new(crate::object_store::DisabledObjectStore),
         };
+        let webauthn = Arc::new(build_webauthn(&config)?);
         let archive = crate::archive::ArchiveReader::new(
             object_store.clone(),
             config.archive_cache_max_bytes,
@@ -272,6 +316,7 @@ impl AppState {
             studio,
             object_store,
             archive,
+            webauthn,
         })
     }
 }
@@ -284,6 +329,7 @@ impl AppState {
         let config = AppConfig::test_default();
         let object_store: std::sync::Arc<dyn crate::object_store::ObjectStore> =
             std::sync::Arc::new(crate::object_store::InMemoryObjectStore::default());
+        let webauthn = Arc::new(build_webauthn(&config).expect("test WebAuthn RP"));
         let archive = crate::archive::ArchiveReader::new(
             object_store.clone(),
             crate::archive::DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
@@ -313,6 +359,7 @@ impl AppState {
             studio: crate::routes::studio::StudioState::in_process(),
             object_store,
             archive,
+            webauthn,
         }
     }
 }
@@ -495,6 +542,50 @@ mod migration_lock_tests {
         assert!(
             valid,
             "concurrent index must be valid after a contended boot"
+        );
+    }
+}
+
+#[cfg(test)]
+mod webauthn_rp_id_tests {
+    use super::build_webauthn;
+    use crate::config::{ARENA_PUBLIC_BASE_URL, AppConfig, LOCAL_BASE_URL};
+
+    /// The rp_id a Relying Party built from this base_url scopes passkeys
+    /// to, as the login challenge's options report it.
+    fn challenge_rp_id(base_url: &str) -> String {
+        let mut config = AppConfig::test_default();
+        config.base_url = base_url.to_string();
+        let webauthn = build_webauthn(&config).expect("WebAuthn Relying Party builds");
+        let (rcr, _state) = webauthn
+            .start_discoverable_authentication()
+            .expect("discoverable login challenge starts");
+        rcr.public_key.rp_id
+    }
+
+    #[test]
+    fn battlesnake_origins_scope_passkeys_to_the_registrable_domain() {
+        // The rp_id is baked into passkeys at registration and can't be
+        // migrated, so prod (arena.battlesnake.com), the apex, and any
+        // future subdomain must share one rp_id
+        // (dq:webauthn-rp-id-host-scoped).
+        assert_eq!(challenge_rp_id(ARENA_PUBLIC_BASE_URL), "battlesnake.com");
+        assert_eq!(
+            challenge_rp_id("https://battlesnake.com"),
+            "battlesnake.com"
+        );
+        assert_eq!(
+            challenge_rp_id("https://play.battlesnake.com"),
+            "battlesnake.com"
+        );
+    }
+
+    #[test]
+    fn other_origins_keep_their_own_host_as_rp_id() {
+        assert_eq!(challenge_rp_id(LOCAL_BASE_URL), "localhost");
+        assert_eq!(
+            challenge_rp_id("https://arena.example.com"),
+            "arena.example.com"
         );
     }
 }

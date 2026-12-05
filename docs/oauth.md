@@ -96,7 +96,7 @@ GET {base}/oauth/authorize
 | `code_challenge_method`  | yes      | `S256`                                                     |
 
 The player must be logged in to Arena; if they aren't, they're sent through
-GitHub login and returned to the same authorization request.
+login (GitHub or a passkey) and returned to the same authorization request.
 
 If anything other than the client id and redirect URI is wrong, Arena
 redirects back to your `redirect_uri` with `error=` (and your `state`):
