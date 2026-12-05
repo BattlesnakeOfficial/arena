@@ -388,7 +388,7 @@ impl Page {
         html! {
             footer class="site-footer" {
                 div class="inner" {
-                    span { "© " (year) " COREYJA LLC. Battlesnake is operated by COREYJA LLC." }
+                    span class="site-footer-copy" { "© " (year) " COREYJA LLC" }
                     div class="spacer" {}
                     a href="/conduct" { "Code of Conduct" }
                     a href="/privacy" { "Privacy Policy" }

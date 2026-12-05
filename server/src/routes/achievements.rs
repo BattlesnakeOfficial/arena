@@ -12,7 +12,11 @@ use uuid::Uuid;
 
 use crate::{
     arena_assets::asset_url,
-    components::{avatar::user_avatar, page_factory::PageFactory},
+    components::{
+        avatar::user_avatar,
+        page_factory::PageFactory,
+        share::{ShareDownload, share_actions, social_post_links},
+    },
     customizations::{achievements::Achievement, chip_color},
     errors::{ServerError, ServerResult},
     models::{
@@ -352,6 +356,21 @@ pub async fn share_page(
         achievement.slug(),
         user_id
     );
+    // DEV-2866: prefilled social post text. First person for the owner,
+    // third person naming the owner for anyone else — and nothing but
+    // this page's own achievement: no set, season, or other member names.
+    // DEV-1751: the product name is "Battlesnake", never "Battlesnake Arena".
+    let share_text = if is_owner {
+        format!("I unlocked {} on Battlesnake!", def.name)
+    } else {
+        format!("{owner_name} unlocked {} on Battlesnake!", def.name)
+    };
+    let card_download = format!("{}-{}.png", achievement.slug(), view.earn.owner.username);
+    let downloads = [ShareDownload {
+        href: &card_path,
+        filename: &card_download,
+        label: "Download Card",
+    }];
 
     let content = html! {
         div class="ach-share" data-share-page data-share-url=(page_url)
@@ -407,14 +426,13 @@ pub async fn share_page(
                 }
             }
             @if is_owner {
-                div class="share-actions" {
-                    button #share-native class="btn" type="button" hidden { "Share" }
-                    input #share-url type="text" readonly value=(page_url) aria-label="Shareable achievement link";
-                    button #share-copy class="btn sm" type="button" { "Copy Link" }
-                    a #share-download class="btn" href=(card_path) data-share-download
-                       download=(format!("{}-{}.png", achievement.slug(), view.earn.owner.username)) { "Download Card" }
-                }
+                (share_actions(&page_url, &share_text, &downloads))
             } @else {
+                // Visitors hype the page with the social links only; the copy and
+                // download tools stay owner-only, and the CTA row is unchanged.
+                div class="share-links" {
+                    (social_post_links(&page_url, &share_text))
+                }
                 div class="share-cta" {
                     a class="btn solid" href="/customizations/achievements" data-share-cta="achievements" { "See all achievements" }
                     @if viewer.is_none() {
@@ -480,17 +498,35 @@ pub struct ShareActionForm {
 
 /// POST /achievements/{slug}/{user_id}/share-action — record a share
 /// action from the page's share buttons. Returns 204; callers are JS.
+///
+/// The `sharer` property separates the page owner's own shares from
+/// visitor re-shares. Before the Bluesky/X links, native/copy/download
+/// were owner-only, so every event was an owner share by construction;
+/// visitors can now click the social links, and the hype loop's key
+/// metric ("do visitors re-share?") needs the distinction. Derived
+/// server-side from the session viewer, never posted by the client.
 pub async fn share_action(
     State(state): State<AppState>,
+    OptionalUser(viewer): OptionalUser,
     Path((slug, user_id)): Path<(String, String)>,
     Form(form): Form<ShareActionForm>,
 ) -> ServerResult<StatusCode, StatusCode> {
     let (achievement, user_id) = valid_share_target(&slug, &user_id, &state.db).await?;
     // An unknown channel is client junk, not a server error: a bare 400
     // without the ERROR-level logging a ServerError would do.
-    if !matches!(form.channel.as_str(), "native" | "copy" | "download") {
+    if !matches!(
+        form.channel.as_str(),
+        "native" | "copy" | "download" | "bluesky" | "x"
+    ) {
         return Ok(StatusCode::BAD_REQUEST);
     }
+    // The clicker, not the earn: "owner" when the signed-in viewer is
+    // the page's owner; "visitor" for signed-in others and guests.
+    let sharer = if viewer.as_ref().is_some_and(|v| v.user_id == user_id) {
+        "owner"
+    } else {
+        "visitor"
+    };
     cja::product_event!(
         name: "share_action",
         user_id: None,
@@ -499,6 +535,7 @@ pub async fn share_action(
             slug = achievement.slug(),
             owner_id = %user_id,
             channel = %form.channel,
+            sharer = sharer,
         }
     );
     Ok(StatusCode::NO_CONTENT)
@@ -1269,6 +1306,94 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
+    async fn social_post_links_are_server_rendered_per_viewer(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = user(&pool, 2120901).await;
+        sqlx::query("UPDATE users SET display_name = 'Mango Chutney' WHERE user_id = $1")
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        seed_earn(&pool, owner, "first_win", None, None, false).await;
+        let other = user(&pool, 2120902).await;
+        let uri = format!("/achievements/first_win/{owner}");
+
+        let first = "I%20unlocked%20First%20Win%20on%20Battlesnake%21";
+        let third = "Mango%20Chutney%20unlocked%20First%20Win%20on%20Battlesnake%21";
+        let page_url =
+            format!("http%3A%2F%2Flocalhost%3A3000%2Fachievements%2Ffirst_win%2F{owner}");
+        let bluesky =
+            |text: &str| format!("https://bsky.app/intent/compose?text={text}%20{page_url}");
+        // Maud escapes & in attribute values: the body carries &amp;url=.
+        let x = |text: &str| format!("https://x.com/intent/post?text={text}&amp;url={page_url}");
+
+        // Owner: the full share block, first-person text, no visitor row.
+        let cookie = session_cookie(&state, &pool, owner).await;
+        let reply = get(
+            &state,
+            &uri,
+            &[
+                (axum::http::header::USER_AGENT.as_str(), BROWSER_UA),
+                (axum::http::header::COOKIE.as_str(), cookie.as_str()),
+            ],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.contains("share-actions"));
+        assert!(!reply.body.contains("share-links"));
+        assert!(reply.body.contains(&bluesky(first)));
+        assert!(reply.body.contains(&x(first)));
+        // First person only: the owner page must not carry the visitor
+        // (third-person) share text in any intent URL.
+        assert!(
+            !reply.body.contains(third),
+            "owner page must not carry the third-person share text"
+        );
+        assert!(reply.body.contains(r#"data-share-channel="bluesky""#));
+        assert!(reply.body.contains(r#"data-share-channel="x""#));
+        assert!(
+            reply
+                .body
+                .contains(r#"target="_blank" rel="noopener noreferrer""#)
+        );
+        assert!(
+            !reply.body.contains("Arena"),
+            "DEV-1751: product name is Battlesnake"
+        );
+
+        // Anonymous visitor: social links + CTAs, third-person text naming
+        // the owner's public name, no owner tools, no first-person leak.
+        let reply = get(&state, &uri, &browser()).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.contains("share-links"));
+        assert!(reply.body.contains("share-cta"));
+        assert!(!reply.body.contains("share-actions"));
+        assert!(!reply.body.contains(first));
+        assert!(reply.body.contains(&bluesky(third)));
+        assert!(reply.body.contains(&x(third)));
+        assert!(!reply.body.contains("Arena"));
+
+        // Signed-in other player: same third-person shape as the visitor.
+        let cookie = session_cookie(&state, &pool, other).await;
+        let reply = get(
+            &state,
+            &uri,
+            &[
+                (axum::http::header::USER_AGENT.as_str(), BROWSER_UA),
+                (axum::http::header::COOKIE.as_str(), cookie.as_str()),
+            ],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.contains("share-links"));
+        assert!(!reply.body.contains("share-actions"));
+        assert!(reply.body.contains(&bluesky(third)));
+        assert!(reply.body.contains(&x(third)));
+        assert!(!reply.body.contains("Arena"));
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
     async fn crawler_fetches_do_not_record_views(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1382,7 +1507,7 @@ mod tests {
         seed_earn(&pool, owner, "first_win", None, None, false).await;
         let base = format!("/achievements/first_win/{owner}");
 
-        for channel in ["native", "copy", "download"] {
+        for channel in ["native", "copy", "download", "bluesky", "x"] {
             let reply = request(
                 &state,
                 "POST",
@@ -1491,5 +1616,72 @@ mod tests {
         );
         let reply = get(&state, &format!("{base}/cta-click"), &[]).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn share_action_records_the_clicker_as_owner_or_visitor(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = user(&pool, 2120903).await;
+        seed_earn(&pool, owner, "first_win", None, None, false).await;
+        let base = format!("/achievements/first_win/{owner}");
+        // Signed-in but not the page's owner: a visitor like a guest is.
+        let stranger = user(&pool, 2120904).await;
+
+        // The owner's own click, carrying their session cookie.
+        let cookie = session_cookie(&state, &pool, owner).await;
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[(axum::http::header::COOKIE.as_str(), cookie.as_str())],
+            Some("channel=bluesky"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // A signed-in visitor's click.
+        let cookie = session_cookie(&state, &pool, stranger).await;
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[(axum::http::header::COOKIE.as_str(), cookie.as_str())],
+            Some("channel=x"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // A guest's click: no cookie at all.
+        let reply = request(
+            &state,
+            "POST",
+            &format!("{base}/share-action"),
+            &[],
+            Some("channel=copy"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+
+        // One event per click, keyed to the page's owner, each carrying
+        // the clicker's role: the hype loop separates owner shares from
+        // visitor re-shares on this field alone.
+        let actions = crate::test_capture::Capture::shared().events_with_field(
+            "share_action",
+            "owner_id",
+            &owner.to_string(),
+        );
+        assert_eq!(actions.len(), 3);
+        let sharer_for = |channel: &str| {
+            actions
+                .iter()
+                .find(|fields| fields.get("channel").map(String::as_str) == Some(channel))
+                .and_then(|fields| fields.get("sharer"))
+                .map(String::as_str)
+        };
+        assert_eq!(sharer_for("bluesky"), Some("owner"));
+        assert_eq!(sharer_for("x"), Some("visitor"));
+        assert_eq!(sharer_for("copy"), Some("visitor"));
+        assert!(actions.iter().all(|fields| !fields.contains_key("user_id")));
     }
 }
