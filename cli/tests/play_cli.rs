@@ -1136,8 +1136,8 @@ fn hazard_pits_shrink_zero_errors_with_go_panic_text() {
 /// connection, so a keep-alive pooling bug would show), and a
 /// non-empty hazards point list in the `-v` viewmap (`Hazards ░: [{` —
 /// actual points, not bare glyph presence; the growth frames are 1
-/// and 13 for grow_box, 1 and 21 for expand_box, and every odd turn
-/// for expand_scatter, whose 16 turns grow 8 cells).
+/// and 13 for `grow_box`, 1 and 21 for `expand_box`, and every odd
+/// turn for `expand_scatter`, whose 16 turns grow 8 cells).
 #[test]
 fn growing_hazard_map_games_complete_and_render_hazards() {
     for map_id in ["hz_grow_box", "hz_expand_box", "hz_expand_scatter"] {
@@ -1211,12 +1211,12 @@ fn growing_hazard_map_games_complete_and_render_hazards() {
     }
 }
 
-/// DEV-2793/DEV-2815: hz_grow_box and hz_expand_box on 3-wide/tall
+/// DEV-2793/DEV-2815: `hz_grow_box` and `hz_expand_box` on 3-wide/tall
 /// boards error exactly where Go's CLI dies — Go's seeded
 /// `Range(2, 1)` panics with `invalid argument to Intn` in the turn-0
 /// post hook (verified against the generator at 87e094e with seed 7:
-/// grow_box panics at 3x3, 11x3 and 3x11 — it uses Width and Height;
-/// expand_box panics at 3x3 and 3x11 but RUNS at 11x3, because BOTH
+/// `grow_box` panics at 3x3, 11x3 and 3x11 — it uses Width and Height;
+/// `expand_box` panics at 3x3 and 3x11 but RUNS at 11x3, because BOTH
 /// its ranges use Width, so a 3-tall board never narrows them — the
 /// panic lands after /start and the first move round). Arena errors
 /// instead of panicking (E4): exit 1, the merged wrapper + Go's panic
