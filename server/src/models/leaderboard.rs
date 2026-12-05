@@ -430,6 +430,70 @@ pub async fn get_active_entries(
     Ok(entries)
 }
 
+/// One matchmaking-pool member: an active leaderboard entry plus its snake
+/// owner's user id — the key the same-owner exclusion constrains on.
+/// Ownership is the arena user (`battlesnakes.user_id`), never a login.
+#[derive(Debug, Clone)]
+pub struct MatchmakingEntry {
+    pub entry: LeaderboardEntry,
+    pub owner_id: Uuid,
+}
+
+/// The matchmaking pool: active entries joined with each snake's owner, so
+/// the matchmaker can keep two snakes of one user out of the same game
+/// (anti-collusion, DEV-2871). Same eligibility filter as
+/// [`get_active_entries`], which stays for its other callers.
+pub async fn get_active_entries_with_owners(
+    pool: &PgPool,
+    leaderboard_id: Uuid,
+) -> cja::Result<Vec<MatchmakingEntry>> {
+    let rows = sqlx::query!(
+        r#"SELECT
+            le.leaderboard_entry_id, le.leaderboard_id, le.season_id AS "season_id!", le.battlesnake_id,
+            le.mu, le.sigma, le.display_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
+            le.disabled_at, le.disabled_reason, le.created_at, le.updated_at,
+            b.user_id AS "owner_id!"
+         FROM leaderboard_entries le
+         JOIN leaderboard_seasons s ON s.season_id = le.season_id
+         JOIN leaderboard_registrations r
+           ON r.leaderboard_id = le.leaderboard_id AND r.battlesnake_id = le.battlesnake_id
+         JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+         WHERE le.leaderboard_id = $1
+           AND s.starts_at <= clock_timestamp()
+           AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)
+           AND r.disabled_at IS NULL
+           AND b.deleted_at IS NULL AND b.retired_at IS NULL
+         ORDER BY le.display_score DESC"#,
+        leaderboard_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch matchmaking pool")?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| MatchmakingEntry {
+            entry: LeaderboardEntry {
+                leaderboard_entry_id: r.leaderboard_entry_id,
+                leaderboard_id: r.leaderboard_id,
+                season_id: r.season_id,
+                battlesnake_id: r.battlesnake_id,
+                mu: r.mu,
+                sigma: r.sigma,
+                display_score: r.display_score,
+                games_played: r.games_played,
+                first_place_finishes: r.first_place_finishes,
+                non_first_finishes: r.non_first_finishes,
+                disabled_at: r.disabled_at,
+                disabled_reason: r.disabled_reason,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
+            },
+            owner_id: r.owner_id,
+        })
+        .collect())
+}
+
 /// Get ranked entries (only snakes with enough games) with snake/owner info
 pub async fn get_ranked_entries(
     pool: &PgPool,
