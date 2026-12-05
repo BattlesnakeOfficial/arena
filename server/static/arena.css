@@ -1382,7 +1382,11 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
   .mode { white-space: nowrap; }
   table.data th, table.data td { padding-left: 8px; padding-right: 8px; }
   .table-scroll th, .table-scroll td { white-space: nowrap; }
-  .site-footer .inner { padding: 24px 20px; }
+  /* Phones: stack the policy links as 44px tap targets, © line last. */
+  .site-footer .inner { padding: 24px 20px; flex-direction: column; align-items: flex-start; gap: 0; }
+  .site-footer .spacer { display: none; }
+  .site-footer a { display: inline-flex; align-items: center; min-height: 44px; }
+  .site-footer .site-footer-copy { order: 1; margin-top: 12px; }
 }
 /* Narrow phones: the signed-in nav chrome is 300px (padding 40 + 5 gaps 40
    + theme-ctl 98 + menu 44 + bell 44 + avatar 34), so the 93px wordmark only
