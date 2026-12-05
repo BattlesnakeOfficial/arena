@@ -213,3 +213,140 @@ games end at the turn limit (CYCLE walkers never touch a pit — their
 2x2 squares always contain their own start position, which the pit set
 excludes); the long game ends `game_over` at turn 100 — raise its
 `-turns` if a regeneration ever records `turn_limit`.
+
+## DEV-2793: the growing hazard map (hooks-only mode)
+
+`-hooksOnly` runs the map hooks each turn — setup, then `PreUpdateBoard`
+→ `PostUpdateBoard` → `Turn += 1` — with no ruleset stages, no moves and
+no game-over check: the loop shape of Go's own maps tests. A
+board-filling progression (up to 1,252 turns on 25x25) cannot be
+captured by games whose snakes die around turn 20, so hooks-only
+fixtures pin it. `-recordTurns 1,12,13,…` records frame 0, the listed
+turns and the final turn only — sampled comparison is sound because
+hooks-only boards are append-only: with `-foodSpawnChance 0` food is
+frozen after setup and snakes never move, so a wrong hazard or food on
+any intermediate turn persists into the next recorded frame. Game
+fixtures (every frame) still cover hazard damage, food, moves and
+eliminations. `-recordTurns` without `-hooksOnly` exits 1; entries must
+be ints `t` with `1 <= t < turns`, strictly increasing.
+
+**No fixture for these maps may use a board 3 or fewer cells wide or
+tall**: Go's Min/Max `Range` doesn't panic there (they return min/max
+without the `Intn` bound check), but arena's `go_range` guard errors by
+design (E4) — the two sides disagree under test RNGs on such boards,
+and no fixture or CLI path uses them.
+
+`hz_grow_box` — the box grows one random side every 12 turns from a
+random start at turn 1. Full at turn `12*(W+H-2)+1` exactly (every RNG):
+7x7→97, 11x11→241, 25x25→577, 19x11→337, 5x5→37. The hooks-only sweep
+(odd sizes 7-25 Min + 11x11 Max, `-turns` = full + 12 so the last frame
+pins the "already full" no-op), the any-size sweep (5x5, 8x8, 19x11,
+11x19 × Min/Max — where non-square growth shows up), and the two game
+fixtures (default 15/1/14):
+
+```sh
+cd rules/testdata/go-fixtures
+for size in 7 9 11 13 15 17 19 21 23 25; do
+  W=$size; H=$size; F=$((12*(W+H-2)+1))
+  go run . -map hz_grow_box -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+    -hooksOnly -turns $((F+12)) -recordTurns 1,12,13,24,25,36,37,$((F-1)),$F \
+    -rand min -out ../maps/hz_grow_box_${W}x${H}_hooks_min.json
+done
+go run . -map hz_grow_box -width 11 -height 11 -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+  -hooksOnly -turns 253 -recordTurns 1,12,13,24,25,36,37,240,241 \
+  -rand max -out ../maps/hz_grow_box_11x11_hooks_max.json
+
+for size in "5 5" "8 8" "19 11" "11 19"; do
+  set -- $size; W=$1; H=$2; F=$((12*(W+H-2)+1))
+  for rand in min max; do
+    go run . -map hz_grow_box -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+      -hooksOnly -turns $((F+12)) -recordTurns 1,12,13,24,25,36,37,$((F-1)),$F \
+      -rand $rand -out ../maps/hz_grow_box_${W}x${H}_hooks_${rand}.json
+  done
+done
+
+go run . -map hz_grow_box -width 11 -height 11 -snakes 2 -turns 40 -rand min -out ../maps/hz_grow_box_11x11_min.json
+go run . -map hz_grow_box -width 11 -height 11 -snakes 2 -turns 40 -rand max -out ../maps/hz_grow_box_11x11_max.json
+```
+
+Determinism: these maps iterate slices only, so every command above
+must regenerate byte-identically (each was run twice and diffed when
+the fixtures were captured); a real order diff is generator
+nondeterminism — stop and investigate, don't check it in. The Min game
+fixture ends `game_over` (hazard elimination, turn 18); the Max one
+runs to the turn limit — raise their `-turns` if a regeneration ever
+records a different stop.
+
+## DEV-2815: the expanding hazard maps (hooks-only mode)
+
+`hz_expand_box` — one full concentric ring every 20 turns from a random
+start at turn 1. Full at turn `20*D+1`, D = farthest on-board Chebyshev
+distance from the start (11x11 Min 161 / Max 181, 25x25 Min 441 / Max
+461, 7x7 Min 81, 5x5 Min 41 / Max 61, 19x11 Max 341, 11x19 Min 321).
+`hz_expand_scatter` — one cell every 2 turns, ring by ring: full (raw)
+at `2*W*H-1` (7x7 97, 11x11 241, 25x25 1249); the 19x11 Max off-board
+start leaves one on-board cell unfilled (raw 209 at 417, on-board 208).
+Both maps draw `startY` from `Range(…, Width-…)`, so on 19x11 the
+MaxRand start lands off the board (box (17,17), scatter (18,18)) —
+pushed raw, later rings clipped by `isOnBoard`, the "already full"
+check on the RAW hazard length (box final raw 210 / on-board 209;
+scatter final raw 209 / on-board 208). The hooks-only sweep (odd sizes
+7-25 Min + 11x11 Max, `-turns` = full + one period so the last frame
+pins the "already full / out of rings" no-op), the any-size sweep
+(5x5, 8x8, 19x11, 11x19 × Min/Max — where the Width-for-Y quirk and
+non-square ring clipping show up), and the five game fixtures
+(default 15/1/14):
+
+```sh
+cd rules/testdata/go-fixtures
+for size in 7 9 11 13 15 17 19 21 23 25; do
+  go run . -map hz_expand_box -width $size -height $size -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+    -hooksOnly -turns $((20*$size+2)) -recordTurns 1,20,21,40,41,60,61 \
+    -rand min -out ../maps/hz_expand_box_${size}x${size}_hooks_min.json
+done
+go run . -map hz_expand_box -width 11 -height 11 -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+  -hooksOnly -turns 222 -recordTurns 1,20,21,40,41,60,61 \
+  -rand max -out ../maps/hz_expand_box_11x11_hooks_max.json
+
+for wh in 5x5 8x8 19x11 11x19; do
+  W=${wh%x*}; H=${wh#*x}; T=$((20*(W>H?W:H)+2))
+  for rand in min max; do
+    go run . -map hz_expand_box -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+      -hooksOnly -turns $T -recordTurns 1,20,21,40,41,60,61 \
+      -rand $rand -out ../maps/hz_expand_box_${W}x${H}_hooks_${rand}.json
+  done
+done
+
+for size in 7 9 11 13 15 17 19 21 23 25; do
+  go run . -map hz_expand_scatter -width $size -height $size -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+    -hooksOnly -turns $((2*$size*$size+2)) -recordTurns 1,2,3,4,5,6,7 \
+    -rand min -out ../maps/hz_expand_scatter_${size}x${size}_hooks_min.json
+done
+go run . -map hz_expand_scatter -width 11 -height 11 -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+  -hooksOnly -turns 244 -recordTurns 1,2,3,4,5,6,7 \
+  -rand max -out ../maps/hz_expand_scatter_11x11_hooks_max.json
+
+for wh in 5x5 8x8 19x11 11x19; do
+  W=${wh%x*}; H=${wh#*x}; T=$((2*$W*$H+2))
+  for rand in min max; do
+    go run . -map hz_expand_scatter -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 \
+      -hooksOnly -turns $T -recordTurns 1,2,3,4,5,6,7 \
+      -rand $rand -out ../maps/hz_expand_scatter_${W}x${H}_hooks_${rand}.json
+  done
+done
+
+go run . -map hz_expand_box     -width 11 -height 11 -snakes 2 -turns 70 -rand min -out ../maps/hz_expand_box_11x11_min.json
+go run . -map hz_expand_box     -width 11 -height 11 -snakes 2 -turns 70 -rand max -out ../maps/hz_expand_box_11x11_max.json
+go run . -map hz_expand_scatter -width 11 -height 11 -snakes 2 -turns 50 -rand min -out ../maps/hz_expand_scatter_11x11_min.json
+go run . -map hz_expand_scatter -width 11 -height 11 -snakes 2 -turns 50 -rand max -out ../maps/hz_expand_scatter_11x11_max.json
+go run . -map hz_expand_scatter -width 19 -height 19 -snakes 16 -turns 30 -rand min -out ../maps/hz_expand_scatter_19x19_16snakes_min.json
+```
+
+Determinism: these maps iterate slices only, so every command above
+must regenerate byte-identically (each was run twice and diffed when
+the fixtures were captured); a real order diff is generator
+nondeterminism — stop and investigate, don't check it in. The game
+fixtures end `game_over` (hazard eliminations: box Min turn 22 / Max
+turn 66; scatter Min turn 17 / Max turn 45); the 16-snake game runs to
+the turn limit with all 16 alive — raise `-turns` if a regeneration
+ever records a different stop.

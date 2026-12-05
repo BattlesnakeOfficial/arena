@@ -1053,6 +1053,7 @@ mod tests {
                 tail: None,
             },
             release,
+            reveal_at: None,
         }
     }
 
@@ -2559,6 +2560,7 @@ mod tests {
                 tail: None,
             },
             release: Release::LIVE,
+            reveal_at: None,
         };
         let head_only = set_reward_line(&set);
         assert_eq!(

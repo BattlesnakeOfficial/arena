@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/BattlesnakeOfficial/rules"
 	"github.com/BattlesnakeOfficial/rules/maps"
@@ -30,12 +31,12 @@ type pointJSON struct {
 }
 
 type snakeJSON struct {
-	ID              string      `json:"id"`
-	Body            []pointJSON `json:"body"`
-	Health          int         `json:"health"`
-	EliminatedCause string      `json:"eliminatedCause"`
-	EliminatedBy    string      `json:"eliminatedBy"`
-	EliminatedOnTurn int        `json:"eliminatedOnTurn"`
+	ID               string      `json:"id"`
+	Body             []pointJSON `json:"body"`
+	Health           int         `json:"health"`
+	EliminatedCause  string      `json:"eliminatedCause"`
+	EliminatedBy     string      `json:"eliminatedBy"`
+	EliminatedOnTurn int         `json:"eliminatedOnTurn"`
 }
 
 type moveJSON struct {
@@ -59,15 +60,20 @@ type settingsJSON struct {
 }
 
 type fixtureJSON struct {
-	Map      string        `json:"map"`
-	Width    int           `json:"width"`
-	Height   int           `json:"height"`
-	Snakes   []string      `json:"snakes"`
-	Rand     string        `json:"rand"`
-	Turns    int           `json:"turns"`
-	Settings settingsJSON  `json:"settings"`
-	Frames   []frameJSON   `json:"frames"`
-	Stopped  string        `json:"stopped"`
+	Map      string       `json:"map"`
+	Width    int          `json:"width"`
+	Height   int          `json:"height"`
+	Snakes   []string     `json:"snakes"`
+	Rand     string       `json:"rand"`
+	Turns    int          `json:"turns"`
+	Settings settingsJSON `json:"settings"`
+	// Hooks-only mode (DEV-2793): the hooks loop below ran instead of
+	// the game loop. Both omitempty, so game fixtures stay
+	// byte-identical.
+	HooksOnly   bool        `json:"hooksOnly,omitempty"`
+	RecordTurns []int       `json:"recordTurns,omitempty"`
+	Frames      []frameJSON `json:"frames"`
+	Stopped     string      `json:"stopped"`
 }
 
 func recordFrame(turn int, moves []rules.SnakeMove, board *rules.BoardState) frameJSON {
@@ -122,8 +128,36 @@ func main() {
 	minimumFood := flag.Int("minimumFood", 1, "rules.ParamMinimumFood")
 	hazardDamagePerTurn := flag.Int("hazardDamagePerTurn", 14, "rules.ParamHazardDamagePerTurn")
 	shrinkEveryNTurns := flag.Int("shrinkEveryNTurns", 25, "rules.ParamShrinkEveryNTurns")
+	hooksOnly := flag.Bool("hooksOnly", false, "run only the map hooks each turn (no ruleset, no moves, no game-over check) — the loop of Go's own maps tests")
+	recordTurns := flag.String("recordTurns", "", "comma-separated turns to record besides frame 0 and the final frame (requires -hooksOnly)")
 	out := flag.String("out", "-", "output path (\"-\" = stdout)")
 	flag.Parse()
+
+	// -recordTurns: parse up front so a bad argument fails fast. Each
+	// entry must be an int t with 1 <= t < turns, strictly increasing;
+	// listing turns only makes sense in hooks-only mode (the game loop
+	// records every turn already).
+	recordSet := map[int]bool{}
+	var recordTurnsList []int
+	recordAll := *recordTurns == ""
+	if !recordAll {
+		if !*hooksOnly {
+			fatal("-recordTurns requires -hooksOnly")
+		}
+		last := 0
+		for _, part := range strings.Split(*recordTurns, ",") {
+			t, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil || t < 1 || t >= *turns {
+				fatal("-recordTurns entries must be ints t with 1 <= t < turns (got %q)", part)
+			}
+			if t <= last {
+				fatal("-recordTurns entries must be strictly increasing (got %d after %d)", t, last)
+			}
+			last = t
+			recordSet[t] = true
+			recordTurnsList = append(recordTurnsList, t)
+		}
+	}
 
 	// 1. Resolve the map; an unknown map exits 1.
 	gameMap, err := maps.GetMap(*mapID)
@@ -180,18 +214,20 @@ func main() {
 	}
 
 	fixture := fixtureJSON{
-		Map:     gameMap.ID(),
-		Width:   *width,
-		Height:  *height,
-		Snakes:  snakeIDs,
-		Rand:    *randMode,
-		Turns:   *turns,
+		Map:    gameMap.ID(),
+		Width:  *width,
+		Height: *height,
+		Snakes: snakeIDs,
+		Rand:   *randMode,
+		Turns:  *turns,
 		Settings: settingsJSON{
 			FoodSpawnChance:     *foodSpawnChance,
 			MinimumFood:         *minimumFood,
 			HazardDamagePerTurn: *hazardDamagePerTurn,
 			ShrinkEveryNTurns:   *shrinkEveryNTurns,
 		},
+		HooksOnly:   *hooksOnly,
+		RecordTurns: recordTurnsList,
 	}
 
 	// 6. Frame 0 (the setup output), then the turn loop in Go's
@@ -199,48 +235,72 @@ func main() {
 	// pre-update, ruleset stages, map post-update, turn += 1.
 	fixture.Frames = append(fixture.Frames, recordFrame(board.Turn, nil, board))
 	stopped := "turn_limit"
-	for board.Turn < *turns {
-		var gameOver func(*rules.BoardState, rules.Settings, []rules.SnakeMove) (bool, error)
-		if *snakeCount < 2 {
-			gameOver = rules.GameOverSolo
-		} else {
-			gameOver = rules.GameOverStandard
-		}
-		over, err := gameOver(board, settings, nil)
-		if err != nil {
-			fatal("game over check: %v", err)
-		}
-		if over {
-			stopped = "game_over"
-			break
-		}
-
-		moves := []rules.SnakeMove{}
-		for i, s := range board.Snakes {
-			if s.EliminatedCause != rules.NotEliminated {
-				continue
+	if *hooksOnly {
+		// Hooks-only mode (DEV-2793): the loop of Go's own maps tests
+		// (see TestDirectionalExpandingBoxMap) — pre → post →
+		// turn += 1 with no ruleset stages, no moves and no game-over
+		// check, so a board-filling progression no surviving game
+		// reaches can be captured. Frames are recorded like frame 0
+		// (no moves), at turn 0, the -recordTurns entries and the final
+		// turn — with -recordTurns empty, every turn.
+		for board.Turn < *turns {
+			board, err = maps.PreUpdateBoard(gameMap, board, settings)
+			if err != nil {
+				fatal("pre-update: %v", err)
 			}
-			moves = append(moves, rules.SnakeMove{
-				ID:   s.ID,
-				Move: CYCLE[(board.Turn+i)%4],
-			})
+			board, err = maps.PostUpdateBoard(gameMap, board, settings)
+			if err != nil {
+				fatal("post-update: %v", err)
+			}
+			board.Turn += 1
+			if recordAll || recordSet[board.Turn] || board.Turn == *turns {
+				fixture.Frames = append(fixture.Frames, recordFrame(board.Turn, nil, board))
+			}
 		}
+	} else {
+		for board.Turn < *turns {
+			var gameOver func(*rules.BoardState, rules.Settings, []rules.SnakeMove) (bool, error)
+			if *snakeCount < 2 {
+				gameOver = rules.GameOverSolo
+			} else {
+				gameOver = rules.GameOverStandard
+			}
+			over, err := gameOver(board, settings, nil)
+			if err != nil {
+				fatal("game over check: %v", err)
+			}
+			if over {
+				stopped = "game_over"
+				break
+			}
 
-		board, err = maps.PreUpdateBoard(gameMap, board, settings)
-		if err != nil {
-			fatal("pre-update: %v", err)
-		}
-		_, board, err = ruleset.Execute(board, moves)
-		if err != nil {
-			fatal("execute turn %d: %v", board.Turn, err)
-		}
-		board, err = maps.PostUpdateBoard(gameMap, board, settings)
-		if err != nil {
-			fatal("post-update: %v", err)
-		}
-		board.Turn += 1
+			moves := []rules.SnakeMove{}
+			for i, s := range board.Snakes {
+				if s.EliminatedCause != rules.NotEliminated {
+					continue
+				}
+				moves = append(moves, rules.SnakeMove{
+					ID:   s.ID,
+					Move: CYCLE[(board.Turn+i)%4],
+				})
+			}
 
-		fixture.Frames = append(fixture.Frames, recordFrame(board.Turn, moves, board))
+			board, err = maps.PreUpdateBoard(gameMap, board, settings)
+			if err != nil {
+				fatal("pre-update: %v", err)
+			}
+			_, board, err = ruleset.Execute(board, moves)
+			if err != nil {
+				fatal("execute turn %d: %v", board.Turn, err)
+			}
+			board, err = maps.PostUpdateBoard(gameMap, board, settings)
+			if err != nil {
+				fatal("post-update: %v", err)
+			}
+			board.Turn += 1
+
+			fixture.Frames = append(fixture.Frames, recordFrame(board.Turn, moves, board))
+		}
 	}
 	fixture.Stopped = stopped
 

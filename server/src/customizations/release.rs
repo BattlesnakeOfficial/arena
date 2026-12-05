@@ -551,6 +551,7 @@ mod tests {
                 tail: None,
             },
             release: Release::scheduled(teaser_at, release_at),
+            reveal_at: None,
         }]
     }
 
@@ -644,6 +645,7 @@ mod tests {
                 tail: Some(Tail::Antelope),
             },
             release: Release::scheduled(None, future),
+            reveal_at: None,
         }];
         assert!(item_live_families(
             &[],
