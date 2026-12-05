@@ -241,11 +241,7 @@ mod tests {
     }
 
     fn centre_count(board: &BoardState, point: (i32, i32)) -> usize {
-        board
-            .hazards
-            .iter()
-            .filter(|p| (p.x, p.y) == point)
-            .count()
+        board.hazards.iter().filter(|p| (p.x, p.y) == point).count()
     }
 
     /// A hand-built snake at `head` with the given health and a 3-long
@@ -367,9 +363,17 @@ mod tests {
         // Behavioural: 19x11 (width 19) draws 6 layers = 431 raw
         // hazards; 11x19 (width 11) draws 4 layers = 149.
         let board = hooks_only(19, 11, 1, 12);
-        assert_eq!(board.hazards.len(), 431, "19x11: 7 rings' worth, last skipped");
+        assert_eq!(
+            board.hazards.len(),
+            431,
+            "19x11: 7 rings' worth, last skipped"
+        );
         let board = hooks_only(11, 19, 1, 12);
-        assert_eq!(board.hazards.len(), 149, "11x19: 5 rings' worth, last skipped");
+        assert_eq!(
+            board.hazards.len(),
+            149,
+            "11x19: 5 rings' worth, last skipped"
+        );
     }
 
     /// One layer is the filled square minus its four corners, in Go's
@@ -415,8 +419,7 @@ mod tests {
         for (width, max_rings_value) in [(7, 3), (11, 5), (19, 7)] {
             let shrink = 3;
             let before = hooks_only(width, width, shrink, shrink * max_rings_value);
-            let at_stop =
-                hooks_only(width, width, shrink, shrink * max_rings_value + 1);
+            let at_stop = hooks_only(width, width, shrink, shrink * max_rings_value + 1);
             assert_eq!(
                 hazard_pairs(&at_stop),
                 hazard_pairs(&before),
@@ -439,7 +442,12 @@ mod tests {
     /// even and odd non-square boards.
     #[test]
     fn turn_zero_adds_nothing_and_turn_one_adds_only_the_centre() {
-        for (width, height, centre) in [(11, 11, (5, 5)), (19, 11, (9, 5)), (8, 8, (4, 4)), (5, 5, (2, 2))] {
+        for (width, height, centre) in [
+            (11, 11, (5, 5)),
+            (19, 11, (9, 5)),
+            (8, 8, (4, 4)),
+            (5, 5, (2, 2)),
+        ] {
             let board = hooks_only(width, height, 25, 0);
             assert!(
                 board.hazards.is_empty(),
@@ -509,7 +517,10 @@ mod tests {
             lists.push(hazard_pairs(&board));
         }
         for list in &lists[1..] {
-            assert_eq!(list, &lists[0], "the hazard list must not depend on the rand");
+            assert_eq!(
+                list, &lists[0],
+                "the hazard list must not depend on the rand"
+            );
         }
     }
 
@@ -530,9 +541,7 @@ mod tests {
                 rand,
             };
             let ids = vec!["s0".to_string(), "s1".to_string()];
-            let base = StandardMap
-                .setup_board(11, 11, &ids, &settings)
-                .unwrap();
+            let base = StandardMap.setup_board(11, 11, &ids, &settings).unwrap();
 
             // A growth turn (turn 4 = 1 + 3): the sinkhole board gains
             // the offset-1 layer on top of the standard board's state.

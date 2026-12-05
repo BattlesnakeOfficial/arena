@@ -281,6 +281,17 @@ Board Sizes (WxH): 7x7 11x11 19x19
 Tags: hazard-placement
 ";
 
+    const GOLDEN_SINKHOLES: &str = "\
+Name: Sinkholes
+Author: Battlesnake
+Description: Spawns a rounded sinkhole on the board that grows every N turns, layering additional hazard squares over previously spawned ones.
+Version: 1
+Min Players: 1
+Max Players: 8
+Board Sizes (WxH): 7x7 11x11 19x19
+Tags: hazard-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -307,6 +318,7 @@ Tags: hazard-placement
             "hz_islands_bridges_lg" => GOLDEN_HZ_ISLANDS_BRIDGES_LG,
             "hz_hazard_pits" => GOLDEN_HZ_HAZARD_PITS,
             "healing_pools" => GOLDEN_HEALING_POOLS,
+            "sinkholes" => GOLDEN_SINKHOLES,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),

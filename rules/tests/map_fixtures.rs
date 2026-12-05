@@ -1373,6 +1373,7 @@ fn fixture_comparator_discriminates() {
     // of every guard above).
     let pristine_healing = load_fixture(&dir.join(name));
     assert!(driver_matches_fixture(&pristine_healing).is_empty());
+
 }
 
 /// Event-coverage assertions: each fixture actually exercises the
@@ -2849,41 +2850,17 @@ fn fixtures_cover_their_event_classes() {
         ),
         ("sinkholes_7x7_shrink3_max.json", 7, 7, 8, 11, 27, 3),
         // 11x11 (maxRings 5): 1 + 5 + 21 + 45 + 77 = 149.
-        (
-            "sinkholes_11x11_shrink3_min.json",
-            11,
-            11,
-            14,
-            17,
-            149,
-            5,
-        ),
+        ("sinkholes_11x11_shrink3_min.json", 11, 11, 14, 17, 149, 5),
         ("sinkholes_11x11_shrink3_max.json", 11, 11, 14, 17, 149, 5),
         // 19x19 (maxRings 7): 431.
-        (
-            "sinkholes_19x19_shrink3_min.json",
-            19,
-            19,
-            20,
-            23,
-            431,
-            7,
-        ),
+        ("sinkholes_19x19_shrink3_min.json", 19, 19, 20, 23, 431, 7),
         ("sinkholes_19x19_shrink3_max.json", 19, 19, 20, 23, 431, 7),
         // 8x8 (maxRings 5 by width): 149 raw.
         ("sinkholes_8x8_shrink1_min.json", 8, 8, 6, 7, 149, 5),
         // 5x5 (maxRings 5): 149 raw.
         ("sinkholes_5x5_hooks_min.json", 5, 5, 6, 7, 149, 5),
         // 19x11 (maxRings 7 by width): 431 raw.
-        (
-            "sinkholes_19x11_hooks_min.json",
-            19,
-            11,
-            8,
-            9,
-            431,
-            7,
-        ),
+        ("sinkholes_19x11_hooks_min.json", 19, 11, 8, 9, 431, 7),
         ("sinkholes_19x11_hooks_max.json", 19, 11, 8, 9, 431, 7),
         // 11x19 (maxRings 5 by width): 149 raw.
         ("sinkholes_11x19_hooks_min.json", 11, 19, 6, 7, 149, 5),
@@ -2919,7 +2896,13 @@ fn fixtures_cover_their_event_classes() {
             );
         }
         if let Some(stop) = fixture.frames.iter().find(|f| f.turn == must_add_nothing) {
-            let rings = if width == 7 { 3 } else if width == 19 { 7 } else { 5 };
+            let rings = if width == 7 {
+                3
+            } else if width == 19 {
+                7
+            } else {
+                5
+            };
             assert_eq!(
                 stop.hazards.len(),
                 raw_at_growth,
@@ -3089,28 +3072,26 @@ fn sinkholes_hazards_are_seed_independent() {
         rand,
     };
 
-    let (min_frames, _) =
-        run_map_driver(
+    let (min_frames, _) = run_map_driver(
+        rules::maps::get_map("sinkholes").unwrap(),
+        11,
+        11,
+        &two,
+        &settings(MapRand::Min),
+        20,
+    )
+    .expect("the Min run drives");
+
+    for k in [1u64, 7, 42] {
+        let (seeded_frames, _) = run_map_driver(
             rules::maps::get_map("sinkholes").unwrap(),
             11,
             11,
             &two,
-            &settings(MapRand::Min),
+            &settings(MapRand::Seeded(k)),
             20,
         )
-        .expect("the Min run drives");
-
-    for k in [1u64, 7, 42] {
-        let (seeded_frames, _) =
-            run_map_driver(
-                rules::maps::get_map("sinkholes").unwrap(),
-                11,
-                11,
-                &two,
-                &settings(MapRand::Seeded(k)),
-                20,
-            )
-            .expect("the seeded run drives");
+        .expect("the seeded run drives");
         // A seeded game's snakes die at different turns than the Min
         // game's (their food and thus health differ), so the runs can
         // stop at different frame counts — the invariant is over the
@@ -3141,19 +3122,19 @@ fn sinkholes_hazards_are_seed_independent() {
 
     // The runs genuinely differ elsewhere (snakes/food) — the hazard
     // identity above is a real constraint, not two identical games.
-    let (seeded_frames, _) =
-        run_map_driver(
-            rules::maps::get_map("sinkholes").unwrap(),
-            11,
-            11,
-            &two,
-            &settings(MapRand::Seeded(7)),
-            20,
-        )
-        .expect("the seeded run drives");
-    let differs = seeded_frames.iter().zip(&min_frames).any(|(s, m)| {
-        s.board.food != m.board.food || s.board.snakes != m.board.snakes
-    });
+    let (seeded_frames, _) = run_map_driver(
+        rules::maps::get_map("sinkholes").unwrap(),
+        11,
+        11,
+        &two,
+        &settings(MapRand::Seeded(7)),
+        20,
+    )
+    .expect("the seeded run drives");
+    let differs = seeded_frames
+        .iter()
+        .zip(&min_frames)
+        .any(|(s, m)| s.board.food != m.board.food || s.board.snakes != m.board.snakes);
     assert!(
         differs,
         "the Seeded(7) and Min games are identical — the hazard-only pin is vacuous"
