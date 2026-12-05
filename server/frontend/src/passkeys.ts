@@ -141,24 +141,40 @@
       return rcr;
     }
 
+    // Generation guard (the conditional setup races the button): browsers
+    // allow exactly ONE outstanding WebAuthn request per document, and the
+    // conditional setup arms after two awaits (mediation support, then
+    // options). A quick click during either await used to find no
+    // controller to abort, so the stale setup could still start a second
+    // credentials.get() beside the modal one (rejected by the browser) and
+    // land its own options response on the server's single challenge slot.
+    // Every click bumps the generation; the conditional setup never does —
+    // it is subordinate, so a click at any point wins. Each ceremony
+    // re-checks its generation after every await and abandons itself when
+    // superseded.
+    let generation = 0;
     let conditionalController: AbortController | null = null;
 
     btn.addEventListener('click', async () => {
       clearError();
+      const g = ++generation;
+      // One outstanding WebAuthn request per document: cancel the active
+      // conditional request AND any still-arming conditional setup before
+      // starting the modal ceremony.
+      conditionalController?.abort();
+      conditionalController = null;
       try {
-        // One outstanding WebAuthn request per document: cancel the
-        // pending conditional request before starting the modal one.
-        conditionalController?.abort();
-        conditionalController = null;
         const rcr = await fetchOptions();
+        if (g !== generation) return; // a newer click took over
         // Modal request: ONLY publicKey — never the top-level
         // `mediation: "conditional"` the options carry.
         const assertion = await navigator.credentials.get({
           publicKey: rcr.publicKey as PublicKeyCredentialRequestOptions,
         });
+        if (g !== generation) return;
         submitAssertion(assertion, form);
       } catch (e) {
-        showError(e);
+        if (g === generation) showError(e);
       }
     });
 
@@ -173,13 +189,23 @@
     });
 
     // Conditional UI (autofill), armed once at page load and only when the
-    // browser supports it.
+    // browser supports it. The setup captures the generation BEFORE its
+    // awaits and never bumps it: a click during either await below (or
+    // while its credentials.get is pending, via the controller abort)
+    // supersedes the setup, which abandons itself at its next generation
+    // check instead of starting a second credentials.get().
     const pkc = PublicKeyCredential as unknown as {
       isConditionalMediationAvailable?: () => Promise<boolean>;
     };
-    if (pkc.isConditionalMediationAvailable && (await pkc.isConditionalMediationAvailable())) {
+    const setupGeneration = generation;
+    if (
+      pkc.isConditionalMediationAvailable &&
+      (await pkc.isConditionalMediationAvailable()) &&
+      setupGeneration === generation
+    ) {
       try {
         const rcr = await fetchOptions();
+        if (setupGeneration !== generation) return;
         conditionalController = new AbortController();
         const assertion = await navigator.credentials.get({
           mediation: 'conditional' as CredentialMediationRequirement,

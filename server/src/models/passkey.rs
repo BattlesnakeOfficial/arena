@@ -273,14 +273,17 @@ pub async fn insert_credential(
 }
 
 /// Persist the post-authentication credential (counter/backup updates) and
-/// stamp last_used_at.
+/// stamp last_used_at. Returns `false` when the update affected no rows —
+/// a concurrent revoke deleted the credential between the login path's
+/// lookup and this update — so the caller can treat that as a refused
+/// login (revocation wins the race).
 pub async fn record_use(
     pool: &PgPool,
     user_id: Uuid,
     passkey_id: Uuid,
     passkey: &Value,
-) -> cja::Result<()> {
-    sqlx::query!(
+) -> cja::Result<bool> {
+    let result = sqlx::query!(
         r#"
         UPDATE passkey_credentials SET passkey = $3, last_used_at = NOW()
         WHERE passkey_id = $2 AND user_id = $1
@@ -292,7 +295,7 @@ pub async fn record_use(
     .execute(pool)
     .await
     .wrap_err("Failed to record passkey use")?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 /// Rename. `false` = not found / not owned.
@@ -716,6 +719,28 @@ mod tests {
         .await??;
         holder.commit().await?;
         assert_eq!(passkey_count(&pool, uid).await?, 1);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn record_use_reports_a_deleted_row(pool: PgPool) -> cja::Result<()> {
+        let uid = user(&pool, "record-use").await?;
+        let pk = passkey_row(&pool, uid, "cred-record-use").await?;
+
+        assert!(
+            record_use(&pool, uid, pk, &serde_json::json!({})).await?,
+            "existing row reports true"
+        );
+
+        // A concurrent revoke deleting the credential mid-login: the next
+        // update must report the row is gone so the login is refused.
+        sqlx::query!("DELETE FROM passkey_credentials WHERE passkey_id = $1", pk)
+            .execute(&pool)
+            .await?;
+        assert!(
+            !record_use(&pool, uid, pk, &serde_json::json!({})).await?,
+            "deleted row reports false"
+        );
         Ok(())
     }
 

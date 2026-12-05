@@ -139,7 +139,14 @@ pub async fn finish(
 
     stored.update_credential(&result);
     let stored_json = serde_json::to_value(&stored).wrap_err("Failed to serialize passkey")?;
-    passkey::record_use(&state.db, row.user_id, row.passkey_id, &stored_json).await?;
+    // Revocation wins the race: a concurrent revoke that deleted this
+    // credential between the lookup above and this update leaves the
+    // UPDATE affecting zero rows — refuse the login instead of rotating
+    // the session (or minting a CLI token) on a revoked credential.
+    if !passkey::record_use(&state.db, row.user_id, row.passkey_id, &stored_json).await? {
+        tracing::warn!(passkey_id = %row.passkey_id, "Passkey revoked mid-ceremony");
+        return refuse(&state, session_id, UNKNOWN_PASSKEY_MESSAGE).await;
+    }
 
     let user = get_user_by_id(&state.db, row.user_id)
         .await?

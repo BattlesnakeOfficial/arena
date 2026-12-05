@@ -577,6 +577,114 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
     );
 }
 
+/// A revoke that commits between the login's credential lookup and its
+/// post-verification update must win: `record_use` reports the deleted row
+/// and the login is refused instead of rotating the session (or minting a
+/// CLI token) on a revoked credential.
+///
+/// Deterministic interleave: hold the credential row so the finish's
+/// UPDATE blocks, delete the row from the same transaction, then commit —
+/// the blocked UPDATE re-checks its WHERE against the deleted row and
+/// affects zero rows.
+#[sqlx::test(migrations = "../migrations")]
+async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPool) {
+    let fx = Fx::new(pool.clone());
+    let mut authenticator = authenticator();
+    let (user_id, credential_id) = user_with_passkey(&fx, 2_851_115, &mut authenticator).await;
+    let sessions_before = fx.session_count_of(user_id).await;
+
+    let session_id = fx.anonymous_session().await;
+    let credential = fx
+        .passkey_login_credential(
+            session_id,
+            serde_json::json!({}),
+            &credential_id,
+            &mut authenticator,
+        )
+        .await;
+    let passkey_id: Uuid =
+        sqlx::query_scalar("SELECT passkey_id FROM passkey_credentials WHERE credential_id = $1")
+            .bind(&credential_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT passkey_id FROM passkey_credentials WHERE passkey_id = $1 FOR UPDATE")
+        .bind(passkey_id)
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    let app = fx.app.clone();
+    let cookie = fx.cookie(session_id);
+    let finish = tokio::spawn(async move {
+        let body = serde_urlencoded::to_string([("credential", credential.as_str())]).unwrap();
+        app.oneshot(
+            Request::post("/auth/passkey/finish")
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    });
+
+    // Wait until the finish is blocked on the credential row lock (scoped
+    // to THIS test database; deadline-bounded poll — a one-shot snapshot
+    // flakes under parallel siblings).
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM pg_stat_activity
+                   WHERE datname = current_database() AND wait_event_type = 'Lock'
+                     AND query LIKE '%UPDATE passkey_credentials SET passkey = $3%'"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting >= 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("finish blocked on the credential row lock");
+
+    // The concurrent revoke: delete the row while the finish's update is
+    // blocked, then release the lock.
+    sqlx::query("DELETE FROM passkey_credentials WHERE passkey_id = $1")
+        .bind(passkey_id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+
+    let response = finish.await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/login");
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("That passkey isn't registered on Battlesnake.")
+    );
+    // The refused login never rotated: the anonymous session survived and
+    // the user gained no session.
+    assert!(
+        fx.session_exists(session_id).await,
+        "no rotation on refusal"
+    );
+    assert_eq!(fx.session_count_of(user_id).await, sessions_before);
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials WHERE credential_id = $1")
+            .bind(&credential_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0, "the revoke deleted the credential");
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn tampered_assertion_is_refused(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
