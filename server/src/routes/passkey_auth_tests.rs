@@ -911,10 +911,9 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     let body = body_string(response).await;
     assert!(body.contains("Sign in with passkey"), "{body}");
     assert!(body.contains("Sign in with GitHub"), "{body}");
-    assert!(
-        body.contains(r#"autocomplete="username webauthn""#),
-        "{body}"
-    );
+    assert!(!body.contains("login-username"), "{body}");
+    assert!(!body.contains("webauthn\""), "{body}");
+    assert!(body.contains(r#"id="passkey-login-btn""#), "{body}");
     assert!(body.contains("passkeys"), "{body}");
     assert!(body.contains(".js"), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
@@ -928,4 +927,22 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     );
     assert!(body.contains(r#"data-cli="true""#), "{body}");
     assert!(body.contains(r#"data-resume="true""#), "{body}");
+}
+
+/// Button-only passkey login (DEV-2896): the passkey form carries no
+/// visible text input — the browser's discoverable picker needs no
+/// username.
+#[sqlx::test(migrations = "../migrations")]
+async fn login_passkey_form_has_no_text_input(pool: PgPool) {
+    let fx = Fx::new(pool);
+
+    let response = fx.get_anonymous("/login").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_string(response).await;
+    let start = body
+        .find(r#"id="passkey-login-form""#)
+        .expect("passkey form in body");
+    let end = start + body[start..].find("</form>").expect("passkey form closes");
+    let form = &body[start..end];
+    assert!(!form.contains(r#"type="text""#), "{form}");
 }
