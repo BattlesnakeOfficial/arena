@@ -1,0 +1,5414 @@
+{
+  "map": "healing_pools",
+  "width": 19,
+  "height": 19,
+  "snakes": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8",
+    "s9",
+    "s10",
+    "s11",
+    "s12",
+    "s13",
+    "s14",
+    "s15"
+  ],
+  "rand": "min",
+  "turns": 10,
+  "settings": {
+    "foodSpawnChance": 15,
+    "minimumFood": 1,
+    "hazardDamagePerTurn": -10,
+    "shrinkEveryNTurns": 10
+  },
+  "frames": [
+    {
+      "turn": 0,
+      "moves": [],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 2,
+          "y": 14
+        },
+        {
+          "x": 14,
+          "y": 16
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 11
+        },
+        {
+          "x": 11,
+          "y": 13
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 11
+        },
+        {
+          "x": 14,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 14
+        },
+        {
+          "x": 11,
+          "y": 16
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 3,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 6,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 3,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 3,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 6,
+              "y": 3
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 6,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 1,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        },
+        {
+          "id": "s2",
+          "move": "down"
+        },
+        {
+          "id": "s3",
+          "move": "left"
+        },
+        {
+          "id": "s4",
+          "move": "up"
+        },
+        {
+          "id": "s5",
+          "move": "right"
+        },
+        {
+          "id": "s6",
+          "move": "down"
+        },
+        {
+          "id": "s7",
+          "move": "left"
+        },
+        {
+          "id": "s8",
+          "move": "up"
+        },
+        {
+          "id": "s9",
+          "move": "right"
+        },
+        {
+          "id": "s10",
+          "move": "down"
+        },
+        {
+          "id": "s11",
+          "move": "left"
+        },
+        {
+          "id": "s12",
+          "move": "up"
+        },
+        {
+          "id": "s13",
+          "move": "right"
+        },
+        {
+          "id": "s14",
+          "move": "down"
+        },
+        {
+          "id": "s15",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 2,
+          "y": 14
+        },
+        {
+          "x": 14,
+          "y": 16
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 11
+        },
+        {
+          "x": 11,
+          "y": 13
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 11
+        },
+        {
+          "x": 14,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 14
+        },
+        {
+          "x": 11,
+          "y": 16
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 3,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 6,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 3,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 3,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 6,
+              "y": 3
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 6,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        },
+        {
+          "id": "s2",
+          "move": "left"
+        },
+        {
+          "id": "s3",
+          "move": "up"
+        },
+        {
+          "id": "s4",
+          "move": "right"
+        },
+        {
+          "id": "s5",
+          "move": "down"
+        },
+        {
+          "id": "s6",
+          "move": "left"
+        },
+        {
+          "id": "s7",
+          "move": "up"
+        },
+        {
+          "id": "s8",
+          "move": "right"
+        },
+        {
+          "id": "s9",
+          "move": "down"
+        },
+        {
+          "id": "s10",
+          "move": "left"
+        },
+        {
+          "id": "s11",
+          "move": "up"
+        },
+        {
+          "id": "s12",
+          "move": "right"
+        },
+        {
+          "id": "s13",
+          "move": "down"
+        },
+        {
+          "id": "s14",
+          "move": "left"
+        },
+        {
+          "id": "s15",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 4,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 3,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 7,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 6,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 3,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 7,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 6,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        },
+        {
+          "id": "s2",
+          "move": "up"
+        },
+        {
+          "id": "s3",
+          "move": "right"
+        },
+        {
+          "id": "s4",
+          "move": "down"
+        },
+        {
+          "id": "s5",
+          "move": "left"
+        },
+        {
+          "id": "s6",
+          "move": "up"
+        },
+        {
+          "id": "s7",
+          "move": "right"
+        },
+        {
+          "id": "s8",
+          "move": "down"
+        },
+        {
+          "id": "s9",
+          "move": "left"
+        },
+        {
+          "id": "s10",
+          "move": "up"
+        },
+        {
+          "id": "s11",
+          "move": "right"
+        },
+        {
+          "id": "s12",
+          "move": "down"
+        },
+        {
+          "id": "s13",
+          "move": "left"
+        },
+        {
+          "id": "s14",
+          "move": "up"
+        },
+        {
+          "id": "s15",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 4
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 15,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 3
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 7,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 7
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 12,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 7
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 15,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 6
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 7,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 4
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 12,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 3
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 4,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        },
+        {
+          "id": "s2",
+          "move": "right"
+        },
+        {
+          "id": "s3",
+          "move": "down"
+        },
+        {
+          "id": "s4",
+          "move": "left"
+        },
+        {
+          "id": "s5",
+          "move": "up"
+        },
+        {
+          "id": "s6",
+          "move": "right"
+        },
+        {
+          "id": "s7",
+          "move": "down"
+        },
+        {
+          "id": "s8",
+          "move": "left"
+        },
+        {
+          "id": "s9",
+          "move": "up"
+        },
+        {
+          "id": "s10",
+          "move": "right"
+        },
+        {
+          "id": "s11",
+          "move": "down"
+        },
+        {
+          "id": "s12",
+          "move": "left"
+        },
+        {
+          "id": "s13",
+          "move": "up"
+        },
+        {
+          "id": "s14",
+          "move": "right"
+        },
+        {
+          "id": "s15",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 4
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 2
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 7
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 5
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 5
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 4
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 2
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 5,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        },
+        {
+          "id": "s2",
+          "move": "down"
+        },
+        {
+          "id": "s3",
+          "move": "left"
+        },
+        {
+          "id": "s4",
+          "move": "up"
+        },
+        {
+          "id": "s5",
+          "move": "right"
+        },
+        {
+          "id": "s6",
+          "move": "down"
+        },
+        {
+          "id": "s7",
+          "move": "left"
+        },
+        {
+          "id": "s8",
+          "move": "up"
+        },
+        {
+          "id": "s9",
+          "move": "right"
+        },
+        {
+          "id": "s10",
+          "move": "down"
+        },
+        {
+          "id": "s11",
+          "move": "left"
+        },
+        {
+          "id": "s12",
+          "move": "up"
+        },
+        {
+          "id": "s13",
+          "move": "right"
+        },
+        {
+          "id": "s14",
+          "move": "down"
+        },
+        {
+          "id": "s15",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 2
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 6
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 5
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 6
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 5
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 3
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 2
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 6,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        },
+        {
+          "id": "s2",
+          "move": "left"
+        },
+        {
+          "id": "s3",
+          "move": "up"
+        },
+        {
+          "id": "s4",
+          "move": "right"
+        },
+        {
+          "id": "s5",
+          "move": "down"
+        },
+        {
+          "id": "s6",
+          "move": "left"
+        },
+        {
+          "id": "s7",
+          "move": "up"
+        },
+        {
+          "id": "s8",
+          "move": "right"
+        },
+        {
+          "id": "s9",
+          "move": "down"
+        },
+        {
+          "id": "s10",
+          "move": "left"
+        },
+        {
+          "id": "s11",
+          "move": "up"
+        },
+        {
+          "id": "s12",
+          "move": "right"
+        },
+        {
+          "id": "s13",
+          "move": "down"
+        },
+        {
+          "id": "s14",
+          "move": "left"
+        },
+        {
+          "id": "s15",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 4,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 7,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 7,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            }
+          ],
+          "health": 96,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 7,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "down"
+        },
+        {
+          "id": "s1",
+          "move": "left"
+        },
+        {
+          "id": "s2",
+          "move": "up"
+        },
+        {
+          "id": "s3",
+          "move": "right"
+        },
+        {
+          "id": "s4",
+          "move": "down"
+        },
+        {
+          "id": "s5",
+          "move": "left"
+        },
+        {
+          "id": "s6",
+          "move": "up"
+        },
+        {
+          "id": "s7",
+          "move": "right"
+        },
+        {
+          "id": "s8",
+          "move": "down"
+        },
+        {
+          "id": "s9",
+          "move": "left"
+        },
+        {
+          "id": "s10",
+          "move": "up"
+        },
+        {
+          "id": "s11",
+          "move": "right"
+        },
+        {
+          "id": "s12",
+          "move": "down"
+        },
+        {
+          "id": "s13",
+          "move": "left"
+        },
+        {
+          "id": "s14",
+          "move": "up"
+        },
+        {
+          "id": "s15",
+          "move": "right"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 4
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 15,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 3
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 7,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 7
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 12,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 6
+            }
+          ],
+          "health": 99,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 7
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 15,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 6
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 7,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 4
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 12,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 3
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            }
+          ],
+          "health": 95,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 8,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "left"
+        },
+        {
+          "id": "s1",
+          "move": "up"
+        },
+        {
+          "id": "s2",
+          "move": "right"
+        },
+        {
+          "id": "s3",
+          "move": "down"
+        },
+        {
+          "id": "s4",
+          "move": "left"
+        },
+        {
+          "id": "s5",
+          "move": "up"
+        },
+        {
+          "id": "s6",
+          "move": "right"
+        },
+        {
+          "id": "s7",
+          "move": "down"
+        },
+        {
+          "id": "s8",
+          "move": "left"
+        },
+        {
+          "id": "s9",
+          "move": "up"
+        },
+        {
+          "id": "s10",
+          "move": "right"
+        },
+        {
+          "id": "s11",
+          "move": "down"
+        },
+        {
+          "id": "s12",
+          "move": "left"
+        },
+        {
+          "id": "s13",
+          "move": "up"
+        },
+        {
+          "id": "s14",
+          "move": "right"
+        },
+        {
+          "id": "s15",
+          "move": "down"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 4
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 2
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 7
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 5
+            }
+          ],
+          "health": 98,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 5
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 4
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 2
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            }
+          ],
+          "health": 94,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 9,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "up"
+        },
+        {
+          "id": "s1",
+          "move": "right"
+        },
+        {
+          "id": "s2",
+          "move": "down"
+        },
+        {
+          "id": "s3",
+          "move": "left"
+        },
+        {
+          "id": "s4",
+          "move": "up"
+        },
+        {
+          "id": "s5",
+          "move": "right"
+        },
+        {
+          "id": "s6",
+          "move": "down"
+        },
+        {
+          "id": "s7",
+          "move": "left"
+        },
+        {
+          "id": "s8",
+          "move": "up"
+        },
+        {
+          "id": "s9",
+          "move": "right"
+        },
+        {
+          "id": "s10",
+          "move": "down"
+        },
+        {
+          "id": "s11",
+          "move": "left"
+        },
+        {
+          "id": "s12",
+          "move": "up"
+        },
+        {
+          "id": "s13",
+          "move": "right"
+        },
+        {
+          "id": "s14",
+          "move": "down"
+        },
+        {
+          "id": "s15",
+          "move": "left"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 2
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 14
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 16
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            },
+            {
+              "x": 7,
+              "y": 6
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 5
+            }
+          ],
+          "health": 97,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 11
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 13
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 6
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 5
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 11
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 13
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            },
+            {
+              "x": 7,
+              "y": 3
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 2
+            }
+          ],
+          "health": 91,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 14
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 16
+            }
+          ],
+          "health": 93,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    },
+    {
+      "turn": 10,
+      "moves": [
+        {
+          "id": "s0",
+          "move": "right"
+        },
+        {
+          "id": "s1",
+          "move": "down"
+        },
+        {
+          "id": "s2",
+          "move": "left"
+        },
+        {
+          "id": "s3",
+          "move": "up"
+        },
+        {
+          "id": "s4",
+          "move": "right"
+        },
+        {
+          "id": "s5",
+          "move": "down"
+        },
+        {
+          "id": "s6",
+          "move": "left"
+        },
+        {
+          "id": "s7",
+          "move": "up"
+        },
+        {
+          "id": "s8",
+          "move": "right"
+        },
+        {
+          "id": "s9",
+          "move": "down"
+        },
+        {
+          "id": "s10",
+          "move": "left"
+        },
+        {
+          "id": "s11",
+          "move": "up"
+        },
+        {
+          "id": "s12",
+          "move": "right"
+        },
+        {
+          "id": "s13",
+          "move": "down"
+        },
+        {
+          "id": "s14",
+          "move": "left"
+        },
+        {
+          "id": "s15",
+          "move": "up"
+        }
+      ],
+      "food": [
+        {
+          "x": 2,
+          "y": 2
+        },
+        {
+          "x": 14,
+          "y": 2
+        },
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 11,
+          "y": 5
+        },
+        {
+          "x": 2,
+          "y": 5
+        },
+        {
+          "x": 14,
+          "y": 5
+        },
+        {
+          "x": 5,
+          "y": 2
+        },
+        {
+          "x": 11,
+          "y": 2
+        },
+        {
+          "x": 9,
+          "y": 9
+        }
+      ],
+      "hazards": [
+        {
+          "x": 5,
+          "y": 5
+        },
+        {
+          "x": 13,
+          "y": 13
+        },
+        {
+          "x": 5,
+          "y": 13
+        },
+        {
+          "x": 13,
+          "y": 5
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 4,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 4
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 16,
+              "y": 2
+            },
+            {
+              "x": 16,
+              "y": 3
+            },
+            {
+              "x": 15,
+              "y": 3
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 2,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 14
+            },
+            {
+              "x": 3,
+              "y": 15
+            },
+            {
+              "x": 2,
+              "y": 15
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 14,
+              "y": 16
+            },
+            {
+              "x": 14,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 15
+            },
+            {
+              "x": 15,
+              "y": 16
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 7,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 7
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 13,
+              "y": 5
+            },
+            {
+              "x": 13,
+              "y": 6
+            },
+            {
+              "x": 12,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 5,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 11
+            },
+            {
+              "x": 6,
+              "y": 12
+            },
+            {
+              "x": 5,
+              "y": 12
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 11,
+              "y": 13
+            },
+            {
+              "x": 11,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 12
+            },
+            {
+              "x": 12,
+              "y": 13
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 7
+            },
+            {
+              "x": 3,
+              "y": 6
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s9",
+          "body": [
+            {
+              "x": 16,
+              "y": 5
+            },
+            {
+              "x": 16,
+              "y": 6
+            },
+            {
+              "x": 15,
+              "y": 6
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s10",
+          "body": [
+            {
+              "x": 2,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 11
+            },
+            {
+              "x": 3,
+              "y": 12
+            },
+            {
+              "x": 2,
+              "y": 12
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s11",
+          "body": [
+            {
+              "x": 14,
+              "y": 13
+            },
+            {
+              "x": 14,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 12
+            },
+            {
+              "x": 15,
+              "y": 13
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s12",
+          "body": [
+            {
+              "x": 7,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 3
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s13",
+          "body": [
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 3
+            },
+            {
+              "x": 12,
+              "y": 3
+            }
+          ],
+          "health": 90,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s14",
+          "body": [
+            {
+              "x": 5,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 14
+            },
+            {
+              "x": 6,
+              "y": 15
+            },
+            {
+              "x": 5,
+              "y": 15
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s15",
+          "body": [
+            {
+              "x": 11,
+              "y": 16
+            },
+            {
+              "x": 11,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 15
+            },
+            {
+              "x": 12,
+              "y": 16
+            }
+          ],
+          "health": 92,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    }
+  ],
+  "stopped": "turn_limit"
+}

@@ -1,0 +1,234 @@
+{
+  "map": "healing_pools",
+  "width": 7,
+  "height": 7,
+  "snakes": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+  ],
+  "rand": "min",
+  "turns": 0,
+  "settings": {
+    "foodSpawnChance": 15,
+    "minimumFood": 1,
+    "hazardDamagePerTurn": 14,
+    "shrinkEveryNTurns": 25
+  },
+  "frames": [
+    {
+      "turn": 0,
+      "moves": [],
+      "food": [
+        {
+          "x": 3,
+          "y": 3
+        }
+      ],
+      "hazards": [
+        {
+          "x": 3,
+          "y": 3
+        }
+      ],
+      "snakes": [
+        {
+          "id": "s0",
+          "body": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s1",
+          "body": [
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": 2
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s2",
+          "body": [
+            {
+              "x": 0,
+              "y": 4
+            },
+            {
+              "x": 0,
+              "y": 4
+            },
+            {
+              "x": 0,
+              "y": 4
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s3",
+          "body": [
+            {
+              "x": 0,
+              "y": 6
+            },
+            {
+              "x": 0,
+              "y": 6
+            },
+            {
+              "x": 0,
+              "y": 6
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s4",
+          "body": [
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 1,
+              "y": 1
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s5",
+          "body": [
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 1,
+              "y": 3
+            },
+            {
+              "x": 1,
+              "y": 3
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s6",
+          "body": [
+            {
+              "x": 1,
+              "y": 5
+            },
+            {
+              "x": 1,
+              "y": 5
+            },
+            {
+              "x": 1,
+              "y": 5
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s7",
+          "body": [
+            {
+              "x": 2,
+              "y": 0
+            },
+            {
+              "x": 2,
+              "y": 0
+            },
+            {
+              "x": 2,
+              "y": 0
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        },
+        {
+          "id": "s8",
+          "body": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 2,
+              "y": 2
+            }
+          ],
+          "health": 100,
+          "eliminatedCause": "",
+          "eliminatedBy": "",
+          "eliminatedOnTurn": 0
+        }
+      ]
+    }
+  ],
+  "stopped": "turn_limit"
+}

@@ -443,3 +443,40 @@ order is deterministic, so every command must regenerate
 byte-identically (spot-diffed when captured: the game, long and
 hooks files were each regenerated and diffed); a real diff is
 generator nondeterminism — stop and investigate.
+
+## DEV-2795: the healing pools map
+
+`healing_pools` — fixed single-cell pools (1/2/4 at 7x7/11x11/19x19)
+picked from a per-size option table at setup, one removed every
+`shrinkEveryNTurns` turns, healing with a negative
+`hazardDamagePerTurn`. The setup sweep (2 snakes, Min/Max), the
+above-metadata player counts (9/12/16 — Go never enforces
+`MaxPlayers: 8`), the six 2-snake healing games, and the 16-snake
+healing game (s5 caps at 100 on pool (13,5) at turns 2, 6 and 10):
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map healing_pools -width 7  -height 7  -snakes 2  -turns 0 -rand min -out ../maps/healing_pools_7x7_setup_min.json
+go run . -map healing_pools -width 7  -height 7  -snakes 2  -turns 0 -rand max -out ../maps/healing_pools_7x7_setup_max.json
+go run . -map healing_pools -width 11 -height 11 -snakes 2  -turns 0 -rand min -out ../maps/healing_pools_11x11_setup_min.json
+go run . -map healing_pools -width 11 -height 11 -snakes 2  -turns 0 -rand max -out ../maps/healing_pools_11x11_setup_max.json
+go run . -map healing_pools -width 19 -height 19 -snakes 2  -turns 0 -rand min -out ../maps/healing_pools_19x19_setup_min.json
+go run . -map healing_pools -width 19 -height 19 -snakes 2  -turns 0 -rand max -out ../maps/healing_pools_19x19_setup_max.json
+go run . -map healing_pools -width 7  -height 7  -snakes 9  -turns 0 -rand min -out ../maps/healing_pools_7x7_9snakes_setup_min.json
+go run . -map healing_pools -width 11 -height 11 -snakes 12 -turns 0 -rand min -out ../maps/healing_pools_11x11_12snakes_setup_min.json
+go run . -map healing_pools -width 19 -height 19 -snakes 16 -turns 0 -rand min -out ../maps/healing_pools_19x19_16snakes_setup_min.json
+go run . -map healing_pools -width 7  -height 7  -snakes 2 -turns 15 -rand min -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_7x7_min.json
+go run . -map healing_pools -width 7  -height 7  -snakes 2 -turns 15 -rand max -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_7x7_max.json
+go run . -map healing_pools -width 11 -height 11 -snakes 2 -turns 25 -rand min -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_11x11_min.json
+go run . -map healing_pools -width 11 -height 11 -snakes 2 -turns 25 -rand max -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_11x11_max.json
+go run . -map healing_pools -width 19 -height 19 -snakes 2 -turns 45 -rand min -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_19x19_min.json
+go run . -map healing_pools -width 19 -height 19 -snakes 2 -turns 45 -rand max -foodSpawnChance 15 -minimumFood 1 -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_19x19_max.json
+go run . -map healing_pools -width 19 -height 19 -snakes 16 -turns 10 -rand min -hazardDamagePerTurn=-10 -shrinkEveryNTurns=10 -out ../maps/healing_pools_19x19_16snakes_min.json
+```
+
+healing_pools: Go removes pools with the unseeded global `math/rand`
+(not `settings.GetRand`), so regenerating any 11x11/19x19 game fixture
+past `turn == shrinkEveryNTurns` can change which pool goes. The
+harness compares hazards exactly only through that turn and checks
+removal invariants after it. 7x7 (one pool) and `-turns <= shrink`
+fixtures are byte-stable.
