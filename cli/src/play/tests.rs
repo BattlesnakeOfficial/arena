@@ -943,6 +943,95 @@ mod run_game_tests {
                 "{mode_args:?} frames 12→13: the first growth did not happen"
             );
         }
+
+        // The expand-box row (DEV-2815): the same row-local shape as the
+        // grow-box row above — square-walking snakes, a fixed seed, and
+        // a row-local `max_turns = 22` so the run crosses the first
+        // ring growth (`post(21)` → frame 21, one full ring every 20
+        // turns) and the replay comparison covers the growing
+        // hazards, not just the setup. Row-local only: the table rows
+        // keep their uncapped always-up behavior byte-identical.
+        {
+            let mode_args = ("standard", Some("hz_expand_box"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = EXPAND_BOX_SEED;
+            cfg.max_turns = Some(22);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the replayed game was live at frame 21,
+            // and the hazard count grew across the 20→21 boundary —
+            // the identity above is not a vacuous comparison of two
+            // early deaths.
+            assert_eq!(o1.final_turn, 22, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(21) > count(20),
+                "{mode_args:?} frames 20→21: the first ring did not happen"
+            );
+        }
+
+        // The expand-scatter row (DEV-2815): the same row-local shape
+        // with `max_turns = 7` — one cell every 2 turns from turn 1, so
+        // the run crosses several scatter steps and the replay
+        // comparison covers the growing hazards, not just the setup.
+        {
+            let mode_args = ("standard", Some("hz_expand_scatter"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = EXPAND_SCATTER_SEED;
+            cfg.max_turns = Some(7);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the replayed game was live at frame 3, and
+            // the hazard count grew across the 2→3 scatter step.
+            assert_eq!(o1.final_turn, 7, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(3) > count(2),
+                "{mode_args:?} frames 2→3: the first scattered cell did not happen"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -977,6 +1066,20 @@ mod run_game_tests {
     /// change ever makes this seed die before frame 13, re-pin it —
     /// never drop the event asserts.
     const GROW_BOX_SEED: i64 = 42;
+
+    /// The expand-box row's seed (§4), same rationale as
+    /// `GROW_BOX_SEED`: pinned by a real run — both square-walking
+    /// snakes stay off the expanding hazards through turn 22. If a
+    /// rules change ever makes this seed die before frame 21, re-pin
+    /// it — never drop the event asserts.
+    const EXPAND_BOX_SEED: i64 = 42;
+
+    /// The expand-scatter row's seed (§4), same rationale as
+    /// `GROW_BOX_SEED`: pinned by a real run — both square-walking
+    /// snakes stay off the scattered cells through turn 7. If a rules
+    /// change ever makes this seed die before frame 3, re-pin it —
+    /// never drop the event asserts.
+    const EXPAND_SCATTER_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1587,6 +1690,72 @@ mod run_game_tests {
                     .len()
             };
             for (after, before) in [(1, 0), (13, 12), (25, 24), (37, 36)] {
+                assert!(
+                    count(after) > count(before),
+                    "{map_id} frames {before}→{after}: hazard count {} did not grow \
+                     (the frames-equal-frames check alone could pass vacuously \
+                     if both loops stopped early)",
+                    count(before)
+                );
+            }
+        }
+
+        // The expanding hazard maps (DEV-2815) at 11x11 through the real
+        // `run_game` path, with the same per-row settings that keep the
+        // game alive to the 40-turn cap (damage 0, no chance spawns, no
+        // minimum food — health decays 1/turn and 40 < 100). The event
+        // checks: expand_box grows at frames 1 and 21 ONLY (frame 41
+        // does not exist under `max_turns` 40 — do not add a 41
+        // assertion); expand_scatter grows at 1, 3, 5, 7. On 11x11 both
+        // maps' Y ranges are on-board, so ring 1 / the first cells are
+        // always visible — the CLI-level proof that the hooks fire
+        // mid-game, not only at turn 1.
+        for (map_id, steps) in [
+            ("hz_expand_box", [(1i64, 0i64), (21, 20)].as_slice()),
+            (
+                "hz_expand_scatter",
+                [(1i64, 0i64), (3, 2), (5, 4), (7, 6)].as_slice(),
+            ),
+        ] {
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: 0,
+            };
+            cfg.max_turns = Some(40);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            // Event coverage: the on-board hazard count strictly grows
+            // at every listed frame.
+            let frames = parse_play_frames(&out);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{map_id}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            for &(after, before) in steps {
                 assert!(
                     count(after) > count(before),
                     "{map_id} frames {before}→{after}: hazard count {} did not grow \

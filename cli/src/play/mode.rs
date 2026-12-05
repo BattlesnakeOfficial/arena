@@ -69,6 +69,8 @@ fn valid_maps() -> String {
 /// | `standard` | `hz_rings` | Standard (map game) | `standard` | `hz_rings` |
 /// | `standard` | `hz_columns` | Standard (map game) | `standard` | `hz_columns` |
 /// | `standard` | `hz_grow_box` | Standard (map game) | `standard` | `hz_grow_box` |
+/// | `standard` | `hz_expand_box` | Standard (map game) | `standard` | `hz_expand_box` |
+/// | `standard` | `hz_expand_scatter` | Standard (map game) | `standard` | `hz_expand_scatter` |
 /// | `standard` | `hz_rivers_bridges` | Standard (map game) | `standard` | `hz_rivers_bridges` |
 /// | `standard` | `hz_rivers_bridges_lg` | Standard (map game) | `standard` | `hz_rivers_bridges_lg` |
 /// | `standard` | `hz_rivers_bridges_xl` | Standard (map game) | `standard` | `hz_rivers_bridges_xl` |
@@ -207,6 +209,24 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "standard".into(),
             wire_map: "hz_grow_box".into(),
             map: Some("hz_grow_box"),
+        },
+        // The expanding hazard maps (DEV-2815): same shape as the grow
+        // row — the standard ruleset with the map layer driving setup
+        // and the per-turn hooks (the box adds one full concentric
+        // ring every 20 turns from turn 1; the scatter one cell every
+        // 2). Neither map calls `Meta().Validate`, so the CLI's
+        // snake-count pre-flight stays on for them.
+        ("standard", Some("hz_expand_box")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_expand_box".into(),
+            map: Some("hz_expand_box"),
+        },
+        ("standard", Some("hz_expand_scatter")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_expand_scatter".into(),
+            map: Some("hz_expand_scatter"),
         },
         // The rivers-and-bridges fixed-layout maps (DEV-2797): same
         // shape as the static hz rows — the standard ruleset with the
@@ -504,6 +524,22 @@ mod tests {
             ),
             (
                 "standard",
+                Some("hz_expand_box"),
+                GameMode::Standard,
+                "standard",
+                "hz_expand_box",
+                Some("hz_expand_box"),
+            ),
+            (
+                "standard",
+                Some("hz_expand_scatter"),
+                GameMode::Standard,
+                "standard",
+                "hz_expand_scatter",
+                Some("hz_expand_scatter"),
+            ),
+            (
+                "standard",
                 Some("hz_rivers_bridges"),
                 GameMode::Standard,
                 "standard",
@@ -551,9 +587,9 @@ mod tests {
                 Some("hz_hazard_pits"),
             ),
         ];
-        // 26 rows: the table in the plan counts `-m` omitted and the row
+        // 28 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 26);
+        assert_eq!(expected.len(), 28);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -591,6 +627,10 @@ mod tests {
             ("wrapped", "hz_hazard_pits"),
             // DEV-2793: grow_box carries the same DEV-2814 gate.
             ("solo", "hz_grow_box"),
+            // DEV-2815: expand_box and expand_scatter carry the same
+            // DEV-2814 gate.
+            ("royale", "hz_expand_box"),
+            ("constrictor", "hz_expand_scatter"),
         ] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
@@ -609,7 +649,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns, hz_grow_box, hz_rivers_bridges, \
+                     hz_rings, hz_columns, hz_grow_box, hz_expand_box, \
+                     hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
                      hz_islands_bridges_lg, hz_hazard_pits"
                 ),
@@ -646,7 +687,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns, hz_grow_box, hz_rivers_bridges, \
+                     hz_rings, hz_columns, hz_grow_box, hz_expand_box, \
+                     hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
                      hz_islands_bridges_lg, hz_hazard_pits"
                 ),
@@ -670,7 +712,8 @@ mod tests {
             assert!(
                 err.contains(
                     "valid maps: standard, royale, empty, snail_mode, hz_inner_wall, \
-                     hz_rings, hz_columns, hz_grow_box, hz_rivers_bridges, \
+                     hz_rings, hz_columns, hz_grow_box, hz_expand_box, \
+                     hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
                      hz_islands_bridges_lg, hz_hazard_pits"
                 ),
@@ -681,13 +724,14 @@ mod tests {
     }
 
     /// The "valid maps" string is generated from the registry, and the
-    /// registry is exactly the fourteen maps in display order, unique.
+    /// registry is exactly the sixteen maps in display order, unique.
     #[test]
     fn valid_maps_string_matches_the_registry() {
         assert_eq!(
             valid_maps(),
             "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns, \
-             hz_grow_box, hz_rivers_bridges, hz_rivers_bridges_lg, hz_rivers_bridges_xl, \
+             hz_grow_box, hz_expand_box, hz_expand_scatter, hz_rivers_bridges, \
+             hz_rivers_bridges_lg, hz_rivers_bridges_xl, \
              hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits"
         );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
@@ -703,6 +747,8 @@ mod tests {
                 "hz_rings",
                 "hz_columns",
                 "hz_grow_box",
+                "hz_expand_box",
+                "hz_expand_scatter",
                 "hz_rivers_bridges",
                 "hz_rivers_bridges_lg",
                 "hz_rivers_bridges_xl",
@@ -715,7 +761,7 @@ mod tests {
         assert_eq!(unique.len(), ids.len(), "duplicate map IDs");
     }
 
-    /// The ten map-game rows' `map` values round-trip through the
+    /// The twelve map-game rows' `map` values round-trip through the
     /// registry: the row's literal can't be a typo'd id — `get_map`
     /// finds it and its own `id()` matches (pins the row literal at the
     /// unit level).
@@ -726,6 +772,8 @@ mod tests {
             "hz_rings",
             "hz_columns",
             "hz_grow_box",
+            "hz_expand_box",
+            "hz_expand_scatter",
             "hz_rivers_bridges",
             "hz_rivers_bridges_lg",
             "hz_rivers_bridges_xl",
