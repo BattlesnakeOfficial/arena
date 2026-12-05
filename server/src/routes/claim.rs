@@ -1276,7 +1276,7 @@ mod tests {
     async fn confirm_with_no_matches_goes_home(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
-        let (session, _user_id, cookie, secret) =
+        let (_session, _user_id, cookie, secret) =
             native_user_with_pending(&state, &pool, "claim-no-match", "claim-no@example.com")
                 .await?;
 

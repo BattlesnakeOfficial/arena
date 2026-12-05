@@ -17,7 +17,7 @@
 use axum::{
     Form,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use base64::Engine as _;
@@ -383,6 +383,7 @@ async fn refuse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
 
     #[test]
     fn client_ip_parses_xff_entries() {
