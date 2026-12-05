@@ -1374,6 +1374,10 @@ fn fixture_comparator_discriminates() {
     let pristine_healing = load_fixture(&dir.join(name));
     assert!(driver_matches_fixture(&pristine_healing).is_empty());
 
+    // And the unperturbed grow hooks fixture is clean too (DEV-2795
+    // review carryover — the pristine side of the DEV-2793 guards
+    // above; `pristine` is that block's binding).
+    assert!(driver_matches_fixture(&pristine).is_empty());
 }
 
 /// Event-coverage assertions: each fixture actually exercises the

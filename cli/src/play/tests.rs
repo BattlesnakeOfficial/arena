@@ -1285,6 +1285,23 @@ mod run_game_tests {
             let (out2, log2, o2) = run_with_output(&cfg).await;
             assert_no_client_warnings(&log1, "healing_pools run 1");
             assert_no_client_warnings(&log2, "healing_pools run 2");
+            // DEV-2795 review carryover: the wider warning list — one
+            // decode failure changes the game (the fallback move
+            // repeats the snake's last direction), so the same-seed
+            // frame comparison only means anything with zero decode
+            // failures on both runs.
+            for (log, run) in [(&log1, "run 1"), (&log2, "run 2")] {
+                let text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+                let warned: Vec<&str> = text
+                    .lines()
+                    .filter(|l| l.starts_with("Failed to decode JSON from"))
+                    .collect();
+                assert!(
+                    warned.is_empty(),
+                    "healing_pools {run}: client warning lines — a mock problem, \
+                     not a board diff: {warned:?}"
+                );
+            }
 
             assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
             assert_eq!(

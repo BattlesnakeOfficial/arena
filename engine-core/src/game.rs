@@ -2053,6 +2053,7 @@ mod tests {
                 snake.health = 50;
             }
         }
+        let mut healths = Vec::new();
         for (m0, m1) in [
             (Direction::Right, Direction::Down),
             (Direction::Right, Direction::Down),
@@ -2062,8 +2063,12 @@ mod tests {
             pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
             let moves = vec![(s0.clone(), m0), (s1.clone(), m1)];
             advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+            healths.push(health(&game, &s0));
         }
-        // Health per turn: 49, 48, 47, then 46 + 10 = 56 on the pool.
+        // Health per turn: 49, 48, 47, then 46 + 10 = 56 on the pool —
+        // asserted after EVERY advance (DEV-2795 review carryover: the
+        // per-turn values, not only the cycle's end).
+        assert_eq!(healths, [49, 48, 47, 56], "the pool heals through the loop");
         assert_eq!(health(&game, &s0), 56, "the pool heals through the loop");
         assert_eq!(body_len(&game, &s0), 3, "a heal never grows the snake");
         assert_eq!(
@@ -2082,6 +2087,7 @@ mod tests {
                 snake.health = 98;
             }
         }
+        let mut healths = Vec::new();
         for (m0, m1) in [
             (Direction::Right, Direction::Down),
             (Direction::Up, Direction::Down),
@@ -2091,7 +2097,16 @@ mod tests {
             pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
             let moves = vec![(s0.clone(), m0), (s1.clone(), m1)];
             advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+            healths.push(health(&game, &s0));
         }
+        // Health per turn: 97, 96, 95, then 94 + 10 = 104 clamped to
+        // 100 — asserted after EVERY advance (DEV-2795 review
+        // carryover).
+        assert_eq!(
+            healths,
+            [97, 96, 95, 100],
+            "the per-turn heal values (the cap on the pool turn)"
+        );
         assert_eq!(
             health(&game, &s0),
             100,
