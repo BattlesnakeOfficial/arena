@@ -3,6 +3,37 @@
 //! once at setup and never changed (DEV-2791). Per-turn behavior is
 //! `StandardMap`'s food hook (delegated), and hazard damage flows
 //! through the shared `damage_hazards` stage, not the map.
+//!
+//! The dynamic hazard maps (DEV-2792): `hz_spiral` and `hz_scatter` —
+//! same delegated standard setup, hazards appended by the post hook on
+//! a turn schedule. Notes that keep the port honest:
+//!
+//! * The spiral's spawn offsets are `(w as f64 * 0.3).floor() as i32`,
+//!   bit-identical to Go's `int(math.Floor(float64(w) * 0.3))` (both
+//!   sides are an IEEE 754 f64 multiply + floor; the double `0.3` is
+//!   `0.3·(1−ε)`, so the product's deficit from the integer is under
+//!   half an ulp and always rounds back up — empirically equal to
+//!   `(w * 3) / 10` for every board size 7–25). Port the literal
+//!   expression; don't "simplify" it into the integer form.
+//! * The scatter's `positions[(current_turn - 2) / 2]` runs past the
+//!   end on turn 2·W·H + 2. Go panics (`runtime error: index out of
+//!   range`); this port returns the same text (minus the `runtime
+//!   error: ` prefix, per DEV-2792's plan) as a `RulesError` at the
+//!   same turn — panics are forbidden in production rules code, so the
+//!   failure mode diverges deliberately while the turn and text stay
+//!   Go's. No guard: a guard would diverge from Go.
+//! * Both maps' `PreUpdateBoard` bodies are `return nil` in Go — the
+//!   trait's default no-op is the port, and it runs live in CLI games
+//!   anyway (DEV-2806's loop, Go's position before the `/move`
+//!   requests).
+//! * The spiral's ring walk is bounded by `max_int(start_x, &[start_y,
+//!   W - start_x, H - start_y])` — distances INCLUDING off-board reach
+//!   (`W - start_x`, not `W - 1 - start_x`) — so the walk always covers
+//!   the whole board; off-board squares are skipped silently (no
+//!   hazard that spawn turn, `turn_ctr` still advances). Game fixtures
+//!   can't reach rings 3+ (the CYCLE move rule starves snakes by
+//!   ~turn 103), so those rings are pinned by the 1000-turn fill test
+//!   and the hooks-only fixtures instead.
 
 use crate::maps::meta::{BoardSizes, TAG_HAZARD_PLACEMENT};
 use crate::maps::rng::{MapRng, shuffle_slice};
@@ -529,6 +560,228 @@ impl GameMap for ExpandingScatterMap {
             ))
         })?;
         board.hazards.push(*chosen_point);
+        Ok(())
+    }
+}
+
+/// Go's `SpiralHazardsMap` (maps/hazards.go) — `hz_spiral`.
+/// Standard setup; from turn 3, one hazard per 3 turns grows a clockwise
+/// spiral from a random start in the middle 60% of the board.
+pub struct SpiralHazardsMap;
+
+/// Go's `ScatterFillMap` (maps/hazards.go) — `hz_scatter`.
+/// Standard setup; from turn 2, one random cell per 2 turns becomes a
+/// hazard (a fixed permutation of the board, revealed two turns at a
+/// time), eventually filling the entire board.
+pub struct ScatterFillMap;
+
+impl GameMap for SpiralHazardsMap {
+    fn id(&self) -> &'static str {
+        "hz_spiral"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_spiral",
+            author: "altersaddle",
+            // Go's raw string, byte for byte — one `\n` with a leading
+            // space before "the map.". Its "Each 2 turns" contradicts
+            // the code's `spawnEveryNTurns = 3`; that is Go's own doc
+            // bug — ported verbatim, never fixed.
+            description: "Generates a dynamic hazard map that grows in a spiral pattern \
+             clockwise from a random point on\n the map. Each 2 turns a new hazard \
+             square is added to the map",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: delegated verbatim — the only refusal is the
+    /// standard setup's `ErrorTooManySnakes` past 16 snakes (Go never
+    /// calls `Meta().Validate` for this map).
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        StandardMap.setup_board(width, height, snake_ids, settings)
+    }
+
+    /// Go `PostUpdateBoard` (maps/hazards.go), a literal
+    /// transliteration, op for op: the standard food hook first (its
+    /// own `GetRand(turn)` stream), then the spiral. The start point is
+    /// re-derived from the SAME `GetRand(0)` stream on every spawn
+    /// turn — two RNGs in one hook, never one shared `rand_for(...)` —
+    /// so the spiral grows monotonically from one fixed start.
+    /// Progression is keyed off `current_turn = board.turn + 1`.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)?;
+
+        let current_turn = board.turn + 1;
+        const SPAWN_EVERY_N_TURNS: i32 = 3;
+
+        // no-op if we're not on a turn that spawns hazards
+        if current_turn < SPAWN_EVERY_N_TURNS || current_turn % SPAWN_EVERY_N_TURNS != 0 {
+            return Ok(());
+        }
+
+        let mut rng = settings.rand_for(0);
+        let spawn_area = 0.3; // Center spiral in the middle 0.6 of the board
+
+        // Go's exact expression: int(math.Floor(float64(Width) * 0.3)).
+        // Ported literally (both sides are IEEE 754 f64 multiply +
+        // floor, so they agree bit-for-bit; empirically equal to
+        // (w * 3) / 10 for every board size 7-25 — see the module docs
+        // before "simplifying" this).
+        let spawn_offset_x = (board.width as f64 * spawn_area).floor() as i32;
+        let max_x = board.width - 1 - spawn_offset_x;
+        let start_x = go_range(&mut *rng, spawn_offset_x, max_x)?;
+        let spawn_offset_y = (board.height as f64 * spawn_area).floor() as i32;
+        let max_y = board.height - 1 - spawn_offset_y;
+        let start_y = go_range(&mut *rng, spawn_offset_y, max_y)?;
+
+        if current_turn == SPAWN_EVERY_N_TURNS {
+            board.hazards.push(Point::new(start_x, start_y));
+            return Ok(());
+        }
+
+        // determine number of rings in spiral (Go: W - start_x, NOT
+        // W - 1 - start_x — the reach includes off-board distance, so
+        // the walk always covers the whole board)
+        let num_rings = max_int(
+            start_x,
+            &[start_y, board.width - start_x, board.height - start_y],
+        );
+
+        let mut turn_ctr = SPAWN_EVERY_N_TURNS;
+        for ring in 0..num_rings {
+            let offset = ring + 1;
+            // The cursor starts one cell right of the ring's top-left
+            // corner (the middle of the top line only for ring 0) and
+            // the walk ends at the top-left corner.
+            let mut x = start_x - ring;
+            let mut y = start_y + offset;
+
+            let num_squares_in_ring = 8 * offset;
+            for _ in 0..num_squares_in_ring {
+                turn_ctr += SPAWN_EVERY_N_TURNS;
+
+                if turn_ctr > current_turn {
+                    break; // Go breaks the inner loop only; later rings
+                    // break on their first iteration. Keep Go's
+                    // shape.
+                }
+
+                if turn_ctr == current_turn && is_on_board(board.width, board.height, x, y) {
+                    board.hazards.push(Point::new(x, y));
+                }
+
+                // move the "cursor" — Go's exact branch order
+                if y == start_y + offset && x < start_x + offset {
+                    x += 1; // top line, move right
+                } else if x == start_x + offset && y > start_y - offset {
+                    y -= 1; // right side, go down
+                } else if y == start_y - offset && x > start_x - offset {
+                    x -= 1; // bottom line, move left
+                } else if x == start_x - offset && y < start_y + offset {
+                    y += 1;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl GameMap for ScatterFillMap {
+    fn id(&self) -> &'static str {
+        "hz_scatter"
+    }
+
+    fn meta(&self) -> MapMeta {
+        MapMeta {
+            name: "hz_scatter",
+            author: "", // Go's Metadata has no Author set — zero value ""
+            description: "Fills the entire board with hazard squares that are set to appear \
+             on regular turn schedule. Each square is picked at random.",
+            version: 2,
+            min_players: 1,
+            max_players: 16,
+            board_sizes: BoardSizes::Odd { min: 7, max: 25 },
+            tags: &[TAG_HAZARD_PLACEMENT],
+        }
+    }
+
+    /// Go `SetupBoard`: delegated verbatim (scatter never calls
+    /// `Meta().Validate` — the only refusal is the standard setup's
+    /// `ErrorTooManySnakes` past 16 snakes).
+    fn setup_board(
+        &self,
+        width: i32,
+        height: i32,
+        snake_ids: &[String],
+        settings: &MapSettings,
+    ) -> Result<BoardState, RulesError> {
+        StandardMap.setup_board(width, height, snake_ids, settings)
+    }
+
+    /// Go `PostUpdateBoard` (maps/hazards.go), a literal
+    /// transliteration: the standard food hook first (its own
+    /// `GetRand(turn)` stream), then the scatter draw from a separate
+    /// `GetRand(0)` — re-derived per spawn turn, so the permutation is
+    /// identical on every spawn turn and the hazard set grows
+    /// monotonically. Progression is keyed off
+    /// `current_turn = board.turn + 1`.
+    fn post_update_board(
+        &self,
+        board: &mut BoardState,
+        settings: &MapSettings,
+    ) -> Result<(), RulesError> {
+        StandardMap.post_update_board(board, settings)?;
+
+        let current_turn = board.turn + 1;
+        const SPAWN_EVERY_N_TURNS: i32 = 2;
+
+        // no-op if we're not on a turn that spawns hazards
+        if current_turn < SPAWN_EVERY_N_TURNS || current_turn % SPAWN_EVERY_N_TURNS != 0 {
+            return Ok(());
+        }
+
+        // Go builds the position list column-major (x outer, y inner)
+        // — under MinRand the shuffle is a no-op and the reveal order
+        // is exactly this order.
+        let mut positions: Vec<Point> = Vec::with_capacity((board.width * board.height) as usize);
+        for x in 0..board.width {
+            for y in 0..board.height {
+                positions.push(Point::new(x, y));
+            }
+        }
+
+        let mut rng = settings.rand_for(0);
+        shuffle_slice(&mut *rng, &mut positions);
+
+        // Go's exact index. On turn 2·W·H + 2 the index runs past the
+        // end: Go panics ("runtime error: index out of range"); this
+        // port returns the same text as a RulesError at the same turn
+        // (a deliberate failure-mode divergence — see the module
+        // docs). No guard: a guard would diverge from Go.
+        let index = ((current_turn - 2) / 2) as usize;
+        let hazard = *positions.get(index).ok_or_else(|| {
+            RulesError::Ruleset(format!(
+                "index out of range [{index}] with length {}",
+                positions.len()
+            ))
+        })?;
+        board.hazards.push(hazard);
         Ok(())
     }
 }
@@ -1916,5 +2169,406 @@ mod tests {
             assert_eq!(m.board_sizes, BoardSizes::Odd { min: 7, max: 25 });
             assert_eq!(m.tags, &[TAG_HAZARD_PLACEMENT]);
         }
+    }
+
+    // -------------------------------------------------------------------
+    // hz_spiral and hz_scatter (DEV-2792). Each test states whether it
+    // is exact-sequence (Min/MaxRand — op-level Go semantics, the
+    // sequence matches) or invariant (Seeded — the ChaCha8 stream
+    // diverges from Go's math/rand, so only structural properties are
+    // asserted).
+    // -------------------------------------------------------------------
+
+    /// Port of Go's `TestSpiralHazardsMap` (invariant, Seeded(10) —
+    /// Go's seed; the count is start-point-independent): 1000
+    /// `post_update_board` calls with `board.turn` set to 0..=999 fill
+    /// the whole 11x11 board. Rust-only strengthening: every hazard is
+    /// on-board and unique (the walk never revisits a square; the
+    /// center is the only special case).
+    #[test]
+    fn spiral_fills_the_entire_map_after_1000_turns() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Seeded(10));
+        let map = SpiralHazardsMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        assert!(board.hazards.is_empty(), "dynamic maps start clean");
+
+        for i in 0..1000 {
+            board.turn = i;
+            map.post_update_board(&mut board, &s).unwrap();
+        }
+        assert!(!board.hazards.is_empty());
+        assert_eq!(
+            board.hazards.len(),
+            11 * 11,
+            "hazards should eventually fill the entire map"
+        );
+        let points: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(points.len(), board.hazards.len(), "duplicate hazards");
+        assert!(
+            points
+                .iter()
+                .all(|&(x, y)| (0..11).contains(&x) && (0..11).contains(&y)),
+            "off-board hazard in the fill"
+        );
+    }
+
+    /// Port of Go's `TestScatterFillMap` (exact-sequence under Min +
+    /// invariant): 242 calls (turns 0..=241 — Go's `totalTurns =
+    /// 11*11*2`) fill the whole 11x11 board with unique on-board
+    /// hazards. Under `MapRand::Min` the first adds are pinned
+    /// exactly: column-major order, no-op shuffle.
+    #[test]
+    fn scatter_fills_the_entire_map_on_schedule() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let map = ScatterFillMap;
+
+        // Invariant, Seeded(10) — Go's seed (the permutation differs
+        // from Go's math/rand stream; the fill count does not).
+        let s = settings(MapRand::Seeded(10));
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        assert!(board.hazards.is_empty(), "dynamic maps start clean");
+        for i in 0..242 {
+            board.turn = i;
+            map.post_update_board(&mut board, &s).unwrap();
+        }
+        assert!(!board.hazards.is_empty());
+        assert_eq!(
+            board.hazards.len(),
+            11 * 11,
+            "hazards should eventually fill the entire map"
+        );
+        let points: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(points.len(), board.hazards.len(), "duplicate hazards");
+        assert!(
+            points
+                .iter()
+                .all(|&(x, y)| (0..11).contains(&x) && (0..11).contains(&y)),
+            "off-board hazard in the fill"
+        );
+
+        // Exact-sequence under Min: the reveal order is column-major
+        // (x outer, y inner), the shuffle a no-op.
+        let s = settings(MapRand::Min);
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        board.turn = 1; // currentTurn 2 — the first spawn
+        map.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards, vec![Point::new(0, 0)]);
+        board.turn = 3; // currentTurn 4
+        map.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards, vec![Point::new(0, 0), Point::new(0, 1)]);
+    }
+
+    /// Exact-sequence (Min) + a seed-independent count: nothing before
+    /// currentTurn 3, the center at (3,3) on 11x11 (`floor(11·0.3)` =
+    /// 3, `range` → min), nothing on currentTurn 4/5, and the walk's
+    /// first square (one cell right of ring 0's top-left corner — the
+    /// top line's middle) at currentTurn 6. Under Seeded(7)/Seeded(42)
+    /// the first four schedule turns (3, 6, 9, 12) add exactly 4
+    /// hazards — the center and ring 0's first squares, on-board for
+    /// every start in the spawn area [3,7]², so the count is
+    /// seed-independent there.
+    #[test]
+    fn spiral_schedule_and_first_hazard() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let map = SpiralHazardsMap;
+
+        // Exact-sequence, Min.
+        let s = settings(MapRand::Min);
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        for (turn, expected) in [
+            (0, 0usize), // currentTurn 1 — before the schedule
+            (1, 0),      // currentTurn 2
+            (2, 1),      // currentTurn 3 — the center at (3,3)
+            (3, 1),      // currentTurn 4 — off-schedule
+            (4, 1),      // currentTurn 5 — off-schedule
+            (5, 2),      // currentTurn 6 — the walk's first square
+        ] {
+            board.turn = turn;
+            map.post_update_board(&mut board, &s).unwrap();
+            assert_eq!(board.hazards.len(), expected, "after turn {turn}");
+        }
+        assert_eq!(board.hazards[0], Point::new(3, 3), "the Min start point");
+        assert_eq!(
+            board.hazards[1],
+            Point::new(3, 4),
+            "the walk's first square"
+        );
+
+        // Invariant, Seeded — the count only (the start point differs
+        // per seed; every ring-0 square is on-board for any start in
+        // [3,7]²).
+        for seed in [7u64, 42] {
+            let s = settings(MapRand::Seeded(seed));
+            let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+            for i in 0..12 {
+                board.turn = i;
+                map.post_update_board(&mut board, &s).unwrap();
+            }
+            assert_eq!(board.hazards.len(), 4, "seed {seed}: 4 hazards by turn 12");
+            let points: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+            assert_eq!(points.len(), 4, "seed {seed}: distinct hazards");
+            assert!(
+                points
+                    .iter()
+                    .all(|&(x, y)| (0..11).contains(&x) && (0..11).contains(&y)),
+                "seed {seed}: off-board hazard"
+            );
+        }
+    }
+
+    /// Exact-sequence (Min): odd currentTurns add nothing; even ones
+    /// add exactly one hazard each.
+    #[test]
+    fn scatter_schedule() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+        let map = ScatterFillMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        for (turn, expected) in [
+            (0, 0usize), // currentTurn 1 — off-schedule
+            (1, 1),      // currentTurn 2 — first spawn
+            (2, 1),      // currentTurn 3 — off-schedule
+            (3, 2),      // currentTurn 4
+            (4, 2),      // currentTurn 5 — off-schedule
+            (5, 3),      // currentTurn 6
+        ] {
+            board.turn = turn;
+            map.post_update_board(&mut board, &s).unwrap();
+            assert_eq!(board.hazards.len(), expected, "after turn {turn}");
+        }
+    }
+
+    /// Exact-sequence (Max): MaxRand's shuffle left-rotates the
+    /// column-major list by one, so the turn-2 hazard is (0,1) (the
+    /// original index 1), the turn-4 hazard is (0,2), and (0,0) is
+    /// the LAST cell — revealed at currentTurn 242, the 121st hazard.
+    #[test]
+    fn scatter_max_rand_rotates_by_one() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Max);
+        let map = ScatterFillMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        board.turn = 1; // currentTurn 2
+        map.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards, vec![Point::new(0, 1)]);
+        board.turn = 3; // currentTurn 4
+        map.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.hazards, vec![Point::new(0, 1), Point::new(0, 2)]);
+
+        for i in 4..242 {
+            board.turn = i;
+            map.post_update_board(&mut board, &s).unwrap();
+        }
+        assert_eq!(board.hazards.len(), 121, "the full board");
+        assert_eq!(
+            *board.hazards.last().unwrap(),
+            Point::new(0, 0),
+            "the last cell"
+        );
+    }
+
+    /// Invariant (Seeded): the turn-3 hazard — the observable proxy for
+    /// the `range` bounds — lies in the spawn area
+    /// [offset, size-1-offset]², and every hazard of a 300-turn run
+    /// stays on-board (off-board walk squares are skipped, never
+    /// pushed).
+    #[test]
+    fn spiral_start_stays_in_spawn_area() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let map = SpiralHazardsMap;
+
+        for seed in [7u64, 42] {
+            let s = settings(MapRand::Seeded(seed));
+            let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+            board.turn = 2; // currentTurn 3 — the center
+            map.post_update_board(&mut board, &s).unwrap();
+            let (x, y) = (board.hazards[0].x, board.hazards[0].y);
+            assert!(
+                (3..=7).contains(&x) && (3..=7).contains(&y),
+                "seed {seed}: start ({x},{y}) outside the middle 60%"
+            );
+
+            for i in 0..300 {
+                board.turn = i;
+                map.post_update_board(&mut board, &s).unwrap();
+            }
+            assert!(
+                board
+                    .hazards
+                    .iter()
+                    .all(|p| (0..11).contains(&p.x) && (0..11).contains(&p.y)),
+                "seed {seed}: off-board hazard"
+            );
+        }
+    }
+
+    /// Invariant (Seeded(7)): 100 successive `post_update_board` calls
+    /// — the on-board hazard set only grows (each turn's set ⊇ the
+    /// previous), proving the `rand_for(0)` re-derivation holds (the
+    /// spiral keeps walking one fixed start, never resets or
+    /// re-randomizes).
+    #[test]
+    fn spiral_hazards_grow_monotonically() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 1,
+                hazard_damage_per_turn: 0,
+            },
+            shrink_every_n_turns: 25,
+            rand: MapRand::Seeded(7),
+        };
+        let map = SpiralHazardsMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        let mut seen: HashSet<(i32, i32)> = HashSet::new();
+        for i in 0..100 {
+            board.turn = i;
+            map.post_update_board(&mut board, &s).unwrap();
+            let current: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+            assert!(
+                current.is_superset(&seen),
+                "turn {i}: the hazard set shrank (re-derivation broken)"
+            );
+            seen = current;
+        }
+        assert!(!seen.is_empty());
+    }
+
+    /// R6 — exact: both maps' `meta()` equals Go's `maps/hazards.go`
+    /// values. The spiral's description carries Go's own doc bug
+    /// ("Each 2 turns" where the code spawns every 3) — ported
+    /// verbatim, one `\n` with a leading space before "the map.".
+    /// `hz_scatter` has no Author (Go's zero value `""`).
+    #[test]
+    fn spiral_and_scatter_metadata_matches_go() {
+        let cases: [(&dyn GameMap, &str, &str, &str); 2] = [
+            (
+                &SpiralHazardsMap,
+                "hz_spiral",
+                "altersaddle",
+                "Generates a dynamic hazard map that grows in a spiral pattern \
+                 clockwise from a random point on\n the map. Each 2 turns a new \
+                 hazard square is added to the map",
+            ),
+            (
+                &ScatterFillMap,
+                "hz_scatter",
+                "",
+                "Fills the entire board with hazard squares that are set to appear \
+                 on regular turn schedule. Each square is picked at random.",
+            ),
+        ];
+        for (map, id, author, description) in cases {
+            let m = map.meta();
+            assert_eq!(map.id(), id);
+            assert_eq!(m.name, id);
+            assert_eq!(m.author, author);
+            assert_eq!(m.description, description);
+            assert_eq!(m.version, 2);
+            assert_eq!(m.min_players, 1);
+            assert_eq!(m.max_players, 16);
+            assert_eq!(m.board_sizes, BoardSizes::Odd { min: 7, max: 25 });
+            assert_eq!(m.tags, &[TAG_HAZARD_PLACEMENT]);
+        }
+    }
+
+    /// The delegation pin: each map's `setup_board` equals
+    /// `StandardMap`'s output exactly (snakes, food, empty hazards),
+    /// and 17 snakes still refuse with `TooManySnakes` — the standard
+    /// setup's own refusal, the only one these maps have.
+    #[test]
+    fn spiral_and_scatter_setup_delegate_to_standard() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+
+        for map in [&SpiralHazardsMap as &dyn GameMap, &ScatterFillMap] {
+            let expected = StandardMap.setup_board(11, 11, &ids, &s).unwrap();
+            let actual = map.setup_board(11, 11, &ids, &s).unwrap();
+            assert_eq!(actual, expected, "{}", map.id());
+            assert!(
+                actual.hazards.is_empty(),
+                "{}: setup lays no hazards",
+                map.id()
+            );
+
+            let seventeen: Vec<String> = (0..17).map(|i| format!("s{i}")).collect();
+            let err = map.setup_board(11, 11, &seventeen, &s).unwrap_err();
+            assert_eq!(err, RulesError::TooManySnakes, "{}", map.id());
+        }
+    }
+
+    /// Both halves of the hook ran: `minimum_food` 3 with an empty
+    /// board spawns exactly 3 food through the delegated standard hook
+    /// (its own `GetRand(turn)` stream), and the scatter adds exactly
+    /// 1 hazard from its separate `GetRand(0)` (currentTurn 2 — the
+    /// first spawn).
+    #[test]
+    fn post_update_runs_standard_food_and_the_hazard() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 3,
+                hazard_damage_per_turn: 14,
+            },
+            shrink_every_n_turns: 25,
+            rand: MapRand::Min,
+        };
+        let map = ScatterFillMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        board.food.clear();
+        board.turn = 1; // currentTurn 2
+        map.post_update_board(&mut board, &s).unwrap();
+        assert_eq!(board.food.len(), 3, "the standard half (minimum food)");
+        assert_eq!(board.hazards, vec![Point::new(0, 0)], "the map half");
+    }
+
+    /// Go's `PreUpdateBoard` bodies are `return nil` — the trait's
+    /// default no-op is the port (documented for the next reader; it
+    /// still runs live in CLI games through DEV-2806's loop).
+    #[test]
+    fn pre_update_is_a_noop() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+
+        for map in [&SpiralHazardsMap as &dyn GameMap, &ScatterFillMap] {
+            let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+            let before = board.clone();
+            map.pre_update_board(&mut board, &s).unwrap();
+            assert_eq!(board, before, "{}", map.id());
+        }
+    }
+
+    /// The scatter's index parity: turns 0..=242 (currentTurn 1..=243)
+    /// are all `Ok` and fill the board (121 unique hazards — the fill
+    /// completes at currentTurn 242, index 120); the turn-243 call
+    /// (currentTurn 244, index 121 of 121) returns Go's panic text as
+    /// an error — same turn, same text, error instead of panic.
+    #[test]
+    fn scatter_index_errors_past_the_board() {
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let s = settings(MapRand::Min);
+        let map = ScatterFillMap;
+
+        let mut board = map.setup_board(11, 11, &ids, &s).unwrap();
+        for i in 0..=242 {
+            board.turn = i;
+            map.post_update_board(&mut board, &s).unwrap();
+        }
+        assert_eq!(board.hazards.len(), 121);
+        let points: HashSet<(i32, i32)> = board.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(points.len(), 121);
+
+        board.turn = 243; // currentTurn 244 — index 121 of 121
+        let err = map.post_update_board(&mut board, &s).unwrap_err();
+        assert_eq!(err.to_string(), "index out of range [121] with length 121");
+        assert!(matches!(err, RulesError::Ruleset(_)));
     }
 }

@@ -2479,6 +2479,8 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_grow_box").unwrap(),
         rules::maps::get_map("hz_expand_box").unwrap(),
         rules::maps::get_map("hz_expand_scatter").unwrap(),
+        rules::maps::get_map("hz_spiral").unwrap(),
+        rules::maps::get_map("hz_scatter").unwrap(),
         rules::maps::get_map("hz_hazard_pits").unwrap(),
         &PROBE,
     ];
