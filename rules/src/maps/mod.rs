@@ -18,7 +18,8 @@
 //!
 //! The [`GameMap`] hooks model exactly those three seams. For
 //! `battlesnake play` games whose map comes from the layer
-//! (`ResolvedGame.map == Some`, currently the hz maps), all three hooks
+//! (`ResolvedGame.map == Some`, currently the hz maps plus
+//! `healing_pools`), all three hooks
 //! are live, in Go's `createNextBoardState` order, via
 //! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
 //! The four legacy maps (standard, royale, empty, snail_mode) still run
@@ -72,6 +73,7 @@
 pub mod empty;
 pub mod hazard_pits;
 pub mod hazards;
+pub mod healing_pools;
 pub mod helpers;
 pub mod meta;
 pub mod rivers_and_bridges;
@@ -188,6 +190,7 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::IslandsAndBridgesMediumHazardsMap as &dyn GameMap,
     &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
     &hazard_pits::HazardPitsMap as &dyn GameMap,
+    &healing_pools::HealingPoolsMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -228,7 +231,8 @@ mod tests {
                 "hz_rivers_bridges_xl",
                 "hz_islands_bridges",
                 "hz_islands_bridges_lg",
-                "hz_hazard_pits"
+                "hz_hazard_pits",
+                "healing_pools"
             ]
         );
         // Unique.
@@ -398,6 +402,17 @@ mod tests {
                     meta::TAG_HAZARD_PLACEMENT,
                     meta::TAG_SNAKE_PLACEMENT,
                 ] as &[&str],
+            ),
+            (
+                "healing_pools",
+                "Healing Pools",
+                "Battlesnake",
+                "A simple map that spawns fixed single cell hazard areas based on the map size.",
+                1,
+                1,
+                8,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19)]),
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
             ),
         ];
 
