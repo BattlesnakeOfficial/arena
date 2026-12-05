@@ -1059,12 +1059,13 @@ mod run_game_tests {
     /// frames, re-pin it — never drop the event asserts.
     const HAZARD_PITS_SEED: i64 = 42;
 
-    /// The grow-box rows' shared seed (§4 and the wire test below),
-    /// same rationale as `HAZARD_PITS_SEED`: pinned by a real run —
-    /// both square-walking snakes stay off the growing hazards through
-    /// turn 15 (the run reaches the row's `max_turns`). If a rules
-    /// change ever makes this seed die before frame 13, re-pin it —
-    /// never drop the event asserts.
+    /// The grow-box row's seed (§4 only — the §3b row's event asserts
+    /// are pinned to the default seed's run), same rationale as
+    /// `HAZARD_PITS_SEED`: pinned by a real run — both square-walking
+    /// snakes stay off the growing hazards through turn 15 (the run
+    /// reaches the row's `max_turns`). If a rules change ever makes
+    /// this seed die before frame 13, re-pin it — never drop the event
+    /// asserts.
     const GROW_BOX_SEED: i64 = 42;
 
     /// The expand-box row's seed (§4), same rationale as

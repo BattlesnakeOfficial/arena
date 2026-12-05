@@ -1184,6 +1184,30 @@ fn growing_hazard_map_games_complete_and_render_hazards() {
             "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
             out.stdout
         );
+
+        // The per-run strengthening (arena#398 review carry-over):
+        // the exact completion line — N captured from a real run of
+        // these exact arguments, never derived by hand (grow_box;
+        // expand_box's next ring lands at turn 21, past the 16-turn
+        // cap, so its row pins the same line) — or, where the map
+        // grows past the turn-1 start within 16 turns, a `Hazards ░:`
+        // line with at least two points (expand_scatter: one cell
+        // every 2 turns).
+        if map_id == "hz_expand_scatter" {
+            assert!(
+                out.stdout
+                    .lines()
+                    .any(|l| l.starts_with("Hazards ░: [{") && l.matches('{').count() >= 2),
+                "{map_id}: no Hazards line with 2+ points in the viewmap:\n{}",
+                out.stdout
+            );
+        } else {
+            assert!(
+                out.stderr.contains("Game completed after 16 turns"),
+                "{map_id}: the exact completion line is wrong — capture N from this run:\n{}",
+                out.stderr
+            );
+        }
     }
 }
 
