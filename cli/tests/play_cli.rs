@@ -1386,6 +1386,211 @@ fn hazard_pits_same_seed_plays_identically() {
     assert_eq!(mask_latency(&first), mask_latency(&second));
 }
 
+/// DEV-2792: each dynamic hazard map runs a full game through the real
+/// binary against the localhost MockSnake, `-v` viewmap on. The 8-turn
+/// cap crosses both maps' first spawn turns (3 for the spiral, 2 for
+/// the scatter), and the pinned seed keeps the fixed-placement
+/// square-walk snakes alive through it — the hazards list in the
+/// final viewmap frame is non-empty and growing. The negative-warning
+/// assertions are the regression guard for the suite's historical
+/// failure mode (a mock routing hiccup answering `{}`, the CLI
+/// silently repeating the last direction while everything else stays
+/// green).
+#[test]
+fn dynamic_hazard_map_games_complete_and_render_hazards() {
+    for map_id in ["hz_spiral", "hz_scatter"] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "8",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("timed out"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
+/// Same `-r` replays byte-identically for the dynamic map games
+/// (DEV-2792): two binary runs per map (12 turns — four spiral / six
+/// scatter spawn turns crossed), comparing the JSONL output with the
+/// measured `latency` masked (wall-clock, not a function of the seed).
+/// Zero timeout warning lines on both sides — one timeout changes the
+/// whole game via the fallback move, so masked-latency equality would
+/// flake with no obvious cause; the no-`timed out` assertions make
+/// that failure legible.
+#[test]
+fn dynamic_map_same_seed_plays_identically() {
+    for map_id in ["hz_spiral", "hz_scatter"] {
+        let snake = MockSnake::spawn();
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let run = |tag: &str| -> String {
+            let output = tmp.path().join(format!("game-{tag}.jsonl"));
+            let out = run_play(
+                &[
+                    "play",
+                    "-m",
+                    map_id,
+                    "-n",
+                    "A",
+                    "-u",
+                    &snake.url(),
+                    "-n",
+                    "B",
+                    "-u",
+                    &snake.url(),
+                    "-r",
+                    "42",
+                    "--max-turns",
+                    "12",
+                    "-o",
+                    output.to_str().unwrap(),
+                ],
+                &[],
+            );
+            assert_eq!(out.status, 0, "{map_id}: {}", out.stderr);
+            assert!(
+                !out.stderr.contains("timed out"),
+                "{map_id}: {}",
+                out.stderr
+            );
+            assert!(
+                !out.stderr.contains("Failed to decode JSON"),
+                "{map_id}: {}",
+                out.stderr
+            );
+            std::fs::read_to_string(&output).unwrap()
+        };
+
+        let first = run("first");
+        let second = run("second");
+
+        // Mask the measured latency in `you` and every `board.snakes[]`
+        // entry, line by line (the same strip as the in-process replay
+        // test).
+        let mask_latency = |text: &str| -> String {
+            text.lines()
+                .map(|l| {
+                    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(l) else {
+                        return l.to_string();
+                    };
+                    if let Some(you) = v.get_mut("you") {
+                        you["latency"] = serde_json::json!("x");
+                    }
+                    if let Some(snakes) =
+                        v["board"].get_mut("snakes").and_then(|s| s.as_array_mut())
+                    {
+                        for snake in snakes {
+                            snake["latency"] = serde_json::json!("x");
+                        }
+                    }
+                    serde_json::to_string(&v).unwrap()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        assert_eq!(
+            mask_latency(&first),
+            mask_latency(&second),
+            "{map_id}: same -r replay diverged"
+        );
+    }
+}
+
+/// DEV-2792 / DEV-2789: the dynamic maps run on non-square and even
+/// boards — `hz_spiral` on 19x11 (random placement, the spawn offsets
+/// and walk keyed off Width/Height independently) and `hz_scatter` on
+/// 8x8 (fixed placement, the even-size float offsets). Pinned seed so
+/// the non-square game survives past the spiral's first spawn turn.
+#[test]
+fn dynamic_hazard_maps_run_on_non_square_and_even_boards() {
+    for (map_id, width, height) in [("hz_spiral", "19", "11"), ("hz_scatter", "8", "8")] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                width,
+                "-H",
+                height,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "8",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id} {width}x{height}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id} {width}x{height}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON"),
+            "{map_id} {width}x{height}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("timed out"),
+            "{map_id} {width}x{height}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id} {width}x{height}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();

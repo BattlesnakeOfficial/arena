@@ -350,3 +350,96 @@ fixtures end `game_over` (hazard eliminations: box Min turn 22 / Max
 turn 66; scatter Min turn 17 / Max turn 45); the 16-snake game runs to
 the turn limit with all 16 alive — raise `-turns` if a regeneration
 ever records a different stop.
+
+## DEV-2792: the spiral and scatter maps
+
+`hz_spiral` — one hazard every 3 turns from turn 3, growing a clockwise
+spiral from a random start in the middle 60% of the board
+(`floor(w*0.3)` offsets; the center is the turn-3 special case, the
+walk starts one cell right of each ring's top-left corner). Full at
+turn `3+12*N*(N+1)`, `N = maxInt(sx, sy, W-sx, H-sy)` — off-board
+squares are skipped silently, so a stall is legal (7x7 Max: the start
+(4,4) puts ring 2's top row and right column off the board, and the
+count stalls at 25 from turn 75). `hz_scatter` — one cell every 2
+turns from turn 2, a fixed shuffled permutation of the whole board
+revealed two turns at a time; full at turn `2*W*H` (49 on 7x7, 121 on
+11x11, 209 on 19x11/11x19). **Never run a scatter game or hooks run
+past `-turns 2*W*H+1`**: on turn `2*W*H+2` the index
+`positions[(currentTurn-2)/2]` runs past the end and Go panics
+(`helpers.go`/`hazards.go` — verified at 7x7 `-turns 100` and 11x11
+`-turns 244`); the Rust port returns the same text as an error at the
+same turn, and the hooks fixtures stop one turn short of it.
+
+The progression sweep (20 files: every odd size 7–25, Min, 30 turns —
+the spiral files carry 10 hazards at turn 30, the scatter files 15;
+the 7x7/9x9 spiral and 7x7 scatter games end `game_over` early on
+hazard attrition — Go's output, kept), the four game fixtures (default
+15/1/14 settings), the four long damage-0 fixtures, the seven
+any-size fixtures, and the 16 hooks-only fixtures:
+
+```sh
+cd rules/testdata/go-fixtures
+for size in 7 9 11 13 15 17 19 21 23 25; do
+  for map in hz_spiral hz_scatter; do
+    go run . -map $map -width $size -height $size -snakes 2 -turns 30 \
+      -rand min -out ../maps/${map}_${size}x${size}_30t_min.json
+  done
+done
+
+go run . -map hz_spiral  -width 11 -height 11 -snakes 2 -turns 60 -rand min -out ../maps/hz_spiral_11x11_game_min.json
+go run . -map hz_scatter -width 11 -height 11 -snakes 2 -turns 60 -rand min -out ../maps/hz_scatter_11x11_game_min.json
+go run . -map hz_spiral  -width 11 -height 11 -snakes 2 -turns 60 -rand max -out ../maps/hz_spiral_11x11_game_max.json
+go run . -map hz_scatter -width 11 -height 11 -snakes 2 -turns 60 -rand max -out ../maps/hz_scatter_11x11_game_max.json
+
+go run . -map hz_spiral  -width 7 -height 7 -snakes 2 -turns 105 -rand min -hazardDamagePerTurn 0 -out ../maps/hz_spiral_7x7_long_min.json
+go run . -map hz_spiral  -width 7 -height 7 -snakes 2 -turns 105 -rand max -hazardDamagePerTurn 0 -out ../maps/hz_spiral_7x7_long_max.json
+go run . -map hz_scatter -width 7 -height 7 -snakes 2 -turns 98  -rand min -hazardDamagePerTurn 0 -out ../maps/hz_scatter_7x7_long_min.json
+go run . -map hz_scatter -width 7 -height 7 -snakes 2 -turns 98  -rand max -hazardDamagePerTurn 0 -out ../maps/hz_scatter_7x7_long_max.json
+
+go run . -map hz_spiral  -width 8  -height 8  -snakes 2 -turns 30 -rand min -out ../maps/hz_spiral_8x8_30t_min.json
+go run . -map hz_scatter -width 8  -height 8  -snakes 2 -turns 30 -rand min -out ../maps/hz_scatter_8x8_30t_min.json
+go run . -map hz_spiral  -width 19 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/hz_spiral_19x11_30t_min.json
+go run . -map hz_scatter -width 19 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/hz_scatter_19x11_30t_min.json
+go run . -map hz_spiral  -width 11 -height 19 -snakes 2 -turns 30 -rand min -out ../maps/hz_spiral_11x19_30t_min.json
+go run . -map hz_scatter -width 11 -height 19 -snakes 2 -turns 30 -rand min -out ../maps/hz_scatter_11x19_30t_min.json
+go run . -map hz_spiral  -width 20 -height 20 -snakes 2 -turns 30 -rand min -out ../maps/hz_spiral_20x20_30t_min.json
+
+rt() { local N=$1 s="3,6"; for r in $(seq 0 $((N-1))); do s="$s,$((3+6*(r+1)*(2*r+1))),$((3+6*(r+1)*(2*r+3)))"; done; echo "$s"; }
+for wh in 7x7 11x11 19x11 11x19; do W=${wh%x*}; H=${wh#*x}
+  for R in min max; do
+    oX=$((W*3/10)); oY=$((H*3/10))
+    if [ "$R" = min ]; then sx=$oX; sy=$oY; else sx=$((W-1-oX)); sy=$((H-1-oY)); fi
+    N=$sx; for v in $sy $((W-sx)) $((H-sy)); do [ "$v" -gt "$N" ] && N=$v; done
+    go run . -map hz_spiral -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 -hooksOnly \
+      -turns $((3+12*N*(N+1)+3)) -recordTurns "$(rt $N)" -rand $R -out ../maps/hz_spiral_${W}x${H}_hooks_$R.json
+    q=$((W*H/2))
+    go run . -map hz_scatter -width $W -height $H -snakes 2 -foodSpawnChance 0 -minimumFood 1 -hooksOnly \
+      -turns $((2*W*H+1)) -recordTurns "2,4,6,$q,$((2*q)),$((3*q))" -rand $R -out ../maps/hz_scatter_${W}x${H}_hooks_$R.json
+  done
+done
+```
+
+Inspected expectations (all verified against the checked-in files):
+the game fixtures — spiral Min/Max both `game_over` at turn 38 (12
+hazards, one `hazard` elimination); scatter Min `game_over` at turn 36
+(18 hazards); scatter Max `turn_limit` at 60 with both snakes alive (30
+hazards, 63 food — the chance roll fires every turn under MaxRand, so
+food coexists with growing hazards). The long fixtures — spiral Min
+`game_over` at turn 100 with 33 hazards (center + rings 0–1 complete +
+ring 2's first 8 squares; both snakes die `hazard` at health 0 even
+with damage 0); spiral Max `game_over` at 100 stalled at exactly 25
+hazards from turn 75 (the off-board skips); scatter longs `turn_limit`
+at 98 with exactly 49 unique hazards. The any-size fixtures — the
+non-square 19x11/11x19 games end `game_over` at turn 2 (a mutual
+head-collision of the randomly-placed CYCLE snakes — Go's output,
+kept); 20x20 Min spiral starts at (6,6) (`floor(20*0.3)` = 6 = (20*3)/10,
+the float path and integer math agree). The hooks-only fixtures —
+final frame turn/hazards: spiral 7x7 Min 366/49, Max 246/49; 11x11
+870/121, 678/121; 19x11 and 11x19 2526/209, 2190/209 (198 at turn
+2109 under Max — the last ring is part off-board); scatter 7x7 99/49,
+11x11 243/121, 19x11 and 11x19 419/209, Min and Max alike. Frame
+counts: spiral 12–32, scatter 8. Determinism: both maps' hazard add
+order is deterministic, so every command must regenerate
+byte-identically (spot-diffed when captured: the game, long and
+hooks files were each regenerated and diffed); a real diff is
+generator nondeterminism — stop and investigate.

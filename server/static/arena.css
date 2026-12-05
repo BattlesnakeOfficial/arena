@@ -1095,6 +1095,9 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
 .share-actions input:focus-visible { outline: none; border-color: var(--pink); box-shadow: 0 0 0 3px var(--pink-wash); }
 .share-cta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 30px; }
 .share-cta .btn { min-height: 44px; font-size: 16px; display: inline-flex; align-items: center; }
+/* DEV-2866: visitor social share links (Bluesky, X) on share pages. */
+.share-links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+.share-links .btn { min-height: 44px; font-size: 16px; display: inline-flex; align-items: center; }
 /* No margin-left here: .cz-step-state already owns the row's auto margin
    (arena.css .cz-step-state), and the link renders after that badge. */
 .cz-share-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--pink); font-weight: 600; font-size: 16px; }
@@ -1382,7 +1385,11 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
   .mode { white-space: nowrap; }
   table.data th, table.data td { padding-left: 8px; padding-right: 8px; }
   .table-scroll th, .table-scroll td { white-space: nowrap; }
-  .site-footer .inner { padding: 24px 20px; }
+  /* Phones: stack the policy links as 44px tap targets, © line last. */
+  .site-footer .inner { padding: 24px 20px; flex-direction: column; align-items: flex-start; gap: 0; }
+  .site-footer .spacer { display: none; }
+  .site-footer a { display: inline-flex; align-items: center; min-height: 44px; }
+  .site-footer .site-footer-copy { order: 1; margin-top: 12px; }
 }
 /* Narrow phones: the signed-in nav chrome is 300px (padding 40 + 5 gaps 40
    + theme-ctl 98 + menu 44 + bell 44 + avatar 34), so the 93px wordmark only
