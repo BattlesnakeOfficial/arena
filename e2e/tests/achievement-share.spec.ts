@@ -257,6 +257,21 @@ test('Bluesky and X links post the share action and open a new tab', async ({ pa
   ]);
   expect(request.postData()).toBe('channel=bluesky');
 
+  // The X link records its click too: context-level stub again (the
+  // popup navigates to x.com), the POST body is channel=x, and the
+  // popup still opens — the listener must never block navigation.
+  await page.context().route('https://x.com/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: 'stub' }),
+  );
+  const [, xRequest] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.waitForRequest(
+      (req) => req.method() === 'POST' && req.url().includes('/share-action'),
+    ),
+    x.click(),
+  ]);
+  expect(xRequest.postData()).toBe('channel=x');
+
   // Phone-sized tap targets in the new row.
   for (const link of await page.locator('.share-links .btn').all()) {
     expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(TAP_HEIGHT);

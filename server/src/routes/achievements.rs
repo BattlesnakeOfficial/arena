@@ -1340,6 +1340,12 @@ mod tests {
         assert!(!reply.body.contains("share-links"));
         assert!(reply.body.contains(&bluesky(first)));
         assert!(reply.body.contains(&x(first)));
+        // First person only: the owner page must not carry the visitor
+        // (third-person) share text in any intent URL.
+        assert!(
+            !reply.body.contains(third),
+            "owner page must not carry the third-person share text"
+        );
         assert!(reply.body.contains(r#"data-share-channel="bluesky""#));
         assert!(reply.body.contains(r#"data-share-channel="x""#));
         assert!(
