@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"conflict_games!\" FROM (\n                SELECT lg.game_id, b.user_id\n                FROM leaderboard_games lg\n                JOIN game_battlesnakes gb ON gb.game_id = lg.game_id\n                JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n                JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id\n                WHERE lg.leaderboard_id = $1\n                GROUP BY lg.game_id, b.user_id\n                HAVING COUNT(*) > 1\n            ) conflicts",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "conflict_games!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3f337543a7f00346f83c07e8ac37ec72dcf2a1d3adb3a166d0e2aaad09a7f973"
+}

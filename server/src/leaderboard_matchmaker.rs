@@ -6,7 +6,7 @@ use crate::{
     jobs::GameRunnerJob,
     models::{
         game::{self, CreateGame, GameBoardSize, GameType},
-        leaderboard::{self, Leaderboard, LeaderboardEntry, MIN_MATCH_SIZE},
+        leaderboard::{self, Leaderboard, MIN_MATCH_SIZE, MatchmakingEntry},
         leaderboard_season,
     },
     state::AppState,
@@ -47,8 +47,8 @@ async fn run_leaderboard_round<F, Fut>(
     after_selection: F,
 ) -> cja::Result<()>
 where
-    F: FnOnce(Vec<Vec<LeaderboardEntry>>) -> Fut,
-    Fut: std::future::Future<Output = cja::Result<Vec<Vec<LeaderboardEntry>>>>,
+    F: FnOnce(Vec<Vec<MatchmakingEntry>>) -> Fut,
+    Fut: std::future::Future<Output = cja::Result<Vec<Vec<MatchmakingEntry>>>>,
 {
     let pool = &app_state.db;
     let leaderboard_id = lb.leaderboard_id;
@@ -92,7 +92,7 @@ where
     leaderboard::ensure_active_season_entries(pool, &app_state.scoring, leaderboard_id)
         .await
         .wrap_err("Failed to ensure active-season entries")?;
-    let entries = leaderboard::get_active_entries(pool, leaderboard_id)
+    let entries = leaderboard::get_active_entries_with_owners(pool, leaderboard_id)
         .await
         .wrap_err("Failed to fetch active entries")?;
 
@@ -118,8 +118,14 @@ where
     let board_size = GameBoardSize::from_str(&lb.board_size)
         .wrap_err_with(|| format!("Invalid board size for leaderboard {}", lb.name))?;
 
-    let round = select_round(&mut rand::thread_rng(), &entries, lb.match_size as usize);
-    let round = after_selection(round).await?;
+    let selection = select_round(&mut rand::thread_rng(), &entries, lb.match_size as usize);
+    let deferred_snakes = selection.deferred.len();
+    let distinct_owners = entries
+        .iter()
+        .map(|p| p.owner_id)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let round = after_selection(selection.games).await?;
 
     tracing::info!(
         leaderboard_id = %leaderboard_id,
@@ -127,8 +133,30 @@ where
         match_size,
         configured_match_size = lb.match_size,
         games_to_create = round.len(),
+        deferred_snakes,
         "Running matchmaker"
     );
+    if deferred_snakes > 0 {
+        if distinct_owners < MIN_MATCH_SIZE {
+            // Structural: this pool can never produce a same-owner-free game
+            // (e.g. a private ladder whose members are all one user's snakes).
+            // Permanent state — not warn-worthy every tick.
+            tracing::info!(
+                leaderboard_id = %leaderboard_id,
+                leaderboard_name = %lb.name,
+                distinct_owners,
+                deferred_snakes,
+                "Matchmaker pool has too few distinct snake owners to schedule any game"
+            );
+        } else {
+            tracing::warn!(
+                leaderboard_id = %leaderboard_id,
+                leaderboard_name = %lb.name,
+                deferred_snakes,
+                "Matchmaker deferred snakes: no same-owner-free game could take them this round"
+            );
+        }
+    }
 
     for selected in round {
         if let Some(game_id) =
@@ -147,7 +175,7 @@ where
 async fn create_selected_game(
     pool: &sqlx::PgPool,
     leaderboard_id: Uuid,
-    selected: &[LeaderboardEntry],
+    selected: &[MatchmakingEntry],
     board_size: &GameBoardSize,
     game_type: &GameType,
 ) -> cja::Result<Option<Uuid>> {
@@ -160,7 +188,7 @@ async fn create_selected_game(
         .await
         .wrap_err("Failed to start matchmaker transaction")?;
 
-    let mut snake_ids: Vec<Uuid> = selected.iter().map(|entry| entry.battlesnake_id).collect();
+    let mut snake_ids: Vec<Uuid> = selected.iter().map(|p| p.entry.battlesnake_id).collect();
     snake_ids.sort_unstable();
     snake_ids.dedup();
     let locked = sqlx::query_scalar!(
@@ -195,7 +223,10 @@ async fn create_selected_game(
     {
         return Ok(None);
     }
-    let entry_ids: Vec<Uuid> = selected.iter().map(|e| e.leaderboard_entry_id).collect();
+    let entry_ids: Vec<Uuid> = selected
+        .iter()
+        .map(|p| p.entry.leaderboard_entry_id)
+        .collect();
     let entry_seasons = sqlx::query!(
         "SELECT leaderboard_entry_id, season_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) FOR SHARE",
         &entry_ids
@@ -223,13 +254,13 @@ async fn create_selected_game(
 
     // Add each selected entry by leaderboard_entry_id only — no redundant battlesnake_id copy.
     // The effective battlesnake is resolved via JOIN in get_battlesnakes_by_game_id when needed.
-    for entry in selected {
-        game::add_leaderboard_entry_to_game(&mut *tx, game.game_id, entry.leaderboard_entry_id)
+    for p in selected {
+        game::add_leaderboard_entry_to_game(&mut *tx, game.game_id, p.entry.leaderboard_entry_id)
             .await
             .wrap_err_with(|| {
                 format!(
                     "Failed to add entry {} to game {}",
-                    entry.leaderboard_entry_id, game.game_id
+                    p.entry.leaderboard_entry_id, game.game_id
                 )
             })?;
     }
@@ -423,62 +454,181 @@ const RANK_JITTER: f64 = 4.0;
 // Duels need a wider band to expose edge-ranked snakes to enough opponents.
 const DUEL_RANK_JITTER: f64 = 5.0;
 
-/// Form one rank-banded round, with a rotating full-size game for remainders.
-///
-/// TODO: Add recently-matched deprioritization to prevent the same group of snakes
-/// from being matched repeatedly in low-volume periods.
+/// A selected round plus the pool snakes deferred because no same-owner-free
+/// game could take them (they retry next matchmaker tick).
+#[derive(Debug, Default)]
+struct RoundSelection {
+    games: Vec<Vec<MatchmakingEntry>>,
+    deferred: Vec<MatchmakingEntry>,
+}
+
+/// One matchmaker round that never places two snakes of the same owner in a
+/// game (anti-collusion, DEV-2871). Non-reserved snakes are placed by
+/// first-fit into the rank-banded groups; a snake that fits nowhere is
+/// repaired into a group by a rank-local swap when one exists, and only then
+/// deferred to a later round. Identical to the previous rank-banded chunking
+/// when every pool snake has a distinct owner.
 fn select_round(
     rng: &mut impl rand::Rng,
-    entries: &[LeaderboardEntry],
+    pool: &[MatchmakingEntry],
     match_size: usize,
-) -> Vec<Vec<LeaderboardEntry>> {
-    if entries.len() < MIN_MATCH_SIZE {
-        return vec![];
-    }
-    if entries.len() < match_size {
-        return vec![entries.to_vec()];
+) -> RoundSelection {
+    // Original rank is stable for ties and determines the skill gap for
+    // fillers. Sorting before any branch makes the single-game one-per-owner
+    // dedup a property of the pool, not of the caller's input order.
+    let mut sorted: Vec<MatchmakingEntry> = pool.to_vec();
+    sorted.sort_by(|a, b| {
+        b.entry
+            .display_score
+            .total_cmp(&a.entry.display_score)
+            .then_with(|| {
+                a.entry
+                    .leaderboard_entry_id
+                    .cmp(&b.entry.leaderboard_entry_id)
+            })
+    });
+
+    if sorted.len() < MIN_MATCH_SIZE {
+        return RoundSelection::default();
     }
 
-    // Original rank is stable for ties and determines the skill gap for fillers.
-    let mut sorted: Vec<&LeaderboardEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| {
-        b.display_score
-            .total_cmp(&a.display_score)
-            .then_with(|| a.leaderboard_entry_id.cmp(&b.leaderboard_entry_id))
-    });
-    let remainder = sorted.len() % match_size;
+    // Short-handed single game: keep the strongest snake per owner; if too
+    // few distinct owners remain, no game at all (defer, never pair).
+    // Consumes no RNG, same as before.
+    if sorted.len() < match_size {
+        let mut game: Vec<MatchmakingEntry> = Vec::new();
+        for snake in &sorted {
+            if !game.iter().any(|p| p.owner_id == snake.owner_id) {
+                game.push(snake.clone());
+            }
+        }
+        return finalize_deferred(pool, vec![game]);
+    }
+
+    let n = sorted.len();
+    let remainder = n % match_size;
     let reserved_start = if remainder > 0 {
-        rng.gen_range(0..=sorted.len() - remainder)
+        rng.gen_range(0..=n - remainder)
     } else {
         0
     };
-    let reserved: Vec<usize> = (reserved_start..reserved_start + remainder).collect();
+    // Reserved ranks for the remainder game: the first `remainder` ranks
+    // walking upward from `reserved_start`, SKIPPING (not demoting) any rank
+    // whose owner already appears in `reserved`; if the walk runs off the
+    // bottom of the ladder it continues from `reserved_start - 1` toward
+    // rank 0. Skipped ranks stay in the jitter pool, so exactly `remainder`
+    // ranks are reserved whenever enough distinct owners exist and the
+    // regular groups' slot count closes exactly. With no owner conflicts
+    // this is the previous contiguous window, and RNG consumption is
+    // unchanged.
+    let mut reserved: Vec<usize> = Vec::with_capacity(remainder);
+    let mut rank = reserved_start;
+    while reserved.len() < remainder && rank < n {
+        let owner = sorted[rank].owner_id;
+        if !reserved.iter().any(|&p| sorted[p].owner_id == owner) {
+            reserved.push(rank);
+        }
+        rank += 1;
+    }
+    let mut rank = reserved_start;
+    while reserved.len() < remainder && rank > 0 {
+        rank -= 1;
+        let owner = sorted[rank].owner_id;
+        if !reserved.iter().any(|&p| sorted[p].owner_id == owner) {
+            reserved.push(rank);
+        }
+    }
+
     let rank_jitter = if match_size == 2 {
         DUEL_RANK_JITTER
     } else {
         RANK_JITTER
     };
-    let mut assigned: Vec<(usize, f64)> = (0..sorted.len())
+    let mut assigned: Vec<(usize, f64)> = (0..n)
         .filter(|rank| !reserved.contains(rank))
         .map(|rank| (rank, rank as f64 + rng.gen_range(-rank_jitter..rank_jitter)))
         .collect();
     assigned.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    let mut groups: Vec<Vec<LeaderboardEntry>> = assigned
-        .chunks(match_size)
-        .map(|chunk| {
-            chunk
-                .iter()
-                .map(|(rank, _)| (*sorted[*rank]).clone())
-                .collect()
-        })
-        .collect();
+
+    // Groups carry each member's original rank (stripped before returning).
+    // First-fit placement: each snake joins the first band with room and no
+    // same-owner snake. With all-distinct owners this is exactly the old
+    // chunks(match_size). A snake that fits nowhere is collected for the
+    // swap repair below.
+    let num_groups = (n - remainder) / match_size;
+    let mut groups: Vec<Vec<(usize, MatchmakingEntry)>> = vec![Vec::new(); num_groups];
+    let mut unplaced: Vec<(usize, MatchmakingEntry)> = Vec::new();
+    for (rank, _) in &assigned {
+        let snake = sorted[*rank].clone();
+        let home = groups
+            .iter_mut()
+            .find(|g| g.len() < match_size && !g.iter().any(|(_, p)| p.owner_id == snake.owner_id));
+        match home {
+            Some(group) => group.push((*rank, snake)),
+            None => unplaced.push((*rank, snake)),
+        }
+    }
+
+    // Conflict-free swap repair: first-fit only ever displaces a snake
+    // down-band, so an owner with several snakes clustered at the bottom of
+    // the ladder has no group left below and would starve (up to 79% of
+    // rounds for the worst snake on today's prod pools). An unplaced snake
+    // x instead takes the place of a snake y in the nearest group g that
+    // holds no x-owner snake, provided y's owner is absent from an open
+    // group h (h holds x's owner — that is exactly why first-fit could not
+    // place x there directly). Only regular groups participate; the
+    // remainder game is built afterwards. Bounded O(unplaced × groups ×
+    // match_size), and it only places more snakes, so deferral tightness is
+    // preserved: swap sources are always full, and open groups only gain.
+    for (x_rank, x) in std::mem::take(&mut unplaced) {
+        let open: Vec<usize> = (0..groups.len())
+            .filter(|&h| groups[h].len() < match_size)
+            .collect();
+        'outer: for &h in &open {
+            let mut order: Vec<usize> = (0..groups.len()).filter(|&g| g != h).collect();
+            order.sort_by_key(|&g| g.abs_diff(h));
+            for g in order {
+                if groups[g].iter().any(|(_, p)| p.owner_id == x.owner_id) {
+                    continue;
+                }
+                // Choose y: owner absent from h, nearest to x in original
+                // rank (ties to the lower rank = the stronger snake).
+                let mut best: Option<(usize, usize, usize)> = None; // (rank dist, y rank, index)
+                for (k, (y_rank, y)) in groups[g].iter().enumerate() {
+                    if groups[h].iter().any(|(_, p)| p.owner_id == y.owner_id) {
+                        continue;
+                    }
+                    let candidate = (y_rank.abs_diff(x_rank), *y_rank, k);
+                    let better = match best {
+                        None => true,
+                        Some(b) => candidate < b,
+                    };
+                    if better {
+                        best = Some(candidate);
+                    }
+                }
+                if let Some((_, _, k)) = best {
+                    let y = groups[g].remove(k);
+                    groups[g].push((x_rank, x));
+                    groups[h].push(y);
+                    break 'outer;
+                }
+            }
+        }
+        // A snake with no available swap stays unplaced: it is still a
+        // filler candidate for the remainder game, and finalize_deferred
+        // derives the round's deferred set from game membership.
+    }
 
     if remainder > 0 {
         const FILLER_NOISE: f64 = 6.0;
+        // Filler candidates are every assigned rank, placed or not (a
+        // deferred snake picked as filler plays instead of deferring).
         let mut fillers: Vec<(usize, f64)> = assigned
             .iter()
             .map(|(rank, _)| {
-                // remainder > 0 guarantees at least one reserved rank here.
+                // Distance to the reserved ranks — the post-skip window the
+                // remainder game actually draws from.
                 let distance = reserved
                     .iter()
                     .map(|r| rank.abs_diff(*r))
@@ -488,52 +638,148 @@ fn select_round(
             })
             .collect();
         fillers.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut final_group: Vec<LeaderboardEntry> = reserved
+        let mut final_group: Vec<(usize, MatchmakingEntry)> = reserved
             .iter()
-            .map(|rank| (*sorted[*rank]).clone())
+            .map(|&rank| (rank, sorted[rank].clone()))
             .collect();
-        final_group.extend(
-            fillers
+        // The accumulating game covers reserved-vs-filler and
+        // filler-vs-filler conflicts (the skip window already keeps the
+        // reserved ranks owner-distinct); a candidate may already play in a
+        // regular group (fillers duplicate by design, serialized at
+        // dispatch).
+        for (rank, _) in fillers {
+            if final_group.len() >= match_size {
+                break;
+            }
+            let candidate = &sorted[rank];
+            if !final_group
                 .iter()
-                .take(match_size - remainder)
-                .map(|(rank, _)| (*sorted[*rank]).clone()),
-        );
+                .any(|(_, p)| p.owner_id == candidate.owner_id)
+            {
+                final_group.push((rank, candidate.clone()));
+            }
+        }
         groups.push(final_group);
     }
-    groups
+
+    let games = groups
+        .into_iter()
+        .map(|g| g.into_iter().map(|(_, entry)| entry).collect())
+        .collect();
+    finalize_deferred(pool, games)
+}
+
+/// Drop sub-MIN games and compute the deferred snakes: pool members that
+/// appear in no surviving game. A deferred snake faced only games that were
+/// full or already held one of its owner's snakes; it carries no state and
+/// retries next tick with fresh jitter.
+fn finalize_deferred(
+    pool: &[MatchmakingEntry],
+    mut games: Vec<Vec<MatchmakingEntry>>,
+) -> RoundSelection {
+    games.retain(|g| g.len() >= MIN_MATCH_SIZE);
+    let deferred: Vec<MatchmakingEntry> = pool
+        .iter()
+        .filter(|p| {
+            !games.iter().any(|g| {
+                g.iter()
+                    .any(|q| q.entry.leaderboard_entry_id == p.entry.leaderboard_entry_id)
+            })
+        })
+        .cloned()
+        .collect();
+    RoundSelection { games, deferred }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cron::MATCHMAKER_INTERVAL_SECS;
+    use crate::models::leaderboard::LeaderboardEntry;
+    use proptest::prelude::*;
     use rand::SeedableRng;
     use uuid::Uuid;
 
-    fn make_entry(display_score: f64) -> LeaderboardEntry {
-        LeaderboardEntry {
-            leaderboard_entry_id: Uuid::new_v4(),
-            leaderboard_id: Uuid::new_v4(),
-            season_id: Uuid::new_v4(),
-            battlesnake_id: Uuid::new_v4(),
-            mu: 25.0,
-            sigma: 8.333,
-            display_score,
-            games_played: 0,
-            first_place_finishes: 0,
-            non_first_finishes: 0,
-            disabled_at: None,
-            disabled_reason: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+    fn make_owned_entry(display_score: f64, owner_id: Uuid) -> MatchmakingEntry {
+        MatchmakingEntry {
+            entry: LeaderboardEntry {
+                leaderboard_entry_id: Uuid::new_v4(),
+                leaderboard_id: Uuid::new_v4(),
+                season_id: Uuid::new_v4(),
+                battlesnake_id: Uuid::new_v4(),
+                mu: 25.0,
+                sigma: 8.333,
+                display_score,
+                games_played: 0,
+                first_place_finishes: 0,
+                non_first_finishes: 0,
+                disabled_at: None,
+                disabled_reason: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            },
+            owner_id,
         }
+    }
+
+    fn make_entry(display_score: f64) -> MatchmakingEntry {
+        make_owned_entry(display_score, Uuid::new_v4())
+    }
+
+    /// Build a pool whose entry i has score 100 − 0.5·i (so index = rank)
+    /// and owner `owners[i]` (equal values = one owner).
+    fn ranked_pool(owners: &[usize]) -> Vec<MatchmakingEntry> {
+        owners
+            .iter()
+            .enumerate()
+            .map(|(i, &o)| {
+                make_owned_entry(100.0 - i as f64 * 0.5, Uuid::from_u64_pair(o as u64, 0))
+            })
+            .collect()
+    }
+
+    /// Assert the round's hard invariants: no game pairs two same-owner
+    /// snakes, sizes stay within bounds, and every deferred snake faced only
+    /// full or owner-blocked games (the tightness property).
+    fn assert_owner_exclusion_invariants(selection: &RoundSelection, match_size: usize) {
+        for game in &selection.games {
+            let mut owner_ids: Vec<Uuid> = game.iter().map(|p| p.owner_id).collect();
+            owner_ids.sort_unstable();
+            owner_ids.dedup();
+            assert_eq!(owner_ids.len(), game.len(), "same-owner pair in a game");
+            assert!(game.len() >= MIN_MATCH_SIZE && game.len() <= match_size);
+        }
+        for d in &selection.deferred {
+            for game in &selection.games {
+                let has_room = game.len() < match_size;
+                let owner_conflict = game.iter().any(|p| p.owner_id == d.owner_id);
+                assert!(
+                    !has_room || owner_conflict,
+                    "deferred snake had a same-owner-free open game"
+                );
+            }
+        }
+    }
+
+    /// Do the two named snakes appear together in some game of the round?
+    fn pair_shares_a_game(
+        selection: &RoundSelection,
+        a: &MatchmakingEntry,
+        b: &MatchmakingEntry,
+    ) -> bool {
+        selection.games.iter().any(|g| {
+            g.iter()
+                .any(|p| p.entry.leaderboard_entry_id == a.entry.leaderboard_entry_id)
+                && g.iter()
+                    .any(|p| p.entry.leaderboard_entry_id == b.entry.leaderboard_entry_id)
+        })
     }
 
     fn seeded_rng() -> rand::rngs::StdRng {
         rand::rngs::StdRng::seed_from_u64(42)
     }
 
-    fn assert_round(entries: &[LeaderboardEntry], size: usize, round: &[Vec<LeaderboardEntry>]) {
+    fn assert_round(entries: &[MatchmakingEntry], size: usize, round: &[Vec<MatchmakingEntry>]) {
         use std::collections::HashSet;
         let expected = if entries.len() < MIN_MATCH_SIZE {
             0
@@ -544,14 +790,17 @@ mod tests {
         let mut covered = HashSet::new();
         for game in round {
             assert_eq!(game.len(), size.min(entries.len()));
-            let ids: HashSet<_> = game.iter().map(|e| e.leaderboard_entry_id).collect();
+            let ids: HashSet<_> = game.iter().map(|e| e.entry.leaderboard_entry_id).collect();
             assert_eq!(ids.len(), game.len(), "duplicate snake within a game");
             covered.extend(ids);
         }
         let expected_ids: HashSet<_> = if expected == 0 {
             HashSet::new()
         } else {
-            entries.iter().map(|e| e.leaderboard_entry_id).collect()
+            entries
+                .iter()
+                .map(|e| e.entry.leaderboard_entry_id)
+                .collect()
         };
         assert_eq!(covered, expected_ids);
     }
@@ -561,7 +810,7 @@ mod tests {
         for size in [2, 4] {
             for n in 0..=21 {
                 let entries: Vec<_> = (0..n).map(|i| make_entry(i as f64 * 5.0)).collect();
-                let round = select_round(&mut seeded_rng(), &entries, size);
+                let round = select_round(&mut seeded_rng(), &entries, size).games;
                 assert_round(&entries, size, &round);
             }
         }
@@ -575,7 +824,7 @@ mod tests {
             let ranks: HashMap<_, _> = entries
                 .iter()
                 .enumerate()
-                .map(|(rank, e)| (e.leaderboard_entry_id, rank))
+                .map(|(rank, e)| (e.entry.leaderboard_entry_id, rank))
                 .collect();
             for seed in [0, 1, 2, 3, 42] {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -584,18 +833,18 @@ mod tests {
                 let mut gap_sum = 0_usize;
                 let mut pair_count = 0_usize;
                 for _ in 0..100 {
-                    let round = select_round(&mut rng, &entries, size);
+                    let round = select_round(&mut rng, &entries, size).games;
                     assert_round(&entries, size, &round);
                     for game in &round {
                         for (i, left) in game.iter().enumerate() {
-                            let left_rank = ranks[&left.leaderboard_entry_id];
+                            let left_rank = ranks[&left.entry.leaderboard_entry_id];
                             appearances[left_rank] += 1;
                             for right in game.iter().skip(i + 1) {
-                                let right_rank = ranks[&right.leaderboard_entry_id];
+                                let right_rank = ranks[&right.entry.leaderboard_entry_id];
                                 gap_sum += left_rank.abs_diff(right_rank);
                                 pair_count += 1;
-                                opponents[left_rank].insert(right.leaderboard_entry_id);
-                                opponents[right_rank].insert(left.leaderboard_entry_id);
+                                opponents[left_rank].insert(right.entry.leaderboard_entry_id);
+                                opponents[right_rank].insert(left.entry.leaderboard_entry_id);
                             }
                         }
                     }
@@ -614,20 +863,286 @@ mod tests {
         }
     }
 
+    /// DEV-2871: no game ever pairs two snakes of one owner, every snake
+    /// plays or defers (never both), and a snake is deferred only when every
+    /// game was full or already held one of its owner's snakes.
+    ///
+    /// First-fit is greedy: walk order alone defers beyond the pigeonhole
+    /// floor on this pool at measured rates of 131/20,000 rounds (size 2)
+    /// and 1,124/20,000 (size 4) — so deferred emptiness is NOT asserted.
+    #[test]
+    fn same_owner_snakes_are_never_paired() {
+        for match_size in [2, 4] {
+            for seed in [0, 1, 2, 42] {
+                let entries: Vec<_> = (0..21)
+                    .map(|i| {
+                        make_owned_entry(100.0 - i as f64, Uuid::from_u64_pair((i % 7) as u64, 0))
+                    })
+                    .collect();
+                let selection = select_round(
+                    &mut rand::rngs::StdRng::seed_from_u64(seed),
+                    &entries,
+                    match_size,
+                );
+                for game in &selection.games {
+                    let mut owner_ids: Vec<Uuid> = game.iter().map(|p| p.owner_id).collect();
+                    owner_ids.sort_unstable();
+                    owner_ids.dedup();
+                    assert_eq!(owner_ids.len(), game.len(), "same-owner pair in a game");
+                    let mut ids: Vec<Uuid> =
+                        game.iter().map(|p| p.entry.leaderboard_entry_id).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    assert_eq!(ids.len(), game.len(), "duplicate snake in a game");
+                    assert!(game.len() >= MIN_MATCH_SIZE && game.len() <= match_size);
+                }
+                for p in &entries {
+                    let id = p.entry.leaderboard_entry_id;
+                    let plays = selection
+                        .games
+                        .iter()
+                        .any(|g| g.iter().any(|q| q.entry.leaderboard_entry_id == id));
+                    let deferred = selection
+                        .deferred
+                        .iter()
+                        .any(|q| q.entry.leaderboard_entry_id == id);
+                    assert!(
+                        plays != deferred,
+                        "snake must play or be deferred, not both/neither"
+                    );
+                }
+                // Tightness: deferred only when the rule forces it — no
+                // surviving game had a free slot without that owner in it.
+                for d in &selection.deferred {
+                    for game in &selection.games {
+                        let has_room = game.len() < match_size;
+                        let owner_conflict = game.iter().any(|p| p.owner_id == d.owner_id);
+                        assert!(
+                            !has_room || owner_conflict,
+                            "deferred snake had a same-owner-free open game"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The short-handed single-game path keeps the strongest snake per owner
+    /// regardless of the caller's input order (sorted first, then deduped).
+    #[test]
+    fn single_game_path_keeps_one_snake_per_owner() {
+        let owner_a = Uuid::from_u64_pair(1, 0);
+        let owner_b = Uuid::from_u64_pair(2, 0);
+        // Ascending input order: the sort, not the caller, must decide.
+        let entries = vec![
+            make_owned_entry(10.0, owner_a),
+            make_owned_entry(20.0, owner_a),
+            make_owned_entry(30.0, owner_b),
+        ];
+        let selection = select_round(&mut seeded_rng(), &entries, 4);
+        assert_eq!(selection.games.len(), 1);
+        let game = &selection.games[0];
+        assert_eq!(game.len(), 2);
+        let scores: Vec<f64> = game.iter().map(|p| p.entry.display_score).collect();
+        assert_eq!(
+            scores,
+            vec![30.0, 20.0],
+            "strongest snake per owner, sorted"
+        );
+        assert_eq!(selection.deferred.len(), 1);
+        assert_eq!(selection.deferred[0].entry.display_score, 10.0);
+    }
+
+    /// Two same-owner snakes on a match-size-2 league defer — the ladder
+    /// pauses instead of scheduling a colluding duel.
+    #[test]
+    fn duels_two_same_owner_snakes_defer() {
+        let owner = Uuid::from_u64_pair(3, 0);
+        let entries = vec![make_owned_entry(10.0, owner), make_owned_entry(9.0, owner)];
+        let selection = select_round(&mut seeded_rng(), &entries, 2);
+        assert!(selection.games.is_empty());
+        assert_eq!(selection.deferred.len(), 2);
+    }
+
+    /// An owner with more snakes than games defers exactly the floor
+    /// (count(A) − games), never more than the rule forces on this pool.
+    #[test]
+    fn owner_excess_defers_only_the_floor() {
+        let owner_a = Uuid::from_u64_pair(1, 0);
+        let owner_b = Uuid::from_u64_pair(2, 0);
+        let entries = vec![
+            make_owned_entry(10.0, owner_a),
+            make_owned_entry(9.0, owner_a),
+            make_owned_entry(8.0, owner_a),
+            make_owned_entry(7.0, owner_b),
+        ];
+        let selection = select_round(&mut seeded_rng(), &entries, 2);
+        assert_eq!(selection.games.len(), 1);
+        let game = &selection.games[0];
+        assert_eq!(game.len(), 2);
+        assert!(game.iter().any(|p| p.owner_id == owner_a));
+        assert!(game.iter().any(|p| p.owner_id == owner_b));
+        assert_eq!(selection.deferred.len(), 2);
+        assert!(selection.deferred.iter().all(|d| d.owner_id == owner_a));
+    }
+
+    /// DEV-2871 coordinator revision: the live collusion shape — the
+    /// ladder's #1 and #2 snakes share an owner (on Standard 11x11 today,
+    /// #1 Phobos Phlox and #2 Deimos Denim are both skalermo's). They must
+    /// never land in the same game, on any seed.
+    #[test]
+    fn top_two_same_owner_never_share_a_game() {
+        // 7 entries, match_size 4: one regular 4-slot group plus a
+        // remainder game. The displaced #2 can legitimately defer (a
+        // 7-snake pool with one 4-slot group), so only the hard invariants
+        // are asserted on this scenario.
+        let owners: Vec<usize> = (0..7).map(|i| if i < 2 { 0 } else { i }).collect();
+        let entries = ranked_pool(&owners);
+        for seed in 0..500u64 {
+            let selection = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, 4);
+            assert_owner_exclusion_invariants(&selection, 4);
+            assert!(
+                !pair_shares_a_game(&selection, &entries[0], &entries[1]),
+                "#1 and #2 shared a game (seed {seed})"
+            );
+        }
+
+        // 10 entries, match_size 2: five full games, no remainder game —
+        // the pair splits across the first two games and nothing defers
+        // (0 of 20,000 seeds in the coordinator's harness).
+        let owners: Vec<usize> = (0..10).map(|i| if i < 2 { 0 } else { i }).collect();
+        let entries = ranked_pool(&owners);
+        for seed in 0..500u64 {
+            let selection = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, 2);
+            assert_owner_exclusion_invariants(&selection, 2);
+            assert!(
+                !pair_shares_a_game(&selection, &entries[0], &entries[1]),
+                "#1 and #2 shared a game (seed {seed})"
+            );
+            assert!(
+                selection.deferred.is_empty(),
+                "seed {seed} deferred {} snakes; one same-owner pair in a full \
+                 10-snake match-size-2 pool always schedules",
+                selection.deferred.len()
+            );
+        }
+    }
+
+    /// DEV-2871 coordinator revision: first-fit only ever displaces a snake
+    /// down-band, so an owner with several snakes clustered at the BOTTOM
+    /// of the ladder has no group left below and starves (today that hits
+    /// byte-the-bot's four DEV-1954 probes — up to 79% of Royale rounds).
+    /// The swap repair places them: nothing defers on these prod-shaped
+    /// layouts, structurally — every other group is swap-eligible. (Plan-2
+    /// first-fit deferred in 19,848 / 19,998 / 6,495 of 20,000 rounds on
+    /// them.) If any seed defers, find the mechanism — do not change seeds
+    /// and do not weaken this assertion.
+    #[test]
+    fn bottom_clustered_owner_is_not_starved() {
+        // (match_size, owner per rank; rank = 0-based ladder position)
+        let layouts: Vec<(usize, Vec<usize>)> = vec![
+            // Standard-shaped, n=123: the #1/#2 collusion pair plus a
+            // 4-snake owner at 1-based ranks 116-119.
+            {
+                let mut owners: Vec<usize> = (0..123).collect();
+                owners[1] = 0;
+                owners[115..119].fill(115);
+                (4, owners)
+            },
+            // Royale-shaped, n=81: one owner holds 1-based ranks
+            // 77, 79, 80, 81.
+            {
+                let mut owners: Vec<usize> = (0..81).collect();
+                for r in [76usize, 78, 79, 80] {
+                    owners[r] = 76;
+                }
+                (4, owners)
+            },
+            // Duels-shaped, n=120: one owner holds 1-based ranks 115-118.
+            {
+                let mut owners: Vec<usize> = (0..120).collect();
+                owners[114..118].fill(114);
+                (2, owners)
+            },
+        ];
+        for (match_size, owners) in &layouts {
+            let entries = ranked_pool(owners);
+            for seed in 0..500u64 {
+                let selection = select_round(
+                    &mut rand::rngs::StdRng::seed_from_u64(seed),
+                    &entries,
+                    *match_size,
+                );
+                assert_owner_exclusion_invariants(&selection, *match_size);
+                assert!(
+                    selection.deferred.is_empty(),
+                    "seed {seed} starved a bottom-clustered snake ({} deferred)",
+                    selection.deferred.len()
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn matchmaker_never_pairs_same_owner_snakes(
+            owners in proptest::collection::vec(0u32..=10, 0..=40),
+            match_size in proptest::sample::select(vec![2usize, 4usize]),
+            seed in 0u64..=16,
+        ) {
+            let entries: Vec<MatchmakingEntry> = owners.iter().enumerate()
+                .map(|(i, &o)| make_owned_entry(100.0 - i as f64 * 0.5, Uuid::from_u64_pair(o as u64, 0)))
+                .collect();
+            let selection = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, match_size);
+            if entries.len() < MIN_MATCH_SIZE {
+                prop_assert!(selection.games.is_empty() && selection.deferred.is_empty());
+                return Ok(());
+            }
+            for game in &selection.games {
+                let mut owner_ids: Vec<Uuid> = game.iter().map(|p| p.owner_id).collect();
+                owner_ids.sort_unstable();
+                owner_ids.dedup();
+                prop_assert_eq!(owner_ids.len(), game.len(), "same-owner pair in a game");
+                let mut ids: Vec<Uuid> = game.iter().map(|p| p.entry.leaderboard_entry_id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                prop_assert_eq!(ids.len(), game.len(), "duplicate snake in a game");
+                prop_assert!(game.len() >= MIN_MATCH_SIZE && game.len() <= match_size);
+            }
+            for p in &entries {
+                let id = p.entry.leaderboard_entry_id;
+                let plays = selection.games.iter().any(|g| g.iter().any(|q| q.entry.leaderboard_entry_id == id));
+                let deferred = selection.deferred.iter().any(|q| q.entry.leaderboard_entry_id == id);
+                prop_assert!(plays != deferred, "snake must play or be deferred, not both/neither");
+            }
+            // deferred only when the rule forces it: no game had a free slot
+            // without a same-owner snake in it
+            for d in &selection.deferred {
+                for game in &selection.games {
+                    let has_room = game.len() < match_size;
+                    let owner_conflict = game.iter().any(|p| p.owner_id == d.owner_id);
+                    prop_assert!(!has_room || owner_conflict,
+                        "deferred snake had a same-owner-free open game");
+                }
+            }
+        }
+    }
+
     async fn leaderboard_with_snakes(pool: &sqlx::PgPool, snake_count: usize) -> cja::Result<Uuid> {
-        let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (username)
-             VALUES ('mm-owner')
-             RETURNING user_id",
-        )
-        .fetch_one(pool)
-        .await?;
+        // One user per snake: the same-owner exclusion must leave these
+        // rounds byte-identical to the owner-blind algorithm.
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('mm-test') RETURNING leaderboard_id",
         )
         .fetch_one(pool)
         .await?;
         for i in 0..snake_count {
+            let user_id = sqlx::query_scalar!(
+                "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+                format!("mm-owner-{i}"),
+            )
+            .fetch_one(pool)
+            .await?;
             let battlesnake_id = sqlx::query_scalar!(
                 "INSERT INTO battlesnakes (user_id, name, url)
                  VALUES ($1, $2, 'http://example.com/snake')
@@ -691,6 +1206,168 @@ mod tests {
         Ok(())
     }
 
+    /// Seed `owners` users with `per_owner` snakes each on the named league,
+    /// display scores clustered per owner (owner o's snakes hold adjacent
+    /// ranks — the collusion shape DEV-2871 guards against). Returns every
+    /// entry id.
+    async fn clustered_owner_pool(
+        pool: &sqlx::PgPool,
+        name: &str,
+        owners: usize,
+        per_owner: usize,
+    ) -> cja::Result<std::collections::HashSet<Uuid>> {
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = $1",
+            name,
+        )
+        .fetch_one(pool)
+        .await?;
+        let mut ids = std::collections::HashSet::new();
+        for o in 0..owners {
+            let user_id = sqlx::query_scalar!(
+                "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+                format!("mm-clustered-owner-{o}"),
+            )
+            .fetch_one(pool)
+            .await?;
+            for i in 0..per_owner {
+                let battlesnake_id = sqlx::query_scalar!(
+                    "INSERT INTO battlesnakes (user_id, name, url)
+                     VALUES ($1, $2, 'http://example.com/snake')
+                     RETURNING battlesnake_id",
+                    user_id,
+                    format!("mm-clustered-{o}-{i}"),
+                )
+                .fetch_one(pool)
+                .await?;
+                let entry = leaderboard::get_or_create_entry(pool, leaderboard_id, battlesnake_id)
+                    .await?
+                    .expect("live snake joins");
+                sqlx::query!(
+                    "UPDATE leaderboard_entries SET display_score = $2
+                     WHERE leaderboard_entry_id = $1",
+                    entry.leaderboard_entry_id,
+                    100.0 - (o * per_owner + i) as f64,
+                )
+                .execute(pool)
+                .await?;
+                ids.insert(entry.leaderboard_entry_id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// DEV-2871: a leaderboard game must never contain two snakes owned by
+    /// the same arena user — clustered same-owner ranks (the collusion
+    /// shape) must not land in one game, across repeated rounds.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn same_owner_snakes_never_share_a_leaderboard_game(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let ids = clustered_owner_pool(&pool, "Standard 11x11", 4, 5).await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let lb = leaderboard::get_leaderboard_by_id(&pool, leaderboard_id)
+            .await?
+            .expect("test leaderboard exists");
+        let app_state = crate::state::AppState::test_from_pool(pool.clone());
+        // Two rounds: fresh jitter each, so a lucky first round can't hide a pair.
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+
+        // Matchmaker rows carry leaderboard_entry_id only (battlesnake_id
+        // stays NULL and is resolved via JOIN), so resolve the snake through
+        // leaderboard_entries — never gb.battlesnake_id.
+        let conflict_games: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "conflict_games!" FROM (
+                SELECT lg.game_id, b.user_id
+                FROM leaderboard_games lg
+                JOIN game_battlesnakes gb ON gb.game_id = lg.game_id
+                JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id
+                JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+                WHERE lg.leaderboard_id = $1
+                GROUP BY lg.game_id, b.user_id
+                HAVING COUNT(*) > 1
+            ) conflicts"#,
+            leaderboard_id,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            conflict_games, 0,
+            "a leaderboard game paired two snakes of one owner"
+        );
+
+        let games: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(DISTINCT lg.game_id) AS "games!" FROM leaderboard_games lg
+             WHERE lg.leaderboard_id = $1"#,
+            leaderboard_id,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(games > 0, "the rule must not freeze the ladder");
+
+        let covered: std::collections::HashSet<Uuid> = sqlx::query_scalar!(
+            "SELECT DISTINCT gb.leaderboard_entry_id FROM leaderboard_games lg
+             JOIN game_battlesnakes gb ON gb.game_id = lg.game_id
+             WHERE lg.leaderboard_id = $1",
+            leaderboard_id,
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(covered, ids, "every snake must appear in some game");
+        Ok(())
+    }
+
+    /// DEV-2871: two snakes of one owner on a match-size-2 league defer
+    /// rather than pairing — the ladder pauses instead of scheduling a
+    /// colluding duel.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn duels_same_owner_pair_defers_instead_of_pairing(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let user_id = sqlx::query_scalar!(
+            "INSERT INTO users (username) VALUES ('mm-duel-owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Duels 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        for i in 0..2 {
+            let battlesnake_id = sqlx::query_scalar!(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'http://example.com/snake')
+                 RETURNING battlesnake_id",
+                user_id,
+                format!("mm-duel-{i}"),
+            )
+            .fetch_one(&pool)
+            .await?;
+            leaderboard::get_or_create_entry(&pool, leaderboard_id, battlesnake_id)
+                .await?
+                .expect("live snake joins");
+        }
+        let lb = leaderboard::get_leaderboard_by_id(&pool, leaderboard_id)
+            .await?
+            .expect("test leaderboard exists");
+        let app_state = crate::state::AppState::test_from_pool(pool.clone());
+        run_matchmaker_for_leaderboard(&app_state, &lb).await?;
+        assert!(
+            game_sizes(&pool, leaderboard_id).await?.is_empty(),
+            "a same-owner pair must defer, not play"
+        );
+        Ok(())
+    }
+
     async fn seeded_mode(
         pool: &sqlx::PgPool,
         name: &str,
@@ -706,14 +1383,16 @@ mod tests {
         )
         .fetch_one(pool)
         .await?;
-        let user_id = sqlx::query_scalar!(
-            "INSERT INTO users (username)
-             VALUES ('mode-owner') RETURNING user_id",
-        )
-        .fetch_one(pool)
-        .await?;
+        // One user per snake: the same-owner exclusion must leave these
+        // rounds byte-identical to the owner-blind algorithm.
         let mut ids = std::collections::HashSet::new();
         for i in 0..snake_count {
+            let user_id = sqlx::query_scalar!(
+                "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+                format!("mode-owner-{i}"),
+            )
+            .fetch_one(pool)
+            .await?;
             let battlesnake_id = sqlx::query_scalar!(
                 "INSERT INTO battlesnakes (user_id, name, url)
                  VALUES ($1, $2, 'http://example.com/snake') RETURNING battlesnake_id",
@@ -862,7 +1541,7 @@ mod tests {
         let retire_pool = pool.clone();
         run_leaderboard_round(&app_state, &lb, move |round| async move {
             assert_eq!(round.len(), 2);
-            let stale_snake = round[0][0].battlesnake_id;
+            let stale_snake = round[0][0].entry.battlesnake_id;
             let owner: Uuid =
                 sqlx::query_scalar("SELECT user_id FROM battlesnakes WHERE battlesnake_id = $1")
                     .bind(stale_snake)
@@ -1321,9 +2000,9 @@ mod tests {
     /// The one group of a two-snake league, and its game-shape arguments.
     async fn two_snake_group(
         pool: &sqlx::PgPool,
-    ) -> cja::Result<(Leaderboard, Vec<LeaderboardEntry>, GameBoardSize, GameType)> {
+    ) -> cja::Result<(Leaderboard, Vec<MatchmakingEntry>, GameBoardSize, GameType)> {
         let (lb, _) = seeded_mode(pool, "Standard 11x11", 2).await?;
-        let selected = leaderboard::get_active_entries(pool, lb.leaderboard_id).await?;
+        let selected = leaderboard::get_active_entries_with_owners(pool, lb.leaderboard_id).await?;
         assert_eq!(selected.len(), 2);
         let board = GameBoardSize::from_str(&lb.board_size)?;
         let game_type = GameType::from_str(&lb.game_type)?;
@@ -1429,7 +2108,7 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn pause_while_creator_waits_skips_the_game(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, selected, board, game_type) = two_snake_group(&pool).await?;
-        let paused_snake = selected[0].battlesnake_id;
+        let paused_snake = selected[0].entry.battlesnake_id;
         let mut owner = pool.begin().await?;
         sqlx::query(
             "UPDATE leaderboard_registrations SET disabled_at = NOW()
@@ -1493,12 +2172,14 @@ mod tests {
         .bind(lb.leaderboard_id)
         .execute(&pool)
         .await?;
-        let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (username) VALUES ('gap-owner') RETURNING user_id",
-        )
-        .fetch_one(&pool)
-        .await?;
+        // One user per snake: the same-owner exclusion must leave this
+        // round identical to the owner-blind algorithm.
         for i in 0..4 {
+            let user_id: Uuid =
+                sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+                    .bind(format!("gap-owner-{i}"))
+                    .fetch_one(&pool)
+                    .await?;
             let snake: Uuid = sqlx::query_scalar(
                 "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, $2, 'http://example.com/snake') RETURNING battlesnake_id",
             )
@@ -1787,7 +2468,7 @@ mod tests {
             .iter()
             .map(|members| rng.gen_range(0..members.len()))
             .collect();
-        let entries: Vec<Vec<LeaderboardEntry>> = membership
+        let entries: Vec<Vec<MatchmakingEntry>> = membership
             .iter()
             .enumerate()
             .map(|(mode, members)| {
@@ -1800,9 +2481,9 @@ mod tests {
                                 - ((rank + rating_rotations[mode]) % members.len()) as f64 * 10.0
                                 + mode as f64 * 0.01,
                         );
-                        entry.battlesnake_id = snakes[snake];
-                        entry.leaderboard_id = ladders[mode];
-                        entry.leaderboard_entry_id =
+                        entry.entry.battlesnake_id = snakes[snake];
+                        entry.entry.leaderboard_id = ladders[mode];
+                        entry.entry.leaderboard_entry_id =
                             Uuid::from_u128(1000 + mode as u128 * 100 + snake as u128);
                         entry
                     })
@@ -1831,12 +2512,12 @@ mod tests {
             if tick >= next_round {
                 next_round += 864;
                 for mode in 0..4 {
-                    let round = select_round(&mut rng, &entries[mode], sizes[mode]);
+                    let round = select_round(&mut rng, &entries[mode], sizes[mode]).games;
                     assert_eq!(round.len(), entries[mode].len().div_ceil(sizes[mode]));
                     let covered: HashSet<_> = round
                         .iter()
                         .flatten()
-                        .map(|e| e.leaderboard_entry_id)
+                        .map(|e| e.entry.leaderboard_entry_id)
                         .collect();
                     assert_eq!(covered.len(), entries[mode].len(), "round skipped an entry");
                     for group in round {
@@ -1848,7 +2529,10 @@ mod tests {
                                 leaderboard_id: Some(ladders[mode]),
                                 disabled_at: None,
                                 season_active: true,
-                                participants: group.iter().map(|e| e.battlesnake_id).collect(),
+                                participants: group
+                                    .iter()
+                                    .map(|e| e.entry.battlesnake_id)
+                                    .collect(),
                             },
                             mode,
                             start: None,
@@ -1963,7 +2647,7 @@ mod tests {
             .flatten()
             .map(|e| {
                 counts
-                    .get(&(e.leaderboard_id, e.battlesnake_id))
+                    .get(&(e.entry.leaderboard_id, e.entry.battlesnake_id))
                     .copied()
                     .unwrap_or(0)
             })
