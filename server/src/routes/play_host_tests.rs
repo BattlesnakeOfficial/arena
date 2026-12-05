@@ -337,6 +337,20 @@ async fn fixed_and_rewritten_routes(pool: PgPool) {
             "https://docs.battlesnake.com/policies/diversity".into(),
         ),
         ("/studio/".into(), format!("{BASE}/customizations/studio")),
+        (
+            "/tiktok".into(),
+            "https://www.tiktok.com/@battlesnake".into(),
+        ),
+        // Tracked inbound links (DEV-2894): the link's UTM params stay, and an
+        // incoming query joins them after an `&`
+        (
+            "/t/tiktok".into(),
+            format!("{BASE}/?utm_source=tiktok&utm_medium=social&utm_campaign=bio"),
+        ),
+        (
+            "/t/tiktok/?ref=x".into(),
+            format!("{BASE}/?utm_source=tiktok&utm_medium=social&utm_campaign=bio&ref=x"),
+        ),
         // Raw segments go back out still encoded: never a 400 or a 500
         ("/game/%FF".into(), format!("{BASE}/games/%FF")),
         ("/game/a%0Ab".into(), format!("{BASE}/games/a%0Ab")),
