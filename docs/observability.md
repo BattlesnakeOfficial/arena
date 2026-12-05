@@ -107,11 +107,14 @@ A cold 30-day lake query can return 503 at about 50 s; a retry then succeeds.
 Achievements are counted from the `achievement_earned` event (fields `slug`,
 `kind`, `live`, `first`), emitted for live earns only, so those charts start
 at deploy. Achievement shares are counted from `share_page_view` (fields
-`slug`, `owner_id`, `referrer`), `share_action` (`channel`), and
+`slug`, `owner_id`, `referrer`), `share_action` (`channel`, `sharer`), and
 `share_cta_click` (`cta`). Views exclude the owner, crawlers identified by
 User-Agent, and prefetches, so read them as an approximate count of outside
 visits. The POST endpoints behind the other two are unauthenticated, so those
-counts are best effort. Achievement clips are counted from the `clip_rendered`
+counts are best effort. `sharer` on `share_action` is derived server-side
+from the session: `owner` when the clicker is the page's owner, `visitor`
+otherwise (signed-in others and guests) — the field that separates owner
+shares from visitor re-shares of the social links. Achievement clips are counted from the `clip_rendered`
 event (fields `result` ∈ `rendered`/`failed`, `ms`, `bytes`,
 `achievement_earn_id`), emitted on every render attempt — success and failure
 alike — and on terminal `failed` transitions (sweep cleanups carry `ms = 0`,

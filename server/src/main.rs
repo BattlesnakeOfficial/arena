@@ -98,6 +98,7 @@ mod components {
     pub mod live_refresh;
     pub mod page;
     pub mod page_factory;
+    pub mod share;
     pub mod snake_avatar;
     pub mod snake_board;
     pub mod snake_tags;
