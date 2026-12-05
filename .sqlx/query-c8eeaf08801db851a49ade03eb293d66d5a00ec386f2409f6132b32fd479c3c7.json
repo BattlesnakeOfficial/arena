@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE passkey_credentials SET last_used_at = NOW() - INTERVAL '2 hours' WHERE passkey_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c8eeaf08801db851a49ade03eb293d66d5a00ec386f2409f6132b32fd479c3c7"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url, materialized_battlesnake_id)\n             VALUES ($1, 'snk_mat', 'Hissy', 'https://example.com/snake', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a871e12cf8ae782506f2f15fa421dae5abe477a844382e8f95e3e0f237cff0d9"
+}

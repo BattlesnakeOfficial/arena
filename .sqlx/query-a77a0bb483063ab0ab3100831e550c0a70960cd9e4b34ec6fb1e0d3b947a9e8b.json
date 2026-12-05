@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM pg_stat_activity\n                   WHERE datname = current_database() AND wait_event_type = 'Lock'\n                     AND query LIKE '%UPDATE passkey_credentials SET passkey = $3%'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a77a0bb483063ab0ab3100831e550c0a70960cd9e4b34ec6fb1e0d3b947a9e8b"
+}

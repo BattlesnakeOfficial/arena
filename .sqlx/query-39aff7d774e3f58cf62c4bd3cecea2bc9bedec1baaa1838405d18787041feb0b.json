@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) FILTER (WHERE ip_hash = $2 AND attempted_at > NOW() - INTERVAL '1 hour') AS \"by_ip!\",\n               COUNT(*) FILTER (WHERE lower(email) = lower($1) AND attempted_at > NOW() - INTERVAL '24 hours') AS \"by_email!\"\n        FROM signup_attempts\n        WHERE attempted_at > NOW() - INTERVAL '24 hours'\n          AND (ip_hash = $2 OR lower(email) = lower($1))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "by_ip!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "by_email!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "39aff7d774e3f58cf62c4bd3cecea2bc9bedec1baaa1838405d18787041feb0b"
+}

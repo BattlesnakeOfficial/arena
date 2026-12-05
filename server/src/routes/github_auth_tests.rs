@@ -718,7 +718,7 @@ async fn cli_login_whose_username_is_taken_mints_no_token(pool: PgPool) {
 impl Fixture {
     /// A request to the prompt with this fixture's session cookie.
     fn prompt_request(&self, method: &str, body: Option<String>) -> Request<Body> {
-        let mut builder = Request::builder()
+        let builder = Request::builder()
             .method(method)
             .uri("/auth/github/username")
             .header(
@@ -729,15 +729,13 @@ impl Fixture {
                     signed_session_cookie(&self.state, self.session_id)
                 ),
             );
-        if body.is_some() {
-            builder = builder
+        match body {
+            Some(body) => builder
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body.unwrap()))
-                .unwrap();
-        } else {
-            builder = builder.body(Body::empty()).unwrap();
+                .body(Body::from(body))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
         }
-        builder
     }
 }
 

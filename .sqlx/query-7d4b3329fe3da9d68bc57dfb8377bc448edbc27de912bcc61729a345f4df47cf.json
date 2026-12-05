@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, kind, is_cli_auth,\n                EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS \"ttl_secs!\"\n         FROM webauthn_challenges WHERE session_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_cli_auth",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "is_cli_auth"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ttl_secs!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "7d4b3329fe3da9d68bc57dfb8377bc448edbc27de912bcc61729a345f4df47cf"
+}

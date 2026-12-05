@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(validate_username("a-b-c"), Ok("a-b-c".to_string()));
 
         assert_eq!(validate_username(""), Err("Choose a username."));
-        assert_eq!(validate_whitespace(), Err("Choose a username."));
+        assert_eq!(validate_username("   "), Err("Choose a username."));
         assert_eq!(
             validate_username(&"a".repeat(MAX_USERNAME_LEN + 1)),
             Err("Usernames are at most 39 characters.")
@@ -172,10 +172,5 @@ mod tests {
         );
         // A reserved word with a suffix is fine.
         assert!(validate_username("admin-2").is_ok());
-    }
-
-    #[test]
-    fn validate_whitespace() -> Result<String, &'static str> {
-        validate_username("   ")
     }
 }

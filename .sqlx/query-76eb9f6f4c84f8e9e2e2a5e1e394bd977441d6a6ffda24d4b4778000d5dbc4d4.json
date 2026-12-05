@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (u.notification_email IS NULL)\n               AND NOT EXISTS (\n                   SELECT 1 FROM github_identities gi WHERE gi.user_id = u.user_id\n               ) AS \"needs!\"\n        FROM users u WHERE u.user_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "needs!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "76eb9f6f4c84f8e9e2e2a5e1e394bd977441d6a6ffda24d4b4778000d5dbc4d4"
+}
