@@ -22,7 +22,7 @@ test.describe('Logout Flow', () => {
     await authenticatedPage.waitForURL('/');
 
     // Should now see the logged-out hero with its sign-in CTA instead
-    await expect(authenticatedPage.locator('main').getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    await expect(authenticatedPage.locator('main').getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
     await expect(authenticatedPage.getByRole('heading', { name: 'Your code is the controller.' })).toBeVisible();
   });
 

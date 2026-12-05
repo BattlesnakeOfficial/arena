@@ -333,7 +333,7 @@ fn render_public_battlesnake_list(
                                                     button type="submit" class="btn sm solid" { "Challenge" }
                                                 }
                                             } @else {
-                                                a href="/auth/github" class="btn sm" { "Sign in to challenge" }
+                                                a href="/login" class="btn sm" { "Sign in to challenge" }
                                             }
                                         }
                                     }
@@ -1446,7 +1446,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                             }
                         }
                         ProfileViewer::Anonymous if is_public && snake.retired_at.is_none() => {
-                            a href="/auth/github" class="btn" { "Sign in to challenge" }
+                            a href="/login" class="btn" { "Sign in to challenge" }
                         }
                         _ => {}
                     }
@@ -2177,7 +2177,7 @@ mod public_list_tests {
             render_public_battlesnake_list(&[item("Challenger", "owner")], false, "", 0, 1, 1)
                 .into_string();
 
-        assert!(html.contains(r#"href="/auth/github""#));
+        assert!(html.contains(r#"href="/login""#));
         assert!(html.contains("Sign in to challenge"));
         assert!(!html.contains("/challenge"));
     }
@@ -3096,6 +3096,7 @@ mod profile_page_tests {
 
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("Sign in to challenge"));
+        assert!(html.contains(r#"href="/login""#));
         assert!(!html.contains(&challenge_form(fx.snake_id)));
         assert!(!html.contains("https://snake.example.com/api"));
     }

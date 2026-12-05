@@ -1,23 +1,20 @@
 use axum::{
     extract::{Query, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
 use color_eyre::eyre::{Context as _, eyre};
-use maud::html;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
 use serde::Deserialize;
 
 use crate::{
-    components::{flash::Flash, page_factory::PageFactory},
     errors::{ServerError, ServerResult},
     flasher::Flasher,
     github::auth::{GitHubAuthParams, GitHubTokenResponse, GitHubUser},
     models::{
-        api_token::{self, Permission, SnakeAccess},
         session::{
             clear_github_oauth_state, clear_post_login_redirect, disassociate_user_from_session,
-            set_github_oauth_state_with_cli, take_post_login_redirect,
+            set_github_oauth_state_with_cli,
         },
         user::{self, GithubLoginOutcome},
     },
@@ -238,147 +235,27 @@ pub async fn github_auth_callback(
         state.discord.notify_user_signup(&user.username);
     }
 
-    // Rotate the session at login (DEV-2185): a fresh session id, a fresh
-    // 30-day expiry, and a re-issued cookie in this response — the
-    // pre-login id dies with the request (no fixation) and the cookie's
-    // max-age always agrees with the DB `expires_at`. The old row's saved
-    // post-login redirect carries over; its form draft deliberately does
-    // not (see `rotate_session`).
-    let new_session = crate::models::session::rotate_session(
-        &state.db,
+    let flash = match auto_claim {
+        Some(summary) => format!(
+            "Welcome back, {}! Your play.battlesnake.com account was linked: {} snake(s) and {} customization unlock(s) migrated.",
+            summary.username, summary.snakes_created, summary.grants_created
+        ),
+        None => "Successfully logged in with GitHub!".to_string(),
+    };
+
+    super::login::complete_login(
+        &state,
+        cookie_jar,
         current_session.session.session_id,
-        user.user_id,
+        super::login::LoginCompletion {
+            user,
+            method: "github",
+            is_cli_auth,
+            is_new_user,
+            flash,
+        },
     )
     .await
-    .wrap_err("Failed to rotate session at login")?;
-    cookie_jar.add(super::auth::build_session_cookie(new_session.session_id));
-
-    cja::product_event!(
-        name: "user_authenticated",
-        user_id: Some(&user.user_id),
-        message: "user authenticated via GitHub OAuth",
-        properties: {
-            auth_type = if is_cli_auth { "cli" } else { "web" },
-            new_user = is_new_user,
-        }
-    );
-
-    // If CLI auth, create an API token and render the token page directly as
-    // this response. Never put the secret in a URL (redirect Location, query,
-    // or fragment): browser history, proxies, and Cloud Run request logs all
-    // capture URLs, and this token can call every /api/* route.
-    if is_cli_auth {
-        // Full power: all access, every permission; `admin` only for admins.
-        let mut permissions = Permission::ALL.to_vec();
-        if !user.is_admin {
-            permissions.retain(|p| *p != Permission::Admin);
-        }
-        let new_token = api_token::create_api_token(
-            &state.db,
-            user.user_id,
-            "arena-cli",
-            &permissions,
-            SnakeAccess::All,
-            &[],
-        )
-        .await
-        .wrap_err("Failed to create API token for CLI")?;
-
-        let secret = new_token.secret;
-        let page_factory = PageFactory {
-            flash: Flash {
-                message: None,
-                flash_type: None,
-            },
-            user: Some(user),
-            path: "/auth/github/callback".to_string(),
-            base_url: state.config.base_url.clone(),
-            unread_count: None,
-        };
-        let page = page_factory.create_page(
-            "CLI Authentication Complete".to_string(),
-            Box::new(html! {
-                div style="max-width: 600px; margin: 40px auto; padding: 20px;" {
-                    h1 { "CLI Authentication Successful" }
-
-                    div class="alert alert-success" style="margin: 20px 0;" {
-                        "You have successfully authenticated with GitHub!"
-                    }
-
-                    div style="background: #f5f5f5; border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin: 20px 0;" {
-                        h3 style="margin-top: 0;" { "Your API Token" }
-                        p style="color: #666; margin-bottom: 10px;" {
-                            "Copy this token and paste it into the CLI when prompted:"
-                        }
-
-                        div style="background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 15px; font-family: monospace; word-break: break-all; font-size: 14px;" {
-                            (secret)
-                        }
-
-                        p style="color: #856404; background: #fff3cd; border: 1px solid #ffc107; border-radius: 4px; padding: 10px; margin-top: 15px;" {
-                            strong { "Important: " }
-                            "This token will only be shown once. Make sure to copy it now!"
-                        }
-                    }
-
-                    div style="margin-top: 20px;" {
-                        p { "You can close this browser tab and return to the CLI." }
-                        a href="/" class="btn btn-secondary" { "Go to Home" }
-                    }
-                }
-            }),
-        );
-        return Ok(([(header::CACHE_CONTROL, "no-store")], page).into_response());
-    }
-
-    // Redirect to home page with success message. The flasher targets the
-    // rotated session: the extractor-captured one would write to a deleted
-    // row and 500 (DEV-2185).
-    let flasher = Flasher::new(new_session.session_id, state.db.clone());
-    if let Some(summary) = auto_claim {
-        flasher
-            .add_flash(format!(
-                "Welcome back, {}! Your play.battlesnake.com account was linked: {} snake(s) and {} customization unlock(s) migrated.",
-                summary.username, summary.snakes_created, summary.grants_created
-            ))
-            .await?;
-    } else {
-        flasher
-            .add_flash("Successfully logged in with GitHub!")
-            .await?;
-    }
-
-    // Resume a saved page: an OAuth consent flow parked by /oauth/authorize,
-    // /welcome-back, an unlisted tournament's sign-in button, or a solo
-    // Challenge run page (a guest's sign-in CTA stores the canonical
-    // /challenges/{slug} path). The allowlist is the second half of the open-redirect
-    // guard. CLI logins never get here (they returned above). Rotation
-    // carried the saved path onto the new row; the take consumes it there.
-    let resume = take_post_login_redirect(&state.db, new_session.session_id)
-        .await
-        .wrap_err("Failed to take post-login redirect")?;
-    if let Some(path) = resume
-        && is_resumable_post_login_path(&path)
-    {
-        return Ok(Redirect::to(&path).into_response());
-    }
-
-    Ok(Redirect::to("/").into_response())
-}
-
-/// Paths a login may return to from the session's saved post-login redirect.
-fn is_resumable_post_login_path(path: &str) -> bool {
-    path.starts_with("/oauth/authorize")
-        || path.starts_with("/challenges/")
-        || path == crate::routes::welcome_back::PATH
-        || is_tournament_page_path(path)
-}
-
-/// `/tournaments/{uuid}` exactly — what an unlisted tournament's sign-in
-/// button saves. No query, no extra segments.
-fn is_tournament_page_path(path: &str) -> bool {
-    path.strip_prefix("/tournaments/")
-        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
 }
 
 // Route handler for logging out
@@ -445,47 +322,5 @@ mod private_email_guard {
         let url = super::authorization_url(&config, "state");
         assert!(url.contains("state=state"));
         assert!(!url.contains("scope="));
-    }
-}
-
-#[cfg(test)]
-mod resume_path_tests {
-    use super::is_resumable_post_login_path;
-
-    #[test]
-    fn tournament_pages_are_resumable_but_nothing_else_under_tournaments() {
-        let id = uuid::Uuid::new_v4();
-        assert!(is_resumable_post_login_path(&format!("/tournaments/{id}")));
-        assert!(is_resumable_post_login_path("/welcome-back"));
-        assert!(is_resumable_post_login_path("/oauth/authorize?client_id=x"));
-
-        for path in [
-            "/tournaments/".to_string(),
-            "/tournaments/not-a-uuid".to_string(),
-            format!("/tournaments/{id}/edit"),
-            format!("/tournaments/{id}?x=1"),
-            format!("/tournaments/{id}//evil.example"),
-            format!("//evil.example/tournaments/{id}"),
-            "/tournaments".to_string(),
-            "https://evil.example".to_string(),
-        ] {
-            assert!(!is_resumable_post_login_path(&path), "{path}");
-        }
-    }
-
-    #[test]
-    fn challenge_pages_are_resumable_but_nothing_else_under_challenges() {
-        // A guest's sign-in CTA stores the canonical registry slug
-        // (validated [a-z0-9_]+ by validate_registry), so the prefix
-        // allowlist can't become an open redirect.
-        assert!(is_resumable_post_login_path("/challenges/survive_box"));
-
-        for path in [
-            "/challenges".to_string(),
-            "//evil.com".to_string(),
-            "https://evil.com".to_string(),
-        ] {
-            assert!(!is_resumable_post_login_path(&path), "{path}");
-        }
     }
 }

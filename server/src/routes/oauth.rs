@@ -357,7 +357,7 @@ pub async fn authorize(
     let redirect_uri = validated.redirect_uri.clone();
 
     // Not logged in: remember this exact authorize request, then run the
-    // existing GitHub login and come back to it.
+    // login (GitHub or passkey) and come back to it.
     let Some(user) = user else {
         let path_and_query = format!("/oauth/authorize?{}", query_string_of(&query));
         if !path_and_query.starts_with("/oauth/authorize") {
@@ -366,7 +366,7 @@ pub async fn authorize(
         session::set_post_login_redirect(&state.db, session.session_id, path_and_query)
             .await
             .wrap_err("Failed to store post-login redirect")?;
-        return Ok(Redirect::to("/auth/github?resume=true").into_response());
+        return Ok(Redirect::to("/login?resume=true").into_response());
     };
 
     let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE passkey_credentials SET created_at = NOW() - make_interval(mins => $2) WHERE passkey_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "783ddf89575173e76fd5581479a7e497b1ff08369d882f83ff6f97717686f9cf"
+}

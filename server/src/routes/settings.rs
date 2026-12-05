@@ -156,7 +156,7 @@ pub async fn confirm_notification_email_page(
                 }
             } @else {
                 p { "Sign in to the same Battlesnake account that requested this change, then reopen the link from your email." }
-                a href="/auth/github" class="btn" style="min-height: 44px; font-size: 16px" { "Sign in with GitHub" }
+                a href="/login" class="btn" style="min-height: 44px; font-size: 16px" { "Sign in" }
             }
         }
     })))

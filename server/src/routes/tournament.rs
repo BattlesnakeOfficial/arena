@@ -996,7 +996,7 @@ fn unlisted_sign_in_page(
                         h1 { (t.name) }
                         p class="empty" { "Sign in to view and join this tournament." }
                         div class="cta-row" {
-                            a class="btn solid" href=(sign_in_href) rel="nofollow" { "Sign in with GitHub" }
+                            a class="btn solid" href=(sign_in_href) rel="nofollow" { "Sign in" }
                         }
                     }
                 }
@@ -1008,7 +1008,7 @@ fn unlisted_sign_in_page(
 /// GET /tournaments/{id}/sign-in — the sign-in button on an unlisted
 /// tournament's signed-out page. Saves the tournament as the session's
 /// post-login redirect (the same mechanism /oauth/authorize and
-/// /welcome-back use) and starts the GitHub login in resume mode, so the
+/// /welcome-back use) and sends the visitor to /login in resume mode, so the
 /// login lands back on the tournament. Doesn't look the tournament up, so
 /// it can't be used to probe which ids exist.
 pub async fn tournament_sign_in(
@@ -1025,7 +1025,7 @@ pub async fn tournament_sign_in(
     )
     .await
     .wrap_err("Failed to store post-login redirect")?;
-    Ok(Redirect::to("/auth/github?resume=true"))
+    Ok(Redirect::to("/login?resume=true"))
 }
 
 /// GET /tournaments/{id} — detail page.
@@ -2924,7 +2924,7 @@ mod tests {
         }
 
         // The sign-in button saves the tournament as the post-login redirect
-        // and starts the GitHub login in resume mode.
+        // and sends the visitor to /login in resume mode.
         let anon_session: Uuid =
             sqlx::query_scalar("INSERT INTO sessions DEFAULT VALUES RETURNING session_id")
                 .fetch_one(&pool)
@@ -2936,10 +2936,7 @@ mod tests {
         );
         let response = send("GET", &sign_in, Some(&anon_cookie), None).await?;
         assert!(response.status().is_redirection());
-        assert_eq!(
-            response.headers()[header::LOCATION],
-            "/auth/github?resume=true"
-        );
+        assert_eq!(response.headers()[header::LOCATION], "/login?resume=true");
         let saved: Option<String> =
             sqlx::query_scalar("SELECT post_login_redirect FROM sessions WHERE session_id = $1")
                 .bind(anon_session)

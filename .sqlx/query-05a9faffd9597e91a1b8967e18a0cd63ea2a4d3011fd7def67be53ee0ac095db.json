@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.session_id FROM sessions s\n         JOIN github_identities gi ON gi.user_id = s.user_id\n         WHERE gi.github_id = $1\n         ORDER BY s.created_at DESC\n         LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "05a9faffd9597e91a1b8967e18a0cd63ea2a4d3011fd7def67be53ee0ac095db"
+}

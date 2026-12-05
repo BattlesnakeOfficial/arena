@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE passkey_credentials SET name = $3 WHERE passkey_id = $2 AND user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a669d04e51cca6ec826e2461aa0b4d2b37071d472971904cc4a286ba9bfb50d2"
+}

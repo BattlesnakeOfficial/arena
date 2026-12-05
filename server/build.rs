@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "src/notifications.ts",
             "notifications.js",
         ))
+        .entry(cja_build::Entry::new("src/passkeys.ts", "passkeys.js"))
         .build()?;
 
     EmitBuilder::builder()

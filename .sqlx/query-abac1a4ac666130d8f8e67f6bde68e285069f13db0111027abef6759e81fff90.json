@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO github_identities (user_id, github_id, github_login)\n         SELECT user_id, (SELECT COALESCE(MAX(github_id), 0) + 1 FROM github_identities), username\n         FROM users WHERE user_id = $1\n         ON CONFLICT (user_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abac1a4ac666130d8f8e67f6bde68e285069f13db0111027abef6759e81fff90"
+}

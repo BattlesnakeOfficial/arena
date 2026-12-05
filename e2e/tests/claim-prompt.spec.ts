@@ -9,7 +9,7 @@ test.describe('Play account claim prompt on /me', () => {
 
     const prompt = page.getByRole('region', PROMPT);
     await expect(prompt).toBeVisible();
-    await expect(prompt.getByRole('link', { name: 'Sign in with GitHub again' })).toHaveAttribute('href', '/auth/github');
+    await expect(prompt.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', '/login');
     await expect(prompt.getByRole('link', { name: 'enter your old play login' })).toHaveAttribute('href', '/claim');
     await expect(prompt.getByRole('link', { name: 'Get a one-time claim link' })).toHaveAttribute('href', '/claim/email');
 

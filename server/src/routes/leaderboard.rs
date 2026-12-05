@@ -717,7 +717,7 @@ pub async fn show_leaderboard(
                                 "Deploy a server, register your snake, and the matchmaker "
                                 "takes it from there — new ranked games every few minutes."
                             }
-                            a class="btn solid sm" style="margin-top:14px; display:inline-block" href="/auth/github" { "Sign in to join" }
+                            a class="btn solid sm" style="margin-top:14px; display:inline-block" href="/login" { "Sign in to join" }
                         }
                     }
                 }
