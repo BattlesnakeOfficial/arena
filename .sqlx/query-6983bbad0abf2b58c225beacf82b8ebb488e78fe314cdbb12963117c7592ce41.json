@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE FUNCTION sessions_signout_boom() RETURNS trigger\n         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "6983bbad0abf2b58c225beacf82b8ebb488e78fe314cdbb12963117c7592ce41"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP TRIGGER fail_battlesnakes_insert ON battlesnakes",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "844329123bffb767eb8eb5693a37a97550333342210b8a62cdf446cc2f644a7a"
+}

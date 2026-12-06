@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.text, e.recipient_override\n         FROM notifications n JOIN notification_emails e USING (notification_id)\n         WHERE n.user_id = $1 AND n.kind = 'security_passkey_added'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "recipient_override",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recipient_override"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "c56790301785dc0a51a023f9e181ad370197123b0abed871026ae3200699e2bb"
+}

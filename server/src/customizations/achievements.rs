@@ -1021,6 +1021,7 @@ pub async fn award_for_game<F: Fn(Achievement) -> Release>(
                         recipient: EmailRecipient::User,
                         claim_imported_account_id: None,
                         notification_email_request_id: None,
+                        recovery_user_id: None,
                     }),
                 },
             )

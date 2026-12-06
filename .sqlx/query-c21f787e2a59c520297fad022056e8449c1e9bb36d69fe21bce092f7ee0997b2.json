@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.kind, n.user_id, e.recipient_override, e.claim_imported_account_id, j.name\n             FROM notifications n JOIN notification_emails e USING (notification_id)\n             JOIN jobs j ON j.payload->>'notification_id' = n.notification_id::text",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "recipient_override",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recipient_override"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "claim_imported_account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "claim_imported_account_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "c21f787e2a59c520297fad022056e8449c1e9bb36d69fe21bce092f7ee0997b2"
+}

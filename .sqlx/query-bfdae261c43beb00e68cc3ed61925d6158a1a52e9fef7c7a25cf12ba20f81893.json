@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS \"ttl!\" FROM recovery_tokens",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ttl!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bfdae261c43beb00e68cc3ed61925d6158a1a52e9fef7c7a25cf12ba20f81893"
+}

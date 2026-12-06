@@ -115,7 +115,7 @@ pub struct SignupStartRequest {
 /// public `*.run.app` path XFF is attacker-controlled, so the by-IP
 /// bucket is best-effort there — the per-email 24h cap is the
 /// key-independent bound.
-fn client_ip(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn client_ip(headers: &HeaderMap) -> Option<String> {
     let header = headers.get("x-forwarded-for")?.to_str().ok()?.trim();
     if header.is_empty() {
         return None;

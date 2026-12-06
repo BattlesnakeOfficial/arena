@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_tokens\n         SET used_at = NOW()\n         WHERE token_hash = $1\n           AND used_at IS NULL\n           AND expires_at > NOW()\n         RETURNING user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recovery_tokens",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aeb4575f135e07edf9803ae5fdea3919fdc9cb47a4b6f499030f6130672b166c"
+}

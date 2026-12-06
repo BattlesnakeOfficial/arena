@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO recovery_attempts (ip_hash, user_id) VALUES (NULL, NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "285068453941169af216c0d621dbe062191a4a4ea3ba7167c80d220543656cb4"
+}

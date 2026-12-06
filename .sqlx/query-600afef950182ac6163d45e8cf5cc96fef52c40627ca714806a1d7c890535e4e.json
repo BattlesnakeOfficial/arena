@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url, head, tail, color, is_public, engine_region)\n             VALUES ($1, 'snake-1', 'n', 'https://s.example', 'default', 'default', '#123456', true, 'us-west1')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "600afef950182ac6163d45e8cf5cc96fef52c40627ca714806a1d7c890535e4e"
+}

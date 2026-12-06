@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE FUNCTION battlesnakes_insert_boom() RETURNS trigger\n             LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "81d948695edefa43bae09926299789a4e57b693f60e653e949edaef01d9ad0ad"
+}

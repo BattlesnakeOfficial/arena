@@ -605,6 +605,7 @@ async fn safe_targets_and_email_only_recorder(pool: PgPool) {
                 recipient: EmailRecipient::Override("fake@example.test".into()),
                 claim_imported_account_id: Some(Uuid::new_v4()),
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -723,6 +724,7 @@ async fn current_preference_filters_every_surface(pool: PgPool) {
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )

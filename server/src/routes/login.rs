@@ -69,6 +69,7 @@ pub async fn login_page(
                         "Sign in with passkey"
                     }
                     p id="passkey-error" class="help" role="alert" {}
+                    p class="help" { "Lost your passkey? " a href="/recover" { "Recover your account" } }
                 }
                 p class="help" style="margin: 18px 0 8px;" { "or" }
                 a class="btn" href=(github_href) style="min-height: 44px; font-size: 16px;" {

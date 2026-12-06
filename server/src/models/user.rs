@@ -1292,12 +1292,13 @@ mod tests {
             panic!("expected UsernameUnavailable, got {outcome:?}");
         };
         assert_eq!(login, "seeded-name");
-        let identities: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM github_identities WHERE github_id = 8603")
-                .fetch_one(&pool)
-                .await?;
+        let identities: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM github_identities WHERE github_id = 8603"#
+        )
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(identities, 0);
-        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        let users: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM users"#)
             .fetch_one(&pool)
             .await?;
         assert_eq!(users, 2, "only chosen-name and Seeded-Name exist");
@@ -1309,8 +1310,8 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn needs_email_verification_truth_table(pool: PgPool) -> cja::Result<()> {
         // Native user, no email: needs verification.
-        let native: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (username) VALUES ('gate-native') RETURNING user_id",
+        let native: Uuid = sqlx::query_scalar!(
+            "INSERT INTO users (username) VALUES ('gate-native') RETURNING user_id"
         )
         .fetch_one(&pool)
         .await?;
@@ -1332,10 +1333,10 @@ mod tests {
         )
         .execute(&pool)
         .await?;
-        let request: Uuid = sqlx::query_scalar(
+        let request: Uuid = sqlx::query_scalar!(
             "INSERT INTO notification_email_requests (user_id, email) VALUES ($1, 'pending@example.com') RETURNING request_id",
+            native,
         )
-        .bind(native)
         .fetch_one(&pool)
         .await?;
         sqlx::query!(
