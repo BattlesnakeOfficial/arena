@@ -9,6 +9,13 @@ use crate::models::leaderboard::{self, LeaderboardEntry};
 
 use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 
+/// TrueSkill's per-game dynamics factor τ, applied once to each participant
+/// immediately before rating a game, independently of inactivity.
+/// The 2026-10-11 production replay selected 0.05: Standard pairwise log-loss
+/// improved from 0.5606 to 0.5520, with improvements on Duels and Royale too.
+/// Recurring four-snake play approaches an equilibrium σ of about 0.96.
+const DYNAMICS_FACTOR: f64 = 0.05;
+
 /// Computed rating update for a single snake in a game.
 /// Separated from DB logic for testability.
 #[derive(Debug)]
@@ -37,7 +44,7 @@ pub fn calculate_rating_updates(
         .map(|(entry, _)| {
             vec![WengLinRating {
                 rating: entry.mu,
-                uncertainty: entry.sigma,
+                uncertainty: (entry.sigma.powi(2) + DYNAMICS_FACTOR.powi(2)).sqrt(),
             }]
         })
         .collect();
@@ -432,7 +439,9 @@ mod tests {
     }
 
     #[test]
-    fn test_sigma_decreases_after_game() {
+    fn test_fresh_entry_sigma_decreases_after_game() {
+        // At high initial uncertainty, one game's information still outweighs
+        // the dynamics bump. A veteran's low sigma can instead increase.
         let entries = vec![
             (make_entry(25.0, 8.333), 1),
             (make_entry(25.0, 8.333), 2),
@@ -445,11 +454,204 @@ mod tests {
         for update in &updates {
             assert!(
                 update.new_sigma < update.old_sigma,
-                "Sigma should decrease: {} -> {}",
+                "Fresh-entry sigma should decrease: {} -> {}",
                 update.old_sigma,
                 update.new_sigma
             );
         }
+    }
+
+    #[test]
+    fn test_dynamics_bump_and_audit_for_every_participant() {
+        // Unequal, low stored uncertainties expose missing, doubled, or partial
+        // bumps. Cover short-handed games and both shared first/second places.
+        for placements in [
+            vec![2, 1],
+            vec![1, 1],
+            vec![3, 1, 2],
+            vec![2, 1, 2],
+            vec![4, 1, 3, 2],
+            vec![2, 1, 2, 4],
+        ] {
+            let entries: Vec<_> = placements
+                .iter()
+                .zip([(27.5, 0.25), (22.0, 0.4), (25.0, 0.1), (30.0, 0.3)])
+                .map(|(&placement, (mu, sigma))| (make_entry(mu, sigma), placement))
+                .collect();
+            // Use the chosen numeric tau independently of the production
+            // constant, so changing the constant also fails this regression.
+            let bumped: Vec<_> = entries
+                .iter()
+                .map(|(entry, _)| {
+                    vec![WengLinRating {
+                        rating: entry.mu,
+                        uncertainty: (entry.sigma * entry.sigma + 0.05_f64 * 0.05).sqrt(),
+                    }]
+                })
+                .collect();
+            let teams: Vec<_> = bumped
+                .iter()
+                .zip(&placements)
+                .map(|(team, &placement)| {
+                    (team.as_slice(), MultiTeamOutcome::new(placement as usize))
+                })
+                .collect();
+            let expected = weng_lin_multi_team(&teams, &WengLinConfig::new());
+            let updates = calculate_rating_updates(&entries);
+
+            assert_eq!(updates.len(), entries.len());
+            for ((update, (entry, placement)), expected_team) in
+                updates.iter().zip(&entries).zip(&expected)
+            {
+                assert_eq!(update.leaderboard_entry_id, entry.leaderboard_entry_id);
+                assert_eq!(update.battlesnake_id, entry.battlesnake_id);
+                assert_eq!(update.placement, *placement);
+                assert!((update.new_mu - expected_team[0].rating).abs() < 1e-12);
+                assert!((update.new_sigma - expected_team[0].uncertainty).abs() < 1e-12);
+                assert!((update.old_mu - entry.mu).abs() < f64::EPSILON);
+                assert!((update.old_sigma - entry.sigma).abs() < f64::EPSILON);
+                assert!(update.new_sigma > entry.sigma, "veteran sigma should grow");
+                let new_display = update.new_mu - 3.0 * update.new_sigma;
+                let stored_display = entry.mu - 3.0 * entry.sigma;
+                assert!((update.new_display_score - new_display).abs() < 1e-12);
+                assert!(
+                    (update.display_score_change - (new_display - stored_display)).abs() < 1e-12,
+                    "audit delta must use stored sigma, placements: {placements:?}"
+                );
+            }
+        }
+    }
+
+    fn tracked_rating(entries: &[(LeaderboardEntry, i32)]) -> WengLinRating {
+        let update = &calculate_rating_updates(entries)[0];
+        WengLinRating {
+            rating: update.new_mu,
+            uncertainty: update.new_sigma,
+        }
+    }
+
+    /// Direct-library control for the historical tau=0 behavior, without a
+    /// second production implementation or a production configuration switch.
+    fn tracked_rating_without_dynamics(entries: &[(LeaderboardEntry, i32)]) -> WengLinRating {
+        let ratings: Vec<_> = entries
+            .iter()
+            .map(|(entry, _)| {
+                vec![WengLinRating {
+                    rating: entry.mu,
+                    uncertainty: entry.sigma,
+                }]
+            })
+            .collect();
+        let teams: Vec<_> = ratings
+            .iter()
+            .zip(entries)
+            .map(|(team, (_, placement))| {
+                (team.as_slice(), MultiTeamOutcome::new(*placement as usize))
+            })
+            .collect();
+        weng_lin_multi_team(&teams, &WengLinConfig::new())[0][0]
+    }
+
+    /// Reset opponents each game and carry forward only the tracked rating.
+    fn simulate_games(
+        initial: (f64, f64),
+        opponent: (f64, f64),
+        placements: impl IntoIterator<Item = i32>,
+        rate: fn(&[(LeaderboardEntry, i32)]) -> WengLinRating,
+    ) -> Vec<WengLinRating> {
+        let mut tracked = make_entry(initial.0, initial.1);
+        placements
+            .into_iter()
+            .map(|placement| {
+                let mut entries = vec![(tracked.clone(), placement)];
+                entries.extend(
+                    (1..=4)
+                        .filter(|&rank| rank != placement)
+                        .map(|rank| (make_entry(opponent.0, opponent.1), rank)),
+                );
+                let next = rate(&entries);
+                tracked.mu = next.rating;
+                tracked.sigma = next.uncertainty;
+                next
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_dynamics_equilibrium() {
+        let ratings = simulate_games(
+            (25.0, 8.333),
+            (25.0, 2.0),
+            (1..=4).cycle().take(1_000),
+            tracked_rating,
+        );
+        let sigma = ratings.last().unwrap().uncertainty;
+        println!("equilibrium sigma with dynamics: {sigma:.6}");
+        assert!(sigma >= 0.9, "equilibrium sigma: {sigma}");
+    }
+
+    #[test]
+    fn test_dynamics_responds_to_breakage() {
+        let ratings = simulate_games(
+            (27.5, 0.25),
+            (25.0, 1.0),
+            std::iter::repeat_n(4, 200),
+            tracked_rating,
+        );
+        let games = ratings.iter().position(|rating| rating.rating < 20.0);
+        println!("breakage games with dynamics: {:?}", games.map(|i| i + 1));
+        assert!(games.is_some(), "mu must fall below 20 within 200 games");
+    }
+
+    #[test]
+    fn test_dynamics_recovers_veteran_uncertainty() {
+        let ratings = simulate_games(
+            (25.0, 0.4),
+            (25.0, 2.0),
+            (1..=4).cycle().take(200),
+            tracked_rating,
+        );
+        let sigma = ratings.last().unwrap().uncertainty;
+        println!("recovered sigma with dynamics: {sigma:.6}");
+        assert!(sigma > 0.7, "recovered sigma: {sigma}");
+    }
+
+    #[test]
+    fn test_without_dynamics_reference() {
+        let equilibrium = simulate_games(
+            (25.0, 8.333),
+            (25.0, 2.0),
+            (1..=4).cycle().take(1_000),
+            tracked_rating_without_dynamics,
+        );
+        let equilibrium_sigma = equilibrium.last().unwrap().uncertainty;
+        assert!(equilibrium_sigma < 0.7, "tau=0 sigma: {equilibrium_sigma}");
+
+        let breakage = simulate_games(
+            (27.5, 0.25),
+            (25.0, 1.0),
+            std::iter::repeat_n(4, 1_000),
+            tracked_rating_without_dynamics,
+        );
+        let games = breakage
+            .iter()
+            .position(|rating| rating.rating < 20.0)
+            .expect("tau=0 eventually responds to breakage")
+            + 1;
+        assert!(games > 400, "tau=0 breakage games: {games}");
+
+        let recovery = simulate_games(
+            (25.0, 0.4),
+            (25.0, 2.0),
+            (1..=4).cycle().take(200),
+            tracked_rating_without_dynamics,
+        );
+        let recovered_sigma = recovery.last().unwrap().uncertainty;
+        assert!(recovered_sigma < 0.7, "tau=0 recovery: {recovered_sigma}");
+        println!(
+            "tau=0 reference: equilibrium sigma {equilibrium_sigma:.6}, \
+             breakage {games} games, recovered sigma {recovered_sigma:.6}"
+        );
     }
 
     #[test]
