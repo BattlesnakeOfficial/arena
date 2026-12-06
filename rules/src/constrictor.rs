@@ -17,10 +17,17 @@
 //! this turn still ends the turn with health 100 and a grown body (see the
 //! ported `constrictorMoveAndCollideMAD` test case).
 //!
-//! No food ever spawns (callers must not run food spawning for constrictor
-//! games), so snakes never starve -- games end via collisions and space
-//! exhaustion as ever-growing bodies fill the board. Hazards are inert
-//! (nothing places them in this mode).
+//! On the engine path (`create_initial_game`/`advance_turn`) no food ever
+//! spawns (callers must not run food spawning for constrictor games), so
+//! snakes never starve -- games end via collisions and space exhaustion as
+//! ever-growing bodies fill the board. Hazards are inert there too (the
+//! engine path places none in this mode). Map games (`advance_map_turn`,
+//! DEV-2814) differ: a map's hooks put map hazards and map food on
+//! constrictor boards -- that food shows in the frame after the post hook,
+//! can be eaten at the next turn's feed stage, and `remove_food` clears it
+//! inside the next `Execute`, before the post hook runs again. Snakes
+//! never starve either way (`grow_snakes` re-pins health at
+//! [`SNAKE_MAX_HEALTH`] every turn).
 //!
 //! # Initial board state
 //!
@@ -96,7 +103,9 @@ pub fn modify_initial_board(board: &mut BoardState) -> Result<(), RulesError> {
 ///   1. `is_game_over` check
 ///   2. `move_snakes`
 ///   3. `reduce_snake_health`
-///   4. `damage_hazards` (inert: constrictor never places hazards)
+///   4. `damage_hazards` (inert on this path: the constrictor engine
+///      path places no hazards -- map games put map hazards on the
+///      board and DO take the damage)
 ///   5. `feed_snakes`
 ///   6. `eliminate_snakes`
 ///   7. [`remove_food`]
@@ -104,7 +113,10 @@ pub fn modify_initial_board(board: &mut BoardState) -> Result<(), RulesError> {
 ///   9. `board.turn += 1`
 ///
 /// NOTE: unlike standard/royale, callers must NOT run food spawning after
-/// this -- constrictor boards never have food.
+/// this -- constrictor boards never carry engine food. (Map games can
+/// carry a map's food for the single frame between its post hook and
+/// the next turn's `remove_food` -- that food is the map's, not spawned
+/// here.)
 pub fn execute_turn(
     board: &mut BoardState,
     moves: &[SnakeMove],

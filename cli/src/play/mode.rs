@@ -8,8 +8,8 @@
 //! rejection says the combination "isn't available yet" and lists the
 //! valid values — except the snake-count ceiling, which carries Go's own
 //! `ErrorTooManySnakes` text — the Go CLI silently fell back to standard;
-//! this CLI (which runs arena's seven modes, not Go's full surface) refuses
-//! instead.
+//! this CLI (which runs Go's six game types plus `snail_mode` with every
+//! registered map, DEV-2814) refuses instead.
 //!
 //! Board sizes are NOT validated: the engine picks placement exactly as
 //! Go does (any `-W`/`-H`); only snake counts are pre-checked against the
@@ -42,6 +42,37 @@ pub struct ResolvedGame {
 const VALID_GAMETYPES: &str =
     "standard, solo, royale, constrictor, snail_mode, wrapped, wrapped_constrictor";
 
+/// Go's six `-g` names (DEV-2814) — the game types the map layer runs.
+/// `snail_mode` is deliberately absent: it is an arena alias for a map,
+/// not a Go game type, and stays refused with any map other than
+/// itself.
+const GO_GAME_TYPES: [&str; 6] = [
+    "standard",
+    "solo",
+    "royale",
+    "constrictor",
+    "wrapped",
+    "wrapped_constrictor",
+];
+
+/// The engine mode a Go game type name maps to — exhaustive over
+/// [`GO_GAME_TYPES`]' six strings (a future name is a compile-time
+/// miss here, not a silent `None`), anything else `None`.
+fn go_game_type_mode(gametype: &str) -> Option<engine_core::GameMode> {
+    if !GO_GAME_TYPES.contains(&gametype) {
+        return None;
+    }
+    match gametype {
+        "standard" => Some(engine_core::GameMode::Standard),
+        "solo" => Some(engine_core::GameMode::Solo),
+        "royale" => Some(engine_core::GameMode::Royale),
+        "constrictor" => Some(engine_core::GameMode::Constrictor),
+        "wrapped" => Some(engine_core::GameMode::Wrapped),
+        "wrapped_constrictor" => Some(engine_core::GameMode::WrappedConstrictor),
+        _ => None,
+    }
+}
+
 /// The registry's map IDs in display order — the "valid maps" listing
 /// every map error carries. Registry order keeps the string byte-
 /// identical to the pre-DEV-2147 `VALID_MAPS` const.
@@ -65,27 +96,12 @@ fn valid_maps() -> String {
 /// | `wrapped_constrictor` | omitted / `empty` | WrappedConstrictor | `wrapped_constrictor` | `empty` |
 /// | `standard` | `snail_mode` | SnailMode | `standard` | `snail_mode` |
 /// | `snail_mode` | omitted / `snail_mode` | SnailMode | `standard` | `snail_mode` |
-/// | `standard` | `hz_inner_wall` | Standard (map game) | `standard` | `hz_inner_wall` |
-/// | `standard` | `hz_rings` | Standard (map game) | `standard` | `hz_rings` |
-/// | `standard` | `hz_columns` | Standard (map game) | `standard` | `hz_columns` |
-/// | `standard` | `hz_spiral` | Standard (map game) | `standard` | `hz_spiral` |
-/// | `standard` | `hz_scatter` | Standard (map game) | `standard` | `hz_scatter` |
-/// | `standard` | `hz_grow_box` | Standard (map game) | `standard` | `hz_grow_box` |
-/// | `standard` | `hz_expand_box` | Standard (map game) | `standard` | `hz_expand_box` |
-/// | `standard` | `hz_expand_scatter` | Standard (map game) | `standard` | `hz_expand_scatter` |
-/// | `standard` | `hz_rivers_bridges` | Standard (map game) | `standard` | `hz_rivers_bridges` |
-/// | `standard` | `hz_rivers_bridges_lg` | Standard (map game) | `standard` | `hz_rivers_bridges_lg` |
-/// | `standard` | `hz_rivers_bridges_xl` | Standard (map game) | `standard` | `hz_rivers_bridges_xl` |
-/// | `standard` | `hz_islands_bridges` | Standard (map game) | `standard` | `hz_islands_bridges` |
-/// | `standard` | `hz_islands_bridges_lg` | Standard (map game) | `standard` | `hz_islands_bridges_lg` |
-/// | `standard` | `hz_hazard_pits` | Standard (map game) | `standard` | `hz_hazard_pits` |
-/// | `standard` | `healing_pools` | Standard (map game) | `standard` | `healing_pools` |
-/// | `standard` | `sinkholes` | Standard (map game) | `standard` | `sinkholes` |
-/// | `standard` | `hz_castle_wall` | Standard (map game) | `standard` | `hz_castle_wall` |
-/// | `standard` | `hz_castle_wall_lg` | Standard (map game) | `standard` | `hz_castle_wall_lg` |
-/// | `standard` | `hz_castle_wall_xl` | Standard (map game) | `standard` | `hz_castle_wall_xl` |
-/// | `standard` | `solo_maze` | Standard (map game) | `standard` | `solo_maze` |
-/// | `standard` | `arcade_maze` | Standard (map game) | `standard` | `arcade_maze` |
+/// | any of standard, solo, royale, constrictor, wrapped, wrapped_constrictor | any other registered map | that game type | `-g` value | `-m` value |
+///
+/// The legacy rows above win; every other Go pair runs the map's hooks
+/// around that game type's stages (DEV-2814), and the last row is
+/// derived from the map registry — a map registered later needs no
+/// row here.
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -184,215 +200,35 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_map: "snail_mode".into(),
             map: None,
         },
-        // The static hazard-map family (DEV-2791): the standard ruleset
-        // with the map layer driving board setup. Hazards are laid once
-        // at setup and never change; per-turn behavior is the standard
-        // pipeline's. One row per map id covers `-g standard` (explicit
-        // or omitted — clap defaults `-g` to "standard"); the literals
-        // keep `map` a `&'static str` (the registry's id).
-        ("standard", Some("hz_inner_wall")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_inner_wall".into(),
-            map: Some("hz_inner_wall"),
-        },
-        ("standard", Some("hz_rings")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_rings".into(),
-            map: Some("hz_rings"),
-        },
-        ("standard", Some("hz_columns")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_columns".into(),
-            map: Some("hz_columns"),
-        },
-        // The dynamic hazard maps (DEV-2792): same shape as the static
-        // rows — the standard ruleset with the map layer driving setup
-        // and the per-turn hooks (the spiral grows one hazard every 3
-        // turns from turn 3; the scatter reveals one cell every 2 turns
-        // from turn 2). Neither map calls `Meta().Validate`, so the
-        // CLI's snake-count pre-flight stays on for them.
-        ("standard", Some("hz_spiral")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_spiral".into(),
-            map: Some("hz_spiral"),
-        },
-        ("standard", Some("hz_scatter")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_scatter".into(),
-            map: Some("hz_scatter"),
-        },
-        // The growing hazard map (DEV-2793): same shape as the static
-        // rows — the standard ruleset with the map layer driving setup
-        // and the per-turn hooks (the box grows one random side every
-        // 12 turns from turn 1). grow never calls `Meta().Validate`, so
-        // the CLI's snake-count pre-flight stays on for it.
-        ("standard", Some("hz_grow_box")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_grow_box".into(),
-            map: Some("hz_grow_box"),
-        },
-        // The expanding hazard maps (DEV-2815): same shape as the grow
-        // row — the standard ruleset with the map layer driving setup
-        // and the per-turn hooks (the box adds one full concentric
-        // ring every 20 turns from turn 1; the scatter one cell every
-        // 2). Neither map calls `Meta().Validate`, so the CLI's
-        // snake-count pre-flight stays on for them.
-        ("standard", Some("hz_expand_box")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_expand_box".into(),
-            map: Some("hz_expand_box"),
-        },
-        ("standard", Some("hz_expand_scatter")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_expand_scatter".into(),
-            map: Some("hz_expand_scatter"),
-        },
-        // The rivers-and-bridges fixed-layout maps (DEV-2797): same
-        // shape as the static hz rows — the standard ruleset with the
-        // map layer driving setup and per-turn food (never
-        // `spawn_food`). These maps own their size/player refusals
-        // (Go's `Meta().Validate`), so the CLI's snake-count pre-flight
-        // skips them (see `validate`).
-        ("standard", Some("hz_rivers_bridges")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_rivers_bridges".into(),
-            map: Some("hz_rivers_bridges"),
-        },
-        ("standard", Some("hz_rivers_bridges_lg")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_rivers_bridges_lg".into(),
-            map: Some("hz_rivers_bridges_lg"),
-        },
-        ("standard", Some("hz_rivers_bridges_xl")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_rivers_bridges_xl".into(),
-            map: Some("hz_rivers_bridges_xl"),
-        },
-        // The islands-and-bridges fixed-layout maps (DEV-2798): same
-        // shape as the rivers rows — the standard ruleset with the map
-        // layer driving setup and per-turn food (never `spawn_food`).
-        // These maps own their size/player refusals (Go's
-        // `Meta().Validate`), so the CLI's snake-count pre-flight skips
-        // them (see `validate`).
-        ("standard", Some("hz_islands_bridges")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_islands_bridges".into(),
-            map: Some("hz_islands_bridges"),
-        },
-        ("standard", Some("hz_islands_bridges_lg")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_islands_bridges_lg".into(),
-            map: Some("hz_islands_bridges_lg"),
-        },
-        // The hazard-pits map (DEV-2794): same shape as the islands
-        // rows — the standard ruleset with the map layer driving setup
-        // and the per-turn hooks (the pit fill/drain cycle). This map
-        // owns its size/player refusals (Go's `Meta().Validate`), so
-        // the CLI's snake-count pre-flight skips it (see `validate`).
-        ("standard", Some("hz_hazard_pits")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_hazard_pits".into(),
-            map: Some("hz_hazard_pits"),
-        },
-        // The healing pools map (DEV-2795): the standard ruleset with
-        // the map layer driving setup and the per-turn hooks (the
-        // periodic pool removal). Go's `SetupBoard` never calls
-        // `Meta().Validate`, so the CLI's snake-count pre-flight still
-        // runs for it (see `validate`) and its size refusal is its own
-        // text, delivered only after a successful standard setup.
-        ("standard", Some("healing_pools")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "healing_pools".into(),
-            map: Some("healing_pools"),
-        },
-        // The sinkholes map (DEV-2796): the standard ruleset with the
-        // map layer driving setup and the per-turn hooks (a stacked
-        // hazard sinkhole growing from the centre every
-        // --shrinkEveryNTurns turns, 10 when <= 0). Go's `SetupBoard`
-        // never calls `Meta().Validate`, so the CLI's snake-count
-        // pre-flight still runs for it (see `validate`) — any size and
-        // up to 16 snakes run, exactly as in Go.
-        ("standard", Some("sinkholes")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "sinkholes".into(),
-            map: Some("sinkholes"),
-        },
-        // The castle_wall fixed-layout maps (DEV-2148): the standard
-        // ruleset with the map layer driving setup (the map's own size
-        // and player-count refusals, its stacked hazard wall, its
-        // shuffled fixed starts) and per-turn food through DEV-2806's
-        // hook loop (the turn-10 start, one add per turn, the cap).
-        // Go's `SetupBoard` never calls `Meta().Validate` — its size
-        // text is its own — so the CLI's snake-count pre-flight stays
-        // on for these maps (see `validate`). Other game types,
-        // `-g wrapped` included, are DEV-2814.
-        ("standard", Some("hz_castle_wall")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_castle_wall".into(),
-            map: Some("hz_castle_wall"),
-        },
-        ("standard", Some("hz_castle_wall_lg")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_castle_wall_lg".into(),
-            map: Some("hz_castle_wall_lg"),
-        },
-        ("standard", Some("hz_castle_wall_xl")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "hz_castle_wall_xl".into(),
-            map: Some("hz_castle_wall_xl"),
-        },
-        // Solo Maze (DEV-2800): the standard ruleset with the map layer
-        // driving setup and every turn — one snake only (the map's
-        // own setup refusal); a one-snake game already gets Go's solo
-        // game-over via run_game's #147 override. Other game types,
-        // `-g solo` included, are DEV-2814.
-        // Rejected until DEV-2814 pairs map-layer maps with every game type; DEV-2814 flips these rows.
-        ("standard", Some("solo_maze")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "solo_maze".into(),
-            map: Some("solo_maze"),
-        },
-        // arcade_maze (DEV-2799): a fixed 19x21 maze; the map layer owns
-        // setup and food through DEV-2806's hook loop. `-g wrapped`
-        // pairing is DEV-2814.
-        ("standard", Some("arcade_maze")) => ResolvedGame {
-            mode: engine_core::GameMode::Standard,
-            wire_ruleset: "standard".into(),
-            wire_map: "arcade_maze".into(),
-            map: Some("arcade_maze"),
-        },
-        (g, Some(m))
-            if [
-                "standard",
-                "solo",
-                "royale",
-                "constrictor",
-                "snail_mode",
-                "wrapped",
-                "wrapped_constrictor",
-            ]
-            .contains(&g) =>
-        {
+        // DEV-2814: every Go game type pairs with every registered
+        // map, derived from the registry — a map registered later
+        // needs no row. The arm sits AFTER every literal legacy row
+        // (see the doc table: the legacy rows win), so the defaults
+        // and Go-syntax pairs keep today's engine-path behavior; the
+        // unknown-map pre-check above already refused unregistered
+        // maps, so both `ok_or_else` calls are unreachable (no
+        // `unwrap`, per CLAUDE.md).
+        (g, Some(m)) if go_game_type_mode(g).is_some() && rules::maps::get_map(m).is_some() => {
+            let mode = go_game_type_mode(g).ok_or_else(|| {
+                eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
+            })?;
+            let map = rules::maps::get_map(m).ok_or_else(|| {
+                eyre!(
+                    "map '{m}' isn't available yet (valid maps: {})",
+                    valid_maps()
+                )
+            })?;
+            ResolvedGame {
+                mode,
+                wire_ruleset: g.into(),
+                wire_map: m.into(),
+                map: Some(map.id()),
+            }
+        }
+        // Only snail_mode reaches this guard: Go game types with
+        // registered maps resolve in the registry arm above, and
+        // unregistered maps already failed the pre-check.
+        ("snail_mode", Some(m)) => {
             return Err(invalid_pair(m));
         }
         (g, _) => return Err(unknown_gametype(g)),
@@ -590,178 +426,63 @@ mod tests {
                 "empty",
                 None,
             ),
+            // DEV-2814: a handful of Go-type rows (the full
+            // id x gametype matrix is derived in
+            // every_registered_map_pairs_with_every_go_game_type).
             (
-                "standard",
-                Some("hz_inner_wall"),
-                GameMode::Standard,
-                "standard",
-                "hz_inner_wall",
-                Some("hz_inner_wall"),
-            ),
-            (
-                "standard",
-                Some("hz_rings"),
-                GameMode::Standard,
-                "standard",
-                "hz_rings",
-                Some("hz_rings"),
-            ),
-            (
-                "standard",
-                Some("hz_columns"),
-                GameMode::Standard,
-                "standard",
-                "hz_columns",
-                Some("hz_columns"),
-            ),
-            (
-                "standard",
-                Some("hz_spiral"),
-                GameMode::Standard,
-                "standard",
-                "hz_spiral",
-                Some("hz_spiral"),
-            ),
-            (
-                "standard",
-                Some("hz_scatter"),
-                GameMode::Standard,
-                "standard",
-                "hz_scatter",
-                Some("hz_scatter"),
-            ),
-            (
-                "standard",
-                Some("hz_grow_box"),
-                GameMode::Standard,
-                "standard",
-                "hz_grow_box",
-                Some("hz_grow_box"),
-            ),
-            (
-                "standard",
-                Some("hz_expand_box"),
-                GameMode::Standard,
-                "standard",
-                "hz_expand_box",
-                Some("hz_expand_box"),
-            ),
-            (
-                "standard",
-                Some("hz_expand_scatter"),
-                GameMode::Standard,
-                "standard",
-                "hz_expand_scatter",
-                Some("hz_expand_scatter"),
-            ),
-            (
-                "standard",
-                Some("hz_rivers_bridges"),
-                GameMode::Standard,
-                "standard",
-                "hz_rivers_bridges",
-                Some("hz_rivers_bridges"),
-            ),
-            (
-                "standard",
-                Some("hz_rivers_bridges_lg"),
-                GameMode::Standard,
-                "standard",
-                "hz_rivers_bridges_lg",
-                Some("hz_rivers_bridges_lg"),
-            ),
-            (
-                "standard",
-                Some("hz_rivers_bridges_xl"),
-                GameMode::Standard,
-                "standard",
-                "hz_rivers_bridges_xl",
-                Some("hz_rivers_bridges_xl"),
-            ),
-            (
-                "standard",
+                "wrapped",
                 Some("hz_islands_bridges"),
-                GameMode::Standard,
-                "standard",
+                GameMode::Wrapped,
+                "wrapped",
                 "hz_islands_bridges",
                 Some("hz_islands_bridges"),
             ),
             (
+                "royale",
+                Some("standard"),
+                GameMode::Royale,
+                "royale",
                 "standard",
-                Some("hz_islands_bridges_lg"),
-                GameMode::Standard,
-                "standard",
-                "hz_islands_bridges_lg",
-                Some("hz_islands_bridges_lg"),
+                Some("standard"),
             ),
             (
-                "standard",
-                Some("hz_hazard_pits"),
-                GameMode::Standard,
-                "standard",
-                "hz_hazard_pits",
-                Some("hz_hazard_pits"),
+                "wrapped_constrictor",
+                Some("hz_inner_wall"),
+                GameMode::WrappedConstrictor,
+                "wrapped_constrictor",
+                "hz_inner_wall",
+                Some("hz_inner_wall"),
             ),
             (
-                "standard",
-                Some("healing_pools"),
-                GameMode::Standard,
-                "standard",
-                "healing_pools",
-                Some("healing_pools"),
-            ),
-            (
-                "standard",
-                Some("sinkholes"),
-                GameMode::Standard,
-                "standard",
-                "sinkholes",
-                Some("sinkholes"),
-            ),
-            (
-                "standard",
-                Some("hz_castle_wall"),
-                GameMode::Standard,
-                "standard",
-                "hz_castle_wall",
-                Some("hz_castle_wall"),
-            ),
-            (
-                "standard",
-                Some("hz_castle_wall_lg"),
-                GameMode::Standard,
-                "standard",
-                "hz_castle_wall_lg",
-                Some("hz_castle_wall_lg"),
-            ),
-            (
-                "standard",
-                Some("hz_castle_wall_xl"),
-                GameMode::Standard,
-                "standard",
-                "hz_castle_wall_xl",
-                Some("hz_castle_wall_xl"),
-            ),
-            (
-                "standard",
+                "solo",
                 Some("solo_maze"),
-                GameMode::Standard,
-                "standard",
+                GameMode::Solo,
+                "solo",
                 "solo_maze",
                 Some("solo_maze"),
             ),
             (
-                "standard",
-                Some("arcade_maze"),
-                GameMode::Standard,
-                "standard",
-                "arcade_maze",
-                Some("arcade_maze"),
+                "wrapped",
+                Some("royale"),
+                GameMode::Wrapped,
+                "wrapped",
+                "royale",
+                Some("royale"),
+            ),
+            (
+                "royale",
+                Some("empty"),
+                GameMode::Royale,
+                "royale",
+                "empty",
+                Some("empty"),
             ),
         ];
-        // 37 rows: the table in the plan counts `-m` omitted and the row
-        // default as separate accepted inputs.
-        assert_eq!(expected.len(), 37);
+        // 22 rows: the plan counts `-m` omitted and the row default as
+        // separate accepted inputs (16 legacy rows), plus six of the
+        // DEV-2814 registry-arm rows (the full matrix is derived in
+        // `every_registered_map_pairs_with_every_go_game_type`).
+        assert_eq!(expected.len(), 22);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -773,76 +494,17 @@ mod tests {
 
     #[test]
     fn invalid_pairs_are_rejected_with_the_full_message() {
+        // DEV-2814 flipped every map-layer and legacy-pair row into the
+        // registry arm (sanctioned edits); only `snail_mode` pairs with
+        // other maps still refuse — it is an arena map alias, not a Go
+        // game type.
         for (g, m) in [
-            ("royale", "standard"),
-            ("solo", "royale"),
-            ("constrictor", "standard"),
             ("snail_mode", "royale"),
-            ("solo", "empty"),
-            ("wrapped", "royale"),
-            ("wrapped", "empty"),
-            ("wrapped_constrictor", "standard"),
-            ("solo", "hz_inner_wall"),
-            ("royale", "hz_rings"),
-            ("royale", "hz_rivers_bridges"),
-            ("solo", "hz_rivers_bridges_xl"),
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows. (`wrapped` is a
-            // valid gametype post-DEV-2145 — this row trips the
-            // invalid-pair arm, not the unknown-gametype arm.)
-            ("royale", "hz_islands_bridges"),
-            ("solo", "hz_islands_bridges_lg"),
-            ("wrapped", "hz_islands_bridges"),
-            // DEV-2794: hazard_pits carries the same DEV-2814 gate.
-            ("solo", "hz_hazard_pits"),
-            ("royale", "hz_hazard_pits"),
-            ("wrapped", "hz_hazard_pits"),
-            // DEV-2795: healing_pools carries the same DEV-2814 gate.
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows.
-            ("solo", "healing_pools"),
-            ("royale", "healing_pools"),
-            // DEV-2796: sinkholes carries the same DEV-2814 gate.
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows.
-            ("solo", "sinkholes"),
-            ("royale", "sinkholes"),
-            // DEV-2148: castle_wall carries the same DEV-2814 gate.
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows.
-            ("solo", "hz_castle_wall"),
-            ("royale", "hz_castle_wall_lg"),
-            ("constrictor", "hz_castle_wall_xl"),
             ("snail_mode", "hz_castle_wall"),
-            ("wrapped", "hz_castle_wall"),
-            ("wrapped_constrictor", "hz_castle_wall_lg"),
-            // DEV-2800: solo_maze carries the same DEV-2814 gate.
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows.
-            ("solo", "solo_maze"),
-            ("royale", "solo_maze"),
-            ("constrictor", "solo_maze"),
             ("snail_mode", "solo_maze"),
-            ("wrapped", "solo_maze"),
-            ("wrapped_constrictor", "solo_maze"),
-            // DEV-2799: arcade_maze carries the same DEV-2814 gate.
-            // Rejected until DEV-2814 pairs map-layer maps with every
-            // game type; DEV-2814 flips these rows.
-            ("solo", "arcade_maze"),
-            ("royale", "arcade_maze"),
-            ("constrictor", "arcade_maze"),
             ("snail_mode", "arcade_maze"),
-            ("wrapped", "arcade_maze"),
-            ("wrapped_constrictor", "arcade_maze"),
-            // DEV-2793: grow_box carries the same DEV-2814 gate.
-            ("solo", "hz_grow_box"),
-            // DEV-2815: expand_box and expand_scatter carry the same
-            // DEV-2814 gate.
-            ("royale", "hz_expand_box"),
-            ("constrictor", "hz_expand_scatter"),
-            // DEV-2792: spiral and scatter carry the same DEV-2814 gate.
-            ("solo", "hz_spiral"),
-            ("royale", "hz_scatter"),
+            ("snail_mode", "hz_islands_bridges"),
+            ("snail_mode", "standard"),
         ] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
@@ -867,6 +529,70 @@ mod tests {
                      hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze, arcade_maze"
                 ),
                 "{g} {m}: {err}"
+            );
+        }
+    }
+
+    /// Every registered map pairs with every Go game type (DEV-2814's
+    /// registry arm): resolution succeeds with that game type's mode
+    /// and the map's id, except the pairs the literal legacy rows own
+    /// (they stay on the engine path with their table modes and
+    /// `map: None`) and any pair a real divergence forced the runner to
+    /// refuse (none today).
+    #[test]
+    fn every_registered_map_pairs_with_every_go_game_type() {
+        const REFUSED_LEGACY_PAIRS: &[(&str, &str)] = &[];
+        const LITERAL_ROWS: [(&str, &str, GameMode); 8] = [
+            ("standard", "standard", GameMode::Standard),
+            ("solo", "standard", GameMode::Solo),
+            ("royale", "royale", GameMode::Royale),
+            ("standard", "royale", GameMode::Royale),
+            ("standard", "snail_mode", GameMode::SnailMode),
+            ("constrictor", "empty", GameMode::Constrictor),
+            ("wrapped", "standard", GameMode::Wrapped),
+            ("wrapped_constrictor", "empty", GameMode::WrappedConstrictor),
+        ];
+        for id in rules::maps::ids() {
+            for g in GO_GAME_TYPES {
+                let resolved = match resolve_mode(g, Some(id)) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        assert!(
+                            REFUSED_LEGACY_PAIRS.contains(&(g, id)),
+                            "{g} + {id}: unexpectedly refused: {e}"
+                        );
+                        continue;
+                    }
+                };
+                if let Some((_, _, mode)) = LITERAL_ROWS
+                    .iter()
+                    .find(|row| row.0 == g && row.1 == id)
+                    .copied()
+                {
+                    assert_eq!(
+                        resolved.map, None,
+                        "{g} + {id}: the literal legacy row owns this pair"
+                    );
+                    assert_eq!(resolved.mode, mode, "{g} + {id}");
+                } else {
+                    assert_eq!(resolved.mode, go_game_type_mode(g).unwrap(), "{g} + {id}");
+                    assert_eq!(resolved.map, Some(id), "{g} + {id}");
+                    assert_eq!(resolved.wire_ruleset, g, "{g} + {id}");
+                    assert_eq!(resolved.wire_map, id, "{g} + {id}");
+                }
+            }
+        }
+    }
+
+    /// `GO_GAME_TYPES` is the single list of the six names; the
+    /// hand-maintained `VALID_GAMETYPES` error string must carry every
+    /// one of them (the string cannot drift from the list).
+    #[test]
+    fn go_game_types_list_matches_the_error_string() {
+        for g in GO_GAME_TYPES {
+            assert!(
+                VALID_GAMETYPES.contains(g),
+                "{g} is missing from VALID_GAMETYPES"
             );
         }
     }
