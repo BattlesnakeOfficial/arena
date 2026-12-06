@@ -257,19 +257,57 @@ fn food_order(map_id: &str) -> FoodOrder {
     }
 }
 
+/// How a fixture's hazards are compared (DEV-2795). `Multiset` = the
+/// default rule (sorted multiset every frame — Go's hazard order is
+/// nondeterministic for snail, which decays by iterating a Go map).
+/// `Ordered` = exact order on every frame. `OrderedThroughThenInvariants`
+/// = exact order for frames with `turn <= through_turn`, then removal
+/// invariants instead (healing_pools: Go removes pools with its
+/// unseeded global `math/rand`, which no Rust stream can match — see
+/// [`healing_pool_invariants`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HazardCheck {
+    Multiset,
+    Ordered,
+    OrderedThroughThenInvariants { through_turn: i32 },
+}
+
+fn hazard_check(fixture: &FixtureJson) -> HazardCheck {
+    match fixture.map.as_str() {
+        "healing_pools" => {
+            // 7x7 lays one pool, so Go's `Intn(1)` is 0 on both sides —
+            // exact on every frame. The multi-pool sizes are exact
+            // only through the first removal (Go's unseeded global
+            // `math/rand` picks the pool past it).
+            if fixture.frames[0].hazards.len() <= 1 {
+                HazardCheck::Ordered
+            } else {
+                HazardCheck::OrderedThroughThenInvariants {
+                    through_turn: fixture.settings.shrink_every_n_turns,
+                }
+            }
+        }
+        _ => HazardCheck::Multiset,
+    }
+}
+
 /// Compare one driver frame against one fixture frame, returning the
 /// mismatches (empty = equal). Food compares per the map's
 /// [`FoodOrder`] (rivers/islands: multiset); snakes and the issued moves
-/// compare exactly; hazards compare as a multiset (Go's hazard order
-/// is nondeterministic — snail decays by iterating a Go map), with the
-/// family maps' ordered hazard equality asserted separately in
-/// [`driver_matches_fixture`].
+/// compare exactly; hazards compare per the map's [`HazardCheck`] —
+/// multiset by default, exact order for healing_pools (every frame on
+/// 7x7, and through the first removal elsewhere; past it Go's unseeded
+/// global `math/rand` picks the pool, so those frames defer to the
+/// removal invariants `driver_matches_fixture` runs on both sides),
+/// with the family maps' ordered hazard equality asserted separately
+/// in [`driver_matches_fixture`].
 fn compare_frame(
     frame_no: usize,
     actual: &BoardState,
     moves: &[SnakeMove],
     expected: &FrameJson,
     food_order: FoodOrder,
+    hazard_check: HazardCheck,
 ) -> Vec<String> {
     let mut mismatches = Vec::new();
 
@@ -315,14 +353,33 @@ fn compare_frame(
         ));
     }
 
-    let mut actual_hazards: Vec<(i32, i32)> = actual.hazards.iter().map(|p| (p.x, p.y)).collect();
-    let mut expected_hazards: Vec<(i32, i32)> =
-        expected.hazards.iter().map(|p| (p.x, p.y)).collect();
-    actual_hazards.sort();
-    expected_hazards.sort();
-    if actual_hazards != expected_hazards {
+    let actual_hazards: Vec<(i32, i32)> = actual.hazards.iter().map(|p| (p.x, p.y)).collect();
+    let expected_hazards: Vec<(i32, i32)> = expected.hazards.iter().map(|p| (p.x, p.y)).collect();
+    let hazards_equal = match hazard_check {
+        HazardCheck::Multiset => {
+            let mut a = actual_hazards.clone();
+            let mut e = expected_hazards.clone();
+            a.sort_unstable();
+            e.sort_unstable();
+            a == e
+        }
+        HazardCheck::Ordered => actual_hazards == expected_hazards,
+        HazardCheck::OrderedThroughThenInvariants { through_turn } => {
+            // Past the boundary Go's unseeded global `math/rand` picks
+            // which pool goes — not reproducible in Rust. Those frames
+            // are checked by `healing_pool_invariants` (run on BOTH
+            // sides by `driver_matches_fixture`) instead, so this
+            // comparison treats them as equal.
+            expected.turn > through_turn || actual_hazards == expected_hazards
+        }
+    };
+    if !hazards_equal {
+        let kind = match hazard_check {
+            HazardCheck::Multiset => "multiset",
+            HazardCheck::Ordered | HazardCheck::OrderedThroughThenInvariants { .. } => "order",
+        };
         mismatches.push(format!(
-            "frame {frame_no}: hazards (multiset) {actual_hazards:?} != {expected_hazards:?}"
+            "frame {frame_no}: hazards ({kind}) {actual_hazards:?} != {expected_hazards:?}"
         ));
     }
 
@@ -483,6 +540,7 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
         mismatches.push(format!("stopped {stopped:?} != {:?}", fixture.stopped));
     }
     let order = food_order(&fixture.map);
+    let check = hazard_check(fixture);
     for ((turn, actual, moves), expected) in selected.iter().zip(&fixture.frames) {
         mismatches.extend(compare_frame(
             *turn as usize,
@@ -490,7 +548,69 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             moves,
             expected,
             order,
+            check,
         ));
+    }
+
+    // healing_pools: past the ordered boundary (`turn == shrink`),
+    // Go's unseeded global `math/rand` picks which pool goes, so the
+    // hazard comparison defers to the removal invariants — run on
+    // BOTH sides (Go's frames and the driver's), so the Rust port's
+    // removals are proven to satisfy the same law Go's do. Snakes and
+    // food stay exact on every frame (compared above), which only
+    // works because no living snake touches a pool past the boundary
+    // — the precondition below checks that on the GO frames rather
+    // than assuming it (if it ever fires, shorten the fixture's
+    // `-turns` to `shrink`; never relax the snake comparison).
+    if let HazardCheck::OrderedThroughThenInvariants { through_turn } = check {
+        let shrink = fixture.settings.shrink_every_n_turns;
+        let setup_pools: Vec<Point> = fixture.frames[0]
+            .hazards
+            .iter()
+            .map(|p| Point::new(p.x, p.y))
+            .collect();
+
+        for frame in &fixture.frames {
+            if frame.turn > through_turn {
+                for snake in &frame.snakes {
+                    if snake.eliminated_cause.is_empty() {
+                        let head = Point::new(snake.body[0].x, snake.body[0].y);
+                        assert!(
+                            !setup_pools.contains(&head),
+                            "fixture {}: a living snake's head {head:?} sits on a setup \
+                             pool at turn {} — past the exactness boundary the \
+                             snake/food comparison needs a pool-free game; shorten \
+                             the fixture's -turns to the shrink value",
+                            fixture.map,
+                            frame.turn
+                        );
+                    }
+                }
+            }
+        }
+
+        let go_hazards: Vec<Vec<Point>> = fixture
+            .frames
+            .iter()
+            .map(|f| f.hazards.iter().map(|p| Point::new(p.x, p.y)).collect())
+            .collect();
+        let go_turns: Vec<i32> = fixture.frames.iter().map(|f| f.turn).collect();
+        mismatches.extend(
+            healing_pool_invariants(&go_hazards, &go_turns, shrink, &setup_pools)
+                .into_iter()
+                .map(|m| format!("go frames: {m}")),
+        );
+
+        let driver_hazards: Vec<Vec<Point>> = selected
+            .iter()
+            .map(|(_, board, _)| board.hazards.clone())
+            .collect();
+        let driver_turns: Vec<i32> = selected.iter().map(|(turn, _, _)| *turn).collect();
+        mismatches.extend(
+            healing_pool_invariants(&driver_hazards, &driver_turns, shrink, &setup_pools)
+                .into_iter()
+                .map(|m| format!("driver frames: {m}")),
+        );
     }
 
     // The family maps' (rivers/islands) hazard lists are static and laid
@@ -507,6 +627,81 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             }
         }
     }
+    mismatches
+}
+
+/// The healing_pools removal law (DEV-2795), checked on both the Go
+/// fixture's frames and the driver's past the ordered boundary: on
+/// every consecutive frame pair whose later frame has
+/// `turn > shrink`, a removal turn (`removal_turn = turn − 1` with
+/// `removal_turn > 0 && removal_turn % shrink == 0` and a non-empty
+/// previous list) drops the count by exactly one and keeps the
+/// survivors a subset of the previous pools; any other pair is
+/// unchanged; every frame's hazards are setup pools; and a final
+/// frame past `shrink × pools` has no hazards at all. Returns the
+/// mismatches like the field-keyed comparator (empty = the law
+/// holds).
+fn healing_pool_invariants(
+    hazards: &[Vec<Point>],
+    turns: &[i32],
+    shrink: i32,
+    setup_pools: &[Point],
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+
+    for (frame, turn) in hazards.iter().zip(turns) {
+        for p in frame {
+            if !setup_pools.contains(p) {
+                mismatches.push(format!("turn {turn}: hazard {p:?} is not a setup pool"));
+            }
+        }
+    }
+
+    for i in 1..hazards.len() {
+        let (prev, cur) = (&hazards[i - 1], &hazards[i]);
+        let cur_turn = turns[i];
+        if cur_turn <= shrink {
+            // Exact-compared by `compare_frame` already.
+            continue;
+        }
+        let removal_turn = cur_turn - 1;
+        if removal_turn > 0 && removal_turn % shrink == 0 && !prev.is_empty() {
+            if cur.len() != prev.len() - 1 {
+                mismatches.push(format!(
+                    "turn {cur_turn}: a removal turn must drop the count by exactly one \
+                     ({} -> {})",
+                    prev.len(),
+                    cur.len()
+                ));
+            }
+            if !cur.iter().all(|p| prev.contains(p)) {
+                mismatches.push(format!(
+                    "turn {cur_turn}: survivors must be a subset of the previous pools"
+                ));
+            }
+        } else {
+            let mut a = cur.clone();
+            let mut e = prev.clone();
+            a.sort_unstable();
+            e.sort_unstable();
+            if a != e {
+                mismatches.push(format!(
+                    "turn {cur_turn}: hazards changed off the removal schedule"
+                ));
+            }
+        }
+    }
+
+    let pools = setup_pools.len() as i32;
+    if let Some(&last_turn) = turns.last()
+        && last_turn > shrink * pools
+        && !hazards.last().is_some_and(|h| h.is_empty())
+    {
+        mismatches.push(format!(
+            "turn {last_turn}: past shrink x {pools} turns the board must have no pools"
+        ));
+    }
+
     mismatches
 }
 
@@ -534,6 +729,22 @@ fn go_fixture_files_match_the_driver() {
         files.as_slice(),
         [
             "empty_11x11_min.json",
+            "healing_pools_11x11_12snakes_setup_min.json",
+            "healing_pools_11x11_max.json",
+            "healing_pools_11x11_min.json",
+            "healing_pools_11x11_setup_max.json",
+            "healing_pools_11x11_setup_min.json",
+            "healing_pools_19x19_16snakes_min.json",
+            "healing_pools_19x19_16snakes_setup_min.json",
+            "healing_pools_19x19_max.json",
+            "healing_pools_19x19_min.json",
+            "healing_pools_19x19_setup_max.json",
+            "healing_pools_19x19_setup_min.json",
+            "healing_pools_7x7_9snakes_setup_min.json",
+            "healing_pools_7x7_max.json",
+            "healing_pools_7x7_min.json",
+            "healing_pools_7x7_setup_max.json",
+            "healing_pools_7x7_setup_min.json",
             "hz_columns_11x11_max.json",
             "hz_columns_11x11_min.json",
             "hz_columns_11x11_setup_min.json",
@@ -690,7 +901,72 @@ fn go_fixture_files_match_the_driver() {
             "hz_rivers_bridges_xl_25x25_4snakes_max.json",
             "hz_rivers_bridges_xl_25x25_4snakes_setup_max.json",
             "hz_rivers_bridges_xl_25x25_4snakes_setup_min.json",
+            "hz_scatter_11x11_30t_min.json",
+            "hz_scatter_11x11_game_max.json",
+            "hz_scatter_11x11_game_min.json",
+            "hz_scatter_11x11_hooks_max.json",
+            "hz_scatter_11x11_hooks_min.json",
+            "hz_scatter_11x19_30t_min.json",
+            "hz_scatter_11x19_hooks_max.json",
+            "hz_scatter_11x19_hooks_min.json",
+            "hz_scatter_13x13_30t_min.json",
+            "hz_scatter_15x15_30t_min.json",
+            "hz_scatter_17x17_30t_min.json",
+            "hz_scatter_19x11_30t_min.json",
+            "hz_scatter_19x11_hooks_max.json",
+            "hz_scatter_19x11_hooks_min.json",
+            "hz_scatter_19x19_30t_min.json",
+            "hz_scatter_21x21_30t_min.json",
+            "hz_scatter_23x23_30t_min.json",
+            "hz_scatter_25x25_30t_min.json",
+            "hz_scatter_7x7_30t_min.json",
+            "hz_scatter_7x7_hooks_max.json",
+            "hz_scatter_7x7_hooks_min.json",
+            "hz_scatter_7x7_long_max.json",
+            "hz_scatter_7x7_long_min.json",
+            "hz_scatter_8x8_30t_min.json",
+            "hz_scatter_9x9_30t_min.json",
+            "hz_spiral_11x11_30t_min.json",
+            "hz_spiral_11x11_game_max.json",
+            "hz_spiral_11x11_game_min.json",
+            "hz_spiral_11x11_hooks_max.json",
+            "hz_spiral_11x11_hooks_min.json",
+            "hz_spiral_11x19_30t_min.json",
+            "hz_spiral_11x19_hooks_max.json",
+            "hz_spiral_11x19_hooks_min.json",
+            "hz_spiral_13x13_30t_min.json",
+            "hz_spiral_15x15_30t_min.json",
+            "hz_spiral_17x17_30t_min.json",
+            "hz_spiral_19x11_30t_min.json",
+            "hz_spiral_19x11_hooks_max.json",
+            "hz_spiral_19x11_hooks_min.json",
+            "hz_spiral_19x19_30t_min.json",
+            "hz_spiral_20x20_30t_min.json",
+            "hz_spiral_21x21_30t_min.json",
+            "hz_spiral_23x23_30t_min.json",
+            "hz_spiral_25x25_30t_min.json",
+            "hz_spiral_7x7_30t_min.json",
+            "hz_spiral_7x7_hooks_max.json",
+            "hz_spiral_7x7_hooks_min.json",
+            "hz_spiral_7x7_long_max.json",
+            "hz_spiral_7x7_long_min.json",
+            "hz_spiral_8x8_30t_min.json",
+            "hz_spiral_9x9_30t_min.json",
             "royale_11x11_min.json",
+            "sinkholes_11x11_shrink25_min.json",
+            "sinkholes_11x11_shrink3_max.json",
+            "sinkholes_11x11_shrink3_min.json",
+            "sinkholes_11x19_hooks_min.json",
+            "sinkholes_19x11_hooks_max.json",
+            "sinkholes_19x11_hooks_min.json",
+            "sinkholes_19x19_hooks_min.json",
+            "sinkholes_19x19_shrink3_max.json",
+            "sinkholes_19x19_shrink3_min.json",
+            "sinkholes_5x5_hooks_min.json",
+            "sinkholes_7x7_shrink0_min.json",
+            "sinkholes_7x7_shrink3_max.json",
+            "sinkholes_7x7_shrink3_min.json",
+            "sinkholes_8x8_shrink1_min.json",
             "snail_mode_11x11_min.json",
             "standard_11x11_12snakes_min.json",
             "standard_11x11_max.json",
@@ -1026,8 +1302,81 @@ fn fixture_comparator_discriminates() {
         "an appended hazard must be reported: {mismatches:?}"
     );
 
-    // And the unperturbed grow fixture is clean (both sides of every
-    // guard above).
+    // DEV-2795 discrimination — the healing_pools ordered check and
+    // removal invariants: (a) a swapped hazard ORDER inside the exact
+    // window must fail the ordered check; (b) a re-added pool past the
+    // boundary must fail the removal invariants (the frame comparator
+    // skips hazards there, so the invariants are the only police);
+    // (c) a double removal on a removal frame must fail them too.
+    // Each perturbation lands on a predicate the pristine fixture
+    // exercises (checked, never assumed).
+    let name = "healing_pools_19x19_min.json";
+
+    // (a) Swap two hazard entries at a frame inside the exact window
+    // (turn 5 < 10, four pools on board).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame5 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 5)
+        .expect("the 19x19 game must reach turn 5");
+    assert_eq!(
+        frame5.hazards.len(),
+        4,
+        "four pools before the first removal"
+    );
+    frame5.hazards.swap(0, 1);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("hazards (order)")),
+        "a swapped hazard order inside the exact window must be reported: {mismatches:?}"
+    );
+
+    // (b) Re-add a removed pool at frame 11 (the first frame past the
+    // boundary): the count must be one below frame 10's, not equal.
+    let mut fixture = load_fixture(&dir.join(name));
+    let readd = fixture.frames[0].hazards[0];
+    let frame11 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 11)
+        .expect("the 19x19 game must reach turn 11");
+    assert_eq!(frame11.hazards.len(), 3, "one pool removed at frame 11");
+    frame11.hazards.push(readd);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches
+            .iter()
+            .any(|m| m.contains("must drop the count by exactly one")),
+        "a re-added pool past the boundary must be reported: {mismatches:?}"
+    );
+
+    // (c) Remove two pools at the removal frame (3 -> 1).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame11 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 11)
+        .expect("the 19x19 game must reach turn 11");
+    frame11.hazards.pop();
+    frame11.hazards.pop();
+    assert_eq!(frame11.hazards.len(), 1);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches
+            .iter()
+            .any(|m| m.contains("must drop the count by exactly one")),
+        "a double removal on a removal frame must be reported: {mismatches:?}"
+    );
+
+    // And the unperturbed healing_pools fixture is clean (both sides
+    // of every guard above).
+    let pristine_healing = load_fixture(&dir.join(name));
+    assert!(driver_matches_fixture(&pristine_healing).is_empty());
+
+    // And the unperturbed grow hooks fixture is clean too (DEV-2795
+    // review carryover — the pristine side of the DEV-2793 guards
+    // above; `pristine` is that block's binding).
     assert!(driver_matches_fixture(&pristine).is_empty());
 }
 
@@ -1926,6 +2275,874 @@ fn fixtures_cover_their_event_classes() {
     let sixteen = load_fixture(&dir.join("hz_expand_scatter_19x19_16snakes_min.json"));
     assert_eq!(sixteen.stopped, "turn_limit");
     assert_eq!(sixteen.frames[0].snakes.len(), 16);
+
+    // DEV-2792 event classes — the dynamic hazard maps (checked
+    // against the loaded fixture JSON like the blocks above, so a
+    // generator regression can't silently degrade the set):
+    //
+    // Every frame-lookup helper fails loudly when the frame is
+    // missing (a silently-absent frame would be a vacuous pass).
+    fn frame_at<'a>(file: &str, fixture: &'a FixtureJson, k: i32) -> &'a FrameJson {
+        fixture
+            .frames
+            .iter()
+            .find(|f| f.turn == k)
+            .unwrap_or_else(|| {
+                panic!(
+                    "fixture {file} ended at turn {} before the asserted turn {k}",
+                    fixture.frames.last().unwrap().turn
+                )
+            })
+    }
+
+    // The 27 sweep/any-size fixtures (20 square sweep + 7 any-size):
+    // frame 0 starts clean (dynamic maps lay no hazards at setup),
+    // the first-spawn frame carries exactly 1 hazard (turn 3 spiral /
+    // turn 2 scatter), and the hazard count is non-decreasing,
+    // increases only on schedule turns, and by at most 1 per step.
+    // Go's recorded truth, kept as truth: the two non-square SPIRAL
+    // games (19x11, 11x19) die in a mutual head-collision at turn 2 —
+    // before the first spawn — so their pin is the turn-2 frame still
+    // being clean plus `game_over` at exactly turn 2 (never a silent
+    // skip of the turn-3 assertion).
+    let sweep_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| {
+            (f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_")) && f.contains("_30t_min")
+        })
+        .collect();
+    let mut sweep_files = sweep_files;
+    sweep_files.sort();
+    assert_eq!(
+        sweep_files.len(),
+        27,
+        "expected 27 dynamic-map sweep fixtures (20 sweep + 7 any-size)"
+    );
+    for file in &sweep_files {
+        let fixture = load_fixture(&dir.join(file));
+        let final_turn = fixture.frames.last().unwrap().turn;
+        let is_spiral = file.starts_with("hz_spiral_");
+        let first_spawn = if is_spiral { 3 } else { 2 };
+
+        assert!(
+            fixture.frames[0].hazards.is_empty(),
+            "{file}: dynamic maps start clean — no hazards at setup"
+        );
+
+        if final_turn >= first_spawn {
+            assert_eq!(
+                frame_at(file, &fixture, first_spawn).hazards.len(),
+                1,
+                "{file}: the first-spawn frame (turn {first_spawn})"
+            );
+        } else {
+            assert_eq!(fixture.stopped, "game_over", "{file}");
+            assert_eq!(final_turn, first_spawn - 1, "{file}");
+            assert!(
+                frame_at(file, &fixture, final_turn).hazards.is_empty(),
+                "{file}: no hazards before the first spawn turn"
+            );
+        }
+
+        let period = if is_spiral { 3 } else { 2 };
+        for pair in fixture.frames.windows(2) {
+            let (before, after) = (&pair[0], &pair[1]);
+            assert!(
+                after.hazards.len() >= before.hazards.len(),
+                "{file} frame {}: hazard count dropped",
+                after.turn
+            );
+            let grew = after.hazards.len() > before.hazards.len();
+            assert!(
+                !grew || after.turn % period == 0,
+                "{file} frame {}: hazard count grew off-schedule \
+                 ({} -> {})",
+                after.turn,
+                before.hazards.len(),
+                after.hazards.len()
+            );
+            assert!(
+                after.hazards.len() - before.hazards.len() <= 1,
+                "{file} frame {}: more than one hazard in a step",
+                after.turn
+            );
+        }
+    }
+
+    // The long fixtures (hazard damage 0, 105/98 turns on 7x7):
+    // spiral long min ends game_over at turn 100 with 33 hazards
+    // (center + rings 0–1 complete + ring 2's first 8 on-board
+    // squares — both snakes eliminated by the hazard stage, cause
+    // `hazard` at health 0); spiral long max stalls at exactly 25
+    // hazards from turn 75 — the off-board skip event: under MaxRand
+    // the start (4,4) puts ring 2's entire top row and right column
+    // off the 7x7 board, so every reachable ring-2 schedule turn
+    // (78–99) produces no new hazard; the scatter longs run to the
+    // turn limit at 98 with exactly 49 = W·H hazards, unique,
+    // on-board (the complete fill).
+    let spiral_long_min = load_fixture(&dir.join("hz_spiral_7x7_long_min.json"));
+    assert_eq!(spiral_long_min.stopped, "game_over");
+    assert_eq!(spiral_long_min.frames.last().unwrap().turn, 100);
+    let long_min_count = spiral_long_min.frames.last().unwrap().hazards.len();
+    assert!(
+        long_min_count > 25,
+        "spiral_long_min: ring 2's on-board adds must happen (got {long_min_count})"
+    );
+    assert_eq!(long_min_count, 33, "spiral_long_min: Go's recorded count");
+
+    let spiral_long_max = load_fixture(&dir.join("hz_spiral_7x7_long_max.json"));
+    assert_eq!(spiral_long_max.stopped, "game_over");
+    assert_eq!(spiral_long_max.frames.last().unwrap().turn, 100);
+    for f in &spiral_long_max.frames {
+        if f.turn >= 75 {
+            assert_eq!(
+                f.hazards.len(),
+                25,
+                "spiral_long_max frame {}: the off-board skip broke the stall at 25",
+                f.turn
+            );
+        }
+    }
+
+    for name in [
+        "hz_scatter_7x7_long_min.json",
+        "hz_scatter_7x7_long_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+        assert_eq!(fixture.frames.last().unwrap().turn, 98, "{name}");
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.hazards.len(), 49, "{name}: the complete fill");
+        let on_board: BTreeSet<(i32, i32)> = last.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(on_board.len(), 49, "{name}: unique on-board fill");
+    }
+
+    // The game fixtures: each Min game ends game_over with at least
+    // one elimination; the scatter Max game runs to the turn limit
+    // with BOTH snakes alive (expected under MaxRand — the chance
+    // roll fires every turn, food covers the board, the snakes keep
+    // eating; do not require eliminations from the max games); and
+    // across the two Min games at least one elimination carries
+    // cause `hazard` (the EliminationCause::Hazard -> "hazard"
+    // go_slug mapping pinned through fixtures).
+    for name in [
+        "hz_spiral_11x11_game_min.json",
+        "hz_scatter_11x11_game_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "game_over", "{name}");
+        assert!(
+            fixture
+                .frames
+                .iter()
+                .any(|f| f.snakes.iter().any(|s| !s.eliminated_cause.is_empty())),
+            "{name}: at least one snake must be eliminated"
+        );
+    }
+    let scatter_game_max = load_fixture(&dir.join("hz_scatter_11x11_game_max.json"));
+    assert_eq!(scatter_game_max.stopped, "turn_limit");
+    assert_eq!(scatter_game_max.frames.last().unwrap().turn, 60);
+    assert!(
+        scatter_game_max
+            .frames
+            .last()
+            .unwrap()
+            .snakes
+            .iter()
+            .all(|s| s.eliminated_cause.is_empty()),
+        "scatter_game_max: both snakes stay alive under MaxRand"
+    );
+    assert_eq!(
+        scatter_game_max.frames.last().unwrap().hazards.len(),
+        30,
+        "scatter_game_max: Go's recorded hazard count"
+    );
+    let min_game_hazard_death = [
+        "hz_spiral_11x11_game_min.json",
+        "hz_scatter_11x11_game_min.json",
+    ]
+    .iter()
+    .any(|name| {
+        let fixture = load_fixture(&dir.join(name));
+        fixture
+            .frames
+            .iter()
+            .any(|f| f.snakes.iter().any(|s| s.eliminated_cause == "hazard"))
+    });
+    assert!(
+        min_game_hazard_death,
+        "the dynamic-map Min games must contain at least one hazard elimination"
+    );
+
+    // Every frame of every new fixture keeps all hazards on-board
+    // (the spiral filters with `is_on_board`, the scatter indexes the
+    // board's own cells — a violation is a port bug).
+    let new_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_"))
+        .collect();
+    let mut new_files = new_files;
+    new_files.sort();
+    assert_eq!(new_files.len(), 51, "expected 51 DEV-2792 fixtures");
+    for file in &new_files {
+        let fixture = load_fixture(&dir.join(file));
+        for f in &fixture.frames {
+            assert!(
+                f.hazards
+                    .iter()
+                    .all(|p| 0 <= p.x && p.x < fixture.width && 0 <= p.y && p.y < fixture.height),
+                "{file} frame {}: off-board hazard",
+                f.turn
+            );
+        }
+    }
+
+    // The hooks-only fixtures (16): the whole-walk proof — every
+    // recorded pair non-decreasing, growth only across schedule
+    // turns and (scatter) exactly one per schedule turn, the turn-3
+    // (spiral) / turn-2 (scatter) frame carrying exactly 1 hazard,
+    // the final frame filling the board exactly (W*H unique on-board
+    // hazards) at Go's recorded final turns (spiral: 366/246/870/678/
+    // 2526/2190/2526/2190; scatter: 99/243/419/419, min and max
+    // alike), and the spiral 19x11-max mid-pin — 198 at turn 2109,
+    // so the last ring is part off-board.
+    let hooks_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| {
+            (f.starts_with("hz_spiral_") || f.starts_with("hz_scatter_")) && f.contains("_hooks_")
+        })
+        .collect();
+    let mut hooks_files = hooks_files;
+    hooks_files.sort();
+    assert_eq!(
+        hooks_files.len(),
+        16,
+        "expected 16 DEV-2792 hooks-only fixtures"
+    );
+    for file in &hooks_files {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(!fixture.record_turns.is_empty(), "{file}");
+        let is_spiral = file.starts_with("hz_spiral_");
+        let (w, h) = (fixture.width, fixture.height);
+        let terminal = (w * h) as usize;
+
+        assert!(
+            fixture.frames[0].hazards.is_empty(),
+            "{file}: no hazards at setup"
+        );
+        let first_spawn = if is_spiral { 3 } else { 2 };
+        assert_eq!(
+            frame_at(file, &fixture, first_spawn).hazards.len(),
+            1,
+            "{file}: the first-spawn frame"
+        );
+
+        // The recorded turns (frame 0, record_turns, the final frame),
+        // strictly increasing — the same selection the comparator uses.
+        let mut recorded: Vec<i32> = vec![0];
+        recorded.extend(&fixture.record_turns);
+        recorded.push(fixture.turns);
+        assert!(
+            recorded.windows(2).all(|w| w[0] < w[1]),
+            "{file}: recorded turns not strictly increasing"
+        );
+        let period = if is_spiral { 3 } else { 2 };
+        let count = |t: i32| -> usize { frame_at(file, &fixture, t).hazards.len() };
+        for pair in recorded.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (before, after) = (count(a), count(b));
+            assert!(
+                after >= before,
+                "{file}: count dropped {before} -> {after} between turns {a} and {b}"
+            );
+            let scheduled = (a + 1..=b).filter(|t| t % period == 0).count();
+            if is_spiral {
+                // At most one add per schedule turn; off-board squares
+                // may skip a schedule turn (a stall is allowed).
+                assert!(
+                    after - before <= scheduled,
+                    "{file}: grew {before} -> {after} across {scheduled} schedule \
+                     turns between {a} and {b}"
+                );
+            } else {
+                // The scatter adds exactly one on every schedule turn
+                // (every cell is on-board) — exact per-step parity.
+                assert_eq!(
+                    after - before,
+                    scheduled,
+                    "{file}: count {before} -> {after} across {scheduled} \
+                     schedule turns between {a} and {b}"
+                );
+            }
+            if after > before {
+                assert!(
+                    scheduled > 0,
+                    "{file}: grew {before} -> {after} with no schedule turn \
+                     between turns {a} and {b}"
+                );
+            }
+        }
+
+        // The final frame: the exact recorded turn, the full-board
+        // fill (unique, on-board).
+        let last = fixture.frames.last().unwrap();
+        assert_eq!(last.turn, fixture.turns, "{file}");
+        assert_eq!(last.hazards.len(), terminal, "{file}: the full board");
+        let on_board: BTreeSet<(i32, i32)> = last.hazards.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(on_board.len(), terminal, "{file}: unique on-board fill");
+    }
+
+    // The recorded final turns, exactly (Go's output is truth):
+    // spiral 7x7 min/max 366/246, 11x11 870/678, 19x11 and 11x19
+    // 2526/2190; scatter 7x7 99, 11x11 243, 19x11 and 11x19 419
+    // (min and max alike). Plus the 19x11 spiral max mid-pin: 198
+    // hazards at turn 2109 (the last ring is part off-board).
+    for (file, final_turn) in [
+        ("hz_spiral_7x7_hooks_min.json", 366),
+        ("hz_spiral_7x7_hooks_max.json", 246),
+        ("hz_spiral_11x11_hooks_min.json", 870),
+        ("hz_spiral_11x11_hooks_max.json", 678),
+        ("hz_spiral_19x11_hooks_min.json", 2526),
+        ("hz_spiral_19x11_hooks_max.json", 2190),
+        ("hz_spiral_11x19_hooks_min.json", 2526),
+        ("hz_spiral_11x19_hooks_max.json", 2190),
+        ("hz_scatter_7x7_hooks_min.json", 99),
+        ("hz_scatter_7x7_hooks_max.json", 99),
+        ("hz_scatter_11x11_hooks_min.json", 243),
+        ("hz_scatter_11x11_hooks_max.json", 243),
+        ("hz_scatter_19x11_hooks_min.json", 419),
+        ("hz_scatter_19x11_hooks_max.json", 419),
+        ("hz_scatter_11x19_hooks_min.json", 419),
+        ("hz_scatter_11x19_hooks_max.json", 419),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(fixture.turns, final_turn, "{file}: the recorded -turns");
+        assert_eq!(
+            fixture.frames.last().unwrap().turn,
+            final_turn,
+            "{file}: the final frame's turn"
+        );
+    }
+    let spiral_19x11_max = load_fixture(&dir.join("hz_spiral_19x11_hooks_max.json"));
+    assert_eq!(
+        frame_at("hz_spiral_19x11_hooks_max.json", &spiral_19x11_max, 2109)
+            .hazards
+            .len(),
+        198,
+        "the 19x11 spiral max mid-pin: the last ring is part off-board"
+    );
+
+    // DEV-2795 event classes — the healing_pools fixtures (checked
+    // against the loaded fixture JSON like the blocks above, so a
+    // generator regression can't silently degrade the set):
+    //
+    // The nine setup files: exactly one frame at turn 0, stopped at
+    // the turn limit, and frame-0 hazards exactly Go's per-size picks
+    // (Min `options[0]`, Max the last option — the pool table pin).
+    for (name, hazards) in [
+        ("healing_pools_7x7_setup_min.json", vec![(3, 3)]),
+        ("healing_pools_7x7_setup_max.json", vec![(3, 3)]),
+        ("healing_pools_11x11_setup_min.json", vec![(3, 3), (7, 7)]),
+        ("healing_pools_11x11_setup_max.json", vec![(5, 7), (5, 3)]),
+        (
+            "healing_pools_19x19_setup_min.json",
+            vec![(5, 5), (13, 13), (5, 13), (13, 5)],
+        ),
+        (
+            "healing_pools_19x19_setup_max.json",
+            vec![(5, 10), (13, 10), (10, 13), (10, 5)],
+        ),
+        ("healing_pools_7x7_9snakes_setup_min.json", vec![(3, 3)]),
+        (
+            "healing_pools_11x11_12snakes_setup_min.json",
+            vec![(3, 3), (7, 7)],
+        ),
+        (
+            "healing_pools_19x19_16snakes_setup_min.json",
+            vec![(5, 5), (13, 13), (5, 13), (13, 5)],
+        ),
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.frames.len(), 1, "{name}");
+        assert_eq!(fixture.frames[0].turn, 0, "{name}");
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+        let actual: Vec<(i32, i32)> = fixture.frames[0]
+            .hazards
+            .iter()
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert_eq!(actual, hazards, "{name}: Go's exact pool pick");
+    }
+
+    // The above-metadata player counts: 9, 12 and 16 snakes in frame 0
+    // — Go never enforces the metadata's MaxPlayers: 8.
+    for (name, count) in [
+        ("healing_pools_7x7_9snakes_setup_min.json", 9),
+        ("healing_pools_11x11_12snakes_setup_min.json", 12),
+        ("healing_pools_19x19_16snakes_setup_min.json", 16),
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.frames[0].snakes.len(), count, "{name}");
+    }
+
+    // Every snake in every healing_pools fixture frame has health
+    // ≤ 100 (the heal cap).
+    for file in std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .filter(|f| f.starts_with("healing_pools_"))
+    {
+        let fixture = load_fixture(&dir.join(&file));
+        for frame in &fixture.frames {
+            for snake in &frame.snakes {
+                assert!(
+                    snake.health <= 100,
+                    "{file} turn {}: snake {} health {} exceeds the cap",
+                    frame.turn,
+                    snake.id,
+                    snake.health
+                );
+            }
+        }
+    }
+
+    // The six 2-snake healing games: turn-limited runs that end with
+    // every pool removed (shrink 10, so 11x11's last pool goes at
+    // post-20 — frame 21 — and 19x19's at post-30 — frame 31; both
+    // inside the 25/45-turn limits).
+    for name in [
+        "healing_pools_7x7_min.json",
+        "healing_pools_7x7_max.json",
+        "healing_pools_11x11_min.json",
+        "healing_pools_11x11_max.json",
+        "healing_pools_19x19_min.json",
+        "healing_pools_19x19_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert_eq!(fixture.stopped, "turn_limit", "{name}");
+        assert!(
+            fixture.frames.last().unwrap().hazards.is_empty(),
+            "{name}: all pools must be gone at the final frame"
+        );
+    }
+
+    // The multi-pool games actually cross the non-reproducibility
+    // boundary: each has at least one frame past `shrink` (turn 10)
+    // with FEWER hazards than its predecessor, so the invariant
+    // branch of the comparator genuinely ran.
+    for name in [
+        "healing_pools_11x11_min.json",
+        "healing_pools_11x11_max.json",
+        "healing_pools_19x19_min.json",
+        "healing_pools_19x19_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        assert!(
+            fixture
+                .frames
+                .windows(2)
+                .any(|pair| { pair[1].turn > 10 && pair[1].hazards.len() < pair[0].hazards.len() }),
+            "{name}: no removal frame past the boundary — the invariant \
+             branch never ran"
+        );
+    }
+
+    // The 16-snake healing game: a real capped heal — some snake's
+    // health rises between consecutive frames with its body length
+    // unchanged (a heal, not a meal), reaching exactly 100.
+    let sixteen = load_fixture(&dir.join("healing_pools_19x19_16snakes_min.json"));
+    assert_eq!(sixteen.frames[0].snakes.len(), 16);
+    assert_eq!(sixteen.stopped, "turn_limit");
+    let healed = sixteen.frames.windows(2).any(|pair| {
+        pair[1].snakes.iter().any(|after| {
+            let before = pair[0]
+                .snakes
+                .iter()
+                .find(|s| s.id == after.id)
+                .expect("snake set is stable across frames");
+            after.health > before.health
+                && after.body.len() == before.body.len()
+                && after.health == 100
+        })
+    });
+    assert!(
+        healed,
+        "healing_pools_19x19_16snakes_min: no capped heal observed (health \
+         rising with unchanged length)"
+    );
+
+    // DEV-2796 event classes — the sinkholes fixtures (checked against
+    // the loaded fixture JSON like the blocks above, so a generator
+    // regression can't silently degrade the set).
+    //
+    // Every fixture: frames 0 and 1 have zero hazards and frame 2 is
+    // exactly the centre point (the pre-increment-turn quirk — the
+    // centre is pushed when the hook runs with board.turn == 1).
+    for (file, width, height) in [
+        ("sinkholes_7x7_shrink3_min.json", 7, 7),
+        ("sinkholes_7x7_shrink3_max.json", 7, 7),
+        ("sinkholes_11x11_shrink3_min.json", 11, 11),
+        ("sinkholes_11x11_shrink3_max.json", 11, 11),
+        ("sinkholes_19x19_shrink3_min.json", 19, 19),
+        ("sinkholes_19x19_shrink3_max.json", 19, 19),
+        ("sinkholes_11x11_shrink25_min.json", 11, 11),
+        ("sinkholes_7x7_shrink0_min.json", 7, 7),
+        ("sinkholes_8x8_shrink1_min.json", 8, 8),
+        ("sinkholes_5x5_hooks_min.json", 5, 5),
+        ("sinkholes_19x11_hooks_min.json", 19, 11),
+        ("sinkholes_19x11_hooks_max.json", 19, 11),
+        ("sinkholes_11x19_hooks_min.json", 11, 19),
+        ("sinkholes_19x19_hooks_min.json", 19, 19),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        for turn in [0, 1] {
+            assert!(
+                frame_at(file, &fixture, turn).hazards.is_empty(),
+                "{file} turn {turn}: the board must be hazard-free"
+            );
+        }
+        let centre: Vec<(i32, i32)> = frame_at(file, &fixture, 2)
+            .hazards
+            .iter()
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert_eq!(
+            centre,
+            vec![(width / 2, height / 2)],
+            "{file} frame 2: exactly the centre point"
+        );
+    }
+
+    // The full-spread table: the raw hazard count at the last growth
+    // frame equals the derived cumulative count (centre 1; layer k
+    // adds (2k+1)^2 - 4: 5, 21, 45, 77, 117, 165), every recorded
+    // later frame has the same raw count, and the centre's multiplicity
+    // at the last growth frame equals the max-rings value (7x7 -> 3,
+    // 11x11-class -> 5, 19x19-class -> 7). The "must add nothing"
+    // frame is the first frame past the stop check (max + 1) — the
+    // last-ring-never-drawn quirk, asserted as an unchanged count.
+    for (file, width, height, last_growth, must_add_nothing, raw_at_growth, centre_mult) in [
+        // 7x7 (maxRings 3): 1 + 5 + 21 = 27.
+        (
+            "sinkholes_7x7_shrink3_min.json",
+            7,
+            7,
+            8,
+            11,
+            27usize,
+            3usize,
+        ),
+        ("sinkholes_7x7_shrink3_max.json", 7, 7, 8, 11, 27, 3),
+        // 11x11 (maxRings 5): 1 + 5 + 21 + 45 + 77 = 149.
+        ("sinkholes_11x11_shrink3_min.json", 11, 11, 14, 17, 149, 5),
+        ("sinkholes_11x11_shrink3_max.json", 11, 11, 14, 17, 149, 5),
+        // 19x19 (maxRings 7): 431.
+        ("sinkholes_19x19_shrink3_min.json", 19, 19, 20, 23, 431, 7),
+        ("sinkholes_19x19_shrink3_max.json", 19, 19, 20, 23, 431, 7),
+        // 8x8 (maxRings 5 by width): 149 raw.
+        ("sinkholes_8x8_shrink1_min.json", 8, 8, 6, 7, 149, 5),
+        // 5x5 (maxRings 5): 149 raw.
+        ("sinkholes_5x5_hooks_min.json", 5, 5, 6, 7, 149, 5),
+        // 19x11 (maxRings 7 by width): 431 raw.
+        ("sinkholes_19x11_hooks_min.json", 19, 11, 8, 9, 431, 7),
+        ("sinkholes_19x11_hooks_max.json", 19, 11, 8, 9, 431, 7),
+        // 11x19 (maxRings 5 by width): 149 raw.
+        ("sinkholes_11x19_hooks_min.json", 11, 19, 6, 7, 149, 5),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        let centre = (width / 2, height / 2);
+        let frame = frame_at(file, &fixture, last_growth);
+        assert_eq!(
+            frame.hazards.len(),
+            raw_at_growth,
+            "{file} frame {last_growth}: the raw hazard count"
+        );
+        assert_eq!(
+            frame
+                .hazards
+                .iter()
+                .filter(|p| (p.x, p.y) == centre)
+                .count(),
+            centre_mult,
+            "{file} frame {last_growth}: the centre multiplicity (stacked layers)"
+        );
+        // Every recorded frame after the last growth (the stop frame
+        // included — the last ring is never drawn) has the same raw
+        // count, and the stop frame is recorded or the run ended
+        // before it (7x7/11x11 max: game_over on/after the stop
+        // frame).
+        for recorded in fixture.frames.iter().filter(|f| f.turn > last_growth) {
+            assert_eq!(
+                recorded.hazards.len(),
+                raw_at_growth,
+                "{file} frame {}: hazards changed after the last growth",
+                recorded.turn
+            );
+        }
+        if let Some(stop) = fixture.frames.iter().find(|f| f.turn == must_add_nothing) {
+            let rings = if width == 7 {
+                3
+            } else if width == 19 {
+                7
+            } else {
+                5
+            };
+            assert_eq!(
+                stop.hazards.len(),
+                raw_at_growth,
+                "{file} frame {must_add_nothing}: the ring-{rings} frame must add \
+                 nothing (Go's stop check fires first)"
+            );
+        }
+    }
+
+    // The CLI-default cadence 25 (11x11): frames 2..=26 carry exactly
+    // the centre, frame 27 the centre plus the first ring (6).
+    let fixture = load_fixture(&dir.join("sinkholes_11x11_shrink25_min.json"));
+    for turn in 2..=26 {
+        assert_eq!(
+            frame_at("sinkholes_11x11_shrink25_min.json", &fixture, turn)
+                .hazards
+                .len(),
+            1,
+            "frame {turn}: the centre only until post-turn 26"
+        );
+    }
+    assert_eq!(
+        frame_at("sinkholes_11x11_shrink25_min.json", &fixture, 27)
+            .hazards
+            .len(),
+        6,
+        "frame 27: the first ring (the CLI default cadence 25)"
+    );
+
+    // The shrink <= 0 path (cadence 10, Go's TestSinkholesMap setting):
+    // frame 12 carries the first ring, frame 22 the full 27.
+    let fixture = load_fixture(&dir.join("sinkholes_7x7_shrink0_min.json"));
+    assert_eq!(
+        frame_at("sinkholes_7x7_shrink0_min.json", &fixture, 12)
+            .hazards
+            .len(),
+        6,
+        "frame 12: the first ring at cadence 10"
+    );
+    assert_eq!(
+        frame_at("sinkholes_7x7_shrink0_min.json", &fixture, 22)
+            .hazards
+            .len(),
+        27,
+        "frame 22: the full spread at cadence 10"
+    );
+
+    // The off-board sizes: raw hazards include points off the board,
+    // and the on-board counts at the last growth frame match the
+    // derived values (Go wins on disagreement).
+    for (file, width, height, last_growth, on_board) in [
+        ("sinkholes_5x5_hooks_min.json", 5, 5, 6, 77usize),
+        ("sinkholes_8x8_shrink1_min.json", 8, 8, 6, 135),
+        ("sinkholes_19x11_hooks_min.json", 19, 11, 8, 409),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        let frame = frame_at(file, &fixture, last_growth);
+        let off_board: Vec<(i32, i32)> = frame
+            .hazards
+            .iter()
+            .filter(|p| p.x < 0 || p.y < 0 || p.x >= width || p.y >= height)
+            .map(|p| (p.x, p.y))
+            .collect();
+        assert!(
+            !off_board.is_empty(),
+            "{file}: no off-board hazards — the no-clipping quirk is gone"
+        );
+        assert_eq!(
+            frame.hazards.len() - off_board.len(),
+            on_board,
+            "{file} frame {last_growth}: the on-board count"
+        );
+    }
+    // 11x19: all 149 raw hazards are on-board (5 rings never reach the
+    // top or bottom of a tall board).
+    let fixture = load_fixture(&dir.join("sinkholes_11x19_hooks_min.json"));
+    let frame = frame_at("sinkholes_11x19_hooks_min.json", &fixture, 6);
+    assert_eq!(frame.hazards.len(), 149, "frame 6: the raw count");
+    assert!(
+        frame
+            .hazards
+            .iter()
+            .all(|p| p.x >= 0 && p.y >= 0 && p.x < 11 && p.y < 19),
+        "11x19: every hazard must be on-board (width-keyed rings)"
+    );
+
+    // The long cadence-25 progression (19x19 hooks, recorded turns):
+    // growth counts 1, 6, 27, 72, 149, 266, 431 at frames 2, 27, 52,
+    // 77, 102, 127, 152; frame 177 adds nothing (the stop frame);
+    // the centre multiplicity is 7.
+    let fixture = load_fixture(&dir.join("sinkholes_19x19_hooks_min.json"));
+    for (turn, count) in [
+        (2, 1usize),
+        (27, 6),
+        (52, 27),
+        (77, 72),
+        (102, 149),
+        (127, 266),
+        (152, 431),
+    ] {
+        assert_eq!(
+            frame_at("sinkholes_19x19_hooks_min.json", &fixture, turn)
+                .hazards
+                .len(),
+            count,
+            "frame {turn}: the growth count"
+        );
+    }
+    assert_eq!(
+        frame_at("sinkholes_19x19_hooks_min.json", &fixture, 177)
+            .hazards
+            .len(),
+        431,
+        "frame 177: the stop frame adds nothing (last ring never drawn)"
+    );
+    assert_eq!(
+        frame_at("sinkholes_19x19_hooks_min.json", &fixture, 152)
+            .hazards
+            .iter()
+            .filter(|p| (p.x, p.y) == (9, 9))
+            .count(),
+        7,
+        "frame 152: the centre multiplicity"
+    );
+
+    // Hazard death: both snakes die of hazard damage on turn 13 of
+    // the 7x7 shrink3 max game (stacked layers deal stacked damage).
+    let fixture = load_fixture(&dir.join("sinkholes_7x7_shrink3_max.json"));
+    let frame = frame_at("sinkholes_7x7_shrink3_max.json", &fixture, 13);
+    for id in ["s0", "s1"] {
+        let snake = frame
+            .snakes
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("sinkholes_7x7_shrink3_max: snake {id} missing"));
+        assert_eq!(
+            snake.eliminated_cause, "hazard",
+            "sinkholes_7x7_shrink3_max turn 13: {id} must die of hazard"
+        );
+        assert_eq!(
+            snake.eliminated_on_turn, 13,
+            "sinkholes_7x7_shrink3_max: {id}'s death turn"
+        );
+    }
+}
+
+/// §C (DEV-2796): sinkholes hazards are RNG-free, so a seeded game
+/// carries exactly the MinRand game's hazards turn by turn (order
+/// included), even though its snakes and food differ — the hazard list
+/// is a pure function of `(W, H, shrink, turn)`. Seeded runs are NOT
+/// Go-comparable (Go `math/rand` is not reproducible here), so this is
+/// an invariant, never a fixture comparison. Seed 0 is deliberately
+/// excluded: Go's `Settings.GetRand` treats seed 0 as "use the global
+/// RNG", so it is nondeterministic on Go's side and meaningless as an
+/// anchor. Also pins that food never sits on a snake body in either
+/// run (the placement contract the standard food hook relies on).
+#[test]
+fn sinkholes_hazards_are_seed_independent() {
+    let two = vec!["s0".to_string(), "s1".to_string()];
+    let settings = |rand| MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: 15,
+            minimum_food: 1,
+            hazard_damage_per_turn: 14,
+        },
+        shrink_every_n_turns: 3,
+        rand,
+    };
+
+    let (min_frames, _) = run_map_driver(
+        rules::maps::get_map("sinkholes").unwrap(),
+        11,
+        11,
+        &two,
+        &settings(MapRand::Min),
+        20,
+    )
+    .expect("the Min run drives");
+
+    for k in [1u64, 7, 42] {
+        let (seeded_frames, _) = run_map_driver(
+            rules::maps::get_map("sinkholes").unwrap(),
+            11,
+            11,
+            &two,
+            &settings(MapRand::Seeded(k)),
+            20,
+        )
+        .expect("the seeded run drives");
+        // A seeded game's snakes die at different turns than the Min
+        // game's (their food and thus health differ), so the runs can
+        // stop at different frame counts — the invariant is over the
+        // frames present in BOTH runs (they pair up from frame 0).
+        assert!(!seeded_frames.is_empty(), "seed {k}: no frames recorded");
+        for (i, (seeded, min)) in seeded_frames.iter().zip(&min_frames).enumerate() {
+            assert_eq!(
+                seeded.board.hazards, min.board.hazards,
+                "seed {k} frame {i}: the hazards must be the Min run's (RNG-free)"
+            );
+        }
+
+        // Food never sits on a snake body (in the seeded run — the Min
+        // run's food is covered by the fixture comparisons).
+        for frame in &seeded_frames {
+            for snake in &frame.board.snakes {
+                for p in &frame.board.food {
+                    assert!(
+                        !snake.body.contains(p),
+                        "seed {k} turn {}: food {p:?} sits on snake {}",
+                        frame.board.turn,
+                        snake.id
+                    );
+                }
+            }
+        }
+    }
+
+    // The runs genuinely differ elsewhere (snakes/food) — the hazard
+    // identity above is a real constraint, not two identical games.
+    let (seeded_frames, _) = run_map_driver(
+        rules::maps::get_map("sinkholes").unwrap(),
+        11,
+        11,
+        &two,
+        &settings(MapRand::Seeded(7)),
+        20,
+    )
+    .expect("the seeded run drives");
+    let differs = seeded_frames
+        .iter()
+        .zip(&min_frames)
+        .any(|(s, m)| s.board.food != m.board.food || s.board.snakes != m.board.snakes);
+    assert!(
+        differs,
+        "the Seeded(7) and Min games are identical — the hazard-only pin is vacuous"
+    );
 }
 
 /// A seed fixture is rejected loudly, never silently skipped: the
@@ -2424,28 +3641,29 @@ fn table_settings(rand: MapRand) -> MapSettings {
 /// One row of the equivalence table: the driver and the engine-side hook
 /// loop must produce identical boards, frame for frame (hazards compared
 /// exactly, order included — both sides run the same Rust hooks). The
-/// rivers/islands maps run at their own sizes (11/19/25), the static maps and
-/// the probe at 11x11.
+/// rivers/islands maps run at their own sizes (11/19/25), the static maps
+/// and the probe at 11x11, and the healing_pools rows (DEV-2795) carry
+/// their own settings (healing damage −10, shrink 10) — every row's
+/// `MapSettings` is the caller's.
 fn assert_hook_loop_matches_driver(
     map: &'static dyn GameMap,
     width: i32,
     height: i32,
-    rand: MapRand,
+    settings: &MapSettings,
     snake_ids: &[String],
 ) {
-    let settings = table_settings(rand);
     let (driver_frames, driver_stopped) =
-        run_map_driver(map, width, height, snake_ids, &settings, 40)
-            .unwrap_or_else(|e| panic!("{} {:?}: driver failed: {e}", map.id(), rand));
-    let loop_frames = run_engine_map_loop(map, width, height, snake_ids, &settings, 40)
-        .unwrap_or_else(|e| panic!("{} {:?}: hook loop failed: {e}", map.id(), rand));
+        run_map_driver(map, width, height, snake_ids, settings, 40)
+            .unwrap_or_else(|e| panic!("{} {:?}: driver failed: {e}", map.id(), settings.rand));
+    let loop_frames = run_engine_map_loop(map, width, height, snake_ids, settings, 40)
+        .unwrap_or_else(|e| panic!("{} {:?}: hook loop failed: {e}", map.id(), settings.rand));
 
     assert_eq!(
         driver_frames.len(),
         loop_frames.len(),
         "{} {:?}: frame count (driver stopped {driver_stopped:?})",
         map.id(),
-        rand
+        settings.rand
     );
     for (turn, (d, l)) in driver_frames.iter().zip(&loop_frames).enumerate() {
         assert_eq!(
@@ -2454,7 +3672,7 @@ fn assert_hook_loop_matches_driver(
             "{} {:?} frame {turn}: the map hooks and the engine-side hook loop \
              produce different boards",
             map.id(),
-            rand
+            settings.rand
         );
     }
 }
@@ -2470,6 +3688,10 @@ fn assert_hook_loop_matches_driver(
 /// rivers/islands; hook food doesn't), plus `hz_rivers_bridges_xl` with
 /// 12 snakes and `hz_islands_bridges_lg` with 16 under `MapRand::Min`
 /// (the crowded-quadrant arms, the latter at the player ceiling).
+/// `healing_pools` (DEV-2795) runs at all three of its sizes with
+/// healing settings (damage −10, shrink 10 — the removals at post-turns
+/// 10/20/30 are crossed by the 40-turn runs), plus a 16-snake healing
+/// row at 19x19.
 #[test]
 fn cli_hook_loop_matches_run_map_driver() {
     let maps: Vec<&'static dyn GameMap> = vec![
@@ -2479,7 +3701,10 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_grow_box").unwrap(),
         rules::maps::get_map("hz_expand_box").unwrap(),
         rules::maps::get_map("hz_expand_scatter").unwrap(),
+        rules::maps::get_map("hz_spiral").unwrap(),
+        rules::maps::get_map("hz_scatter").unwrap(),
         rules::maps::get_map("hz_hazard_pits").unwrap(),
+        rules::maps::get_map("sinkholes").unwrap(),
         &PROBE,
     ];
     let two = vec!["s0".to_string(), "s1".to_string()];
@@ -2492,7 +3717,7 @@ fn cli_hook_loop_matches_run_map_driver() {
             MapRand::Min,
             MapRand::Max,
         ] {
-            assert_hook_loop_matches_driver(map, 11, 11, rand, &two);
+            assert_hook_loop_matches_driver(map, 11, 11, &table_settings(rand), &two);
         }
     }
 
@@ -2513,7 +3738,7 @@ fn cli_hook_loop_matches_run_map_driver() {
             MapRand::Min,
             MapRand::Max,
         ] {
-            assert_hook_loop_matches_driver(map, size, size, rand, &two);
+            assert_hook_loop_matches_driver(map, size, size, &table_settings(rand), &two);
         }
     }
     // The crowded-quadrant arms: 12 snakes on the xl map and 16 on the
@@ -2524,7 +3749,7 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_rivers_bridges_xl").unwrap(),
         25,
         25,
-        MapRand::Min,
+        &table_settings(MapRand::Min),
         &twelve,
     );
     let sixteen: Vec<String> = (0..16).map(|i| format!("s{i}")).collect();
@@ -2532,14 +3757,68 @@ fn cli_hook_loop_matches_run_map_driver() {
         rules::maps::get_map("hz_islands_bridges_lg").unwrap(),
         19,
         19,
-        MapRand::Min,
+        &table_settings(MapRand::Min),
         &sixteen,
     );
+
+    // The healing_pools rows (DEV-2795): all three sizes, all five
+    // rand values, healing settings — damage −10, shrink 10, so the
+    // 40-turn runs cross the removals at post-turns 10, 20 and 30
+    // (19x19 with 4 pools still has one left). Plus the 16-snake
+    // healing row: the crowded 19x19 board where the CYCLE walkers
+    // genuinely stand on pools and heal on both sides.
+    let healing_settings = |rand: MapRand| MapSettings {
+        standard: StandardSettings {
+            food_spawn_chance: 15,
+            minimum_food: 1,
+            hazard_damage_per_turn: -10,
+        },
+        shrink_every_n_turns: 10,
+        rand,
+    };
+    let healing = rules::maps::get_map("healing_pools").unwrap();
+    for size in [7, 11, 19] {
+        for rand in [
+            MapRand::Seeded(7),
+            MapRand::Seeded(42),
+            MapRand::Seeded(1234),
+            MapRand::Min,
+            MapRand::Max,
+        ] {
+            assert_hook_loop_matches_driver(healing, size, size, &healing_settings(rand), &two);
+        }
+    }
+    assert_hook_loop_matches_driver(healing, 19, 19, &healing_settings(MapRand::Min), &sixteen);
+
+    // The sinkholes rows (DEV-2796): the table above runs the default
+    // cadence 25 at 11x11 (the centre and ring 1 inside 40 turns);
+    // this block runs shrink 3 — the full spread inside 40 turns — at
+    // all three fixed sizes plus 8x8 (a size Go runs but doesn't list,
+    // whose off-board layers the engine-side loop must carry raw,
+    // exactly like the driver's), under all five rand values. The
+    // hazard part is RNG-free, but food still draws from the seeded
+    // stream, so the rows keep the full five-rand sweep.
+    let sinkholes = rules::maps::get_map("sinkholes").unwrap();
+    for (width, height) in [(7, 7), (11, 11), (19, 19), (8, 8)] {
+        for rand in [
+            MapRand::Seeded(7),
+            MapRand::Seeded(42),
+            MapRand::Seeded(1234),
+            MapRand::Min,
+            MapRand::Max,
+        ] {
+            let settings = MapSettings {
+                shrink_every_n_turns: 3,
+                ..table_settings(rand)
+            };
+            assert_hook_loop_matches_driver(sinkholes, width, height, &settings, &two);
+        }
+    }
 
     // The solo game-over branch (the CLI's #147 override) on both sides.
     let one = vec!["s0".to_string()];
     for rand in [MapRand::Seeded(42), MapRand::Min, MapRand::Max] {
-        assert_hook_loop_matches_driver(&PROBE, 11, 11, rand, &one);
+        assert_hook_loop_matches_driver(&PROBE, 11, 11, &table_settings(rand), &one);
     }
 }
 

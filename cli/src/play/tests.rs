@@ -208,6 +208,31 @@ fn negative_max_turns_parses() {
     assert_eq!(args.max_turns, Some(-5));
 }
 
+/// Go's int flags (pflag) accept negatives in both the space and `=`
+/// forms; clap needs the opt-in. `--hazardDamagePerTurn -10` is how
+/// healing_pools heals (DEV-2795) — both forms must parse to `-10`.
+#[test]
+fn negative_hazard_damage_parses_in_space_and_equals_forms() {
+    let args = parse_flags(&["-u", "http://a", "--hazardDamagePerTurn", "-10"])
+        .expect("space-form negative hazard damage parses");
+    assert_eq!(args.hazard_damage_per_turn, -10);
+    let args = parse_flags(&["-u", "http://a", "--hazardDamagePerTurn=-10"])
+        .expect("equals-form negative hazard damage parses");
+    assert_eq!(args.hazard_damage_per_turn, -10);
+}
+
+/// Same opt-in for `--shrinkEveryNTurns`: a negative means "pools never
+/// disappear" for healing_pools, and parses in both forms.
+#[test]
+fn negative_shrink_every_n_turns_parses() {
+    let args = parse_flags(&["-u", "http://a", "--shrinkEveryNTurns", "-3"])
+        .expect("space-form negative shrink parses");
+    assert_eq!(args.shrink_every_n_turns, -3);
+    let args = parse_flags(&["-u", "http://a", "--shrinkEveryNTurns=-3"])
+        .expect("equals-form negative shrink parses");
+    assert_eq!(args.shrink_every_n_turns, -3);
+}
+
 #[test]
 fn timeout_zero_normalizes_to_500() {
     let args = parse_flags(&["-u", "http://a", "-t", "0"]).expect("parses");
@@ -280,6 +305,102 @@ fn royale_with_zero_shrink_is_rejected_up_front() {
         ..base_args()
     };
     assert!(validate(&args, false).is_ok());
+}
+
+/// A negative `--shrinkEveryNTurns` passes `validate` for a map game
+/// (healing_pools: pools never disappear) and reaches
+/// `PlayConfig.royale_shrink` verbatim — while Royale keeps its own
+/// `< 1` refusal with the exact text (both sides of the guard).
+#[test]
+fn negative_shrink_passes_through_for_map_games_but_not_royale() {
+    let args = PlayArgs {
+        map: Some("healing_pools".into()),
+        shrink_every_n_turns: -1,
+        ..base_args()
+    };
+    let cfg = validate(&args, false).expect("map game accepts a negative shrink");
+    assert_eq!(cfg.royale_shrink, -1);
+
+    let args = PlayArgs {
+        gametype: "royale".into(),
+        shrink_every_n_turns: -1,
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "shrinkEveryNTurns must be at least 1 in royale games (got -1)"
+    );
+}
+
+/// `--shrinkEveryNTurns 0` is legal for a sinkholes standard game (the
+/// `< 1` guard is royale-only) and reaches `royale_shrink` verbatim —
+/// cadence 10, Go's default when the setting is `<= 0`. The paired
+/// royale refusal stays `royale_with_zero_shrink_is_rejected_up_front`.
+/// `-m sinkholes --shrinkEveryNTurns -1` parses in the space form and
+/// passes through the same way (cadence 10 as well).
+#[test]
+fn sinkholes_zero_shrink_is_accepted_for_standard() {
+    let args = PlayArgs {
+        map: Some("sinkholes".into()),
+        shrink_every_n_turns: 0,
+        ..base_args()
+    };
+    let cfg = validate(&args, false).expect("standard accepts a zero shrink");
+    assert_eq!(cfg.royale_shrink, 0);
+
+    // The space form of a negative parses (Go's pflag accepts negatives;
+    // clap needs the opt-in DEV-2795 added) and passes through verbatim.
+    let args = parse_flags(&[
+        "-u",
+        "http://a",
+        "-m",
+        "sinkholes",
+        "--shrinkEveryNTurns",
+        "-1",
+    ])
+    .expect("space-form negative shrink with a map parses");
+    assert_eq!(args.shrink_every_n_turns, -1);
+    let cfg = validate(&args, false).expect("map game accepts a negative shrink");
+    assert_eq!(cfg.royale_shrink, -1);
+
+    // The other side of the guard: royale refuses the same value.
+    let args = PlayArgs {
+        gametype: "royale".into(),
+        shrink_every_n_turns: 0,
+        ..base_args()
+    };
+    let err = validate(&args, false).unwrap_err().to_string();
+    assert!(err.contains("shrinkEveryNTurns"), "{err}");
+}
+
+/// DEV-2789 + DEV-2796: any board size passes validation — sinkholes on
+/// 8x8 and 19x11 (sizes Go runs but its metadata doesn't list). Go never
+/// calls `Meta().Validate` for sinkholes, so no "Board Sizes" refusal
+/// can exist; the metadata's own `validate` DOES refuse those sizes,
+/// which is exactly the both-sides proof (metadata says no, the CLI
+/// runs, as in Go).
+#[test]
+fn sinkholes_runs_on_unlisted_sizes() {
+    let map = rules::maps::get_map("sinkholes").unwrap();
+    for (w, h) in [(8, 8), (19, 11)] {
+        // The metadata refuses these sizes (Fixed 7/11/19) — proving the
+        // metadata side of the pair.
+        assert!(
+            map.meta().validate(w, h, 1).is_err(),
+            "the sinkholes metadata must refuse {w}x{h} (the paired refusal)"
+        );
+
+        let args = PlayArgs {
+            map: Some("sinkholes".into()),
+            width: w,
+            height: h,
+            ..base_args()
+        };
+        let cfg = validate(&args, false)
+            .unwrap_or_else(|e| panic!("{w}x{h}: Go runs sinkholes here — {e}"));
+        assert_eq!(cfg.resolved.map, Some("sinkholes"), "{w}x{h}");
+    }
 }
 
 /// DEV-2789: any board size passes validation — tiny, big, non-square.
@@ -765,6 +886,18 @@ mod run_game_tests {
             .collect()
     }
 
+    /// An exported frame's board hazard count, looked up by the frame's
+    /// turn field (never by array index).
+    fn hazard_count_at(out: &[u8], turn: i64) -> usize {
+        parse_play_frames(out)
+            .iter()
+            .find(|f| f["turn"].as_i64() == Some(turn))
+            .unwrap_or_else(|| panic!("no frame at turn {turn}"))["board"]["hazards"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
     async fn run_with_output(cfg: &PlayConfig) -> (Vec<u8>, Vec<u8>, super::super::GameOutcome) {
         let client = SnakeHttpClient::new(cfg.timeout_ms, false);
         let mut out = Vec::new();
@@ -1032,6 +1165,252 @@ mod run_game_tests {
                 "{mode_args:?} frames 2→3: the first scattered cell did not happen"
             );
         }
+
+        // The spiral row (DEV-2792): the same row-local shape with
+        // `max_turns = 7` — one hazard every 3 turns from turn 3, so
+        // the run crosses the first two spiral steps (turns 3 and 6)
+        // and the replay comparison covers the growing hazards, not
+        // just the setup.
+        {
+            let mode_args = ("standard", Some("hz_spiral"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = SPIRAL_SEED;
+            cfg.max_turns = Some(7);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the first spiral hazard at turn 3 and the
+            // walk's first square at turn 6.
+            assert_eq!(o1.final_turn, 7, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(3) > count(2),
+                "{mode_args:?} frames 2→3: the first spiral hazard did not happen"
+            );
+            assert!(
+                count(6) > count(5),
+                "{mode_args:?} frames 5→6: the walk's first square did not happen"
+            );
+        }
+
+        // The scatter row (DEV-2792): the same row-local shape with
+        // `max_turns = 5` — one cell every 2 turns from turn 2, so the
+        // run crosses the first two scatter steps (turns 2 and 4).
+        {
+            let mode_args = ("standard", Some("hz_scatter"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = SCATTER_SEED;
+            cfg.max_turns = Some(5);
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the first two scattered cells.
+            assert_eq!(o1.final_turn, 5, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(2) > count(1),
+                "{mode_args:?} frames 1→2: the first scattered cell did not happen"
+            );
+            assert!(
+                count(4) > count(3),
+                "{mode_args:?} frames 3→4: the second scattered cell did not happen"
+            );
+        }
+
+        // The healing pools row (DEV-2795): the same row-local shape
+        // on 19x19 (four pools) with healing settings — damage −10,
+        // food 0/0, `royale_shrink = 3` and `max_turns = 8`, so two
+        // seeded removals land inside the run (post-turns 3 and 6 →
+        // frames 4 and 7). The replay identity covers the removal
+        // draws themselves: the Rust port draws the index from
+        // `MapRand::Seeded(map_seed + turn)`, so the same seed must
+        // remove the same pool twice.
+        {
+            let mode_args = ("standard", Some("healing_pools"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.width = 19;
+            cfg.height = 19;
+            cfg.seed = HEALING_POOLS_SEED;
+            cfg.royale_shrink = 3;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: -10,
+            };
+            cfg.max_turns = Some(8);
+
+            let (out1, log1, o1) = run_with_output(&cfg).await;
+            let (out2, log2, o2) = run_with_output(&cfg).await;
+            assert_no_client_warnings(&log1, "healing_pools run 1");
+            assert_no_client_warnings(&log2, "healing_pools run 2");
+            // DEV-2795 review carryover: the wider warning list — one
+            // decode failure changes the game (the fallback move
+            // repeats the snake's last direction), so the same-seed
+            // frame comparison only means anything with zero decode
+            // failures on both runs.
+            for (log, run) in [(&log1, "run 1"), (&log2, "run 2")] {
+                let text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+                let warned: Vec<&str> = text
+                    .lines()
+                    .filter(|l| l.starts_with("Failed to decode JSON from"))
+                    .collect();
+                assert!(
+                    warned.is_empty(),
+                    "healing_pools {run}: client warning lines — a mock problem, \
+                     not a board diff: {warned:?}"
+                );
+            }
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the game ran to the cap, and both
+            // seeded removals happened — the identity above provably
+            // covered a seeded removal draw, twice.
+            assert_eq!(o1.final_turn, 8, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert!(
+                count(4) < count(3),
+                "{mode_args:?} frames 3→4: the first removal did not happen"
+            );
+            assert!(
+                count(7) < count(6),
+                "{mode_args:?} frames 6→7: the second removal did not happen"
+            );
+        }
+
+        // The sinkholes row (DEV-2796): the same row-local shape as
+        // the healing pools row — square-walking snakes, a fixed seed,
+        // food 0/0, damage 0 (the sinkhole is harmless at 0 damage, so
+        // the walkers survive the full run), `royale_shrink = 3` and
+        // `max_turns = 8`, so the centre (frame 2) and two full layers
+        // (frames 5 and 8) land inside the run. The replay identity
+        // covers the stacked hazard growth: the same seed must lay the
+        // same layers twice.
+        {
+            let mode_args = ("standard", Some("sinkholes"));
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.seed = SINKHOLES_SEED;
+            cfg.royale_shrink = 3;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: 0,
+            };
+            cfg.max_turns = Some(8);
+
+            let (out1, log1, o1) = run_with_output(&cfg).await;
+            let (out2, log2, o2) = run_with_output(&cfg).await;
+            assert_no_client_warnings(&log1, "sinkholes run 1");
+            assert_no_client_warnings(&log2, "sinkholes run 2");
+            // The healing-pools rows' wider warning list — one timeout
+            // changes the game (the fallback move repeats the snake's
+            // last direction), so the same-seed frame comparison only
+            // means anything with zero decode failures on both runs.
+            for (log, run) in [(&log1, "run 1"), (&log2, "run 2")] {
+                let text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+                let warned: Vec<&str> = text
+                    .lines()
+                    .filter(|l| l.starts_with("Failed to decode JSON from"))
+                    .collect();
+                assert!(
+                    warned.is_empty(),
+                    "sinkholes {run}: client warning lines — a mock problem, \
+                     not a board diff: {warned:?}"
+                );
+            }
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+
+            // Event coverage: the game ran to the cap, the centre is at
+            // frame 2, and both growth layers landed (frame 5: centre
+            // + layer 1 = 6; frame 8: + layer 2 = 27).
+            assert_eq!(o1.final_turn, 8, "{mode_args:?}: stopped early");
+            let frames = parse_play_frames(&out1);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{mode_args:?}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(
+                count(5),
+                6,
+                "{mode_args:?} frame 5: the centre plus the first layer"
+            );
+            assert_eq!(
+                count(8),
+                27,
+                "{mode_args:?} frame 8: plus the second layer (stacked)"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -1081,6 +1460,36 @@ mod run_game_tests {
     /// change ever makes this seed die before frame 3, re-pin it —
     /// never drop the event asserts.
     const EXPAND_SCATTER_SEED: i64 = 42;
+
+    /// The spiral row's seed (§4 and the wire test below), same
+    /// rationale as `GROW_BOX_SEED`: pinned by a real run — both
+    /// square-walking snakes stay off the growing spiral through
+    /// turn 7. If a rules change ever makes this seed die before
+    /// frame 6, re-pin it — never drop the event asserts.
+    const SPIRAL_SEED: i64 = 42;
+
+    /// The scatter row's seed (§4 and the wire test below), same
+    /// rationale as `GROW_BOX_SEED`: pinned by a real run — both
+    /// square-walking snakes stay off the scattered cells through
+    /// turn 5. If a rules change ever makes this seed die before
+    /// frame 4, re-pin it — never drop the event asserts.
+    const SCATTER_SEED: i64 = 42;
+
+    /// The healing pools row's seed (§4 and the periodic-removal test
+    /// below), same rationale as `GROW_BOX_SEED`: pinned by a real run
+    /// — both square-walking snakes stay alive on 19x19 through turn
+    /// 14 with damage −10 (heals only). If a rules change ever makes
+    /// this seed die before the row's last removal frame, re-pin it —
+    /// never drop the event asserts.
+    const HEALING_POOLS_SEED: i64 = 42;
+
+    /// The sinkholes row's seed (§4), same rationale as
+    /// `GROW_BOX_SEED`: pinned by a real run — both square-walking
+    /// snakes stay off the stacked hazards on 11x11 through turn 8
+    /// with damage 0. If a rules change ever makes this seed die
+    /// before the row's last event frame, re-pin it — never drop the
+    /// event asserts.
+    const SINKHOLES_SEED: i64 = 42;
 
     fn probe_meta() -> MapMeta {
         MapMeta {
@@ -1701,22 +2110,30 @@ mod run_game_tests {
             }
         }
 
-        // The expanding hazard maps (DEV-2815) at 11x11 through the real
-        // `run_game` path, with the same per-row settings that keep the
-        // game alive to the 40-turn cap (damage 0, no chance spawns, no
-        // minimum food — health decays 1/turn and 40 < 100). The event
-        // checks: expand_box grows at frames 1 and 21 ONLY (frame 41
-        // does not exist under `max_turns` 40 — do not add a 41
-        // assertion); expand_scatter grows at 1, 3, 5, 7. On 11x11 both
-        // maps' Y ranges are on-board, so ring 1 / the first cells are
-        // always visible — the CLI-level proof that the hooks fire
-        // mid-game, not only at turn 1.
+        // The expanding hazard maps (DEV-2815) and the dynamic hazard
+        // maps (DEV-2792) at 11x11 through the real `run_game` path,
+        // with the same per-row settings that keep the game alive to
+        // the 40-turn cap (damage 0, no chance spawns, no minimum food
+        // — health decays 1/turn and 40 < 100). The event checks:
+        // expand_box grows at frames 1 and 21 ONLY (frame 41 does not
+        // exist under `max_turns` 40 — do not add a 41 assertion);
+        // expand_scatter grows at 1, 3, 5, 7; the spiral grows at every
+        // spawn turn 3, 6, …, 39 (13 pairs); the scatter at every spawn
+        // turn 2, 4, …, 40 (20 pairs). On 11x11 both dynamic maps'
+        // cells up to turn 40 are on-board (the spiral starts in
+        // [3,7]², so ring 1 sits in [1,9]²), so every listed spawn
+        // turn's hazard count grows — the CLI-level proof that the
+        // hooks fire mid-game, not only at the first spawn.
+        let spiral_steps: Vec<(i64, i64)> = (1..=13).map(|i| (3 * i, 3 * i - 1)).collect();
+        let scatter_steps: Vec<(i64, i64)> = (1..=20).map(|i| (2 * i, 2 * i - 1)).collect();
         for (map_id, steps) in [
             ("hz_expand_box", [(1i64, 0i64), (21, 20)].as_slice()),
             (
                 "hz_expand_scatter",
                 [(1i64, 0i64), (3, 2), (5, 4), (7, 6)].as_slice(),
             ),
+            ("hz_spiral", spiral_steps.as_slice()),
+            ("hz_scatter", scatter_steps.as_slice()),
         ] {
             let server = square_walk_server().await;
             let urls = vec![server.uri(), server.uri()];
@@ -1763,6 +2180,146 @@ mod run_game_tests {
                      (the frames-equal-frames check alone could pass vacuously \
                      if both loops stopped early)",
                     count(before)
+                );
+            }
+        }
+
+        // The healing pools map (DEV-2795) at 11x11 through the real
+        // `run_game` path, with its own settings — healing damage −10,
+        // no food (0/0, the loop's survival setting: the same seed and
+        // the same standard setup give the same snakes the DEV-2815
+        // rows survive 40 turns with), and `royale_shrink = 5` so two
+        // removals land inside `max_turns = 25` (post-turns 5 and 10 →
+        // frames 6 and 11). `reconstruct_map_game` reads
+        // `cfg.settings`/`cfg.royale_shrink`, so both sides get them.
+        {
+            let map_id = "healing_pools";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.royale_shrink = 5;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: -10,
+            };
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            // Event coverage: the run reaches the turn limit, and the
+            // pools come off exactly on the post-turn 5/10 schedule —
+            // this proves the CLI's post hook ran the removal AND that
+            // the seed reached the removal draw (a run that stops
+            // early fails here, not vacuously).
+            assert_eq!(outcome.final_turn, 25, "{map_id}: stopped early");
+            let frames = parse_play_frames(&out);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{map_id}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            for turn in 0..=25 {
+                let expected = if turn <= 5 {
+                    2
+                } else if turn <= 10 {
+                    1
+                } else {
+                    0
+                };
+                assert_eq!(
+                    count(turn),
+                    expected,
+                    "{map_id} frame {turn}: the pool removal schedule (post 5, post 10)"
+                );
+            }
+        }
+
+        // The sinkholes map (DEV-2796) at 11x11 through the real
+        // `run_game` path, with the loop-survival settings (food 0/0,
+        // damage 0 — health decays 1/turn and 25 < 100) and
+        // `royale_shrink = 3`, so the full spread lands inside
+        // `max_turns = 25`: layers at frames 2, 5, 8, 11, 14; nothing
+        // grows after 14 (maxRings 5, the last ring never drawn). The
+        // exact per-frame counts are asserted (11x11 never clips, so
+        // on-board = raw), scoped to this row.
+        {
+            let map_id = "sinkholes";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.royale_shrink = 3;
+            cfg.settings = StandardSettings {
+                food_spawn_chance: 0,
+                minimum_food: 0,
+                hazard_damage_per_turn: 0,
+            };
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+
+            // Event coverage: the exact per-frame on-board hazard
+            // counts — 0 at frames 0–1, 1 (the centre) at 2–4, 6 at
+            // 5–7, 27 at 8–10, 72 at 11–13, 149 from 14 on (the full
+            // spread; nothing grows past frame 14).
+            assert_eq!(outcome.final_turn, 25, "{map_id}: stopped early");
+            let frames = parse_play_frames(&out);
+            let count = |turn: i64| -> usize {
+                frames
+                    .iter()
+                    .find(|f| f["turn"].as_i64() == Some(turn))
+                    .unwrap_or_else(|| panic!("{map_id}: no frame at turn {turn}"))
+                    ["board"]["hazards"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            };
+            let expected = |turn: i64| -> usize {
+                match turn {
+                    0..=1 => 0,
+                    2..=4 => 1,
+                    5..=7 => 6,
+                    8..=10 => 27,
+                    11..=13 => 72,
+                    _ => 149,
+                }
+            };
+            for turn in 0..=25 {
+                assert_eq!(
+                    count(turn),
+                    expected(turn),
+                    "{map_id} frame {turn}: the stacked growth schedule (shrink 3)"
                 );
             }
         }
@@ -1908,6 +2465,92 @@ mod run_game_tests {
         for (i, frame) in frames.iter().enumerate().skip(1) {
             assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
         }
+    }
+
+    /// A dynamic map game's wire (DEV-2792): `game.map` is the map id
+    /// on every frame, the ruleset pair is standard/cli, the turn-3
+    /// frame carries the first spiral hazard, and a LATER frame
+    /// carries strictly more hazards than turn 3 — the growth event
+    /// actually happened on the wire (the deliberate contrast with
+    /// the static test above, whose hazards are equal across frames).
+    #[tokio::test]
+    async fn hz_dynamic_map_games_send_growing_hazards_on_the_wire() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_spiral")), &urls, &["A", "B"]);
+        cfg.max_turns = Some(25);
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 3, "{outcome:?}");
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 2, "no board frames written");
+
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_spiral", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["version"], "cli", "frame {i}");
+        }
+
+        let count = |turn: i64| -> usize {
+            frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no frame at turn {turn} (final turn {})",
+                        outcome.final_turn
+                    )
+                })["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let first = count(3);
+        assert!(
+            first >= 1,
+            "turn 3: the first spiral hazard must be on the wire"
+        );
+        assert!(
+            frames.iter().any(|f| {
+                f["turn"].as_i64().is_some_and(|t| t > 3)
+                    && f["board"]["hazards"]
+                        .as_array()
+                        .is_some_and(|h| h.len() > first)
+            }),
+            "no later frame carries more hazards than turn 3 — the growth event \
+             did not happen on the wire"
+        );
+    }
+
+    /// The scatter's first hazard lands exactly on turn 2 (DEV-2792):
+    /// the turn-1 frame is clean and the turn-2 frame carries exactly
+    /// one hazard — the schedule, on the wire.
+    #[tokio::test]
+    async fn hz_scatter_first_hazard_lands_on_turn_2() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_scatter")), &urls, &["A", "B"]);
+        cfg.max_turns = Some(4);
+        let (out, _log, outcome) = run_with_output(&cfg).await;
+
+        assert!(outcome.final_turn >= 2, "{outcome:?}");
+        let frames = parse_play_frames(&out);
+        let count = |turn: i64| -> usize {
+            frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no frame at turn {turn} (final turn {})",
+                        outcome.final_turn
+                    )
+                })["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(1), 0, "turn 1: no hazards before the first spawn");
+        assert_eq!(count(2), 1, "turn 2: exactly one hazard");
     }
 
     /// A rivers map game's wire (DEV-2797): `game.map` is the map id on
@@ -2171,6 +2814,342 @@ mod run_game_tests {
 
         // The run covered the whole cycle shape, not just the fill.
         assert_eq!(outcome.final_turn, 26, "{outcome:?}");
+    }
+
+    /// The healing pools removal is seed-replayable and periodic
+    /// (DEV-2795): two runs of the same seed produce identical frames
+    /// (the Rust port draws the removal index from the map's seeded
+    /// source — Go's unseeded global `math/rand` can't offer this),
+    /// and on 19x19 with `royale_shrink = 3` the four pools come off
+    /// exactly at post-turns 3, 6, 9 and 12 — the per-frame count list
+    /// [4,4,4,4,3,3,3,2,2,2,1,1,1,0,0] pins `Turn % shrink` keyed off
+    /// the PRE-increment turn (an off-by-one gives [4,4,4,3,…]) and
+    /// the CLI-level wiring of `--shrinkEveryNTurns` into
+    /// `MapSettings`. The list over turns 0..=14 doubles as the
+    /// liveness assert: a game that ends early fails it, which is the
+    /// intended behaviour, not a flake (the CYCLE walk chases the
+    /// tail forever in Standard; only hunger at ~turn 100 ends it).
+    #[tokio::test]
+    async fn healing_pools_pool_removal_is_seed_replayable_and_periodic() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("healing_pools")), &urls, &["A", "B"]);
+        cfg.seed = HEALING_POOLS_SEED;
+        cfg.width = 19;
+        cfg.height = 19;
+        cfg.royale_shrink = 3;
+        cfg.settings.hazard_damage_per_turn = -10;
+        cfg.max_turns = Some(14);
+
+        let (out1, log1, o1) = run_with_output(&cfg).await;
+        let (out2, log2, o2) = run_with_output(&cfg).await;
+
+        assert_eq!(o1.final_turn, o2.final_turn);
+        assert_eq!(
+            strip_latency(&out1),
+            strip_latency(&out2),
+            "same seed, same removal draws: the frames must be identical"
+        );
+
+        // Inline, NOT `assert_no_client_warnings`: this test needs the
+        // wider warning list — `Failed to decode JSON from` is the
+        // exact warning a mock whose `/move` branch never fired
+        // produces, and one timeout changes the game (the fallback
+        // move repeats the snake's last direction), so a same-seed
+        // frame comparison only means anything with zero timeouts on
+        // both runs.
+        for (log, run) in [(&log1, "run 1"), (&log2, "run 2")] {
+            let text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+            let warned: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    l.starts_with("Request to ")
+                        || l.starts_with("Got non-ok status code from")
+                        || l.starts_with("Failed to decode JSON from")
+                })
+                .collect();
+            assert!(
+                warned.is_empty(),
+                "healing_pools {run}: client warning lines — a mock problem, \
+                 not a board diff: {warned:?}"
+            );
+        }
+
+        // The periodic schedule, every frame.
+        assert_eq!(o1.final_turn, 14, "{o1:?}: the game ended early");
+        let frames = parse_play_frames(&out1);
+        let expected_counts = [4, 4, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1, 0, 0];
+        for (turn, expected) in (0..=14).zip(expected_counts) {
+            let frame = frames
+                .iter()
+                .find(|f| f["turn"].as_i64() == Some(turn as i64))
+                .unwrap_or_else(|| panic!("no frame at turn {turn} (final {o1:?})"));
+            let actual = frame["board"]["hazards"].as_array().unwrap().len();
+            assert_eq!(
+                actual, expected as usize,
+                "turn {turn}: pool count (removals at post 3, 6, 9, 12)"
+            );
+        }
+    }
+
+    /// The sinkholes cadence follows `--shrinkEveryNTurns`, and 0 falls
+    /// back to Go's default 10 (the CLI passes the flag for every game
+    /// type; the `< 1` guard is royale-only, so both runs are legal
+    /// standard games). Damage 0 keeps the walkers alive to the caps.
+    /// These are on-board counts, and 11x11 never clips, so they equal
+    /// the raw counts.
+    #[tokio::test]
+    async fn sinkholes_cadence_follows_shrink_every_n_turns() {
+        // Run 1: shrink 4 — the centre at frame 2, layers at frames 6
+        // and 10 (post-turns 5 and 9).
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("sinkholes")), &urls, &["A", "B"]);
+        cfg.royale_shrink = 4;
+        cfg.settings.hazard_damage_per_turn = 0;
+        cfg.max_turns = Some(12);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+        assert_no_client_warnings(&log, "sinkholes shrink 4");
+        assert_eq!(outcome.final_turn, 12, "{outcome:?}: the game ended early");
+        for turn in 0..=12 {
+            let expected = match turn {
+                0..=1 => 0,
+                2..=5 => 1,
+                6..=9 => 6,
+                _ => 27,
+            };
+            assert_eq!(
+                hazard_count_at(&out, turn),
+                expected,
+                "shrink 4, frame {turn}: the growth schedule"
+            );
+        }
+
+        // Run 2: shrink 0 (legal for standard) — cadence 10, the layer
+        // at post-turn 11 (frame 12).
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("sinkholes")), &urls, &["A", "B"]);
+        cfg.royale_shrink = 0;
+        cfg.settings.hazard_damage_per_turn = 0;
+        cfg.max_turns = Some(13);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+        assert_no_client_warnings(&log, "sinkholes shrink 0");
+        assert_eq!(outcome.final_turn, 13, "{outcome:?}: the game ended early");
+        for turn in 0..=13 {
+            let expected = if turn <= 1 {
+                0
+            } else if turn <= 11 {
+                1
+            } else {
+                6
+            };
+            assert_eq!(
+                hazard_count_at(&out, turn),
+                expected,
+                "shrink 0 (cadence 10), frame {turn}: the growth schedule"
+            );
+        }
+    }
+
+    /// 5x5 (a size Go runs but its metadata doesn't list): the layers
+    /// grow past the board — 149 raw hazards at frame 6, 77 on-board —
+    /// and every consumer filters via `on_board_hazards()` while the
+    /// engine's raw list keeps them. Run 1 (`-v`) proves the viewmap
+    /// renders without panic and its Hazards line stays in bounds;
+    /// run 2 (no `-v`) proves the state line counts on-board only (Go
+    /// would print the raw 149 there). The raw 149 is counted from a
+    /// direct `get_map("sinkholes")` hooks run, pinning both sides of
+    /// the filter.
+    #[tokio::test]
+    async fn sinkholes_off_board_hazards_render_and_export() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("sinkholes")), &urls, &["A", "B"]);
+        cfg.width = 5;
+        cfg.height = 5;
+        cfg.royale_shrink = 1;
+        cfg.settings = StandardSettings {
+            food_spawn_chance: 0,
+            minimum_food: 0,
+            hazard_damage_per_turn: 0,
+        };
+        cfg.max_turns = Some(8);
+        // Pinned by a real run (seed 7): both square-walking snakes
+        // survive the 8 turns on the randomly-placed 5x5 board (seed
+        // 42's walkers die at turn 2 — the placement draw is
+        // seed-dependent). If a rules change ever makes this seed die
+        // before turn 8, re-pin it — never drop the event asserts.
+        cfg.seed = 7;
+
+        // Run 1: `-v`. `run_game` is called directly so the viewmap's
+        // board stream (where `render_map` writes, not the log) is
+        // captured.
+        cfg.view_map = true;
+        let client = SnakeHttpClient::new(cfg.timeout_ms, false);
+        let mut out = Vec::new();
+        let mut log = Vec::new();
+        let mut board = Vec::new();
+        let outcome = run_game(&cfg, &client, Some(&mut out), &mut log, &mut board)
+            .await
+            .expect("the -v 5x5 game runs without panic");
+        assert_eq!(outcome.final_turn, 8, "{outcome:?}: the game ended early");
+        assert_no_client_warnings(&log, "sinkholes 5x5 -v");
+
+        // Every exported frame's hazards are all in-bounds (the
+        // wire/export projection filters).
+        let frames = parse_play_frames(&out);
+        assert!(frames.len() >= 7, "{} frames — need turn 6", frames.len());
+        for frame in &frames {
+            for h in frame["board"]["hazards"].as_array().unwrap() {
+                let (x, y) = (h["x"].as_i64().unwrap(), h["y"].as_i64().unwrap());
+                assert!(
+                    (0..5).contains(&x) && (0..5).contains(&y),
+                    "off-board hazard {h} exported"
+                );
+            }
+        }
+        // Frame 6: the exported (filtered) count vs the engine's raw
+        // list — 77 vs 149.
+        let exported = hazard_count_at(&out, 6);
+        assert_eq!(exported, 77, "frame 6: the on-board (exported) count");
+        let map = rules::maps::get_map("sinkholes").unwrap();
+        let settings = rules::maps::MapSettings {
+            standard: cfg.settings.clone(),
+            shrink_every_n_turns: cfg.royale_shrink,
+            rand: rules::maps::MapRand::Min,
+        };
+        let mut raw = rules::BoardState {
+            turn: 0,
+            width: 5,
+            height: 5,
+            food: vec![],
+            snakes: vec![],
+            hazards: vec![],
+        };
+        for turn in 0..=6 {
+            raw.turn = turn;
+            map.post_update_board(&mut raw, &settings)
+                .expect("the hook runs");
+        }
+        assert_eq!(
+            raw.hazards.len(),
+            149,
+            "frame 6: the raw hazard count (no clipping)"
+        );
+
+        // The viewmap for the last turn: a Hazards line exists and
+        // every point on it is in bounds (77 points). The line's
+        // format is Go's: `Hazards ░: [{x y 0 0} {x y 0 0} …]`.
+        let view = String::from_utf8(board.to_vec()).expect("viewmap is utf-8");
+        let last_hazards_line = view
+            .lines()
+            .rfind(|l| l.starts_with("Hazards ░:"))
+            .expect("the viewmap must carry a Hazards line");
+        let points: Vec<(i64, i64)> = last_hazards_line
+            .trim_start_matches("Hazards ░: ")
+            .trim_matches(|c| c == '[' || c == ']')
+            .split('{')
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                let nums: Vec<&str> = s.trim().trim_end_matches('}').split(' ').collect();
+                (
+                    nums.first().unwrap().parse().unwrap(),
+                    nums.get(1).unwrap().parse().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(points.len(), 77, "the last viewmap's on-board hazard count");
+        for (x, y) in &points {
+            assert!(
+                (0..5).contains(x) && (0..5).contains(y),
+                "off-board point {x},{y} rendered"
+            );
+        }
+
+        // Run 2: no `-v` — the state line for the turn-6 board ends in
+        // `Hazards: 77` (Go would print the raw 149 there).
+        let mut cfg = cfg.clone();
+        cfg.view_map = false;
+        let (out2, log2, outcome2) = run_with_output(&cfg).await;
+        assert_eq!(outcome2.final_turn, 8, "{outcome2:?}");
+        assert_no_client_warnings(&log2, "sinkholes 5x5 state line");
+        assert_eq!(hazard_count_at(&out2, 6), 77);
+        let log2 = String::from_utf8(log2.to_vec()).expect("log is utf-8");
+        let state6 = log2
+            .lines()
+            .find(|l| l.starts_with("Turn: 6, "))
+            .expect("the turn-6 state line");
+        assert!(
+            state6.ends_with("Hazards: 77"),
+            "the turn-6 state line must count on-board hazards: {state6}"
+        );
+    }
+
+    /// 12 snakes on 19x19 run (Go never enforces the metadata's
+    /// MaxPlayers: 8 — its cap is StandardMap's 16), and 17 is refused
+    /// with exactly the standard map's text (equality of both error
+    /// strings, never a literal).
+    #[tokio::test]
+    async fn sinkholes_runs_9_to_16_snakes() {
+        // 17 snakes: the two error strings are equal — the refusal is
+        // the standard setup's, not a sinkholes-specific gate.
+        let seventeen_urls: Vec<String> =
+            (0..17).map(|_| "http://127.0.0.1:1".to_string()).collect();
+        let seventeen_names: Vec<String> = (0..17).map(|i| format!("S{i}")).collect();
+        let args_sinkholes = PlayArgs {
+            map: Some("sinkholes".into()),
+            urls: seventeen_urls.clone(),
+            names: seventeen_names.clone(),
+            width: 19,
+            height: 19,
+            ..base_args()
+        };
+        let err_sinkholes = validate(&args_sinkholes, false).unwrap_err().to_string();
+        let args_standard = PlayArgs {
+            urls: seventeen_urls,
+            names: seventeen_names,
+            width: 19,
+            height: 19,
+            ..base_args()
+        };
+        let err_standard = validate(&args_standard, false).unwrap_err().to_string();
+        assert_eq!(
+            err_sinkholes, err_standard,
+            "the 17-snake refusal must be the standard setup's text"
+        );
+
+        // 12 snakes run to the turn cap: no 8-player cap was added.
+        let server = square_walk_server().await;
+        let urls: Vec<String> = (0..12).map(|_| server.uri()).collect();
+        let names: Vec<&str> = (0..12).map(|i| BOXED_NAMES[i]).collect();
+        let mut cfg = config_for_mode(("standard", Some("sinkholes")), &urls, &names);
+        cfg.width = 19;
+        cfg.height = 19;
+        cfg.timeout_ms = 2000; // 12 concurrent move connections on one mock
+        cfg.max_turns = Some(3);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        assert_no_client_warnings(&log, "sinkholes 12 snakes");
+        assert_eq!(outcome.final_turn, 3, "{outcome:?}: the game ended early");
+        let frames = parse_play_frames(&out);
+        let frame0 = &frames[0];
+        assert_eq!(
+            frame0["board"]["snakes"].as_array().unwrap().len(),
+            12,
+            "every snake on the board at turn 0"
+        );
+        // The centre appears at frame 2 as usual (the count runs under
+        // a 12-snake board).
+        let frame2 = frames
+            .iter()
+            .find(|f| f["turn"].as_i64() == Some(2))
+            .expect("frame 2");
+        assert_eq!(
+            frame2["board"]["hazards"].as_array().unwrap().len(),
+            1,
+            "frame 2: the centre"
+        );
     }
 
     /// 16 snakes on the islands lg map (DEV-2798, the player ceiling):

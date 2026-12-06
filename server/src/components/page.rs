@@ -384,10 +384,11 @@ impl Page {
     }
 
     fn footer(&self) -> Markup {
+        let year = chrono::Utc::now().format("%Y").to_string();
         html! {
             footer class="site-footer" {
                 div class="inner" {
-                    span { "Battlesnake" }
+                    span class="site-footer-copy" { "© " (year) " COREYJA LLC" }
                     div class="spacer" {}
                     a href="/conduct" { "Code of Conduct" }
                     a href="/privacy" { "Privacy Policy" }

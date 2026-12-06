@@ -1386,6 +1386,387 @@ fn hazard_pits_same_seed_plays_identically() {
     assert_eq!(mask_latency(&first), mask_latency(&second));
 }
 
+// --- DEV-2795: healing_pools ---
+
+/// A full `-m healing_pools` game at every supported size (7/11/19)
+/// against the localhost MockSnake, with the negative flags in the
+/// SPACE form — the parity gap this card closes (Go's pflag accepts
+/// `--hazardDamagePerTurn -10`; clap needed `allow_negative_numbers`).
+/// Exit 0, a turn-limit (or completion) line, a clean transport, the
+/// per-size pool count in the first `Hazards ░:` line (1/2/4 points),
+/// and — on 7x7, whose single pool makes the removal deterministic —
+/// an exactly empty final hazards line (the pool is removed at
+/// post-turn 5, so the turn-12 frame shows `[]`).
+#[test]
+fn healing_pools_runs_at_every_supported_size() {
+    // Pinned by a real run with `-r 42`: both square-walking snakes
+    // survive 12 turns at every size under damage −10 (heals only).
+    // If a rules change ever makes this seed die first, pick another —
+    // and keep every assert, including the 7x7 `[]` line.
+    for (size, pools) in [("7", 1usize), ("11", 2), ("19", 4)] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                "healing_pools",
+                "-W",
+                size,
+                "-H",
+                size,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "--hazardDamagePerTurn",
+                "-10",
+                "--shrinkEveryNTurns",
+                "5",
+                "--max-turns",
+                "12",
+                "-r",
+                "42",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{size}x{size}: {}", out.stderr);
+        assert!(
+            out.stderr
+                .contains("Game stopped at the turn limit of 12 turns.")
+                || out.stderr.contains("Game completed after"),
+            "{size}x{size}: no stop/completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("timed out"),
+            "{size}x{size}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON"),
+            "{size}x{size}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{size}x{size}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Got non-ok status code from"),
+            "{size}x{size}: {}",
+            out.stderr
+        );
+
+        let hazards_lines: Vec<&str> = out
+            .stdout
+            .lines()
+            .filter(|l| l.starts_with("Hazards ░:"))
+            .collect();
+        assert!(
+            !hazards_lines.is_empty(),
+            "{size}x{size}: no Hazards line in the viewmap:\n{}",
+            out.stdout
+        );
+        let point_count = hazards_lines[0].split("{").count().saturating_sub(1);
+        assert_eq!(
+            point_count, pools,
+            "{size}x{size}: first Hazards line {} (expected {pools} pools)",
+            hazards_lines[0]
+        );
+        if size == "7" {
+            assert_eq!(
+                hazards_lines[0], "Hazards ░: [{3 3 0 0}]",
+                "7x7: the first Hazards line is exactly the center pool"
+            );
+            assert_eq!(
+                *hazards_lines.last().unwrap(),
+                "Hazards ░: []",
+                "7x7: the final Hazards line is exactly empty (the pool went at post 5)"
+            );
+        }
+    }
+}
+
+/// DEV-2795: healing_pools refuses exactly the sizes Go's `SetupBoard`
+/// refuses, with Go's text, through `create_map_game`'s Display path —
+/// no `Ruleset(` debug leak, no `Location:` — and the map is
+/// registered. Unreachable URLs are fine: the board is built before
+/// any HTTP.
+#[test]
+fn healing_pools_unsupported_size_exits_1_with_go_text() {
+    for (w, h) in [("9", "9"), ("8", "8")] {
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                "healing_pools",
+                "-W",
+                w,
+                "-H",
+                h,
+                "-u",
+                "http://127.0.0.1:1",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 1, "{w}x{h}: {}", out.stderr);
+        assert!(
+            out.stderr
+                .contains("Error: map 'healing_pools' setup failed"),
+            "{w}x{h}: the refusal wraps through create_map_game:\n{}",
+            out.stderr
+        );
+        assert_eq!(
+            out.stderr
+                .matches("board size is not supported by this map")
+                .count(),
+            1,
+            "{w}x{h}: Go's refusal text exactly once:\n{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Ruleset("), "{w}x{h}: {}", out.stderr);
+        assert!(!out.stderr.contains("Location:"), "{w}x{h}: {}", out.stderr);
+    }
+}
+
+/// DEV-2795: 17 snakes gets the standard setup's cap first — Go's
+/// order (`StandardMap.SetupBoard` runs before the pool lookup) — with
+/// Go's `ErrorTooManySnakes` text and no size text (the board is
+/// 11x11, a supported size; the count refusal preempts the lookup).
+#[test]
+fn healing_pools_too_many_snakes_exits_1_with_go_text() {
+    let mut args: Vec<&str> = vec!["play", "-m", "healing_pools", "-W", "11", "-H", "11"];
+    for _ in 0..17 {
+        args.extend(["-u", "http://127.0.0.1:1"]);
+    }
+    let out = run_play(&args, &[]);
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("too many snakes for fixed start positions"),
+        "{}: Go's cap text missing:\n{}",
+        args.join(" "),
+        out.stderr
+    );
+    assert!(
+        !out.stderr
+            .contains("board size is not supported by this map"),
+        "{}: the size refusal must not preempt the cap:\n{}",
+        args.join(" "),
+        out.stderr
+    );
+}
+/// DEV-2792: each dynamic hazard map runs a full game through the real
+/// binary against the localhost MockSnake, `-v` viewmap on. The 8-turn
+/// cap crosses both maps' first spawn turns (3 for the spiral, 2 for
+/// the scatter), and the pinned seed keeps the fixed-placement
+/// square-walk snakes alive through it — the hazards list in the
+/// final viewmap frame is non-empty and growing. The negative-warning
+/// assertions are the regression guard for the suite's historical
+/// failure mode (a mock routing hiccup answering `{}`, the CLI
+/// silently repeating the last direction while everything else stays
+/// green).
+#[test]
+fn dynamic_hazard_map_games_complete_and_render_hazards() {
+    for map_id in ["hz_spiral", "hz_scatter"] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "8",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("timed out"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
+/// Same `-r` replays byte-identically for the dynamic map games
+/// (DEV-2792): two binary runs per map (12 turns — four spiral / six
+/// scatter spawn turns crossed), comparing the JSONL output with the
+/// measured `latency` masked (wall-clock, not a function of the seed).
+/// Zero timeout warning lines on both sides — one timeout changes the
+/// whole game via the fallback move, so masked-latency equality would
+/// flake with no obvious cause; the no-`timed out` assertions make
+/// that failure legible.
+#[test]
+fn dynamic_map_same_seed_plays_identically() {
+    for map_id in ["hz_spiral", "hz_scatter"] {
+        let snake = MockSnake::spawn();
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let run = |tag: &str| -> String {
+            let output = tmp.path().join(format!("game-{tag}.jsonl"));
+            let out = run_play(
+                &[
+                    "play",
+                    "-m",
+                    map_id,
+                    "-n",
+                    "A",
+                    "-u",
+                    &snake.url(),
+                    "-n",
+                    "B",
+                    "-u",
+                    &snake.url(),
+                    "-r",
+                    "42",
+                    "--max-turns",
+                    "12",
+                    "-o",
+                    output.to_str().unwrap(),
+                ],
+                &[],
+            );
+            assert_eq!(out.status, 0, "{map_id}: {}", out.stderr);
+            assert!(
+                !out.stderr.contains("timed out"),
+                "{map_id}: {}",
+                out.stderr
+            );
+            assert!(
+                !out.stderr.contains("Failed to decode JSON"),
+                "{map_id}: {}",
+                out.stderr
+            );
+            std::fs::read_to_string(&output).unwrap()
+        };
+
+        let first = run("first");
+        let second = run("second");
+
+        // Mask the measured latency in `you` and every `board.snakes[]`
+        // entry, line by line (the same strip as the in-process replay
+        // test).
+        let mask_latency = |text: &str| -> String {
+            text.lines()
+                .map(|l| {
+                    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(l) else {
+                        return l.to_string();
+                    };
+                    if let Some(you) = v.get_mut("you") {
+                        you["latency"] = serde_json::json!("x");
+                    }
+                    if let Some(snakes) =
+                        v["board"].get_mut("snakes").and_then(|s| s.as_array_mut())
+                    {
+                        for snake in snakes {
+                            snake["latency"] = serde_json::json!("x");
+                        }
+                    }
+                    serde_json::to_string(&v).unwrap()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        assert_eq!(
+            mask_latency(&first),
+            mask_latency(&second),
+            "{map_id}: same -r replay diverged"
+        );
+    }
+}
+
+/// DEV-2792 / DEV-2789: the dynamic maps run on non-square and even
+/// boards — `hz_spiral` on 19x11 (random placement, the spawn offsets
+/// and walk keyed off Width/Height independently) and `hz_scatter` on
+/// 8x8 (fixed placement, the even-size float offsets). Pinned seed so
+/// the non-square game survives past the spiral's first spawn turn.
+#[test]
+fn dynamic_hazard_maps_run_on_non_square_and_even_boards() {
+    for (map_id, width, height) in [("hz_spiral", "19", "11"), ("hz_scatter", "8", "8")] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                width,
+                "-H",
+                height,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "8",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id} {width}x{height}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id} {width}x{height}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON"),
+            "{map_id} {width}x{height}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("timed out"),
+            "{map_id} {width}x{height}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stdout.lines().any(|l| l.starts_with("Hazards ░: [{")),
+            "{map_id} {width}x{height}: no non-empty hazards point list in the viewmap:\n{}",
+            out.stdout
+        );
+    }
+}
+
 #[test]
 fn bare_play_defaults_to_11x11_and_timeout_500() {
     let snake = MockSnake::spawn();

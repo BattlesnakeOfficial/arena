@@ -53,6 +53,15 @@
     dl.addEventListener('click', () => post('share-action', { channel: 'download' }));
   }
 
+  // Social post links (Bluesky, X): record the click. Both are plain
+  // target=_blank anchors, so navigation opens a new tab and nothing
+  // here blocks it.
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-share-channel]')) {
+    link.addEventListener('click', () => {
+      post('share-action', { channel: link.dataset.shareChannel || '' });
+    });
+  }
+
   for (const cta of document.querySelectorAll<HTMLAnchorElement>('[data-share-cta]')) {
     cta.addEventListener('click', () => post('cta-click', { cta: cta.dataset.shareCta || '' }));
   }

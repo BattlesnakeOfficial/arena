@@ -8,8 +8,7 @@
 //
 // Error surfacing is load-bearing: a ceremony throw never reaches the
 // server (options/start returned 200, finish is never sent), so every catch
-// writes #passkey-error AND logs to the console. The one silent case is the
-// AbortError from cancelling the conditional (autofill) request.
+// writes #passkey-error AND logs to the console.
 (() => {
   type Json = Record<string, unknown>;
 
@@ -34,10 +33,6 @@
     for (const entry of list as Json[]) {
       if (typeof entry.id === 'string') entry.id = b64urlDecode(entry.id);
     }
-  }
-
-  function isAbortError(e: unknown): boolean {
-    return e instanceof DOMException && e.name === 'AbortError';
   }
 
   function showError(e: unknown): void {
@@ -116,12 +111,10 @@
     return (await res.json()) as Json;
   }
 
-  async function setUpLogin(form: HTMLFormElement, btn: HTMLButtonElement): Promise<void> {
+  function setUpLogin(form: HTMLFormElement, btn: HTMLButtonElement): void {
     if (!window.PublicKeyCredential) {
-      // No WebAuthn: hide the passkey controls; GitHub remains.
+      // No WebAuthn: hide the passkey button; GitHub remains.
       btn.hidden = true;
-      const username = document.getElementById('login-username');
-      if (username) username.hidden = true;
       return;
     }
 
@@ -141,45 +134,37 @@
       return rcr;
     }
 
-    // Generation guard (the conditional setup races the button): browsers
-    // allow exactly ONE outstanding WebAuthn request per document, and the
-    // conditional setup arms after two awaits (mediation support, then
-    // options). A quick click during either await used to find no
-    // controller to abort, so the stale setup could still start a second
-    // credentials.get() beside the modal one (rejected by the browser) and
-    // land its own options response on the server's single challenge slot.
-    // Every click bumps the generation; the conditional setup never does —
-    // it is subordinate, so a click at any point wins. Each ceremony
-    // re-checks its generation after every await and abandons itself when
-    // superseded.
-    let generation = 0;
-    let conditionalController: AbortController | null = null;
-
     btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      // One ceremony at a time: the button stays disabled until the
+      // ceremony fails (a success navigates away). While one is in
+      // flight, a second click can't fire a second options request,
+      // which would overwrite the server's single challenge slot.
+      btn.disabled = true;
       clearError();
-      const g = ++generation;
-      // One outstanding WebAuthn request per document: cancel the active
-      // conditional request AND any still-arming conditional setup before
-      // starting the modal ceremony.
-      conditionalController?.abort();
-      conditionalController = null;
       try {
         const rcr = await fetchOptions();
-        if (g !== generation) return; // a newer click took over
         // Modal request: ONLY publicKey — never the top-level
         // `mediation: "conditional"` the options carry.
         const assertion = await navigator.credentials.get({
           publicKey: rcr.publicKey as PublicKeyCredentialRequestOptions,
         });
-        if (g !== generation) return;
-        submitAssertion(assertion, form);
+        submitAssertion(assertion, form); // navigates: stays disabled
       } catch (e) {
-        if (g === generation) showError(e);
+        btn.disabled = false;
+        showError(e);
       }
     });
 
-    // Enter in the username field would submit an empty credential:
-    // route it to the button instead.
+    // bfcache restore: a back-forward-cached page can carry a button
+    // still disabled from an abandoned ceremony.
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) btn.disabled = false;
+    });
+
+    // The form has no text field now, but a stray submit (an extension, a
+    // future field) must route to the button rather than POST an empty
+    // credential.
     form.addEventListener('submit', (e) => {
       const input = form.querySelector('input[name="credential"]') as HTMLInputElement | null;
       if (!input || !input.value) {
@@ -187,37 +172,6 @@
         btn.click();
       }
     });
-
-    // Conditional UI (autofill), armed once at page load and only when the
-    // browser supports it. The setup captures the generation BEFORE its
-    // awaits and never bumps it: a click during either await below (or
-    // while its credentials.get is pending, via the controller abort)
-    // supersedes the setup, which abandons itself at its next generation
-    // check instead of starting a second credentials.get().
-    const pkc = PublicKeyCredential as unknown as {
-      isConditionalMediationAvailable?: () => Promise<boolean>;
-    };
-    const setupGeneration = generation;
-    if (
-      pkc.isConditionalMediationAvailable &&
-      (await pkc.isConditionalMediationAvailable()) &&
-      setupGeneration === generation
-    ) {
-      try {
-        const rcr = await fetchOptions();
-        if (setupGeneration !== generation) return;
-        conditionalController = new AbortController();
-        const assertion = await navigator.credentials.get({
-          mediation: 'conditional' as CredentialMediationRequirement,
-          publicKey: rcr.publicKey as PublicKeyCredentialRequestOptions,
-          signal: conditionalController.signal,
-        });
-        submitAssertion(assertion, form);
-      } catch (e) {
-        // AbortError = the button took over: silent by design.
-        if (!isAbortError(e)) showError(e);
-      }
-    }
   }
 
   function setUpRegistration(form: HTMLFormElement, btn: HTMLButtonElement): void {
@@ -331,7 +285,7 @@
   const loginForm = document.getElementById('passkey-login-form') as HTMLFormElement | null;
   const loginBtn = document.getElementById('passkey-login-btn') as HTMLButtonElement | null;
   if (loginForm && loginBtn) {
-    setUpLogin(loginForm, loginBtn).catch(showError);
+    setUpLogin(loginForm, loginBtn);
   }
 
   const addForm = document.getElementById('passkey-add-form') as HTMLFormElement | null;

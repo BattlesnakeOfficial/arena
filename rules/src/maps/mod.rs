@@ -18,7 +18,8 @@
 //!
 //! The [`GameMap`] hooks model exactly those three seams. For
 //! `battlesnake play` games whose map comes from the layer
-//! (`ResolvedGame.map == Some`, currently the hz maps), all three hooks
+//! (`ResolvedGame.map == Some`, currently the hz maps plus
+//! `healing_pools`), all three hooks
 //! are live, in Go's `createNextBoardState` order, via
 //! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
 //! The four legacy maps (standard, royale, empty, snail_mode) still run
@@ -72,11 +73,13 @@
 pub mod empty;
 pub mod hazard_pits;
 pub mod hazards;
+pub mod healing_pools;
 pub mod helpers;
 pub mod meta;
 pub mod rivers_and_bridges;
 pub mod rng;
 pub mod royale;
+pub mod sinkholes;
 pub mod snail_mode;
 pub mod standard;
 
@@ -177,6 +180,8 @@ static REGISTRY: &[&dyn GameMap] = &[
     &hazards::InnerBorderHazardsMap as &dyn GameMap,
     &hazards::ConcentricRingsHazardsMap as &dyn GameMap,
     &hazards::ColumnsHazardsMap as &dyn GameMap,
+    &hazards::SpiralHazardsMap as &dyn GameMap,
+    &hazards::ScatterFillMap as &dyn GameMap,
     &hazards::DirectionalExpandingBoxMap as &dyn GameMap,
     &hazards::ExpandingBoxMap as &dyn GameMap,
     &hazards::ExpandingScatterMap as &dyn GameMap,
@@ -186,6 +191,8 @@ static REGISTRY: &[&dyn GameMap] = &[
     &rivers_and_bridges::IslandsAndBridgesMediumHazardsMap as &dyn GameMap,
     &rivers_and_bridges::IslandsAndBridgesLargeHazardsMap as &dyn GameMap,
     &hazard_pits::HazardPitsMap as &dyn GameMap,
+    &healing_pools::HealingPoolsMap as &dyn GameMap,
+    &sinkholes::SinkholesMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -216,6 +223,8 @@ mod tests {
                 "hz_inner_wall",
                 "hz_rings",
                 "hz_columns",
+                "hz_spiral",
+                "hz_scatter",
                 "hz_grow_box",
                 "hz_expand_box",
                 "hz_expand_scatter",
@@ -224,7 +233,9 @@ mod tests {
                 "hz_rivers_bridges_xl",
                 "hz_islands_bridges",
                 "hz_islands_bridges_lg",
-                "hz_hazard_pits"
+                "hz_hazard_pits",
+                "healing_pools",
+                "sinkholes"
             ]
         );
         // Unique.
@@ -238,7 +249,7 @@ mod tests {
             let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from registry"));
             assert_eq!(map.id(), id);
         }
-        assert!(get_map("hz_spiral").is_none());
+        assert!(get_map("hz_castle_wall_xl").is_none());
         assert!(get_map("wrapped").is_none());
         assert!(get_map("").is_none());
     }
@@ -326,6 +337,28 @@ mod tests {
                 &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
             ),
             (
+                "hz_spiral",
+                "hz_spiral",
+                "altersaddle",
+                "Generates a dynamic hazard map that grows in a spiral pattern clockwise from a random point on\n the map. Each 2 turns a new hazard square is added to the map",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "hz_scatter",
+                "hz_scatter",
+                "", // Go's Metadata.Author zero value
+                "Fills the entire board with hazard squares that are set to appear on regular turn schedule. Each square is picked at random.",
+                2,
+                1,
+                16,
+                BoardSizes::Odd { min: 7, max: 25 },
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
                 "hz_grow_box",
                 "hz_grow_box",
                 "",
@@ -372,6 +405,28 @@ mod tests {
                     meta::TAG_HAZARD_PLACEMENT,
                     meta::TAG_SNAKE_PLACEMENT,
                 ] as &[&str],
+            ),
+            (
+                "healing_pools",
+                "Healing Pools",
+                "Battlesnake",
+                "A simple map that spawns fixed single cell hazard areas based on the map size.",
+                1,
+                1,
+                8,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19)]),
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
+            ),
+            (
+                "sinkholes",
+                "Sinkholes",
+                "Battlesnake",
+                "Spawns a rounded sinkhole on the board that grows every N turns, layering additional hazard squares over previously spawned ones.",
+                1,
+                1,
+                8,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19)]),
+                &[meta::TAG_HAZARD_PLACEMENT] as &[&str],
             ),
         ];
 

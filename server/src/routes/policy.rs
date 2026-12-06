@@ -6,6 +6,10 @@ use crate::{components::page_factory::PageFactory, errors::ServerResult};
 
 const EFFECTIVE_DATE: &str = "July 2026";
 const PRIVACY_EFFECTIVE_DATE: &str = "November 2026";
+/// Links the Battlesnake brand to its legal operator for business-verification
+/// reviewers. Stated once, in the Terms; the site footer carries only the
+/// "© <year> COREYJA LLC" line.
+const OPERATOR_NOTICE: &str = "Battlesnake (arena.battlesnake.com) is operated by COREYJA LLC.";
 
 pub async fn conduct_page(
     page_factory: PageFactory,
@@ -203,7 +207,8 @@ fn terms_content() -> Markup {
 
             h2 { "Acceptance" }
             p {
-                "By using Battlesnake, you agree to these terms. If you "
+                (OPERATOR_NOTICE)
+                " By using Battlesnake, you agree to these terms. If you "
                 "do not agree, do not use the service."
             }
 
@@ -264,6 +269,10 @@ mod tests {
         assert!(html.contains("Enforcement"));
         assert!(html.contains("Reporting"));
         assert!(html.contains(EFFECTIVE_DATE));
+        assert!(
+            !html.contains("COREYJA"),
+            "operator is named only in the Terms"
+        );
     }
 
     #[test]
@@ -277,6 +286,10 @@ mod tests {
         assert!(html.contains("Contact"));
         assert!(html.contains(PRIVACY_EFFECTIVE_DATE));
         assert_eq!(PRIVACY_EFFECTIVE_DATE, "November 2026");
+        assert!(
+            !html.contains("COREYJA"),
+            "operator is named only in the Terms"
+        );
         assert!(html.contains("PostHog (US cloud)"));
         assert!(html.contains("operational logs, traces, and product analytics"));
         assert!(html.contains(
@@ -296,6 +309,7 @@ mod tests {
         assert!(html.contains("Acceptable Use"));
         assert!(html.contains("Disclaimers"));
         assert!(html.contains(EFFECTIVE_DATE));
+        assert!(html.contains(OPERATOR_NOTICE));
     }
 
     #[test]
@@ -311,5 +325,16 @@ mod tests {
         assert!(html.contains(r#"href="/conduct""#));
         assert!(html.contains(r#"href="/privacy""#));
         assert!(html.contains(r#"href="/terms""#));
+        let year = chrono::Utc::now().format("%Y");
+        let expected = format!("© {year} COREYJA LLC<");
+        assert!(
+            html.contains(&expected),
+            "footer missing copyright line for year {year}"
+        );
+        assert_eq!(
+            html.matches("COREYJA LLC").count(),
+            1,
+            "a regular page names the operator once, in the footer"
+        );
     }
 }

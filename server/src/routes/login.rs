@@ -34,9 +34,9 @@ pub struct LoginQuery {
     pub resume: bool,
 }
 
-/// GET /login — the sign-in page: passkey (button + conditional-UI autofill
-/// field) and GitHub side by side. `?cli=` / `?resume=` thread through to
-/// both methods.
+/// GET /login — the sign-in page: a passkey button (discoverable login:
+/// the browser's picker lists the user's passkeys, no username needed) and
+/// GitHub side by side. `?cli=` / `?resume=` thread through to both methods.
 pub async fn login_page(
     Query(query): Query<LoginQuery>,
     page_factory: PageFactory,
@@ -63,13 +63,6 @@ pub async fn login_page(
             section class="section" style="max-width: 480px;" {
                 form id="passkey-login-form" class="form-stack" method="post" action="/auth/passkey/finish" {
                     input type="hidden" name="credential" value="";
-                    div class="field" {
-                        label for="login-username" { "Username" }
-                        input type="text" id="login-username" name="username"
-                            autocomplete="username webauthn"
-                            placeholder="Pick a saved passkey"
-                            style="min-height: 44px; font-size: 16px;";
-                    }
                     button type="button" id="passkey-login-btn" class="btn solid"
                         data-cli=(query.cli) data-resume=(query.resume)
                         style="min-height: 44px; font-size: 16px;" {
