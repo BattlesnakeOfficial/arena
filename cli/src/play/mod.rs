@@ -544,6 +544,7 @@ async fn run_game_on_map(
             game_id,
             cfg.width,
             cfg.height,
+            cfg.resolved.mode,
             *map,
             map_settings,
             &initial_snakes,

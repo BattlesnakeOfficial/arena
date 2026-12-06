@@ -4136,7 +4136,7 @@ fn map_engine_frames(
         shrink_every_n_turns: 25,
         rand: MapRand::Seeded(k),
     };
-    let mut game = engine_core::create_map_game(game_id, 11, 11, map, &settings, &snakes)
+    let mut game = engine_core::create_map_game(game_id, 11, 11, engine_core::GameMode::Standard, map, &settings, &snakes)
         .expect("valid map game");
 
     let mut frames = vec![game.board.clone()];
@@ -4326,6 +4326,7 @@ fn run_engine_map_loop(
         uuid::Uuid::from_u128(1),
         width,
         height,
+        engine_core::GameMode::Standard,
         map,
         settings,
         &snakes,

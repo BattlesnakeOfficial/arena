@@ -328,31 +328,57 @@ fn game_from_board(
 }
 
 /// Create a game whose initial board comes from the map layer — the
-/// CLI's `-m hz_*` map games (DEV-2791). `setup_board` places snakes,
-/// food and the map's static hazards; callers then drive the game
+/// CLI's `-m <map>` map games (DEV-2791), under any of Go's game types
+/// (DEV-2814): `setup_board` places snakes, food and the map's static
+/// hazards, then Go's init `ruleset.Execute(board, nil)` runs — the
+/// constrictor family's init pass strips food and pins health there
+/// (`rules::constrictor::modify_initial_board`); every other type's
+/// stages are no-ops on the setup board. Callers then drive the game
 /// through `pre_update_map_turn` / `advance_map_turn` (Go's
 /// `createNextBoardState` order): the map's pre hook before the move
-/// requests, the standard ruleset stages (`apply_turn`) between the
-/// hooks, the map's post hook after them, and never `spawn_food` — a
-/// map game's food comes from its own hooks. `advance_turn` stays
-/// correct for this game's *stages* (DEV-2791's driver-vs-engine
-/// consistency test relies on that) but isn't the map game loop. The
-/// mode is Standard, fixed by this signature — map games are the
-/// standard ruleset with a map-built board (the CLI's resolution table
-/// pairs them with `-g standard` only); a future solo/royale+map card
-/// adds its own wiring deliberately. The standard settings come from
-/// the caller's `MapSettings` (hazard damage 14 by default, Go's
-/// map-game value), NOT `mode_rules(Standard)`'s inert 15.
+/// requests, that game type's engine stages (`apply_turn`'s per-mode
+/// arms) between the hooks, the map's post hook after them, and never
+/// `spawn_food` — a map game's food comes from its own hooks.
+/// `advance_turn` stays correct for this game's *stages* (DEV-2791's
+/// driver-vs-engine consistency test relies on that) but isn't the
+/// map game loop. `meta.mode` is the game type's mode — the single
+/// dispatch key for the per-mode stages — and `map` (in the CLI's
+/// `ResolvedGame`) stays the separate marker for "the board comes
+/// from the map layer". The standard settings come from the caller's
+/// `MapSettings` (hazard damage 14 by default, Go's map-game value),
+/// NOT `mode_rules`' inert 15. Royale's shrink cadence also comes from
+/// the caller's `MapSettings`; its seed stays the game-ID-derived one
+/// (unused on the map path, which draws ring edges from the map's
+/// source — see `RoyaleHazardSource`).
 pub fn create_map_game(
     game_id: Uuid,
     width: i32,
     height: i32,
+    mode: GameMode,
     map: &'static dyn rules::maps::GameMap,
     settings: &rules::maps::MapSettings,
     snakes: &[InitialSnake],
 ) -> color_eyre::Result<EngineGame> {
+    // An exhaustive guard: map games run Go's six game types. SnailMode
+    // is an arena alias for a map, not a Go game type — refuse it (no
+    // `_` arm: a future mode is a compile error here).
+    match mode {
+        GameMode::SnailMode => {
+            return Err(eyre!(
+                "map '{}' runs under Go game types only (game mode {mode:?})",
+                map.id()
+            ));
+        }
+        GameMode::Standard
+        | GameMode::Solo
+        | GameMode::Royale
+        | GameMode::Constrictor
+        | GameMode::Wrapped
+        | GameMode::WrappedConstrictor => {}
+    }
+
     let snake_ids: Vec<String> = snakes.iter().map(|s| s.id.clone()).collect();
-    let board = map
+    let mut board = map
         .setup_board(width, height, &snake_ids, settings)
         .map_err(|error| {
             eyre!(
@@ -361,13 +387,42 @@ pub fn create_map_game(
                 snakes.len()
             )
         })?;
-    // Standard: `mode_rules`' Standard arm is (settings, None) — keep its
-    // royale wiring (None), take the standard settings from the caller.
-    let (_, royale) = mode_rules(GameMode::Standard, game_id);
+
+    // Go's init pass (the pipeline runs once with no moves at game
+    // start): the constrictor family strips all food and pins snakes
+    // at max health — initial bodies are stacked, so no growth happens
+    // here, and `MoveSnakesWrapped` no-ops at initialization, so
+    // wrapped_constrictor's initial board is constrictor's (Go's
+    // `wrappedConstrictorRulesetStages` shares these stages).
+    match mode {
+        GameMode::Constrictor | GameMode::WrappedConstrictor => {
+            rules::constrictor::modify_initial_board(&mut board).map_err(|error| {
+                eyre!(
+                    "constrictor initial board modification failed ({width}x{height}, {} snakes): {error:?}",
+                    snakes.len()
+                )
+            })?;
+        }
+        GameMode::Standard
+        | GameMode::Royale
+        | GameMode::SnailMode
+        | GameMode::Solo
+        | GameMode::Wrapped => {}
+    }
+
+    // Royale wiring: take `mode_rules`' settings pair, then override the
+    // shrink cadence with the caller's (map settings) value — the seed
+    // stays the game-ID-derived one and is unused on the map path.
+    let (_, royale) = mode_rules(mode, game_id);
+    let royale = royale.map(|r| RoyaleSettings {
+        shrink_every_n_turns: settings.shrink_every_n_turns,
+        ..r
+    });
+
     Ok(game_from_board(
         board,
         game_id,
-        GameMode::Standard,
+        mode,
         snakes,
         settings.standard.clone(),
         royale,
@@ -478,31 +533,45 @@ pub fn pre_update_map_turn(
 }
 
 /// Map-layer games, step 2: Go's order after the move requests —
-/// the standard ruleset stages ([`apply_turn`], unchanged), the map's
-/// `post_update_board` hook, then `board.turn += 1`. The engine's
-/// `spawn_food` is NOT called: a map game's food comes from its own
-/// hooks. Returns the IDs of snakes that ate this turn (see
-/// [`apply_turn`]).
+/// that game type's engine stages ([`apply_turn`]'s per-mode arms,
+/// through the private `apply_turn_stages` with the map's royale
+/// hazard source), the map's `post_update_board` hook, then
+/// `board.turn += 1`. The engine's `spawn_food` is NOT called: a map
+/// game's food comes from its own hooks. Returns the IDs of snakes
+/// that ate this turn (see [`apply_turn`]).
 ///
 /// The post hook runs before the increment and derives its RNG from
 /// the pre-increment turn (`settings.rand_for(board.turn)`), as in Go.
 ///
 /// Errors (never panics) when the game is not a map game's shape:
-/// a mode other than Standard, or `game.meta.settings !=
-/// settings.standard`. The guards run before any mutation, so a
-/// refused call leaves the board untouched.
+/// a mode other than Go's six game types, `game.meta.settings !=
+/// settings.standard`, or (for Royale) a royale shrink cadence that
+/// drifted from the map settings. The guards run before any mutation,
+/// so a refused call leaves the board untouched.
 pub fn advance_map_turn(
     game: &mut EngineGame,
     moves: &[(String, Direction)],
     map: &dyn rules::maps::GameMap,
     settings: &rules::maps::MapSettings,
 ) -> color_eyre::Result<Vec<String>> {
-    if game.meta.mode != GameMode::Standard {
-        return Err(eyre!(
-            "map '{}' turns run on the standard ruleset only (game mode {:?})",
-            map.id(),
-            game.meta.mode
-        ));
+    // Map games run Go's six game types — the mode dispatches to
+    // `apply_turn`'s per-mode arms. SnailMode is an arena alias for a
+    // map, not a Go game type, so it is refused (no `_` arm: a future
+    // mode is a compile error here).
+    match game.meta.mode {
+        GameMode::SnailMode => {
+            return Err(eyre!(
+                "map '{}' turns run under Go game types only (game mode {:?})",
+                map.id(),
+                game.meta.mode
+            ));
+        }
+        GameMode::Standard
+        | GameMode::Solo
+        | GameMode::Royale
+        | GameMode::Constrictor
+        | GameMode::Wrapped
+        | GameMode::WrappedConstrictor => {}
     }
     if game.meta.settings != settings.standard {
         return Err(eyre!(
@@ -512,7 +581,21 @@ pub fn advance_map_turn(
             game.meta.settings
         ));
     }
-    let fed = apply_turn(game, moves)?;
+    // Royale ring cadence: the stages draw the ring from the game's
+    // royale settings, the map's royale hook from `settings` — a
+    // mismatch would fork the two ring streams mid-game.
+    if game.meta.mode == GameMode::Royale
+        && game.meta.royale.as_ref().map(|r| r.shrink_every_n_turns)
+            != Some(settings.shrink_every_n_turns)
+    {
+        return Err(eyre!(
+            "map '{}' shrink cadence drifted from the game's royale settings ({} vs {:?})",
+            map.id(),
+            settings.shrink_every_n_turns,
+            game.meta.royale.as_ref().map(|r| r.shrink_every_n_turns)
+        ));
+    }
+    let fed = apply_turn_stages(game, moves, RoyaleHazardSource::Map(settings))?;
     map.post_update_board(&mut game.board, settings)
         .map_err(|error| eyre!("Error post-updating board with game map: {error}"))?;
     game.board.turn += 1;
@@ -636,9 +719,38 @@ pub fn is_game_over(game: &EngineGame) -> bool {
 /// Note: Unlike the rules crate's `execute_turn`, this does NOT increment
 /// `board.turn` internally -- the caller must do that (for compatibility with
 /// game_runner.rs which increments after recording frames).
+///
+/// The royale arm draws its ring edges from the game-ID seed (the
+/// documented divergence from Go's `GetRand(0)`; see `RoyaleHazardSource`).
 pub fn apply_turn(
     game: &mut EngineGame,
     moves: &[(String, Direction)],
+) -> color_eyre::Result<Vec<String>> {
+    apply_turn_stages(game, moves, RoyaleHazardSource::GameSeed)
+}
+
+/// Where the royale arm's ring-edge draws come from. Go draws from
+/// `settings.GetRand(0)`; prod games from the game-ID seed (documented
+/// divergence); map games from the map's source so Min/Max fixtures
+/// match Go.
+enum RoyaleHazardSource<'a> {
+    /// The engine path: `ChaCha8Rng::seed_from_u64(royale.seed)` —
+    /// byte-identical to the pre-DEV-2814 construction.
+    GameSeed,
+    /// The map path: `MapSettings::rand_for(0)` — Go's `GetRand(0)`
+    /// under Min/Max, where there is no u64 seed to construct from.
+    Map(&'a rules::maps::MapSettings),
+}
+
+/// Apply one turn's ruleset stages to the board (see [`apply_turn`] for
+/// the full contract). Split from `apply_turn` so the map path
+/// (`advance_map_turn`) can select the royale hazard source without a
+/// second stage body — this is the ONLY implementation of the stages,
+/// and `apply_turn` is a one-line delegate, so the two cannot drift.
+fn apply_turn_stages(
+    game: &mut EngineGame,
+    moves: &[(String, Direction)],
+    royale_hazards: RoyaleHazardSource<'_>,
 ) -> color_eyre::Result<Vec<String>> {
     let royale = match game.meta.mode {
         GameMode::Royale => Some(royale_settings(game)?),
@@ -698,12 +810,24 @@ pub fn apply_turn(
             let Some(settings) = royale.as_ref() else {
                 unreachable!("royale settings were validated before turn application")
             };
-            let mut hazard_rng = ChaCha8Rng::seed_from_u64(settings.seed);
-            rules::royale::populate_hazards(
-                &mut hazard_rng,
-                &mut game.board,
-                settings.shrink_every_n_turns,
-            )
+            match royale_hazards {
+                RoyaleHazardSource::GameSeed => {
+                    let mut rng = ChaCha8Rng::seed_from_u64(settings.seed);
+                    rules::royale::populate_hazards(
+                        &mut rng,
+                        &mut game.board,
+                        settings.shrink_every_n_turns,
+                    )
+                }
+                RoyaleHazardSource::Map(map_settings) => {
+                    let mut rng = map_settings.rand_for(0);
+                    rules::royale::populate_hazards(
+                        &mut *rng,
+                        &mut game.board,
+                        settings.shrink_every_n_turns,
+                    )
+                }
+            }
             .map_err(|error| eyre!("royale hazard population failed: {error:?}"))?;
         }
         // Constrictor: clear all food and grow every snake (matches Go's
@@ -1547,7 +1671,7 @@ mod tests {
         ];
         let game_id = Uuid::nil();
         let mut game =
-            create_map_game(game_id, 11, 11, map, &settings, &snakes).expect("valid map game");
+            create_map_game(game_id, 11, 11, GameMode::Standard, map, &settings, &snakes).expect("valid map game");
 
         assert_eq!(game.board.hazards.len(), 32);
         assert_eq!(game.meta.mode, GameMode::Standard);
@@ -1592,7 +1716,7 @@ mod tests {
                 name: format!("Snake {i}"),
             })
             .collect();
-        let error = create_map_game(Uuid::nil(), 11, 11, map, &settings, &snakes)
+        let error = create_map_game(Uuid::nil(), 11, 11, GameMode::Standard, map, &settings, &snakes)
             .expect_err("17 snakes must refuse");
         let message = format!("{error:#}");
         assert!(
@@ -1647,6 +1771,7 @@ mod tests {
             Uuid::nil(),
             11,
             11,
+            GameMode::Standard,
             map,
             settings,
             &[
@@ -1876,13 +2001,50 @@ mod tests {
         assert_eq!(game.board.snakes, before.snakes);
     }
 
-    /// The mode guard: a Royale game refuses with the mode named, before
-    /// any mutation — the board is untouched.
-    #[test]
-    fn advance_map_turn_refuses_non_standard_modes() {
-        let map = rules::maps::get_map("standard").unwrap();
-        let (mut rng, game_id) = seeded_game(0);
-        let snakes = vec![
+    /// §1's map (DEV-2814): standard setup through the map RNG source
+    /// plus one hazard at (5,5); the post hook pushes food at (0,0) if
+    /// absent — so every game-type test's food assertions see only the
+    /// hook's placements, and its hazard assertions see the setup
+    /// hazard the royale wipe must clear.
+    struct EdgeTestMap;
+
+    impl rules::maps::GameMap for EdgeTestMap {
+        fn id(&self) -> &'static str {
+            "test_edge"
+        }
+        fn meta(&self) -> rules::maps::MapMeta {
+            test_meta()
+        }
+        fn setup_board(
+            &self,
+            width: i32,
+            height: i32,
+            snake_ids: &[String],
+            settings: &rules::maps::MapSettings,
+        ) -> Result<BoardState, rules::RulesError> {
+            let mut rng = settings.rand_for(0);
+            let mut board =
+                rules::board::create_default_board_state(&mut *rng, width, height, snake_ids)?;
+            board.hazards.push(Point::new(5, 5));
+            Ok(board)
+        }
+        fn post_update_board(
+            &self,
+            board: &mut BoardState,
+            _settings: &rules::maps::MapSettings,
+        ) -> Result<(), rules::RulesError> {
+            if !board.food.contains(&Point::new(0, 0)) {
+                board.food.push(Point::new(0, 0));
+            }
+            Ok(())
+        }
+    }
+
+    static EDGE: EdgeTestMap = EdgeTestMap;
+
+    /// Two snakes for the §1 tests (s0/s1, the module's convention).
+    fn two_snakes() -> Vec<InitialSnake> {
+        vec![
             InitialSnake {
                 id: "s0".into(),
                 name: "Snake 0".into(),
@@ -1891,18 +2053,430 @@ mod tests {
                 id: "s1".into(),
                 name: "Snake 1".into(),
             },
-        ];
-        let mut game = create_initial_game(&mut rng, game_id, 11, 11, GameMode::Royale, &snakes)
-            .expect("valid royale game");
-        let before = game.board.clone();
-        // Matching settings, so the refusal is the mode guard's, not the
-        // drift guard's.
-        let settings = map_turn_settings(game.meta.settings.clone(), rules::maps::MapRand::Min);
+        ]
+    }
 
-        let error =
-            advance_map_turn(&mut game, &[], map, &settings).expect_err("royale must refuse");
+    /// The §1 constrictor init pass: `create_map_game` runs Go's init
+    /// `Execute(board, nil)` — the constrictor family strips food and
+    /// pins health (stacked starts mean no growth, the bodies
+    /// unchanged from the raw setup). Every other game type keeps the
+    /// setup board's food.
+    #[test]
+    fn create_map_game_runs_the_constrictor_init_pass() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        let raw = map
+            .setup_board(11, 11, &ids, &settings)
+            .expect("setup runs");
+
+        for mode in [GameMode::Constrictor, GameMode::WrappedConstrictor] {
+            let game =
+                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            assert!(
+                game.board.food.is_empty(),
+                "{mode:?}: the constrictor init pass must strip food (left: {:?})",
+                game.board.food
+            );
+            for snake in &game.board.snakes {
+                assert_eq!(snake.health, 100, "{mode:?}: {} pinned at max", snake.id);
+            }
+            assert_eq!(
+                game.board.snakes, raw.snakes,
+                "{mode:?}: stacked starts mean the init pass never grows a body"
+            );
+        }
+
+        for mode in [
+            GameMode::Standard,
+            GameMode::Solo,
+            GameMode::Royale,
+            GameMode::Wrapped,
+        ] {
+            let game =
+                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            assert!(
+                !game.board.food.is_empty(),
+                "{mode:?}: the standard setup placed food"
+            );
+        }
+    }
+
+    /// `create_map_game` wires the mode's rules: `meta.mode` is the
+    /// game type's mode, `game_over_rule` follows
+    /// `mode.default_game_over_rule()` (Solo gets `AllSnakesDead`), and
+    /// royale takes its shrink cadence from the caller's settings while
+    /// every other mode carries no royale block (the CLI's
+    /// post-creation royale patch is a CLI-path concern, not a
+    /// constructor one).
+    #[test]
+    fn create_map_game_sets_mode_rules_and_game_over() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        let settings = rules::maps::MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            // Not `mode_rules`' 25, so the royale override is proven, not
+            // the default re-observed.
+            shrink_every_n_turns: 2,
+            rand: rules::maps::MapRand::Min,
+        };
+        for (mode, expected_rule) in [
+            (GameMode::Standard, GameOverRule::LastSnakeStanding),
+            (GameMode::Solo, GameOverRule::AllSnakesDead),
+            (GameMode::Royale, GameOverRule::LastSnakeStanding),
+            (GameMode::Constrictor, GameOverRule::LastSnakeStanding),
+            (GameMode::Wrapped, GameOverRule::LastSnakeStanding),
+            (
+                GameMode::WrappedConstrictor,
+                GameOverRule::LastSnakeStanding,
+            ),
+        ] {
+            let game =
+                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            assert_eq!(game.meta.mode, mode);
+            assert_eq!(game.meta.game_over_rule, expected_rule, "{mode:?}");
+            match mode {
+                GameMode::Royale => {
+                    let royale = game
+                        .meta
+                        .royale
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{mode:?}: royale settings required"));
+                    assert_eq!(
+                        royale.shrink_every_n_turns, settings.shrink_every_n_turns,
+                        "{mode:?}: the shrink cadence comes from the map settings"
+                    );
+                }
+                _ => {
+                    assert!(
+                        game.meta.royale.is_none(),
+                        "{mode:?}: non-royale modes carry no royale block"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `create_map_game` refuses SnailMode — an arena map alias, not a
+    /// Go game type.
+    #[test]
+    fn create_map_game_refuses_snail_mode() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let error = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::SnailMode,
+            map,
+            &settings,
+            &two_snakes(),
+        )
+        .expect_err("snail mode must refuse");
         let message = format!("{error:#}");
-        assert!(message.contains("standard ruleset only"), "{message}");
+        assert!(message.contains("Go game types only"), "{message}");
+    }
+
+    /// `advance_map_turn` runs the mode's movement stage: a head
+    /// crossing the right edge survives (wrapped to x=0) under Wrapped,
+    /// and the same move eliminates the snake under Standard.
+    #[test]
+    fn advance_map_turn_wraps_heads_under_wrapped() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let mut game =
+            create_map_game(Uuid::nil(), 11, 11, GameMode::Wrapped, map, &settings, &two_snakes())
+                .expect("valid wrapped map game");
+        // `place_snakes_fixed` never puts a snake on the edge, so put
+        // one there by hand: s0's head at x=10 moving right.
+        game.board.snakes[0].body = vec![Point::new(10, 5), Point::new(9, 5), Point::new(8, 5)];
+        let moves = vec![
+            ("s0".to_string(), Direction::Right),
+            ("s1".to_string(), Direction::Up),
+        ];
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+
+        let s0 = &game.board.snakes[0];
+        assert_eq!(s0.head(), Point::new(0, 5), "the head wrapped to x=0");
+        assert!(!s0.eliminated_cause.is_eliminated(), "wrapped heads never die off-board");
+
+        // The same move under Standard: out of bounds, eliminated.
+        let mut game = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::Standard,
+            map,
+            &settings,
+            &two_snakes(),
+        )
+        .expect("valid standard map game");
+        game.board.snakes[0].body = vec![Point::new(10, 5), Point::new(9, 5), Point::new(8, 5)];
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        advance_map_turn(&mut game, &moves, map, &settings).expect("map turn runs");
+
+        let s0 = &game.board.snakes[0];
+        assert!(
+            s0.eliminated_cause == rules::EliminationCause::OutOfBounds,
+            "standard movement kills the off-board head ({:?})",
+            s0.eliminated_cause
+        );
+    }
+
+    /// The constrictor arm's order: `remove_food` runs inside the
+    /// stages (before the post hook), so a turn's food is only the
+    /// hook's fresh placement; `grow_snakes` skips the stacked tail of
+    /// a just-moved body (lengths 3, 3, 4, 5 over the first turns),
+    /// and `feed_snakes` runs before `remove_food` — a snake that
+    /// steps onto food is in the returned `fed` list.
+    #[test]
+    fn advance_map_turn_constrictor_removes_food_before_the_post_hook() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let mut game = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::Constrictor,
+            map,
+            &settings,
+            &two_snakes(),
+        )
+        .expect("valid constrictor map game");
+        // Deterministic bodies: stacked starts away from the (5,5)
+        // hazard (the init pass left them stacked, but pin them so the
+        // lengths below are this test's, not placement's).
+        game.board.snakes[0].body =
+            vec![Point::new(5, 7), Point::new(5, 7), Point::new(5, 7)];
+        game.board.snakes[1].body =
+            vec![Point::new(3, 3), Point::new(3, 3), Point::new(3, 3)];
+        game.board.food.clear();
+
+        let up = vec![
+            ("s0".to_string(), Direction::Up),
+            ("s1".to_string(), Direction::Up),
+        ];
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        advance_map_turn(&mut game, &up, map, &settings).expect("map turn runs");
+        assert_eq!(
+            game.board.food,
+            vec![Point::new(0, 0)],
+            "only the post hook's food survives the turn (the setup food is gone)"
+        );
+        for snake in &game.board.snakes {
+            assert_eq!(
+                snake.body.len(),
+                3,
+                "{}: the moved body's stacked tail is skipped by grow_snakes",
+                snake.id
+            );
+        }
+
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        advance_map_turn(&mut game, &up, map, &settings).expect("map turn runs");
+        for snake in &game.board.snakes {
+            assert_eq!(
+                snake.body.len(),
+                4,
+                "{}: the unstacked tail grows from turn 2",
+                snake.id
+            );
+        }
+
+        // Feed before remove: s0 steps down onto (0,0) and lands in
+        // `fed`; the post hook re-adds its fresh (0,0) afterwards.
+        game.board.snakes[0].body =
+            vec![Point::new(0, 1), Point::new(0, 1), Point::new(0, 1)];
+        let down = vec![
+            ("s0".to_string(), Direction::Down),
+            ("s1".to_string(), Direction::Up),
+        ];
+        pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+        let fed = advance_map_turn(&mut game, &down, map, &settings).expect("map turn runs");
+        assert_eq!(fed, vec!["s0".to_string()], "feed runs before remove_food");
+        assert_eq!(
+            game.board.food,
+            vec![Point::new(0, 0)],
+            "the post hook's fresh (0,0) is the turn's only food"
+        );
+    }
+
+    /// The royale arm on the map path: the stage wipes the map's
+    /// hazards (the (5,5) setup hazard is gone from turn 1), the ring
+    /// is empty before the first shrink, and the edges draw from the
+    /// MAP's source — `MapRand::Min` gives the x=0 column, `Max` the
+    /// y=H-1 row (Go's `GetRand(0)` behavior, which the game seed
+    /// cannot reproduce).
+    #[test]
+    fn advance_map_turn_royale_wipes_map_hazards_and_draws_from_the_map_source() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+        for (rand, expected_ring) in [
+            (
+                rules::maps::MapRand::Min,
+                (0..11).map(|y| Point::new(0, y)).collect::<Vec<_>>(),
+            ),
+            (
+                rules::maps::MapRand::Max,
+                (0..11).map(|x| Point::new(x, 10)).collect::<Vec<_>>(),
+            ),
+        ] {
+            let settings = rules::maps::MapSettings {
+                standard: StandardSettings {
+                    food_spawn_chance: 15,
+                    minimum_food: 1,
+                    hazard_damage_per_turn: 14,
+                },
+                shrink_every_n_turns: 2,
+                rand,
+            };
+            let mut game = create_map_game(
+                Uuid::nil(),
+                11,
+                11,
+                GameMode::Royale,
+                map,
+                &settings,
+                &two_snakes(),
+            )
+            .unwrap_or_else(|e| panic!("{rand:?}: {e:#}"));
+            assert!(
+                game.board.hazards.contains(&Point::new(5, 5)),
+                "{rand:?}: the setup placed the map hazard"
+            );
+
+            let up = vec![
+                ("s0".to_string(), Direction::Up),
+                ("s1".to_string(), Direction::Up),
+            ];
+            // Turn 1 (turn+1 = 1 < 2): the wipe ran, no ring yet.
+            pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+            advance_map_turn(&mut game, &up, map, &settings).expect("map turn runs");
+            assert!(
+                !game.board.hazards.contains(&Point::new(5, 5)),
+                "{rand:?}: the royale stage wiped the map's hazards"
+            );
+            assert!(
+                game.board.hazards.is_empty(),
+                "{rand:?}: no ring before the first shrink ({:?})",
+                game.board.hazards
+            );
+
+            // Turn 2 (turn+1 = 2 >= 2): the first ring, edges drawn from
+            // the map's source (x outer, y inner — populate's order).
+            pre_update_map_turn(&mut game, map, &settings).expect("pre hook runs");
+            advance_map_turn(&mut game, &up, map, &settings).expect("map turn runs");
+            assert_eq!(
+                game.board.hazards, expected_ring,
+                "{rand:?}: the ring's edge draw comes from the map's source"
+            );
+        }
+    }
+
+    /// The mode and drift guards: a SnailMode game refuses with the
+    /// mode named, and a royale shrink mismatch refuses — both before
+    /// any mutation (the board is untouched).
+    #[test]
+    fn advance_map_turn_refuses_snail_mode_and_royale_shrink_drift() {
+        let map = &EDGE as &'static dyn rules::maps::GameMap;
+
+        // SnailMode (an arena map alias, not a Go game type): the mode
+        // guard. Settings matching mode_rules(SnailMode) so the refusal
+        // is the mode guard's, not the settings guard's.
+        let (mut rng, game_id) = seeded_game(0);
+        let mut game =
+            create_initial_game(&mut rng, game_id, 11, 11, GameMode::SnailMode, &two_snakes())
+                .expect("valid snail game");
+        let before = game.board.clone();
+        let settings = map_turn_settings(
+            StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            rules::maps::MapRand::Min,
+        );
+        let error =
+            advance_map_turn(&mut game, &[], map, &settings).expect_err("snail mode must refuse");
+        let message = format!("{error:#}");
+        assert!(message.contains("Go game types only"), "{message}");
+        assert!(
+            message.contains("game mode SnailMode"),
+            "{message}"
+        );
+        assert_eq!(
+            game.board, before,
+            "a refused call must not mutate the board"
+        );
+
+        // Royale shrink drift: same standard settings, a different
+        // shrink cadence than the game's royale block.
+        let mut game = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::Royale,
+            map,
+            &rules::maps::MapSettings {
+                standard: StandardSettings {
+                    food_spawn_chance: 15,
+                    minimum_food: 1,
+                    hazard_damage_per_turn: 14,
+                },
+                shrink_every_n_turns: 2,
+                rand: rules::maps::MapRand::Min,
+            },
+            &two_snakes(),
+        )
+        .expect("valid royale map game");
+        let before = game.board.clone();
+        let drifted = rules::maps::MapSettings {
+            standard: StandardSettings {
+                food_spawn_chance: 15,
+                minimum_food: 1,
+                hazard_damage_per_turn: 14,
+            },
+            shrink_every_n_turns: 3,
+            rand: rules::maps::MapRand::Min,
+        };
+        let error = advance_map_turn(&mut game, &[], map, &drifted)
+            .expect_err("the drifted shrink must refuse");
+        let message = format!("{error:#}");
+        assert!(message.contains("shrink cadence drifted"), "{message}");
         assert_eq!(
             game.board, before,
             "a refused call must not mutate the board"

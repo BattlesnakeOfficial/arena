@@ -1871,6 +1871,7 @@ mod run_game_tests {
             game_id,
             cfg.width,
             cfg.height,
+            cfg.resolved.mode,
             map,
             &map_settings,
             &initial_snakes,
