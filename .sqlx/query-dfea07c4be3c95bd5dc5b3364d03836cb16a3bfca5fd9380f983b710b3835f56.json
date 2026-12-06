@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO recovery_attempts (ip_hash, attempted_at)\n             VALUES ($1, NOW() - INTERVAL '2 hours')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dfea07c4be3c95bd5dc5b3364d03836cb16a3bfca5fd9380f983b710b3835f56"
+}
