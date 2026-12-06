@@ -4,6 +4,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
+use chrono::Timelike as _;
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
 use serde::Deserialize;
@@ -427,10 +428,38 @@ fn set_member_slot(
     }
 }
 
+/// DEV-2887: the shared Coming-soon copy. Season drops are Fridays
+/// 12:00 ET, so the server fallback is dated in America/New_York —
+/// "Fri, Jan 22 · 12pm ET" — one verb, one format, never a raw UTC
+/// stamp. Carries a date and time only (no-leak rule): no name, slug,
+/// rule, or art. achievement-teaser.js upgrades this to the viewer's
+/// local time client-side.
+fn unlock_label(release_at: chrono::DateTime<chrono::Utc>) -> String {
+    let eastern = release_at.with_timezone(&chrono_tz::America::New_York);
+    let time = if eastern.minute() == 0 {
+        eastern.format("%-I%P")
+    } else {
+        eastern.format("%-I:%M%P")
+    };
+    format!("{} · {time} ET", unlock_date(release_at))
+}
+
+/// DEV-2887: the ET-dated date-only half of the Coming-soon copy —
+/// "Fri, Jan 29" — what the pre-teaser placeholder row prints (no
+/// time; the row must stay short at 375px). ET-dated, not UTC-dated:
+/// a 2027-01-23T03:30:00Z release prints Fri, Jan 22.
+fn unlock_date(release_at: chrono::DateTime<chrono::Utc>) -> String {
+    release_at
+        .with_timezone(&chrono_tz::America::New_York)
+        .format("%a, %b %-d")
+        .to_string()
+}
+
 /// The teaser-window slot: the exact "Coming soon" silhouette markup
 /// (cz-coming-art, aria-hidden, sr-only generic text) plus the
-/// countdown <time>. achievement-teaser.js upgrades the server UTC
-/// fallback to local time client-side (it queries the whole document).
+/// countdown <time>, an ET-dated "Unlocks Fri, Jan 22 · 12pm ET"
+/// fallback. achievement-teaser.js upgrades it to the viewer's local
+/// time client-side (it queries the whole document).
 fn set_member_teaser_row(release_at: chrono::DateTime<chrono::Utc>) -> Markup {
     html! {
         div class="cz-set-member cz-set-member-coming" {
@@ -439,24 +468,24 @@ fn set_member_teaser_row(release_at: chrono::DateTime<chrono::Utc>) -> Markup {
             time class="cz-coming-countdown"
                 datetime=(release_at.to_rfc3339())
                 data-countdown-until=(release_at.timestamp()) {
-                "Unlocks " (release_at.format("%Y-%m-%d %H:%M UTC"))
+                "Unlocks " (unlock_label(release_at))
             }
         }
     }
 }
 
-/// The pre-teaser slot: a locked placeholder carrying the drop date
-/// only (server-rendered UTC). No name, slug, description, tier name,
-/// or art. The "???" glyph is aria-hidden with an sr-only
-/// "Unannounced" so screen readers hear "Unannounced · drops Fri
-/// Jan 8", not the literal question marks.
+/// The pre-teaser slot: a locked placeholder carrying the ET-dated
+/// unlock date only. No name, slug, description, tier name, or art.
+/// The "???" glyph is aria-hidden with an sr-only "Unannounced" so
+/// screen readers hear "Unannounced · unlocks Fri, Jan 29", not the
+/// literal question marks.
 fn set_member_placeholder_row(release_at: chrono::DateTime<chrono::Utc>) -> Markup {
     html! {
         div class="cz-set-member" {
             span class="cz-set-member-name" {
                 span aria-hidden="true" { "???" }
                 span class="sr-only" { "Unannounced" }
-                " · drops " (release_at.format("%a %b %-d"))
+                " · unlocks " (unlock_date(release_at))
             }
             span class="badge" { "Locked" }
         }
@@ -576,7 +605,7 @@ fn set_card(
 /// reveal instant, DEV-2864, with placeholders for unreleased members),
 /// then the "Coming soon" teaser section — the ONLY player-facing pre-release
 /// presence, carrying no name, slug, rule, or art: a CSS silhouette
-/// plus a countdown (server-rendered UTC fallback;
+/// plus a countdown (server-rendered ET fallback;
 /// achievement-teaser.js renders local time + remaining).
 #[allow(clippy::too_many_arguments)] // registry + per-user facts threaded for test injection
 fn achievements_body(
@@ -713,7 +742,7 @@ fn achievements_body(
                             time class="cz-coming-countdown"
                                 datetime=(release_at.to_rfc3339())
                                 data-countdown-until=(release_at.timestamp()) {
-                                "Unlocks " (release_at.format("%Y-%m-%d %H:%M UTC"))
+                                "Unlocks " (unlock_label(release_at))
                             }
                         }
                     }
@@ -1937,6 +1966,35 @@ mod tests {
         assert!(!achievements_hidden.contains("snakes/heads/antelope.svg"));
     }
 
+    /// DEV-2887: the shared Coming-soon label — exact strings, one per
+    /// timezone arm: EST, EDT (after the 2027-03-14 switch), and the
+    /// ET-vs-UTC date boundary (UTC says Jan 23, ET says Fri Jan 22).
+    #[test]
+    fn unlock_labels_are_friendly_eastern_time() {
+        let at = |rfc3339: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc3339)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        // EST: a Season 1 Friday drop (RELEASE_JAN_22).
+        assert_eq!(
+            unlock_label(at("2027-01-22T17:00:00Z")),
+            "Fri, Jan 22 · 12pm ET"
+        );
+        // EDT: same noon-ET drop shape after the 2027-03-14 DST switch.
+        assert_eq!(
+            unlock_label(at("2027-03-19T16:00:00Z")),
+            "Fri, Mar 19 · 12pm ET"
+        );
+        // The ET-vs-UTC date boundary: 03:30Z is still Friday evening ET.
+        assert_eq!(
+            unlock_label(at("2027-01-23T03:30:00Z")),
+            "Fri, Jan 22 · 10:30pm ET"
+        );
+        // The placeholder row's date-only half (RELEASE_JAN_29).
+        assert_eq!(unlock_date(at("2027-01-29T17:00:00Z")), "Fri, Jan 29");
+    }
+
     #[test]
     fn teaser_window_renders_silhouette_and_countdown_only() {
         let now = chrono::Utc::now();
@@ -2986,7 +3044,10 @@ mod tests {
                 // placeholder row carrying the max_snake drop date.
                 assert!(after.contains("Season One"), "Season One card at Jan 2");
                 assert!(after.contains("???"), "a placeholder row at Jan 2");
-                assert!(after.contains("drops Fri Jan 15"), "max_snake drop date");
+                assert!(
+                    after.contains("unlocks Fri, Jan 15"),
+                    "max_snake unlock date"
+                );
                 for achievement in Achievement::GETTING_STARTED {
                     assert!(after.contains(achievement.def().name));
                 }
@@ -3535,8 +3596,8 @@ mod tests {
         // date only — no name, no teaser (teaser_at is None).
         assert_eq!(card.matches("???").count(), 1, "one placeholder glyph");
         assert!(card.contains(&format!(
-            "drops {}",
-            (now + chrono::Duration::hours(24)).format("%a %b %-d")
+            "unlocks {}",
+            unlock_date(now + chrono::Duration::hours(24))
         )));
         assert!(!guest.contains("Fixture Set Moment"), "moment name hidden");
         // The reward: the locked silhouette — no art, no code line.
@@ -4029,11 +4090,11 @@ mod tests {
                 // The other five: dated placeholders, no names.
                 assert_eq!(card.matches("???").count(), 5, "five placeholders");
                 for date in [
-                    "drops Fri Jan 8",
-                    "drops Fri Jan 15",
-                    "drops Fri Jan 22",
-                    "drops Fri Jan 29",
-                    "drops Fri Feb 5",
+                    "unlocks Fri, Jan 8",
+                    "unlocks Fri, Jan 15",
+                    "unlocks Fri, Jan 22",
+                    "unlocks Fri, Jan 29",
+                    "unlocks Fri, Feb 5",
                 ] {
                     assert_eq!(card.matches(date).count(), 1, "one {date} placeholder");
                 }
@@ -4060,7 +4121,7 @@ mod tests {
                 assert!(card.contains("3 of 6 cleared · 5 still to come"));
                 assert!(member_row_html(card, "Survive the Box").contains("badge ok\">Unlocked"));
                 assert!(
-                    card.contains("drops Fri Jan 15"),
+                    card.contains("unlocks Fri, Jan 15"),
                     "max_snake stays a placeholder"
                 );
             }
@@ -4092,7 +4153,7 @@ mod tests {
                 1,
                 "one giant_slayer countdown in the card ({auth})"
             );
-            assert!(card.contains("Unlocks 2027-01-08 17:00 UTC"));
+            assert!(card.contains("Unlocks Fri, Jan 8 · 12pm ET"));
             // 4 remaining placeholders.
             assert_eq!(card.matches("???").count(), 4, "four placeholders");
             if user.is_none() {
@@ -4107,6 +4168,7 @@ mod tests {
                     2,
                     "card slot + teaser section"
                 );
+                assert!(!page.contains(" UTC"), "no raw UTC stamp ({auth})");
             } else {
                 assert!(card.contains("3 of 6 cleared · 5 still to come"));
             }
@@ -4150,7 +4212,7 @@ mod tests {
                 // The max_snake clear must not turn its placeholder into
                 // a named row.
                 assert!(
-                    card.contains("drops Fri Jan 15"),
+                    card.contains("unlocks Fri, Jan 15"),
                     "max_snake stays a placeholder"
                 );
             }

@@ -1,26 +1,34 @@
 // DEV-2119: countdown for teaser-window silhouettes on the achievements
 // page. Reads `data-countdown-until` (epoch SECONDS) from each
-// `time.cz-coming-countdown`, replaces the server-rendered UTC fallback
+// `time.cz-coming-countdown`, replaces the server-rendered ET fallback
 // with the remaining time plus the release date in the viewer's local
 // timezone, and re-renders on a 60s interval.
 (() => {
   const countdown = (until: number, now: number): string => {
     const remaining = Math.max(0, until - now);
-    const days = Math.floor(remaining / 86_400);
-    const hours = Math.floor((remaining % 86_400) / 3_600);
-    const minutes = Math.floor((remaining % 3_600) / 60);
-    return `${days}d ${hours}h ${minutes}m left`;
+    // Constructed inside render()'s try block: under a POSIX locale
+    // this throws like DateTimeFormat, and the server text stays.
+    const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'always' });
+    if (remaining >= 86_400) {
+      return relative.format(Math.floor(remaining / 86_400), 'day');
+    }
+    if (remaining >= 3_600) {
+      return relative.format(Math.floor(remaining / 3_600), 'hour');
+    }
+    return relative.format(Math.max(1, Math.ceil(remaining / 60)), 'minute');
   };
 
   const render = (el: HTMLElement, until: number, now: number): void => {
     // Intl throws RangeError under a POSIX locale (LANG=C.UTF-8 reports
-    // en-US@POSIX); leave the server-rendered UTC fallback in place then.
+    // en-US@POSIX); leave the server-rendered ET fallback in place then.
     try {
       const date = new Intl.DateTimeFormat(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
       }).format(new Date(until * 1000));
-      el.textContent = `Unlocks ${date} — ${countdown(until, now)}`;
+      el.textContent = `Unlocks ${date} · ${countdown(until, now)}`;
     } catch (_) {
       /* keep the server-rendered fallback */
     }
