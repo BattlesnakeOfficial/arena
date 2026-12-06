@@ -41,9 +41,16 @@
     console.error(`passkey ceremony failed: ${name}: ${message}`, e);
     const el = document.getElementById('passkey-error');
     if (!el) return;
-    el.textContent = name === 'NotAllowedError'
-      ? 'The passkey request was cancelled or timed out. Try again.'
-      : `Something went wrong with your passkey (${name}). Try again.`;
+    if (name === 'NotAllowedError') {
+      el.textContent = 'The passkey request was cancelled or timed out. Try again.';
+    } else if (name === 'SignupRejected') {
+      // Signup start rejections carry the server's user-facing validation
+      // copy (taken/reserved username, invalid email, rate limit); render
+      // it verbatim instead of the generic passkey fallback.
+      el.textContent = message;
+    } else {
+      el.textContent = `Something went wrong with your passkey (${name}). Try again.`;
+    }
   }
 
   function clearError(): void {
@@ -212,6 +219,16 @@
   // username/email ride the start request and must not change between the
   // ceremony and the submit — they're frozen (read-only) after a successful
   // create(), and unfrozen when anything fails so a typo can be fixed.
+  // A start rejection throws one of these so showError renders the
+  // server's validation copy verbatim (the generic Error fallback would
+  // hide it). Named, not subclassed: dispatch is on `name`, which survives
+  // any bundle downleveling.
+  function signupRejected(message: string): Error {
+    const e = new Error(message);
+    e.name = 'SignupRejected';
+    return e;
+  }
+
   async function setUpSignup(form: HTMLFormElement, btn: HTMLButtonElement): Promise<void> {
     if (!window.PublicKeyCredential) {
       btn.disabled = true;
@@ -226,6 +243,14 @@
       if (emailInput) emailInput.readOnly = false;
     };
     btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      // One ceremony at a time, like the login button: the server keeps ONE
+      // challenge slot per session, so a second start while one is in flight
+      // would replace the first ceremony's challenge (completing that prompt
+      // then fails verification) and burn a second signup-attempt record. A
+      // double click must not do that. The button re-enables on failure; a
+      // success submits the form and navigates away.
+      btn.disabled = true;
       clearError();
       try {
         const res = await fetch('/signup/passkey/start', {
@@ -247,7 +272,7 @@
           }
           const message =
             typeof body.error === 'string' ? body.error : `${res.status} from /signup/passkey/start`;
-          throw new Error(message);
+          throw signupRejected(message);
         }
         const ccr = (await res.json()) as Json;
         const publicKey = ccr.publicKey as Json;
@@ -269,7 +294,16 @@
           throw e;
         }
       } catch (e) {
+        btn.disabled = false;
         showError(e);
+      }
+    });
+    // bfcache restore: a back-forward-cached page can carry a button still
+    // disabled (and fields still frozen) from an abandoned ceremony.
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) {
+        btn.disabled = false;
+        unlockInputs();
       }
     });
     // Enter in either field would submit without a credential.

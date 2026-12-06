@@ -27,7 +27,7 @@ async fn post_json_with_header(
     session_id: Uuid,
     body: serde_json::Value,
     name: &'static str,
-    value: &'static str,
+    value: &str,
 ) -> axum::response::Response {
     fx.app
         .clone()
@@ -364,35 +364,47 @@ async fn signup_start_is_rate_limited_per_ip_and_per_email(pool: PgPool) {
         "Too many signups from this address or email — try again later."
     );
 
-    // Per-email: ten seeded rows for one email (NULL ip, in-window) → a
-    // start with that email is 429 even from a fresh IP, while a different
-    // email from that same fresh IP still succeeds.
-    for _ in 0..10 {
-        sqlx::query!(
-            "INSERT INTO signup_attempts (ip_hash, email, attempted_at)
-             VALUES (NULL, 'native@example.com', NOW() - INTERVAL '1 hour')",
+    // Per-email: probe the ACCEPTED boundary with real starts — ten starts
+    // sharing one email, each from a distinct IP (every IP bucket holds one
+    // attempt, so only the email bucket accumulates), must all succeed.
+    // Seeding ten rows and checking only the rejection would stay green if
+    // the cap silently dropped to nine.
+    for n in 0..10 {
+        let response = post_json_with_header(
+            &fx,
+            "/signup/passkey/start",
+            session_id,
+            serde_json::json!({"username": format!("email-user-{n}"), "email": "native@example.com"}),
+            "x-forwarded-for",
+            &format!("198.51.100.{n}"),
         )
-        .execute(fx.db())
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "per-email start {n}");
     }
+    // The eleventh with that email is 429 from a fresh IP whose own bucket
+    // is empty — the cap fired by email, not by IP.
     let response = post_json_with_header(
         &fx,
         "/signup/passkey/start",
         session_id,
         serde_json::json!({"username": "email-budget", "email": "native@example.com"}),
         "x-forwarded-for",
-        "198.51.100.5",
+        "198.51.100.99",
     )
     .await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        error_of(response).await,
+        "Too many signups from this address or email — try again later."
+    );
+    // A different email from a fresh IP still succeeds.
     let response = post_json_with_header(
         &fx,
         "/signup/passkey/start",
         session_id,
         serde_json::json!({"username": "email-other", "email": "elsewhere@example.com"}),
         "x-forwarded-for",
-        "198.51.100.5",
+        "198.51.100.100",
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
