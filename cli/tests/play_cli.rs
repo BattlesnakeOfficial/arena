@@ -3456,11 +3456,12 @@ fn solo_maze_runs_on_sizes_outside_its_metadata_list() {
     }
 }
 
-/// DEV-2800: `-g solo -m solo_maze` is an invalid pair (DEV-2814 owns
-/// pairing map-layer maps with every game type) — the message names
-/// `solo_maze` in its valid-maps list.
+/// DEV-2814 (flipping DEV-2800's invalid-pair pin): `-g solo -m
+/// solo_maze` runs a full game — the map layer under the solo game
+/// type — and completes.
 #[test]
-fn solo_gametype_with_solo_maze_is_an_invalid_pair() {
+fn solo_gametype_with_solo_maze_runs_to_completion() {
+    let snake = MockSnake::spawn();
     let out = run_play(
         &[
             "play",
@@ -3468,21 +3469,75 @@ fn solo_gametype_with_solo_maze_is_an_invalid_pair() {
             "solo",
             "-m",
             "solo_maze",
+            "-n",
+            "A",
             "-u",
-            "http://127.0.0.1:1",
+            &snake.url(),
+            "-r",
+            "42",
+            "--max-turns",
+            "40",
         ],
         &[],
     );
-    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert_eq!(out.status, 0, "{}", out.stderr);
     assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
         out.stderr
-            .contains("game type 'solo' with map 'solo_maze' isn't available yet"),
+    );
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// DEV-2814: a wrapped islands game completes — the map layer under
+/// the wrapped game type (the Play-era pairing).
+#[test]
+fn wrapped_islands_game_runs_to_completion() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-g",
+            "wrapped",
+            "-m",
+            "hz_islands_bridges",
+            "-W",
+            "11",
+            "-H",
+            "11",
+            "-n",
+            "a",
+            "-u",
+            &snake.url(),
+            "-n",
+            "b",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+            "--max-turns",
+            "40",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("Ruleset: wrapped, Seed: 42"),
         "{}",
         out.stderr
     );
     assert!(
-        out.stderr.contains("valid maps:") && out.stderr.contains("solo_maze"),
-        "the valid-maps list names solo_maze:\n{}",
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
         out.stderr
     );
 }

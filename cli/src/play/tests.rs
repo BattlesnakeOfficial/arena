@@ -976,6 +976,17 @@ mod run_game_tests {
             // the board within about ten turns per level unless it eats
             // on the way.
             (("standard", Some("solo_maze")), 1, 25, 11),
+            // The DEV-2814 game-type rows: the map layer under every Go
+            // game type, self-consistency (the same map seed from the
+            // same stream). Royale rows carry their shrink as `extra`.
+            (("wrapped", Some("hz_islands_bridges")), 2, 25, 11),
+            (("wrapped_constrictor", Some("hz_inner_wall")), 2, 25, 11),
+            (("constrictor", Some("hz_castle_wall")), 2, 25, 11),
+            (("royale", Some("hz_castle_wall")), 2, 2, 11),
+            (("royale", Some("hz_hazard_pits")), 2, 3, 11),
+            (("solo", Some("solo_maze")), 1, 25, 11),
+            (("wrapped", Some("royale")), 2, 5, 11),
+            (("royale", Some("standard")), 2, 5, 11),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -989,6 +1000,39 @@ mod run_game_tests {
             cfg.royale_shrink = extra;
             cfg.width = size;
             cfg.height = size;
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+        }
+
+        // The wrapped arcade_maze row (DEV-2814) at the map's one
+        // fixed size, 19x21 — non-square, so it is set on the
+        // `PlayArgs` before `validate` (the table's single `size`
+        // field is square-only), same replay shape as the table.
+        {
+            let mode_args = ("wrapped", Some("arcade_maze"));
+            let server = always_up_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let args = PlayArgs {
+                urls: urls.clone(),
+                names: vec!["A".into(), "B".into()],
+                gametype: mode_args.0.into(),
+                map: mode_args.1.map(String::from),
+                seed: Some(42),
+                width: 19,
+                height: 21,
+                ..base_args()
+            };
+            let mut cfg = validate(&args, false).expect("valid config");
+            cfg.output_path = Some("out.jsonl".into());
+            cfg.royale_shrink = 25;
 
             let (out1, _log1, o1) = run_with_output(&cfg).await;
             let (out2, _log2, o2) = run_with_output(&cfg).await;
@@ -1470,6 +1514,95 @@ mod run_game_tests {
         Direction::Down,
         Direction::Left,
     ];
+
+    /// §5's completion matrix (DEV-2814): every registered map runs a
+    /// 10-turn game under every Go game type — `run_game` returns
+    /// `Ok` (the exit-status analogue at the library level). The shape
+    /// is sampled from the map's metadata (see `sample_shape`), with
+    /// explicit overrides where a map's own `setup_board` is stricter
+    /// than its metadata.
+    #[tokio::test]
+    async fn every_map_completes_under_every_go_game_type() {
+        /// Sample a board shape and snake count from the map's
+        /// metadata: the first fixed size, or 11 when any/odd allows
+        /// it (else the odd minimum); one snake for solo or
+        /// single-player maps, else 2 clamped into the map's player
+        /// range (0 = "no limit" → 8, Go's standard ceiling for
+        /// sampled shapes).
+        fn sample_shape(map: &dyn GameMap, gametype: &str) -> (i32, i32, usize) {
+            // Maps whose `setup_board` refuses the metadata-derived
+            // sample (metadata isn't authoritative for every map):
+            // sinkholes' metadata claims Any/16 but its setup
+            // delegates to StandardMap's placement, which is fine at
+            // 11x11/2 — kept here as the documented override point.
+            let override_shape: &[(&str, i32, i32, usize)] = &[];
+            if let Some((_, w, h, n)) = override_shape
+                .iter()
+                .find(|(id, ..)| *id == map.id())
+            {
+                return (*w, *h, *n);
+            }
+            let meta = map.meta();
+            let size: (i32, i32) = match meta.board_sizes {
+                BoardSizes::Fixed(list) => list[0],
+                BoardSizes::Odd { min, max } => {
+                    if (min..=max).contains(&11) {
+                        (11, 11)
+                    } else {
+                        (min, min)
+                    }
+                }
+                BoardSizes::Any => (11, 11),
+            };
+            let snakes = if gametype == "solo" || meta.max_players == 1 {
+                1
+            } else {
+                2usize.clamp(
+                    meta.min_players.max(1),
+                    if meta.max_players == 0 {
+                        8
+                    } else {
+                        meta.max_players
+                    },
+                )
+            };
+            (size.0, size.1, snakes)
+        }
+
+        for id in rules::maps::ids() {
+            let map = rules::maps::get_map(id).unwrap();
+            for gametype in [
+                "standard",
+                "solo",
+                "royale",
+                "constrictor",
+                "wrapped",
+                "wrapped_constrictor",
+            ] {
+                let (width, height, snake_count) = sample_shape(map, gametype);
+                let server = always_up_server().await;
+                let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
+                let names: Vec<&str> = (0..snake_count)
+                    .map(|i| if i == 0 { "A" } else { "B" })
+                    .collect();
+                let mut cfg = config_for_mode((gametype, Some(id)), &urls, &names);
+                cfg.width = width;
+                cfg.height = height;
+                cfg.max_turns = Some(10);
+
+                let client = SnakeHttpClient::new(cfg.timeout_ms, false);
+                let mut out = Vec::new();
+                let mut log = Vec::new();
+                let mut board = Vec::new();
+                let result = run_game(&cfg, &client, Some(&mut out), &mut log, &mut board).await;
+                assert!(
+                    result.is_ok(),
+                    "{gametype} + {id} at {width}x{height} x{snake_count}: {:#?}",
+                    result.err()
+                );
+            }
+        }
+    }
 
     /// The hazard-pits rows' shared seed (§3b, §4 and the wire test
     /// below): the map seed is drawn from the game stream, so one
@@ -1983,6 +2116,97 @@ mod run_game_tests {
             )
             .expect("independent loop runs");
             assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The DEV-2814 game-type rows: the map layer under every Go game
+        // type through the real `run_game`, frame-equal to the
+        // independently driven hook loop. `square_walk_server`'s CYCLE
+        // rule is suicide under the constrictor types (game over at
+        // ~turn 4-5) and never crosses an edge under `wrapped` — the
+        // equality assertion stays valid (both sides see the same short
+        // game, frame for frame), and the late-turn map-stage evidence
+        // lives in the generator's mode-aware fixtures (§6) and the §1
+        // engine tests. The royale rows carry their shrink; the solo row
+        // one snake at the map's size.
+        for (gametype, map_id, shrink, snake_count) in [
+            ("wrapped", "hz_islands_bridges", 25, 2usize),
+            ("wrapped_constrictor", "hz_inner_wall", 25, 2),
+            ("constrictor", "hz_castle_wall", 25, 2),
+            ("royale", "hz_castle_wall", 2, 2),
+            ("royale", "hz_hazard_pits", 3, 2),
+            ("solo", "solo_maze", 25, 1),
+            ("wrapped", "royale", 5, 2),
+            ("royale", "standard", 5, 2),
+        ] {
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
+            let names: Vec<&str> = (0..snake_count)
+                .map(|i| if i == 0 { "A" } else { "B" })
+                .collect();
+            let mut cfg = config_for_mode((gametype, Some(map_id)), &urls, &names);
+            cfg.royale_shrink = shrink;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &names)
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> =
+                game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(
+                &format!("{gametype}+{map_id}"),
+                &out,
+                &log,
+                &outcome,
+                &driven,
+            );
+        }
+
+        // The wrapped arcade_maze row (DEV-2814) at the map's one fixed
+        // size, 19x21 — set on the `PlayArgs` before `validate`
+        // (`config_for_mode` is square-only through its callers).
+        {
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let args = PlayArgs {
+                urls: urls.clone(),
+                names: vec!["A".into(), "B".into()],
+                gametype: "wrapped".into(),
+                map: Some("arcade_maze".into()),
+                seed: Some(42),
+                width: 19,
+                height: 21,
+                ..base_args()
+            };
+            let mut cfg = validate(&args, false).expect("valid config");
+            cfg.output_path = Some("out.jsonl".into());
+            cfg.royale_shrink = 25;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map("arcade_maze").unwrap();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                    .expect("reconstruction builds");
+            let snake_ids: Vec<String> =
+                game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop("wrapped+arcade_maze", &out, &log, &outcome, &driven);
         }
 
         // The lg rivers map at its own size (19x19): the same proof with
