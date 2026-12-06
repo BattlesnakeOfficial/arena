@@ -205,13 +205,16 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
         // unknown-map pre-check above already refused unregistered
         // maps, so both `ok_or_else` calls are unreachable (no
         // `unwrap`, per CLAUDE.md).
-        (g, Some(m))
-            if go_game_type_mode(g).is_some() && rules::maps::get_map(m).is_some() =>
-        {
-            let mode = go_game_type_mode(g)
-                .ok_or_else(|| eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})"))?;
-            let map = rules::maps::get_map(m)
-                .ok_or_else(|| eyre!("map '{m}' isn't available yet (valid maps: {})", valid_maps()))?;
+        (g, Some(m)) if go_game_type_mode(g).is_some() && rules::maps::get_map(m).is_some() => {
+            let mode = go_game_type_mode(g).ok_or_else(|| {
+                eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
+            })?;
+            let map = rules::maps::get_map(m).ok_or_else(|| {
+                eyre!(
+                    "map '{m}' isn't available yet (valid maps: {})",
+                    valid_maps()
+                )
+            })?;
             ResolvedGame {
                 mode,
                 wire_ruleset: g.into(),
@@ -558,11 +561,7 @@ mod tests {
             ("standard", "snail_mode", GameMode::SnailMode),
             ("constrictor", "empty", GameMode::Constrictor),
             ("wrapped", "standard", GameMode::Wrapped),
-            (
-                "wrapped_constrictor",
-                "empty",
-                GameMode::WrappedConstrictor,
-            ),
+            ("wrapped_constrictor", "empty", GameMode::WrappedConstrictor),
         ];
         for id in rules::maps::ids() {
             for g in GO_GAME_TYPES {
@@ -587,11 +586,7 @@ mod tests {
                     );
                     assert_eq!(resolved.mode, mode, "{g} + {id}");
                 } else {
-                    assert_eq!(
-                        resolved.mode,
-                        go_game_type_mode(g).unwrap(),
-                        "{g} + {id}"
-                    );
+                    assert_eq!(resolved.mode, go_game_type_mode(g).unwrap(), "{g} + {id}");
                     assert_eq!(resolved.map, Some(id), "{g} + {id}");
                     assert_eq!(resolved.wire_ruleset, g, "{g} + {id}");
                     assert_eq!(resolved.wire_map, id, "{g} + {id}");

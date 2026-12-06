@@ -278,8 +278,11 @@ pub fn mode_rules(mode: GameMode, game_id: Uuid) -> (StandardSettings, Option<Ro
             },
             None,
         ),
-        // Wrapped constrictor: constrictor's settings (no food, inert hazard
-        // damage) with the wrapped movement stage.
+        // Wrapped constrictor: constrictor's engine-path settings (no
+        // food, hazard damage inert on the engine path) with the wrapped
+        // movement stage. Map games take their settings from the
+        // caller's `MapSettings` (DEV-2814), where a map's hazards do
+        // damage.
         GameMode::WrappedConstrictor => (
             StandardSettings {
                 food_spawn_chance: 0,
@@ -1671,7 +1674,8 @@ mod tests {
         ];
         let game_id = Uuid::nil();
         let mut game =
-            create_map_game(game_id, 11, 11, GameMode::Standard, map, &settings, &snakes).expect("valid map game");
+            create_map_game(game_id, 11, 11, GameMode::Standard, map, &settings, &snakes)
+                .expect("valid map game");
 
         assert_eq!(game.board.hazards.len(), 32);
         assert_eq!(game.meta.mode, GameMode::Standard);
@@ -1716,8 +1720,16 @@ mod tests {
                 name: format!("Snake {i}"),
             })
             .collect();
-        let error = create_map_game(Uuid::nil(), 11, 11, GameMode::Standard, map, &settings, &snakes)
-            .expect_err("17 snakes must refuse");
+        let error = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::Standard,
+            map,
+            &settings,
+            &snakes,
+        )
+        .expect_err("17 snakes must refuse");
         let message = format!("{error:#}");
         assert!(
             message.contains("map 'hz_inner_wall' setup failed (11x11, 17 snakes)"),
@@ -2078,9 +2090,8 @@ mod tests {
             .expect("setup runs");
 
         for mode in [GameMode::Constrictor, GameMode::WrappedConstrictor] {
-            let game =
-                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
-                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            let game = create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
             assert!(
                 game.board.food.is_empty(),
                 "{mode:?}: the constrictor init pass must strip food (left: {:?})",
@@ -2101,9 +2112,8 @@ mod tests {
             GameMode::Royale,
             GameMode::Wrapped,
         ] {
-            let game =
-                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
-                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            let game = create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
             assert!(
                 !game.board.food.is_empty(),
                 "{mode:?}: the standard setup placed food"
@@ -2143,9 +2153,8 @@ mod tests {
                 GameOverRule::LastSnakeStanding,
             ),
         ] {
-            let game =
-                create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
-                    .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+            let game = create_map_game(Uuid::nil(), 11, 11, mode, map, &settings, &two_snakes())
+                .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
             assert_eq!(game.meta.mode, mode);
             assert_eq!(game.meta.game_over_rule, expected_rule, "{mode:?}");
             match mode {
@@ -2211,9 +2220,16 @@ mod tests {
             },
             rules::maps::MapRand::Min,
         );
-        let mut game =
-            create_map_game(Uuid::nil(), 11, 11, GameMode::Wrapped, map, &settings, &two_snakes())
-                .expect("valid wrapped map game");
+        let mut game = create_map_game(
+            Uuid::nil(),
+            11,
+            11,
+            GameMode::Wrapped,
+            map,
+            &settings,
+            &two_snakes(),
+        )
+        .expect("valid wrapped map game");
         // `place_snakes_fixed` never puts a snake on the edge, so put
         // one there by hand: s0's head at x=10 moving right.
         game.board.snakes[0].body = vec![Point::new(10, 5), Point::new(9, 5), Point::new(8, 5)];
@@ -2226,7 +2242,10 @@ mod tests {
 
         let s0 = &game.board.snakes[0];
         assert_eq!(s0.head(), Point::new(0, 5), "the head wrapped to x=0");
-        assert!(!s0.eliminated_cause.is_eliminated(), "wrapped heads never die off-board");
+        assert!(
+            !s0.eliminated_cause.is_eliminated(),
+            "wrapped heads never die off-board"
+        );
 
         // The same move under Standard: out of bounds, eliminated.
         let mut game = create_map_game(
@@ -2281,10 +2300,8 @@ mod tests {
         // Deterministic bodies: stacked starts away from the (5,5)
         // hazard (the init pass left them stacked, but pin them so the
         // lengths below are this test's, not placement's).
-        game.board.snakes[0].body =
-            vec![Point::new(5, 7), Point::new(5, 7), Point::new(5, 7)];
-        game.board.snakes[1].body =
-            vec![Point::new(3, 3), Point::new(3, 3), Point::new(3, 3)];
+        game.board.snakes[0].body = vec![Point::new(5, 7), Point::new(5, 7), Point::new(5, 7)];
+        game.board.snakes[1].body = vec![Point::new(3, 3), Point::new(3, 3), Point::new(3, 3)];
         game.board.food.clear();
 
         let up = vec![
@@ -2320,8 +2337,7 @@ mod tests {
 
         // Feed before remove: s0 steps down onto (0,0) and lands in
         // `fed`; the post hook re-adds its fresh (0,0) afterwards.
-        game.board.snakes[0].body =
-            vec![Point::new(0, 1), Point::new(0, 1), Point::new(0, 1)];
+        game.board.snakes[0].body = vec![Point::new(0, 1), Point::new(0, 1), Point::new(0, 1)];
         let down = vec![
             ("s0".to_string(), Direction::Down),
             ("s1".to_string(), Direction::Up),
@@ -2418,9 +2434,15 @@ mod tests {
         // guard. Settings matching mode_rules(SnailMode) so the refusal
         // is the mode guard's, not the settings guard's.
         let (mut rng, game_id) = seeded_game(0);
-        let mut game =
-            create_initial_game(&mut rng, game_id, 11, 11, GameMode::SnailMode, &two_snakes())
-                .expect("valid snail game");
+        let mut game = create_initial_game(
+            &mut rng,
+            game_id,
+            11,
+            11,
+            GameMode::SnailMode,
+            &two_snakes(),
+        )
+        .expect("valid snail game");
         let before = game.board.clone();
         let settings = map_turn_settings(
             StandardSettings {
@@ -2434,10 +2456,7 @@ mod tests {
             advance_map_turn(&mut game, &[], map, &settings).expect_err("snail mode must refuse");
         let message = format!("{error:#}");
         assert!(message.contains("Go game types only"), "{message}");
-        assert!(
-            message.contains("game mode SnailMode"),
-            "{message}"
-        );
+        assert!(message.contains("game mode SnailMode"), "{message}");
         assert_eq!(
             game.board, before,
             "a refused call must not mutate the board"

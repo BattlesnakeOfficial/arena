@@ -130,7 +130,6 @@ const CYCLE: [Direction; 4] = [
     Direction::Left,
 ];
 
-
 /// The scripted move for turn `t` (0-based, pre-increment) and snake
 /// index `i` (in snake-ID order): `CYCLE[(t + i) % 4]`, issued only for
 /// alive snakes.
@@ -1629,11 +1628,7 @@ fn go_fixture_files_match_the_driver() {
 /// A hand-built board for the walk goldens: the given snakes (body
 /// cells as `(x, y)` tuples, `alive` driving the elimination cause —
 /// the walk excludes dead bodies from `occupied`).
-fn walk_board(
-    width: i32,
-    height: i32,
-    snakes: &[(&str, &[(i32, i32)], bool)],
-) -> BoardState {
+fn walk_board(width: i32, height: i32, snakes: &[(&str, &[(i32, i32)], bool)]) -> BoardState {
     BoardState {
         turn: 0,
         width,
@@ -1677,7 +1672,6 @@ fn moves_of(moves: Vec<SnakeMove>) -> Vec<(String, String)> {
 #[test]
 fn scripted_moves_walk_goldens() {
     use engine_core::GameMode;
-
 
     // A stacked start (neck == head): no direction yet, so the first
     // candidate is `right`.
@@ -1879,8 +1873,7 @@ fn game_type_fixtures_cover_their_events() {
         // the 21 pit cells (odd-x/odd-y minus the four corner-region
         // starts) repeated `layers` times (frame 4, one layer).
         let ring = &pits.frames[5].hazards;
-        let ring_set: BTreeSet<(i32, i32)> =
-            ring.iter().map(|p| (p.x, p.y)).collect();
+        let ring_set: BTreeSet<(i32, i32)> = ring.iter().map(|p| (p.x, p.y)).collect();
         assert_eq!(
             ring_set.len(),
             ring.len(),
@@ -1975,10 +1968,10 @@ fn game_type_fixtures_cover_their_events() {
     // is recorded).
     let sinkholes = load_fixture(&dir.join("wrapped-sinkholes_8x8_2snakes_min.json"));
     assert!(
-        sinkholes
-            .frames
+        sinkholes.frames.iter().any(|f| f
+            .hazards
             .iter()
-            .any(|f| f.hazards.iter().any(|p| p.x < 0 || p.x >= 8 || p.y < 0 || p.y >= 8)),
+            .any(|p| p.x < 0 || p.x >= 8 || p.y < 0 || p.y >= 8)),
         "wrapped-sinkholes: no off-board hazard point in any frame"
     );
 
@@ -2004,10 +1997,7 @@ fn game_type_fixtures_cover_their_events() {
                 "{name}: a solo game_over stop with a live snake"
             );
         } else {
-            assert_eq!(
-                solo.stopped, "turn_limit",
-                "{name}: unexpected stop reason"
-            );
+            assert_eq!(solo.stopped, "turn_limit", "{name}: unexpected stop reason");
             assert_eq!(last_alive, 1, "{name}: the lone snake is alive");
         }
     }
@@ -4845,8 +4835,16 @@ fn map_engine_frames(
         shrink_every_n_turns: 25,
         rand: MapRand::Seeded(k),
     };
-    let mut game = engine_core::create_map_game(game_id, 11, 11, engine_core::GameMode::Standard, map, &settings, &snakes)
-        .expect("valid map game");
+    let mut game = engine_core::create_map_game(
+        game_id,
+        11,
+        11,
+        engine_core::GameMode::Standard,
+        map,
+        &settings,
+        &snakes,
+    )
+    .expect("valid map game");
 
     let mut frames = vec![game.board.clone()];
     let mut stopped = "turn_limit";

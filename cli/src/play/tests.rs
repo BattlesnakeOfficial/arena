@@ -1536,10 +1536,7 @@ mod run_game_tests {
             // delegates to StandardMap's placement, which is fine at
             // 11x11/2 — kept here as the documented override point.
             let override_shape: &[(&str, i32, i32, usize)] = &[];
-            if let Some((_, w, h, n)) = override_shape
-                .iter()
-                .find(|(id, ..)| *id == map.id())
-            {
+            if let Some((_, w, h, n)) = override_shape.iter().find(|(id, ..)| *id == map.id()) {
                 return (*w, *h, *n);
             }
             let meta = map.meta();
@@ -2149,10 +2146,9 @@ mod run_game_tests {
             let (out, log, outcome) = run_with_output(&cfg).await;
 
             let map = rules::maps::get_map(map_id).unwrap();
-            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &names)
-                .expect("reconstruction builds");
-            let snake_ids: Vec<String> =
-                game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &names).expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
             let driven = drive_hook_loop_independently(
                 &mut game,
                 map,
@@ -2193,11 +2189,9 @@ mod run_game_tests {
             let (out, log, outcome) = run_with_output(&cfg).await;
 
             let map = rules::maps::get_map("arcade_maze").unwrap();
-            let (mut game, map_settings) =
-                reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
-                    .expect("reconstruction builds");
-            let snake_ids: Vec<String> =
-                game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
             let driven = drive_hook_loop_independently(
                 &mut game,
                 map,
