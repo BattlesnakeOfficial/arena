@@ -59,6 +59,9 @@ const GO_GAME_TYPES: [&str; 6] = [
 /// [`GO_GAME_TYPES`]' six strings (a future name is a compile-time
 /// miss here, not a silent `None`), anything else `None`.
 fn go_game_type_mode(gametype: &str) -> Option<engine_core::GameMode> {
+    if !GO_GAME_TYPES.contains(&gametype) {
+        return None;
+    }
     match gametype {
         "standard" => Some(engine_core::GameMode::Standard),
         "solo" => Some(engine_core::GameMode::Solo),
@@ -225,21 +228,7 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
         // Only snail_mode reaches this guard: Go game types with
         // registered maps resolve in the registry arm above, and
         // unregistered maps already failed the pre-check.
-        (g, Some(m)) if g == "snail_mode" => {
-            return Err(invalid_pair(m));
-        }
-        (g, Some(m))
-            if [
-                "standard",
-                "solo",
-                "royale",
-                "constrictor",
-                "snail_mode",
-                "wrapped",
-                "wrapped_constrictor",
-            ]
-            .contains(&g) =>
-        {
+        ("snail_mode", Some(m)) => {
             return Err(invalid_pair(m));
         }
         (g, _) => return Err(unknown_gametype(g)),

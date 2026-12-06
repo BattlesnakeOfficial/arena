@@ -1628,7 +1628,9 @@ fn go_fixture_files_match_the_driver() {
 /// A hand-built board for the walk goldens: the given snakes (body
 /// cells as `(x, y)` tuples, `alive` driving the elimination cause —
 /// the walk excludes dead bodies from `occupied`).
-fn walk_board(width: i32, height: i32, snakes: &[(&str, &[(i32, i32)], bool)]) -> BoardState {
+type WalkSnake<'a> = (&'a str, &'a [(i32, i32)], bool);
+
+fn walk_board(width: i32, height: i32, snakes: &[WalkSnake<'_>]) -> BoardState {
     BoardState {
         turn: 0,
         width,
