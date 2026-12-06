@@ -2829,10 +2829,7 @@ mod tests {
         let challenge_clear_card = card.clone();
         assert_eq!(card.kicker, "Challenge");
         assert_eq!(card.title, "Survive the Box");
-        assert_eq!(
-            card.subtitle,
-            format!("og-clear-2132101 · card clear snake")
-        );
+        assert_eq!(card.subtitle, "og-clear-2132101 · card clear snake");
         assert_eq!(
             stats(&card),
             [
