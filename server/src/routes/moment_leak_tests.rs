@@ -350,43 +350,46 @@ async fn moment_clear_share_routes_404_before_release_and_live_at_release(db: Pg
         assert_eq!(before_body, probe_body, "{}", def.slug);
 
         // Clip: 404, the rendered row notwithstanding.
-        let clip = crate::routes::clear_share::moment_clear_clip_response(
-            &state,
-            registry,
-            just_before,
-            def.slug,
-            "base",
-            &owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(clip.status(), StatusCode::NOT_FOUND, "{}", def.slug);
+        let clip_status = crate::routes::test_support::resolved_response_status(
+            crate::routes::clear_share::moment_clear_clip_response(
+                &state,
+                registry,
+                just_before,
+                def.slug,
+                "base",
+                &owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(clip_status, StatusCode::NOT_FOUND, "{}", def.slug);
 
         // Share-action and cta-click: 404.
-        let action = crate::routes::clear_share::moment_clear_share_action_response(
-            &state,
-            None,
-            registry,
-            just_before,
-            def.slug,
-            "base",
-            &owner.to_string(),
-            "copy",
-        )
-        .await
-        .unwrap();
+        let action = crate::routes::test_support::resolved_post_status(
+            crate::routes::clear_share::moment_clear_share_action_response(
+                &state,
+                None,
+                registry,
+                just_before,
+                def.slug,
+                "base",
+                &owner.to_string(),
+                "copy",
+            )
+            .await,
+        );
         assert_eq!(action, StatusCode::NOT_FOUND, "{}", def.slug);
-        let cta = crate::routes::clear_share::moment_clear_cta_click_response(
-            &state,
-            registry,
-            just_before,
-            def.slug,
-            "base",
-            &owner.to_string(),
-            "challenge",
-        )
-        .await
-        .unwrap();
+        let cta = crate::routes::test_support::resolved_post_status(
+            crate::routes::clear_share::moment_clear_cta_click_response(
+                &state,
+                registry,
+                just_before,
+                def.slug,
+                "base",
+                &owner.to_string(),
+                "challenge",
+            )
+            .await,
+        );
         assert_eq!(cta, StatusCode::NOT_FOUND, "{}", def.slug);
 
         // OG card: Ok(None), same as a made-up slug.

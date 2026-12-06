@@ -284,6 +284,30 @@ pub async fn register_snake_entries<'e, E: sqlx::PgExecutor<'e>>(db: E, battlesn
     .unwrap();
 }
 
+/// Flatten an inner response function's `ServerResult<Response,
+/// StatusCode>` to the HTTP status it resolves to: successes are
+/// `Ok(response)`, gate failures `Err(ServerError(status))` — unwrap()
+/// would panic on the expected 404s (the plan's clip/POST 404 shape).
+pub(crate) fn resolved_response_status(
+    result: Result<axum::response::Response, crate::errors::ServerError<axum::http::StatusCode>>,
+) -> axum::http::StatusCode {
+    match result {
+        Ok(response) => response.status(),
+        Err(err) => err.1,
+    }
+}
+
+/// Flatten an inner POST core's `ServerResult<StatusCode, StatusCode>`
+/// to the HTTP status it resolves to — same Err shape, same rule.
+pub(crate) fn resolved_post_status(
+    result: Result<axum::http::StatusCode, crate::errors::ServerError<axum::http::StatusCode>>,
+) -> axum::http::StatusCode {
+    match result {
+        Ok(status) => status,
+        Err(err) => err.1,
+    }
+}
+
 /// Every needle an unreleased def could leak at `now`, derived from
 /// the REAL production registries so future defs are covered
 /// automatically: for each challenge/moment def whose release is not

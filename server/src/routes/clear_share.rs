@@ -2403,17 +2403,18 @@ mod tests {
             "pending",
         )
         .await;
-        let response = challenge_clear_clip_response(
-            &state,
-            registry,
-            ALL_LIVE_NOW,
-            "survive_box",
-            "base",
-            &pending_owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_clip_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &pending_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         // Failed: 404.
         let failed_owner = user(&pool, 2132043).await;
@@ -2434,17 +2435,18 @@ mod tests {
             "failed",
         )
         .await;
-        let response = challenge_clear_clip_response(
-            &state,
-            registry,
-            ALL_LIVE_NOW,
-            "survive_box",
-            "base",
-            &failed_owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_clip_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &failed_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         // No clips row: 404.
         let no_clip_owner = user(&pool, 2132044).await;
@@ -2457,34 +2459,36 @@ mod tests {
             Some(game_id),
         )
         .await;
-        let response = challenge_clear_clip_response(
-            &state,
-            registry,
-            ALL_LIVE_NOW,
-            "survive_box",
-            "base",
-            &no_clip_owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_clip_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &no_clip_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         // NULL game: 404 before the clip row is even read.
         let null_game_owner = user(&pool, 2132045).await;
         let null_clear =
             seed_challenge_clear(&pool, null_game_owner, "survive_box", "base", None, None).await;
         seed_rendered_clip(&state, "challenge", "challenge_clear_id", null_clear).await;
-        let response = challenge_clear_clip_response(
-            &state,
-            registry,
-            ALL_LIVE_NOW,
-            "survive_box",
-            "base",
-            &null_game_owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_clip_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &null_game_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         // A private-leaderboard game: 404 at the serve-time re-check,
         // the row still rendered.
@@ -2528,17 +2532,18 @@ mod tests {
         )
         .await;
         seed_rendered_clip(&state, "challenge", "challenge_clear_id", private_clear).await;
-        let response = challenge_clear_clip_response(
-            &state,
-            registry,
-            ALL_LIVE_NOW,
-            "survive_box",
-            "base",
-            &private_owner.to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_clip_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &private_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let still_rendered: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM clips WHERE challenge_clear_id = $1 AND status = 'rendered')",
         )
@@ -2673,18 +2678,19 @@ mod tests {
             ("survive_box", "base", "not-a-uuid".to_string()),
             ("avoid_walls", "hard", owner.to_string()),
         ] {
-            let status = challenge_clear_share_action_response(
-                &state,
-                owner_view.as_ref(),
-                crate::customizations::challenges::production_registry(),
-                ALL_LIVE_NOW,
-                slug,
-                tier,
-                &user_id,
-                "copy",
-            )
-            .await
-            .unwrap();
+            let status = crate::routes::test_support::resolved_post_status(
+                challenge_clear_share_action_response(
+                    &state,
+                    owner_view.as_ref(),
+                    crate::customizations::challenges::production_registry(),
+                    ALL_LIVE_NOW,
+                    slug,
+                    tier,
+                    &user_id,
+                    "copy",
+                )
+                .await,
+            );
             assert_eq!(status, StatusCode::NOT_FOUND, "{slug}/{tier}/{user_id}");
         }
 
@@ -2787,17 +2793,18 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "any cta value 400s on a moment target"
         );
-        let status = moment_clear_cta_click_response(
-            &state,
-            crate::customizations::moments::production_registry(),
-            ALL_LIVE_NOW,
-            "not-a-slug",
-            "base",
-            &owner.to_string(),
-            "challenge",
-        )
-        .await
-        .unwrap();
+        let status = crate::routes::test_support::resolved_post_status(
+            moment_clear_cta_click_response(
+                &state,
+                crate::customizations::moments::production_registry(),
+                ALL_LIVE_NOW,
+                "not-a-slug",
+                "base",
+                &owner.to_string(),
+                "challenge",
+            )
+            .await,
+        );
         assert_eq!(status, StatusCode::NOT_FOUND);
         let moment_clicks_before = events("share_cta_click", owner)
             .iter()
@@ -2870,8 +2877,10 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_string(response).await;
+        // The reward line shares the ach-share-game class (the plan's
+        // body markup), so assert on the game-line text instead.
         assert!(
-            !body.contains("ach-share-game"),
+            !body.contains("Earned in a game"),
             "no game line for a hidden game"
         );
         assert!(

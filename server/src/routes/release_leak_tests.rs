@@ -453,28 +453,30 @@ async fn set_share_page_404s_before_set_release_even_when_cleared(db: PgPool) {
     assert_eq!(before_body, probe_body);
 
     // Share-action and cta-click: 404. OG card: Ok(None).
-    let action = crate::routes::clear_share::set_share_action_response(
-        &state,
-        None,
-        sets,
-        before_feb,
-        "season_1",
-        &owner.to_string(),
-        "copy",
-    )
-    .await
-    .unwrap();
+    let action = crate::routes::test_support::resolved_post_status(
+        crate::routes::clear_share::set_share_action_response(
+            &state,
+            None,
+            sets,
+            before_feb,
+            "season_1",
+            &owner.to_string(),
+            "copy",
+        )
+        .await,
+    );
     assert_eq!(action, StatusCode::NOT_FOUND);
-    let cta = crate::routes::clear_share::set_cta_click_response(
-        &state,
-        sets,
-        before_feb,
-        "season_1",
-        &owner.to_string(),
-        "achievements",
-    )
-    .await
-    .unwrap();
+    let cta = crate::routes::test_support::resolved_post_status(
+        crate::routes::clear_share::set_cta_click_response(
+            &state,
+            sets,
+            before_feb,
+            "season_1",
+            &owner.to_string(),
+            "achievements",
+        )
+        .await,
+    );
     assert_eq!(cta, StatusCode::NOT_FOUND);
     let card = crate::routes::og::set_completion_card_response(
         &state, sets, challenges, moments, before_feb, "season_1", owner,
