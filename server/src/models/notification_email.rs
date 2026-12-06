@@ -1,3 +1,4 @@
+use color_eyre::eyre::Context as _;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -10,6 +11,22 @@ use crate::notifications::{
 pub struct EmailSettings {
     pub confirmed_email: Option<String>,
     pub pending_email: Option<String>,
+}
+
+/// Shape-check an email address for the notification-email form (moved
+/// verbatim from `routes/settings.rs`, DEV-2852: native signup reuses it).
+/// Length cap, no whitespace/control bytes, exactly one `@`, non-empty
+/// local and domain parts, no list/angle-bracket characters.
+pub fn valid_mailbox(email: &str) -> bool {
+    if email.len() > 254
+        || email
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return false;
+    }
+    let mut parts = email.split('@');
+    matches!((parts.next(), parts.next(), parts.next()), (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty() && !local.contains([',', '<', '>']) && !domain.contains([',', '<', '>']))
 }
 
 pub enum ConfirmationRequestResult {
@@ -86,14 +103,32 @@ async fn enqueue(
     )
     .execute(&mut **tx)
     .await?;
+    // The in-app notification copy mirrors the email-body choice
+    // (`SendNotificationEmailJob`): for a gated native signup the address
+    // is verification, not optional updates — "optional email updates"
+    // would mislead a user whose snakes depend on it. Same predicate, same
+    // tx.
+    let needs_signup_copy =
+        crate::models::user::needs_email_verification(&mut **tx, user_id).await?;
+    let (title, body) = if needs_signup_copy {
+        (
+            "Verify your email".to_string(),
+            "Verify your email address to create snakes and join ladders.".to_string(),
+        )
+    } else {
+        (
+            "Confirm notification email".to_string(),
+            "Confirm your notification email address to receive optional email updates."
+                .to_string(),
+        )
+    };
     let receipt = notifications::record_in_tx(
         tx,
         NewNotification {
             user_id,
             kind: NotificationKind::NotificationEmailConfirmation,
-            title: "Confirm notification email".into(),
-            body: "Confirm your notification email address to receive optional email updates."
-                .into(),
+            title,
+            body,
             link: Some("/me".into()),
             email: Some(NewEmail {
                 subject: None,
@@ -161,10 +196,39 @@ pub async fn resend(
     enqueue(tx, user_id, &email).await
 }
 
-pub async fn clear(tx: &mut Transaction<'_, Postgres>, user_id: Uuid) -> cja::Result<()> {
+/// The locked clear guard for passkey-only accounts (DEV-2852): refuse to
+/// clear the user's ONLY verified email when they have no GitHub identity,
+/// because for a native account that email is their verification AND
+/// recovery anchor — clearing it would re-gate them out of snake creation
+/// and ladders with no way back except verifying again.
+///
+/// Runs entirely under the users-row lock (never check-then-act outside
+/// it): `Ok(false)` = refused (email left untouched), `Ok(true)` = cleared
+/// (the previous `clear` behavior, folded in — this is its only production
+/// call site's successor).
+pub async fn clear_unless_sole_verified_email(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+) -> cja::Result<bool> {
     lock_user(tx, user_id).await?;
+    let sole = sqlx::query!(
+        r#"
+        SELECT (notification_email IS NOT NULL)
+               AND NOT EXISTS (
+                   SELECT 1 FROM github_identities WHERE user_id = $1
+               ) AS "sole!"
+        FROM users WHERE user_id = $1
+        "#,
+        user_id,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .wrap_err("Failed to check sole-verified-email guard")?;
+    if sole.sole {
+        return Ok(false);
+    }
     sqlx::query!("UPDATE users SET notification_email = NULL, pending_notification_email_request_id = NULL WHERE user_id = $1", user_id).execute(&mut **tx).await?;
-    Ok(())
+    Ok(true)
 }
 
 pub fn new_secret() -> String {
@@ -321,7 +385,7 @@ mod tests {
             Some("confirmed@example.com")
         );
         let mut tx = pool.begin().await?;
-        clear(&mut tx, id).await?;
+        assert!(clear_unless_sole_verified_email(&mut tx, id).await?);
         tx.commit().await?;
         assert_eq!(
             recipient(&pool, id).await?.as_deref(),
@@ -389,6 +453,44 @@ mod tests {
             Some("new@example.com")
         );
         assert!(settings(&pool, id).await?.confirmed_email.is_none());
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn clear_guard_refuses_passkey_only_and_allows_linked_or_pending_only(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        // Passkey-only user with a confirmed email: refused, unchanged.
+        let native = user(&pool, 1674100).await?;
+        sqlx::query!(
+            "UPDATE users SET notification_email = 'native@example.com' WHERE user_id = $1",
+            native,
+        )
+        .execute(&pool)
+        .await?;
+        let mut tx = pool.begin().await?;
+        assert!(!clear_unless_sole_verified_email(&mut tx, native).await?);
+        tx.commit().await?;
+        let after = settings(&pool, native).await?;
+        assert_eq!(after.confirmed_email.as_deref(), Some("native@example.com"));
+
+        // GitHub-linked user with a confirmed email: cleared.
+        crate::routes::test_support::set_github_email(&pool, native, Some("gh@example.com")).await;
+        let mut tx = pool.begin().await?;
+        assert!(clear_unless_sole_verified_email(&mut tx, native).await?);
+        tx.commit().await?;
+        assert_eq!(settings(&pool, native).await?.confirmed_email, None);
+
+        // Passkey-only user with ONLY a pending request: cleared (it just
+        // cancels a link they can re-request).
+        let pending_only = user(&pool, 1674101).await?;
+        save(&pool, pending_only, "pending-only@example.com").await?;
+        let mut tx = pool.begin().await?;
+        assert!(clear_unless_sole_verified_email(&mut tx, pending_only).await?);
+        tx.commit().await?;
+        let pending_after = settings(&pool, pending_only).await?;
+        assert_eq!(pending_after.confirmed_email, None);
+        assert_eq!(pending_after.pending_email, None);
         Ok(())
     }
 

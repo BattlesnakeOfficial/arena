@@ -1,16 +1,23 @@
 use axum::{
     Form,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Redirect},
 };
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use crate::{
-    components::page_factory::PageFactory, django_password, errors::ServerResult, flasher::Flasher,
-    models::imported_account, routes::auth::CurrentUser, state::AppState,
+    components::page_factory::PageFactory,
+    django_password,
+    errors::ServerResult,
+    flasher::Flasher,
+    models::imported_account::{self, ClaimCandidate},
+    models::notification_email,
+    routes::auth::CurrentUser,
+    state::AppState,
 };
 
 /// Attempts per arena user per hour: stops one account from enumerating
@@ -560,6 +567,199 @@ pub async fn complete_email_claim(
     Ok(Redirect::to("/battlesnakes").into_response())
 }
 
+// ---------------------------------------------------------------------------
+// Verified-email claim offer (DEV-2852, decision 7): after a native user
+// verifies their email (or any user with a confirmed email), offer the
+// unclaimed play accounts matching that email case-insensitively.
+// Offer-only, never auto-claim. Branching: 1 match → single offer; 2 with
+// exactly one having staged snakes → offer that one; otherwise (both or
+// neither with snakes, or 3+) a picker with one claim button per row.
+// The POST validates only unclaimed + case-insensitive email match — never
+// the branch the GET chose (claiming the other row of a pair later "just
+// works" since it remains an unclaimed match).
+// ---------------------------------------------------------------------------
+
+/// One claim-button form row for the offer/picker pages. `waiting` picks
+/// the single-offer copy ("N snake(s) waiting to come over") over the
+/// picker row copy ("@name — N snake(s)").
+fn claim_button_row(candidate: &ClaimCandidate, waiting: bool) -> Markup {
+    let action = format!("/claim/verified/{}", candidate.imported_account_id);
+    html! {
+        div class="claim-candidate" style="margin: 12px 0;" {
+            p style="margin: 0 0 8px; font-size: 16px;" {
+                strong { "@" (candidate.username) }
+                " — " (candidate.snake_count) " snake(s)"
+                @if waiting { " waiting to come over" }
+            }
+            form method="post" action=(action) {
+                button type="submit" class="btn solid" style="min-height: 44px; font-size: 16px;" {
+                    "Claim @" (candidate.username)
+                }
+            }
+        }
+    }
+}
+
+/// GET /claim/verified — offer play accounts matching the signed-in user's
+/// verified email.
+pub async fn verified_claim_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let email = notification_email::settings(&state.db, user.user_id)
+        .await?
+        .confirmed_email;
+    let Some(email) = email else {
+        let page = page_factory.create_page(
+            "Claim your play account".to_string(),
+            Box::new(html! {
+                div class="form-page" style="max-width: 480px;" {
+                    h1 { "Verify an email address first" }
+                    p { "Verify an email address on your profile first, then come back here to see whether a play account matches it." }
+                    a href="/me" class="btn" style="min-height: 44px; font-size: 16px;" { "Go to your profile" }
+                }
+            }),
+        );
+        return Ok(page);
+    };
+
+    let candidates = imported_account::claim_candidates_by_email(&state.db, &email).await?;
+
+    let body = if candidates.is_empty() {
+        html! {
+            div class="form-page" style="max-width: 480px;" {
+                div class="page-head" {
+                    h1 { "No matching play account" }
+                }
+                p { "No unclaimed play account matches " (email) "." }
+                div class="cta-row" {
+                    a href="/claim" class="btn" style="min-height: 44px; font-size: 16px;" { "Other claim options" }
+                    a href="/me" class="btn" style="min-height: 44px; font-size: 16px;" { "Your profile" }
+                }
+            }
+        }
+    } else {
+        // One candidate, or exactly one of two carrying staged snakes: a
+        // single offer for that one. Otherwise (both or neither with
+        // snakes, or 3+): a picker with one claim button per row.
+        let with_snakes = candidates.iter().filter(|c| c.snake_count > 0).count();
+        let single = candidates.len() == 1 || (candidates.len() == 2 && with_snakes == 1);
+        if single {
+            let offer = candidates
+                .iter()
+                .find(|c| c.snake_count > 0)
+                .unwrap_or(&candidates[0]);
+            html! {
+                div class="form-page" style="max-width: 480px;" {
+                    div class="page-head" {
+                        h1 { "Claim your play account" }
+                    }
+                    p class="lede" {
+                        "A play account for " (email) " is waiting to come over:"
+                    }
+                    (claim_button_row(offer, true))
+                    p class="fine" {
+                        "Its snakes, profile, and customization unlocks move to this Battlesnake account."
+                    }
+                }
+            }
+        } else {
+            html! {
+                div class="form-page" style="max-width: 480px;" {
+                    div class="page-head" {
+                        h1 { "Pick the play account to claim" }
+                    }
+                    p class="lede" {
+                        "More than one play account matches " (email) ". Pick the one that's yours — the others stay available here."
+                    }
+                    @for candidate in &candidates {
+                        (claim_button_row(candidate, false))
+                    }
+                }
+            }
+        }
+    };
+    let page = page_factory.create_page("Claim your play account".to_string(), Box::new(body));
+    Ok(page)
+}
+
+/// POST /claim/verified/{id} — claim one play account, validated only by
+/// unclaimed + case-insensitive email match with the user's verified email
+/// (never by which branch the GET page chose).
+pub async fn claim_verified_account(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    flasher: Flasher,
+    Path(imported_account_id): Path<Uuid>,
+) -> ServerResult<Redirect, StatusCode> {
+    let confirmed = notification_email::settings(&state.db, user.user_id)
+        .await?
+        .confirmed_email;
+    let Some(confirmed) = confirmed else {
+        flasher
+            .error("Verify an email address on your profile first.")
+            .await?;
+        return Ok(Redirect::to("/me"));
+    };
+
+    // The POST validates with the SAME predicate as the GET page: the
+    // account must exist, be unclaimed, and match the user's verified
+    // email case-insensitively — never which branch the GET chose. The
+    // match lives in SQL (lower(email) = lower($2)), not a Rust
+    // comparison.
+    let account = sqlx::query!(
+        "SELECT imported_account_id FROM imported_accounts
+         WHERE imported_account_id = $1
+           AND claimed_by_user_id IS NULL
+           AND lower(email) = lower($2)",
+        imported_account_id,
+        confirmed,
+    )
+    .fetch_optional(&state.db)
+    .await
+    .wrap_err("Failed to fetch play account for verified claim")?;
+    if account.is_none() {
+        flasher
+            .error("That play account doesn't match your verified email.")
+            .await?;
+        return Ok(Redirect::to("/claim/verified"));
+    }
+
+    let summary = imported_account::claim_account(&state.db, imported_account_id, user.user_id)
+        .await
+        .wrap_err("Failed to claim imported account via verified email")?;
+
+    let Some(summary) = summary else {
+        flasher
+            .error("That account was just claimed. If that wasn't you, reach out on Discord.")
+            .await?;
+        return Ok(Redirect::to("/claim/verified"));
+    };
+
+    cja::product_event!(
+        name: "play_claim_succeeded",
+        user_id: Some(&user.user_id),
+        message: "play account claimed via verified email",
+        properties: {
+            snakes = summary.snakes_created,
+            grants = summary.grants_created,
+        }
+    );
+
+    state
+        .discord
+        .notify_account_claimed(&summary.username, summary.snakes_created);
+
+    flasher
+        .add_flash(format!(
+            "Welcome back, {}! Brought over {} snake(s) and {} customization unlock(s).",
+            summary.username, summary.snakes_created, summary.grants_created
+        ))
+        .await?;
+    Ok(Redirect::to("/battlesnakes"))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::{
@@ -571,7 +771,9 @@ mod tests {
 
     use crate::{
         models::claim_email_token,
-        routes::test_support::{create_user_session, session_user_id, signed_session_cookie},
+        routes::test_support::{
+            create_native_user_session, create_user_session, session_user_id, signed_session_cookie,
+        },
         state::AppState,
     };
 
@@ -1014,5 +1216,377 @@ mod tests {
         let state = AppState::test_from_pool(db);
         let response = send(&app(&state), Method::POST, "/claim/dismiss-prompt", None).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    // -----------------------------------------------------------------
+    // DEV-2852: the verified-email claim offer and its decision-7
+    // branches, plus login-method-agnostic password/email-link claims.
+    // -----------------------------------------------------------------
+
+    /// A native user with a pending verification request and a seeded
+    /// token; returns (session, user_id, cookie).
+    async fn native_user_with_pending(
+        state: &AppState,
+        pool: &PgPool,
+        username: &str,
+        email: &str,
+    ) -> cja::Result<(uuid::Uuid, uuid::Uuid, String, String)> {
+        let session = create_native_user_session(pool, username).await;
+        let user_id = session_user_id(pool, session).await;
+        let cookie = signed_session_cookie(state, session);
+        let mut tx = pool.begin().await?;
+        crate::models::notification_email::request_confirmation(&mut tx, user_id, email).await?;
+        tx.commit().await?;
+        let secret = crate::models::notification_email::new_secret();
+        sqlx::query!(
+            "UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE request_id = (SELECT pending_notification_email_request_id FROM users WHERE user_id = $1)",
+            user_id,
+            crate::models::notification_email::hash_secret(&secret),
+        )
+        .execute(pool)
+        .await?;
+        Ok((session, user_id, cookie, secret))
+    }
+
+    async fn flash_of(pool: &PgPool, session_id: uuid::Uuid) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT flash_message FROM sessions WHERE session_id = $1",
+        )
+        .bind(session_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_account_with_email(
+        pool: &PgPool,
+        play_user_id: &str,
+        email: &str,
+        username: &str,
+        password_hash: &str,
+    ) -> cja::Result<uuid::Uuid> {
+        let id = sqlx::query_scalar::<_, uuid::Uuid>(
+            "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, password_hash, is_email_verified)
+             VALUES ($1, $2, $3, $4, $5, true) RETURNING imported_account_id",
+        )
+        .bind(play_user_id)
+        .bind(format!("{play_user_id}-account"))
+        .bind(email)
+        .bind(username)
+        .bind(password_hash)
+        .fetch_one(pool)
+        .await?;
+        Ok(id)
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn confirm_with_no_matches_goes_home(pool: PgPool) -> cja::Result<()> {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let (_session, _user_id, cookie, secret) =
+            native_user_with_pending(&state, &pool, "claim-no-match", "claim-no@example.com")
+                .await?;
+
+        let response = post_form(
+            &app,
+            "/settings/notification-email/confirm",
+            &cookie,
+            &format!("token={secret}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/me");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn confirm_with_one_match_offers_claim(pool: PgPool) -> cja::Result<()> {
+        let capture = crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let (session, user_id, cookie, secret) =
+            native_user_with_pending(&state, &pool, "claim-one", "play-9@example.com").await?;
+        let account_id = seed_account_with_email(
+            &pool,
+            "claim-one-user",
+            "PLAY-9@Example.com",
+            "play-9",
+            "unused",
+        )
+        .await?;
+        seed_claim_assets(&pool, account_id, 901, 2, 1).await?;
+
+        let response = post_form(
+            &app,
+            "/settings/notification-email/confirm",
+            &cookie,
+            &format!("token={secret}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/claim/verified");
+
+        // The offer page: a single row and a single claim button.
+        let page = send(&app, Method::GET, "/claim/verified", Some(&cookie)).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = to_bytes(page.into_body(), usize::MAX).await?;
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("@play-9"), "{body}");
+        assert!(body.contains("2 snake(s)"), "{body}");
+        assert_eq!(
+            body.matches(&format!(r#"action="/claim/verified/{account_id}""#))
+                .count(),
+            1,
+            "{body}"
+        );
+
+        // POST the button: the claim tail matches the other paths.
+        let response = post_form(&app, &format!("/claim/verified/{account_id}"), &cookie, "").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+        assert!(
+            flash_of(&pool, session)
+                .await
+                .unwrap()
+                .contains("Welcome back"),
+            "flash"
+        );
+        assert_claim_materialized(&pool, account_id, user_id, 2, 1).await?;
+        assert_claim_notice(&pool, user_id, "PLAY-9@Example.com").await?;
+        let events = capture.events("play_claim_succeeded", user_id);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].get("snakes").map(String::as_str), Some("2"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn two_matches_one_with_snakes_offers_only_that_one(pool: PgPool) -> cja::Result<()> {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let (_session, _user_id, cookie, secret) =
+            native_user_with_pending(&state, &pool, "claim-two", "play-9@example.com").await?;
+        let with_snakes = seed_account_with_email(
+            &pool,
+            "claim-two-a",
+            "PLAY-9@Example.com",
+            "play-9",
+            "unused",
+        )
+        .await?;
+        let without = seed_account_with_email(
+            &pool,
+            "claim-two-b",
+            "play-9@example.com",
+            "play-9b",
+            "unused",
+        )
+        .await?;
+        seed_claim_assets(&pool, with_snakes, 902, 1, 0).await?;
+
+        let response = post_form(
+            &app,
+            "/settings/notification-email/confirm",
+            &cookie,
+            &format!("token={secret}"),
+        )
+        .await;
+        assert_eq!(response.headers()[header::LOCATION], "/claim/verified");
+
+        let page = send(&app, Method::GET, "/claim/verified", Some(&cookie)).await;
+        let body = to_bytes(page.into_body(), usize::MAX).await?;
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("@play-9"), "{body}");
+        assert!(
+            !body.contains("play-9b"),
+            "the snake-less row is not offered: {body}"
+        );
+
+        // Claiming the snake-less id DIRECTLY still works — it remains an
+        // unclaimed match ("claiming the other later just works").
+        let user_id = _user_id;
+        let response = post_form(&app, &format!("/claim/verified/{without}"), &cookie, "").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+        assert_claim_materialized(&pool, without, user_id, 0, 0).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn two_matches_both_with_snakes_render_a_picker(pool: PgPool) -> cja::Result<()> {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let (_session, user_id, cookie, secret) =
+            native_user_with_pending(&state, &pool, "claim-picker", "play-9@example.com").await?;
+        let first = seed_account_with_email(
+            &pool,
+            "claim-picker-a",
+            "PLAY-9@Example.com",
+            "play-9",
+            "unused",
+        )
+        .await?;
+        let second = seed_account_with_email(
+            &pool,
+            "claim-picker-b",
+            "play-9@example.com",
+            "play-9b",
+            "unused",
+        )
+        .await?;
+        seed_claim_assets(&pool, first, 903, 1, 0).await?;
+        seed_claim_assets(&pool, second, 904, 1, 0).await?;
+
+        let response = post_form(
+            &app,
+            "/settings/notification-email/confirm",
+            &cookie,
+            &format!("token={secret}"),
+        )
+        .await;
+        assert_eq!(response.headers()[header::LOCATION], "/claim/verified");
+
+        // The picker: one claim button per row.
+        let page = send(&app, Method::GET, "/claim/verified", Some(&cookie)).await;
+        let body = to_bytes(page.into_body(), usize::MAX).await?;
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("Pick the play account to claim"), "{body}");
+        assert!(body.contains("@play-9"), "{body}");
+        assert!(body.contains("@play-9b"), "{body}");
+        assert_eq!(
+            body.matches(r#"action="/claim/verified/"#).count(),
+            2,
+            "{body}"
+        );
+
+        // Claim one; the other remains unclaimed and claimable.
+        let response = post_form(&app, &format!("/claim/verified/{first}"), &cookie, "").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+        assert_claim_materialized(&pool, first, user_id, 1, 0).await?;
+        let claimed: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+        )
+        .bind(second)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(claimed, None, "the other row stays unclaimed");
+
+        let response = post_form(&app, &format!("/claim/verified/{second}"), &cookie, "").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+        assert_claim_materialized(&pool, second, user_id, 1, 0).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn verified_claim_post_rejects_non_matching_accounts(pool: PgPool) -> cja::Result<()> {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let (session, user_id, cookie, secret) =
+            native_user_with_pending(&state, &pool, "claim-mismatch", "mine@example.com").await?;
+        let other = seed_account_with_email(
+            &pool,
+            "claim-mismatch-user",
+            "someone-else@example.com",
+            "someone-else",
+            "unused",
+        )
+        .await?;
+        let response = post_form(
+            &app,
+            "/settings/notification-email/confirm",
+            &cookie,
+            &format!("token={secret}"),
+        )
+        .await;
+        // The user's verified email matches no seeded play account, so the
+        // confirm redirect is /me (the same rule signup_tests asserts for
+        // no-match verifications), not the claim offer.
+        assert_eq!(response.headers()[header::LOCATION], "/me");
+
+        // Unverified user (no confirmed email yet): directed to /me.
+        let unverified = create_native_user_session(&pool, "claim-unverified").await;
+        let unverified_cookie = signed_session_cookie(&state, unverified);
+        let response = post_form(
+            &app,
+            &format!("/claim/verified/{other}"),
+            &unverified_cookie,
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/me");
+        assert_eq!(
+            flash_of(&pool, unverified).await.as_deref(),
+            Some("Verify an email address on your profile first.")
+        );
+
+        // Verified but non-matching account: refused, nothing claimed.
+        let response = post_form(&app, &format!("/claim/verified/{other}"), &cookie, "").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/claim/verified");
+        assert_eq!(
+            flash_of(&pool, session).await.as_deref(),
+            Some("That play account doesn't match your verified email.")
+        );
+        let claimed: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+        )
+        .bind(other)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(claimed, None);
+        let snakes: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(snakes, 0);
+        Ok(())
+    }
+
+    /// Password and email-link claims are login-method-agnostic: both work
+    /// for passkey-only (native) users.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn password_and_email_link_claims_work_for_passkey_only_users(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+
+        // Password claim: native user, pbkdf2-hashed play account.
+        let session = create_native_user_session(&pool, "passkey-password").await;
+        let user_id = session_user_id(&pool, session).await;
+        let cookie = signed_session_cookie(&state, session);
+        let account_id = seed_play_account(&pool, 120).await?;
+        seed_claim_assets(&pool, account_id, 120, 1, 0).await?;
+        let response = post_form(
+            &app,
+            "/claim",
+            &cookie,
+            "email=play-120%40example.com&password=hunter2",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_claim_materialized(&pool, account_id, user_id, 1, 0).await?;
+
+        // Email-link claim: a second native user redeems a one-time token.
+        let session = create_native_user_session(&pool, "passkey-email-link").await;
+        let user_id = session_user_id(&pool, session).await;
+        let cookie = signed_session_cookie(&state, session);
+        let account_id = seed_play_account(&pool, 121).await?;
+        seed_claim_assets(&pool, account_id, 121, 1, 0).await?;
+        let mut connection = pool.acquire().await?;
+        let token = claim_email_token::create(&mut connection, account_id, user_id).await?;
+        drop(connection);
+        let response = post_form(
+            &app,
+            "/claim/email/verify",
+            &cookie,
+            &format!("token={token}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_claim_materialized(&pool, account_id, user_id, 1, 0).await?;
+        Ok(())
     }
 }

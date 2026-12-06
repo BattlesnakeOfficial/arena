@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, display_name)\n             VALUES ('usr_single', 'act_single', 'PLAY-9@Example.com', 'play-9', 'Play 9')\n             RETURNING imported_account_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "imported_account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "imported_accounts",
+            "name": "imported_account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f3aa8158a91cf95e0426cef49975dd5565b1166ea29591a1880e86ebd6f28640"
+}

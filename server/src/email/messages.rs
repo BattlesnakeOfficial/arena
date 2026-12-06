@@ -157,6 +157,24 @@ pub fn notification_email_confirmation(url: &str) -> EmailContent {
     }
 }
 
+/// The verification email for a NATIVE signup (DEV-2852): unlike the
+/// notification-email copy, this address gates snake creation and ladder
+/// entry for the account, so the copy says so — "optional emails" would
+/// mislead a user whose snakes depend on it.
+pub fn signup_email_verification(url: &str) -> EmailContent {
+    EmailContent {
+        subject: "Verify your email to finish setting up Battlesnake".to_string(),
+        text: format!(
+            "Verify this address within 24 hours to create snakes and join ladders on your new Battlesnake account:\n\n{url}\n\nSign in to the account you just created to finish. If your email app opens a signed-out browser, sign in and reopen this link. If you didn't create a Battlesnake account, you can ignore this email.\n"
+        ),
+        html_body: html! {
+            p { "Verify this address within 24 hours to create snakes and join ladders on your new Battlesnake account:" }
+            (action_button("Verify this address", url))
+            p { "Sign in to the account you just created to finish. If your email app opens a signed-out browser, sign in and reopen this link. If you didn't create a Battlesnake account, you can ignore this email." }
+        }.into_string(),
+    }
+}
+
 /// Sent to a play account's email when that account is claimed on arena
 /// (via GitHub auto-link or password claim). Doubles as a security notice:
 /// the real owner hears about a claim even if someone else initiated it.

@@ -1214,6 +1214,21 @@ pub async fn join_leaderboard(
         return Ok(redirect);
     }
 
+    // Native accounts must verify their email before joining a ladder
+    // (DEV-2852): the web twin of the API opt-in gate.
+    if crate::models::user::needs_email_verification(&state.db, user.user_id)
+        .await
+        .wrap_err("Failed to check email-verification gate")
+        .with_redirect(redirect.clone())?
+    {
+        flasher
+            .error("Verify your email address before joining a ladder.")
+            .await
+            .wrap_err("Failed to flash")
+            .with_redirect(redirect.clone())?;
+        return Ok(redirect);
+    }
+
     // Verify snake belongs to user. `get_battlesnake_by_id` filters
     // deleted snakes, so a missing/deleted snake is a flash, not a 500.
     let Some(snake) = battlesnake::get_battlesnake_by_id(&state.db, form.battlesnake_id)

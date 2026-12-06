@@ -134,6 +134,24 @@ pub async fn create_snake(
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     auth.require(Permission::SnakesCreate)?;
 
+    // Native accounts must verify their email before creating snakes
+    // (DEV-2852): the API twin of the web gate.
+    if crate::models::user::needs_email_verification(&state.db, auth.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to check email-verification gate: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create snake".to_string(),
+            )
+        })?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Verify your email address before creating snakes.".to_string(),
+        ));
+    }
+
     // Validate URL
     if let Err(e) = battlesnake::validate_url(&request.url) {
         return Err((StatusCode::BAD_REQUEST, e.to_string()));

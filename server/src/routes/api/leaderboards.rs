@@ -278,6 +278,24 @@ pub async fn create_entry(
     // visible even against a random leaderboard id.
     auth.require_snake(request.battlesnake_id, Permission::SnakeCompete)?;
 
+    // Native accounts must verify their email before joining a ladder
+    // (DEV-2852): the API opt-in twin of the web gate.
+    if crate::models::user::needs_email_verification(&state.db, auth.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to check email-verification gate: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            )
+        })?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Verify your email address before joining a ladder.".to_string(),
+        ));
+    }
+
     // Verify leaderboard exists and is active
     let lb = leaderboard::get_leaderboard_by_id(&state.db, leaderboard_id)
         .await

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (notification_email IS NOT NULL)\n               AND NOT EXISTS (\n                   SELECT 1 FROM github_identities WHERE user_id = $1\n               ) AS \"sole!\"\n        FROM users WHERE user_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sole!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2c9a6429956bfd09338059979895a6aaaa951d2e53048dbaeac9694ae8642112"
+}

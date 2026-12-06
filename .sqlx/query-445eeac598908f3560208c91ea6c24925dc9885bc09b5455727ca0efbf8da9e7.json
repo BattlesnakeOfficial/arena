@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT is_cli_auth FROM webauthn_challenges WHERE session_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_cli_auth",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "is_cli_auth"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "445eeac598908f3560208c91ea6c24925dc9885bc09b5455727ca0efbf8da9e7"
+}

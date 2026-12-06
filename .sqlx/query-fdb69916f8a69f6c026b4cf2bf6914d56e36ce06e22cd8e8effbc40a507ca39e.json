@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE passkey_credentials SET created_at = NOW() - INTERVAL '1 day' WHERE credential_id = 'AQID'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "fdb69916f8a69f6c026b4cf2bf6914d56e36ce06e22cd8e8effbc40a507ca39e"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO signup_attempts (ip_hash, email, attempted_at)\n             VALUES ($1, 'prune@example.com', NOW() - INTERVAL '25 hours'),\n                    ($1, 'prune@example.com', NOW())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0eeedd2e1f29140b9042a68dc3abe8a49ce6d5c329b4b0eb70a1bee6813ace7"
+}
