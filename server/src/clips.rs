@@ -2654,6 +2654,39 @@ mod tests {
             Some(30),
         )
         .await;
+        // Unknown slug: not in the production registry at all.
+        let unknown_moment = seed_moment_clear(
+            &pool,
+            user(&pool, 2122117).await,
+            "nope",
+            "base",
+            None,
+            Some(game_id),
+            Some(30),
+        )
+        .await;
+        // NULL game_id (live slug, turn set).
+        let null_game_moment = seed_moment_clear(
+            &pool,
+            user(&pool, 2122118).await,
+            "giant_slayer",
+            "base",
+            None,
+            None,
+            Some(30),
+        )
+        .await;
+        // NULL turn_number (live slug, real public game).
+        let null_turn_moment = seed_moment_clear(
+            &pool,
+            user(&pool, 2122119).await,
+            "giant_slayer",
+            "base",
+            None,
+            Some(game_id),
+            None,
+        )
+        .await;
 
         run_clip_sweep(&state, MID_JAN_NOW).await.unwrap();
         assert!(
@@ -2676,14 +2709,30 @@ mod tests {
                 "challenge clear {skipped} must be skipped"
             );
         }
-        assert!(
-            clip(&pool, ClipSubject::MomentClear(not_live_moment))
+        for skipped in [
+            unknown_moment,
+            null_game_moment,
+            null_turn_moment,
+            not_live_moment,
+        ] {
+            assert!(
+                clip(&pool, ClipSubject::MomentClear(skipped))
+                    .await
+                    .is_none(),
+                "moment clear {skipped} must be skipped"
+            );
+        }
+        // Exactly the two controls were admitted — one row per source: no
+        // rows, jobs, or objects for the eight skipped clears (four
+        // challenge, four moment).
+        for (source, expected) in [("challenge", 1_i64), ("moment", 1_i64)] {
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE source = $1")
+                .bind(source)
+                .fetch_one(&pool)
                 .await
-                .is_none(),
-            "moment clear {not_live_moment} must be skipped"
-        );
-        // Exactly the two controls were admitted: no rows, jobs, or
-        // objects for the skipped clears.
+                .unwrap();
+            assert_eq!(rows, expected, "admitted {source} clips");
+        }
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clips")
             .fetch_one(&pool)
             .await
@@ -3064,9 +3113,22 @@ mod tests {
         run_clip_sweep(&state, ALL_LIVE_NOW).await.unwrap();
         let subject = ClipSubject::MomentClear(clear);
         let clip_id = clip_id_for_subject(&pool, subject).await;
+        // The accessor's moment arm: None while the clip is pending ...
+        assert_eq!(
+            rendered_clip_object_path(&pool, subject).await.unwrap(),
+            None,
+            "a pending moment clear has no rendered clip"
+        );
         render_clip(&state, clip_id).await.unwrap();
         let row = clip(&pool, subject).await.unwrap();
         assert_eq!(row.status, "rendered");
+        // ... and the rendered path after — PR 3's entry point for moment
+        // share pages.
+        assert_eq!(subject.object_path(), format!("clips/moments/{clear}.gif"));
+        assert_eq!(
+            rendered_clip_object_path(&pool, subject).await.unwrap(),
+            Some(subject.object_path())
+        );
         assert!(row.byte_size.expect("rendered carries byte_size") > 0);
         let bytes = store
             .get(&subject.object_path())
@@ -3460,8 +3522,9 @@ mod tests {
             None
         );
 
-        // No row at all: seeded but never swept. And a moment twin for the
-        // rendered shape.
+        // No row at all: seeded but never swept — the None branch for a
+        // challenge clear and a moment clear. (The rendered Some branch
+        // for moments is pinned by renders_moment_clear_from_db_frames.)
         let unswept_owner = user(&pool, 2122313).await;
         let unswept_clear = seed_challenge_clear(
             &pool,
@@ -3928,10 +3991,11 @@ mod tests {
             )
             .await;
             sqlx::query(
-                "INSERT INTO achievement_clips (achievement_earn_id, status, attempts, byte_size, render_ms, rendered_at)
+                "INSERT INTO achievement_clips (achievement_earn_id, status, attempts, byte_size, render_ms, rendered_at, last_attempt_at)
                  VALUES ($1, $2, $3, CASE WHEN $2 = 'rendered' THEN 1000 ELSE NULL END,
                          CASE WHEN $2 = 'rendered' THEN 10 ELSE NULL END,
-                         CASE WHEN $2 = 'rendered' THEN NOW() ELSE NULL END)",
+                         CASE WHEN $2 = 'rendered' THEN NOW() ELSE NULL END,
+                         CASE WHEN $2 = 'pending' THEN NOW() - INTERVAL '1 hour' ELSE NULL END)",
             )
             .bind(earn)
             .bind(status)
@@ -3955,6 +4019,22 @@ mod tests {
             )
             .await
             .unwrap();
+
+        // The pending row's non-NULL last_attempt_at, captured before the
+        // carry-over: it controls the render lease on carried pending
+        // rows, so the migration must preserve it exactly.
+        let pending_earn = subjects[1].0;
+        let seeded_last_attempt: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT last_attempt_at FROM achievement_clips WHERE achievement_earn_id = $1",
+        )
+        .bind(pending_earn)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            seeded_last_attempt.is_some(),
+            "the pending clip seeds a non-NULL last_attempt_at"
+        );
 
         // Apply the rest of the migrations (the clips carry-over).
         sqlx::migrate!("../migrations").run(&pool).await.unwrap();
@@ -3985,6 +4065,35 @@ mod tests {
                 assert!(carried.byte_size.is_none());
                 assert!(carried.render_ms.is_none());
             }
+        }
+
+        // The pending row's last_attempt_at carried over unchanged (and
+        // the non-pending rows keep NULL).
+        let carried_last_attempt: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT last_attempt_at FROM clips WHERE achievement_earn_id = $1")
+                .bind(pending_earn)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            carried_last_attempt, seeded_last_attempt,
+            "last_attempt_at carries over unchanged"
+        );
+        for (earn, _owner, status, _attempts) in subjects.iter().copied() {
+            if status == "pending" {
+                continue;
+            }
+            let last_attempt: Option<DateTime<Utc>> = sqlx::query_scalar(
+                "SELECT last_attempt_at FROM clips WHERE achievement_earn_id = $1",
+            )
+            .bind(earn)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(
+                last_attempt.is_none(),
+                "{status} row has no last_attempt_at"
+            );
         }
 
         // The rendered clip still serves, byte-identically.
