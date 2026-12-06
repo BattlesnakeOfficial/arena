@@ -1957,6 +1957,9 @@ mod tests {
         .await;
         seed_rendered_clip(&state, "challenge", "challenge_clear_id", clear).await;
         let factory = test_page_factory;
+        let page_url = format!(
+            "http%3A%2F%2Flocalhost%3A3000%2Fchallenges%2Fsurvive_box%2Fcleared%2Fbase%2F{owner}"
+        );
 
         // Owner (signed-in, browser UA): share actions, no CTA row, no
         // view of their own page.
@@ -1984,6 +1987,19 @@ mod tests {
         assert!(body.contains("/og/challenges/survive_box/base/"));
         assert!(body.contains("id=\"share-download\""));
         assert!(body.contains("Download Card"));
+        // The owner's social intents carry the first-person post text;
+        // the visitor social-links row is absent.
+        let first = "I%20cleared%20Survive%20the%20Box%20on%20Battlesnake%21";
+        assert!(body.contains(&format!(
+            "https://bsky.app/intent/compose?text={first}%20{page_url}"
+        )));
+        assert!(body.contains(&format!(
+            "https://x.com/intent/post?text={first}&amp;url={page_url}"
+        )));
+        assert!(
+            !body.contains("share-links"),
+            "owner sees share-actions, not the visitor social-links row"
+        );
         // Clip figure with the owner-only download link.
         assert!(body.contains("ach-share-clip"));
         assert!(body.contains(&format!(
@@ -2025,9 +2041,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_string(response).await;
         assert!(body.contains("share-links"));
-        let page_url = format!(
-            "http%3A%2F%2Flocalhost%3A3000%2Fchallenges%2Fsurvive_box%2Fcleared%2Fbase%2F{owner}"
-        );
         let third = "clear-2132001%20cleared%20Survive%20the%20Box%20on%20Battlesnake%21";
         assert!(body.contains(&format!(
             "https://bsky.app/intent/compose?text={third}%20{page_url}"
@@ -2104,7 +2117,7 @@ mod tests {
         let owner_snake = snake(&pool, owner, "moment snake").await;
         let game_id = game(&pool, "finished").await;
         participant(&pool, game_id, owner_snake, 1, None).await;
-        seed_moment_clear(
+        let clear = seed_moment_clear(
             &pool,
             owner,
             "giant_slayer",
@@ -2113,7 +2126,13 @@ mod tests {
             Some(game_id),
         )
         .await;
+        // A rendered moment clip (PR 2): the figure is on the page for
+        // every viewer; the download link is owner-only.
+        seed_rendered_clip(&state, "moment", "moment_clear_id", clear).await;
         let factory = test_page_factory;
+        let page_url = format!(
+            "http%3A%2F%2Flocalhost%3A3000%2Fmoments%2Fgiant_slayer%2Fcleared%2Fbase%2F{owner}"
+        );
 
         for viewer_user in [Some(owner), Some(visitor), None] {
             let response = moment_clear_page_response(
@@ -2138,19 +2157,38 @@ mod tests {
             assert!(!body.contains("share-cta"), "no CTA row on moment pages");
             assert!(!body.contains("Get started"));
             assert!(!body.contains("Try this challenge"));
-            // Visitors still get the social links row with third-person
-            // text; owners get the share actions.
+            // The rendered clip figure: on the page for every viewer,
+            // the download link owner-only.
+            assert!(body.contains("ach-share-clip"));
+            assert!(body.contains(&format!(
+                "/moments/giant_slayer/cleared/base/{owner}/clip.gif"
+            )));
+            // Owners get the share actions with first-person post text;
+            // visitors get the social links row with third-person text.
             if viewer_user == Some(owner) {
                 assert!(body.contains("share-actions"));
+                let first = "I%20earned%20Giant%20Slayer%20on%20Battlesnake%21";
+                assert!(body.contains(&format!(
+                    "https://bsky.app/intent/compose?text={first}%20{page_url}"
+                )));
+                assert!(body.contains(&format!(
+                    "https://x.com/intent/post?text={first}&amp;url={page_url}"
+                )));
+                assert!(
+                    !body.contains("share-links"),
+                    "owner sees share-actions, not the visitor social-links row"
+                );
+                assert!(body.contains("Download Clip"));
             } else {
                 assert!(body.contains("share-links"));
-                let page_url = format!(
-                    "http%3A%2F%2Flocalhost%3A3000%2Fmoments%2Fgiant_slayer%2Fcleared%2Fbase%2F{owner}"
-                );
                 let third = "clear-2132011%20earned%20Giant%20Slayer%20on%20Battlesnake%21";
                 assert!(body.contains(&format!(
                     "https://bsky.app/intent/compose?text={third}%20{page_url}"
                 )));
+                assert!(
+                    !body.contains("Download Clip"),
+                    "the clip download link is owner-only"
+                );
             }
             // The clear's own content: the moment name, tier, reward.
             assert!(body.contains("Giant Slayer"));
@@ -2218,6 +2256,21 @@ mod tests {
         assert!(!body.contains("ach-share-snake"));
         assert!(!body.contains("ach-share-clip"));
         assert!(body.contains("share-actions"));
+        // The owner's social intents carry the first-person post text;
+        // the visitor social-links row is absent.
+        let page_url =
+            format!("http%3A%2F%2Flocalhost%3A3000%2Fsets%2Fseason_1%2Fcompleted%2F{owner}");
+        let first = "I%20completed%20Season%20One%20on%20Battlesnake%21";
+        assert!(body.contains(&format!(
+            "https://bsky.app/intent/compose?text={first}%20{page_url}"
+        )));
+        assert!(body.contains(&format!(
+            "https://x.com/intent/post?text={first}&amp;url={page_url}"
+        )));
+        assert!(
+            !body.contains("share-links"),
+            "owner sees share-actions, not the visitor social-links row"
+        );
         assert_eq!(events("share_page_view", owner).len(), 0);
 
         // Visitor: the achievements CTA, no Get started.
@@ -2231,6 +2284,16 @@ mod tests {
         assert!(body.contains("data-share-cta=\"achievements\""));
         assert!(!body.contains("Get started"));
         assert!(!body.contains("share-actions"));
+        // The visitor social links carry the third-person post text and
+        // the absolute completion URL on both networks.
+        assert!(body.contains("share-links"));
+        let third = "clear-2132021%20completed%20Season%20One%20on%20Battlesnake%21";
+        assert!(body.contains(&format!(
+            "https://bsky.app/intent/compose?text={third}%20{page_url}"
+        )));
+        assert!(body.contains(&format!(
+            "https://x.com/intent/post?text={third}&amp;url={page_url}"
+        )));
         assert_eq!(events("share_page_view", owner).len(), 1);
         assert_eq!(
             events("share_page_view", owner)[0]
@@ -2581,6 +2644,70 @@ mod tests {
         assert_eq!(response.headers()[header::CONTENT_TYPE], "image/gif");
         let body = body_string(response).await;
         assert_eq!(body, "GIF89a-clear-share");
+
+        // Moment twin refusal cases: a pending and a failed clips row
+        // 404, the same arms the challenge clip pins above.
+        let moment_pending_owner = user(&pool, 2132071).await;
+        let moment_pending_clear = seed_moment_clear(
+            &pool,
+            moment_pending_owner,
+            "giant_slayer",
+            "base",
+            None,
+            Some(game_id),
+        )
+        .await;
+        seed_unrendered_clip(
+            &state,
+            "moment",
+            "moment_clear_id",
+            moment_pending_clear,
+            "pending",
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            moment_clear_clip_response(
+                &state,
+                crate::customizations::moments::production_registry(),
+                ALL_LIVE_NOW,
+                "giant_slayer",
+                "base",
+                &moment_pending_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let moment_failed_owner = user(&pool, 2132072).await;
+        let moment_failed_clear = seed_moment_clear(
+            &pool,
+            moment_failed_owner,
+            "giant_slayer",
+            "base",
+            None,
+            Some(game_id),
+        )
+        .await;
+        seed_unrendered_clip(
+            &state,
+            "moment",
+            "moment_clear_id",
+            moment_failed_clear,
+            "failed",
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            moment_clear_clip_response(
+                &state,
+                crate::customizations::moments::production_registry(),
+                ALL_LIVE_NOW,
+                "giant_slayer",
+                "base",
+                &moment_failed_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -2896,6 +3023,21 @@ mod tests {
             !body.contains("Hidden Moment Rival"),
             "opponent name leaked"
         );
+        // The clip endpoint refuses the same hidden game (the
+        // serve-time privacy re-check), the rendered row
+        // notwithstanding.
+        let clip_status = crate::routes::test_support::resolved_response_status(
+            moment_clear_clip_response(
+                &state,
+                crate::customizations::moments::production_registry(),
+                ALL_LIVE_NOW,
+                "giant_slayer",
+                "base",
+                &hidden_owner.to_string(),
+            )
+            .await,
+        );
+        assert_eq!(clip_status, StatusCode::NOT_FOUND);
 
         // The same clear on a public game: the game line with the
         // opponent and the replay link.
