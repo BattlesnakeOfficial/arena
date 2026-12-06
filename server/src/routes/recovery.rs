@@ -351,48 +351,60 @@ pub async fn start_recovery(
         ));
     }
 
-    // One small tx: consume (CAS) + retire this account's sibling links,
-    // so at most one link per account from any email wave can start a
-    // session.
+    // One transaction, redeem-to-stash: consume (CAS), retire this
+    // account's sibling links (at most one link per account from any email
+    // wave can start a session; a shared-email sibling account's tokens
+    // are untouched), re-check eligibility, and stash the restricted-
+    // session state all commit together — a transient failure rolls the
+    // redemption back so the link survives (the claim-link rollback
+    // rule). Only the deliberate refusal branches commit the burn.
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin recovery redeem tx")?;
     let redeemed = recovery::consume_token(&mut tx, &form.token).await?;
-    let user_id = match redeemed {
-        Some(user_id) => {
-            recovery::invalidate_outstanding_tokens(&mut tx, user_id).await?;
-            user_id
-        }
-        None => {
-            tx.commit()
-                .await
-                .wrap_err("Failed to commit recovery redeem tx")?;
-            return Ok(invalid_link_page(page_factory));
-        }
+    let Some(user_id) = redeemed else {
+        tx.commit()
+            .await
+            .wrap_err("Failed to commit recovery redeem tx")?;
+        return Ok(invalid_link_page(page_factory));
     };
+    recovery::invalidate_outstanding_tokens(&mut tx, user_id).await?;
+
+    // The user lookup and the eligibility re-check (the third enforcement
+    // point) run on the same tx: the account must still exist and still
+    // have a passkey — an account that dropped its last passkey since
+    // mint (e.g. revoked in favor of GitHub) recovers via GitHub instead.
+    // Same predicate shape as the delivery arm in SendNotificationEmailJob.
+    let row = sqlx::query!(
+        r#"SELECT u.username,
+                  EXISTS(SELECT 1 FROM passkey_credentials pc
+                         WHERE pc.user_id = u.user_id) AS "has_passkey!"
+           FROM users u WHERE u.user_id = $1"#,
+        user_id,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let username = match row {
+        // Deliberate refusals (user deleted mid-flight, no passkey left):
+        // the burn stands — the token is already retired, which is
+        // correct — and the page is the uniform failure page.
+        None => None,
+        Some(row) if !row.has_passkey => None,
+        Some(row) => Some(row.username),
+    };
+    let Some(username) = username else {
+        tx.commit()
+            .await
+            .wrap_err("Failed to commit recovery redeem tx")?;
+        return Ok(invalid_link_page(page_factory));
+    };
+
+    recovery::set_pending_recovery(&mut tx, session.session_id, user_id, &username).await?;
     tx.commit()
         .await
         .wrap_err("Failed to commit recovery redeem tx")?;
-
-    let Some(user) = get_user_by_id(&state.db, user_id).await? else {
-        // Deleted mid-flight: the token is already retired, which is correct.
-        return Ok(invalid_link_page(page_factory));
-    };
-
-    // Eligibility re-check (the third enforcement point): the account must
-    // still have a passkey (a non-empty newest-1 list is "has ≥ 1"). An
-    // account that dropped its last passkey since mint — e.g. revoked in
-    // favor of GitHub — recovers via GitHub instead.
-    if passkey::credential_ids_for_user(&state.db, user_id, 1)
-        .await?
-        .is_empty()
-    {
-        return Ok(invalid_link_page(page_factory));
-    }
-
-    recovery::set_pending_recovery(&state.db, session.session_id, user_id, &user.username).await?;
     Ok(Redirect::to("/recover/passkey").into_response())
 }
 

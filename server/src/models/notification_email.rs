@@ -338,6 +338,22 @@ mod tests {
         Ok(result)
     }
 
+    /// Override the PENDING request's token with a known secret. Scoped to
+    /// `users.pending_notification_email_request_id`: a user can carry
+    /// several request rows (used ones stay behind), and a user_id-wide
+    /// UPDATE would collide on token_hash's unique key.
+    async fn set_pending_token(pool: &PgPool, user_id: Uuid, secret: &str) -> cja::Result<()> {
+        sqlx::query!(
+            "UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours'
+             WHERE request_id = (SELECT pending_notification_email_request_id FROM users WHERE user_id = $1)",
+            user_id,
+            hash_secret(secret)
+        )
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     async fn recipient(pool: &PgPool, user_id: Uuid) -> cja::Result<Option<String>> {
         let mut connection = pool.acquire().await?;
         resolved_recipient(&mut connection, user_id).await
@@ -641,7 +657,7 @@ mod tests {
         let first_time = user(&pool, 1674110).await?;
         save(&pool, first_time, "first@example.com").await?;
         let secret = new_secret();
-        sqlx::query!("UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE user_id = $1", first_time, hash_secret(&secret)).execute(&pool).await?;
+        set_pending_token(&pool, first_time, &secret).await?;
         assert!(consume(&pool, first_time, &secret).await?);
         let rows: i64 = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!" FROM notifications
@@ -655,7 +671,7 @@ mod tests {
         // A swap to a new address: the OLD address gets the notice.
         save(&pool, first_time, "second@example.com").await?;
         let swap_secret = new_secret();
-        sqlx::query!("UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE user_id = $1", first_time, hash_secret(&swap_secret)).execute(&pool).await?;
+        set_pending_token(&pool, first_time, &swap_secret).await?;
         assert!(consume(&pool, first_time, &swap_secret).await?);
         assert_eq!(
             settings(&pool, first_time)
@@ -682,10 +698,18 @@ mod tests {
             row.text
         );
 
-        // A same-address re-confirmation (case-variant): a no-op, no notice.
-        save(&pool, first_time, "SECOND@example.com").await?;
+        // A same-address re-confirmation: a no-op, no notice (the plan's
+        // shape — hand-set the confirmed address to the pending one so
+        // old == new at consume time).
+        save(&pool, first_time, "third@example.com").await?;
+        sqlx::query!(
+            "UPDATE users SET notification_email = 'third@example.com' WHERE user_id = $1",
+            first_time,
+        )
+        .execute(&pool)
+        .await?;
         let noop_secret = new_secret();
-        sqlx::query!("UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE user_id = $1", first_time, hash_secret(&noop_secret)).execute(&pool).await?;
+        set_pending_token(&pool, first_time, &noop_secret).await?;
         assert!(consume(&pool, first_time, &noop_secret).await?);
         let rows: i64 = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!" FROM notifications

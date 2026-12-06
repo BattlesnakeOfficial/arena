@@ -272,9 +272,11 @@ pub struct PendingRecovery {
 
 /// Enter recovery mode: stash the state, drop ceremony leftovers that
 /// could hijack the eventual login, and truncate the row to the recovery
-/// window.
+/// window. Runs on the caller's transaction (`start_recovery` keeps the
+/// redemption and this stash atomic — a failure rolls the whole redeem
+/// back so the link survives).
 pub async fn set_pending_recovery(
-    pool: &sqlx::PgPool,
+    connection: &mut sqlx::PgConnection,
     session_id: Uuid,
     user_id: Uuid,
     username: &str,
@@ -298,7 +300,7 @@ pub async fn set_pending_recovery(
         value,
         RECOVERY_SESSION_MINUTES as i32,
     )
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .wrap_err("Failed to set pending recovery")?;
     Ok(())
@@ -435,6 +437,14 @@ mod tests {
     async fn expired_tokens_are_rejected(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, "token-expiry").await?;
         let secret = create_token(&mut *pool.acquire().await?, id).await?;
+        // Expiry is within 15 minutes of mint (read BEFORE backdating —
+        // backdated rows have negative TTL by construction).
+        let ttl: f64 = sqlx::query_scalar!(
+            r#"SELECT EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS "ttl!" FROM recovery_tokens"#
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!((0.0..=15.0 * 60.0).contains(&ttl), "{ttl}");
         sqlx::query!("UPDATE recovery_tokens SET expires_at = NOW() - INTERVAL '1 second'")
             .execute(&pool)
             .await?;
@@ -442,13 +452,6 @@ mod tests {
             consume_token(&mut *pool.acquire().await?, &secret).await?,
             None
         );
-        // Expiry is within 15 minutes of mint.
-        let ttl: f64 = sqlx::query_scalar!(
-            r#"SELECT EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS "ttl!" FROM recovery_tokens"#
-        )
-        .fetch_one(&pool)
-        .await?;
-        assert!((0.0..=15.0 * 60.0).contains(&ttl), "{ttl}");
         Ok(())
     }
 
@@ -680,10 +683,13 @@ mod tests {
         // Distinct ips, same resolved user: by_user accumulates, by_ip
         // stays isolated.
         let targets = find_recovery_targets(&pool, "slide-a").await?;
-        for ip in ["198.51.100.1", "198.51.100.2", "198.51.100.3"] {
+        for (round, ip) in ["198.51.100.1", "198.51.100.2", "198.51.100.3"]
+            .into_iter()
+            .enumerate()
+        {
             let counts = record_and_count_recovery_attempts(&pool, Some(ip), &targets).await?;
             assert_eq!(counts.by_ip, 1, "per-IP bucket isolated");
-            assert_eq!(counts.by_user.get(&a).copied(), Some(3));
+            assert_eq!(counts.by_user.get(&a).copied(), Some(round as i64 + 1));
         }
 
         // Backdated rows slide out: a 2-hour-old by-user row stops
@@ -734,7 +740,7 @@ mod tests {
         .await?;
 
         assert!(pending_recovery(&pool, sid).await?.is_none());
-        set_pending_recovery(&pool, sid, id, "pending-user").await?;
+        set_pending_recovery(&mut *pool.acquire().await?, sid, id, "pending-user").await?;
 
         // The row was truncated to the recovery window and the leftovers
         // dropped.
@@ -772,7 +778,7 @@ mod tests {
     async fn expired_pending_recovery_is_lazily_cleared(pool: PgPool) -> cja::Result<()> {
         let sid = session(&pool).await?;
         let id = user(&pool, "expired-pending").await?;
-        set_pending_recovery(&pool, sid, id, "expired-pending").await?;
+        set_pending_recovery(&mut *pool.acquire().await?, sid, id, "expired-pending").await?;
         sqlx::query!(
             "UPDATE sessions SET pending_recovery =
                  jsonb_set(pending_recovery, '{expires_at}',
@@ -793,7 +799,7 @@ mod tests {
         assert_eq!(cleared, 1, "expired state is lazily cleared");
 
         // Corrupt JSON reads as None (and is cleared too).
-        set_pending_recovery(&pool, sid, id, "corrupt-pending").await?;
+        set_pending_recovery(&mut *pool.acquire().await?, sid, id, "corrupt-pending").await?;
         sqlx::query!(
             "UPDATE sessions SET pending_recovery = '\"not-an-object\"'::jsonb WHERE session_id = $1",
             sid,

@@ -383,9 +383,11 @@ pub fn verify_unsubscribe_token(
 mod tests {
     use super::*;
 
-    async fn user(pool: &PgPool) -> cja::Result<Uuid> {
+    async fn user(pool: &PgPool, suffix: &str) -> cja::Result<Uuid> {
+        // Unique per call: several tests create more than one user.
         Ok(sqlx::query_scalar!(
-            "INSERT INTO users (username) VALUES ('notification-test') RETURNING user_id"
+            "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+            format!("notification-{suffix}")
         )
         .fetch_one(pool)
         .await?)
@@ -442,7 +444,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn records_snapshot_visibility_and_email_outbox(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool).await?;
+        let user_id = user(&pool, "test").await?;
         let mut connection = pool.acquire().await?;
         assert!(
             notification::effective_enabled(
@@ -514,7 +516,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn invalid_payloads_do_not_record(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool).await?;
+        let user_id = user(&pool, "test").await?;
         let bad = NewNotification {
             user_id,
             kind: NotificationKind::ClaimVerification,
@@ -601,7 +603,7 @@ mod tests {
         assert!(record(&pool, reference_on_other_kind).await.is_err());
         // A mismatched user_id pin is rejected (the column is a
         // discriminator, and a mismatched value is unrepresentable).
-        let other_user = user(&pool).await?;
+        let other_user = user(&pool, "other").await?;
         let mismatched_pin = NewNotification {
             user_id,
             kind: NotificationKind::PasskeyRecovery,
@@ -653,7 +655,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn enqueue_failure_rolls_back_event_and_outbox(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool).await?;
+        let user_id = user(&pool, "test").await?;
         sqlx::query!("ALTER TABLE jobs ADD CONSTRAINT reject_notification_job CHECK (name <> 'SendNotificationEmailJob')")
             .execute(&pool).await?;
         let result = record(
@@ -689,7 +691,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn outbox_checks_rendered_and_deferred_content(pool: PgPool) -> cja::Result<()> {
-        let user_id = user(&pool).await?;
+        let user_id = user(&pool, "test").await?;
         let first = sqlx::query_scalar!("INSERT INTO notifications (user_id, kind, title, body, in_app_visible) VALUES ($1, 'snake_matchmaking_paused', 'Paused', 'body', true) RETURNING notification_id", user_id).fetch_one(&pool).await?;
         assert!(sqlx::query!("INSERT INTO notification_emails (notification_id, subject, text, recipient_override) VALUES ($1, 'Subject', NULL, 'owner@example.com')", first).execute(&pool).await.is_err());
         sqlx::query!("INSERT INTO notification_emails (notification_id, subject, text, recipient_override) VALUES ($1, 'Subject', 'Body', 'owner@example.com')", first).execute(&pool).await?;

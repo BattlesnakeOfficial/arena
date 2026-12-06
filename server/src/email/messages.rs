@@ -401,11 +401,11 @@ pub fn security_passkey_added(passkey_name: &str, security_url: &str) -> EmailCo
     let text = format!(
         "Hi,\n\
          \n\
-         A new passkey called \"{passkey_name}\" was just added to your \n\
+         A new passkey called \"{passkey_name}\" was just added to your \
          Battlesnake account.\n\
          \n\
-         If this wasn't you, remove it from your Security settings. If \n\
-         you can't sign in anymore, recover your account from the sign-in \n\
+         If this wasn't you, remove it from your Security settings. If \
+         you can't sign in anymore, recover your account from the sign-in \
          page.\n\
          \n\
          {security_url}\n\
@@ -431,10 +431,10 @@ pub fn security_passkey_removed(passkey_name: &str, security_url: &str) -> Email
     let text = format!(
         "Hi,\n\
          \n\
-         The passkey \"{passkey_name}\" was just removed from your \n\
+         The passkey \"{passkey_name}\" was just removed from your \
          Battlesnake account. You can no longer sign in with it.\n\
          \n\
-         If this wasn't you, review your Security settings and recover \n\
+         If this wasn't you, review your Security settings and recover \
          your account from the sign-in page if you can no longer sign in.\n\
          \n\
          {security_url}\n\
@@ -462,7 +462,7 @@ pub fn security_github_linked(github_login: &str, security_url: &str) -> EmailCo
     let text = format!(
         "Hi,\n\
          \n\
-         The GitHub account @{github_login} was just linked to your \n\
+         The GitHub account @{github_login} was just linked to your \
          Battlesnake account. It can now be used to sign in.\n\
          \n\
          If this wasn't you, unlink it from your Security settings.\n\
@@ -492,7 +492,7 @@ pub fn security_github_unlinked(github_login: &str, security_url: &str) -> Email
     let text = format!(
         "Hi,\n\
          \n\
-         The GitHub account @{github_login} was just unlinked from your \n\
+         The GitHub account @{github_login} was just unlinked from your \
          Battlesnake account. It can no longer be used to sign in.\n\
          \n\
          If this wasn't you, review your Security settings.\n\
@@ -522,11 +522,11 @@ pub fn security_recovery_used(security_url: &str) -> EmailContent {
     let text = format!(
         "Hi,\n\
          \n\
-         A recovery link sent to this address was just used to add a new \n\
+         A recovery link sent to this address was just used to add a new \
          passkey to your Battlesnake account.\n\
          \n\
-         If this wasn't you, remove the new passkey from your Security \n\
-         settings — and secure this email inbox, because whoever used the \n\
+         If this wasn't you, remove the new passkey from your Security \
+         settings — and secure this email inbox, because whoever used the \
          link can read this mailbox.\n\
          \n\
          {security_url}\n\
@@ -1464,9 +1464,11 @@ fn security_email_changed_copy_names_both_addresses_and_discord() {
     assert!(msg.text.contains("new@example.com"));
     assert!(msg.text.contains("get help on Discord right away"));
     assert!(msg.text.contains("https://arena.battlesnake.com/discord"));
-    for forbidden in ["was changed from old@example.com to new@example.com and"] {
-        assert!(!msg.text.contains(forbidden));
-    }
+    assert!(
+        !msg
+            .text
+            .contains("was changed from old@example.com to new@example.com and")
+    );
     assert_eq!(msg.html_body.matches("class=\"email-cta\"").count(), 1);
 }
 

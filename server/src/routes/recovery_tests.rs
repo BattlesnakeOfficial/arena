@@ -227,6 +227,7 @@ async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
     // --- Per-IP: eleven distinct users, one IP. The 10th ENQUEUES (the
     // exactly-max boundary), the 11th is refused with the SAME page.
     let per_ip_session = fx.anonymous_session().await;
+    let mut accepted_body = String::new();
     for n in 1..=10 {
         seed_recoverable(
             fx.db(),
@@ -238,7 +239,8 @@ async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
             request_link_from_ip(&fx, per_ip_session, &format!("ip-user-{n}"), "203.0.113.10")
                 .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_notice_page(&body_string(response).await);
+        accepted_body = body_string(response).await;
+        assert_notice_page(&accepted_body);
     }
     assert_eq!(
         notification_count(&fx, "passkey_recovery").await,
@@ -249,7 +251,9 @@ async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
     let refused = request_link_from_ip(&fx, per_ip_session, "ip-user-11", "203.0.113.10").await;
     assert_eq!(refused.status(), StatusCode::OK);
     let refused_body = body_string(refused).await;
-    assert_notice_page(&refused_body);
+    // Byte-identical to the accepted notice page (a refusal-specific line
+    // must never slip through — the enumeration-safety contract).
+    assert_eq!(refused_body, accepted_body);
     assert_eq!(
         notification_count(&fx, "passkey_recovery").await,
         10,
@@ -275,8 +279,9 @@ async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
     .await
     .map(|row| (row.ip_rows, row.user_rows))
     .unwrap();
-    // 10 earlier requests + this one = 11 ip rows; 10 earlier + 2 = 12 user rows.
-    assert_eq!((ip_rows, user_rows), (11, 12));
+    // 10 accepted + 1 refused-but-recorded (record-before-check) + this
+    // fan-out request = 12 ip rows; 10 + 1 + 2 = 13 user rows.
+    assert_eq!((ip_rows, user_rows), (12, 13));
     assert_ne!(charge_a, charge_b);
 
     // --- Per-account: five distinct IPs naming A. The 5th ENQUEUES (the
@@ -351,7 +356,7 @@ async fn token_single_use_and_expiry_at_the_route(pool: PgPool) {
 
     // GET renders the confirmation page WITHOUT consuming.
     let session_id = fx.anonymous_session().await;
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
     let get = fx
@@ -376,7 +381,7 @@ async fn token_single_use_and_expiry_at_the_route(pool: PgPool) {
     assert_invalid_link_page(&body_string(replay).await);
 
     // An expired token: same page.
-    let expired_secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let expired_secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
     sqlx::query!(
@@ -402,7 +407,7 @@ async fn token_single_use_and_expiry_at_the_route(pool: PgPool) {
 async fn signed_in_session_cannot_enter_recovery(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "signed-in", "signed-in@example.com").await;
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
 
@@ -438,7 +443,7 @@ async fn signed_in_session_cannot_enter_recovery(pool: PgPool) {
 async fn restricted_session_cannot_do_anything_but_enroll(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "restricted", "restricted@example.com").await;
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
 
@@ -683,7 +688,7 @@ async fn recovery_finish_refuses_duplicate_credential(pool: PgPool) {
     let known = seed_recoverable(fx.db(), "dup-finish", "dup-finish@example.com").await;
 
     // Redeem into a restricted session.
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
     let session_id = fx.anonymous_session().await;
@@ -756,7 +761,7 @@ async fn recovery_finish_refuses_duplicate_credential(pool: PgPool) {
 async fn passkey_removed_between_mint_and_redeem_refuses(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "dekeyed", "dekeyed@example.com").await;
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
 
@@ -783,13 +788,72 @@ async fn passkey_removed_between_mint_and_redeem_refuses(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../migrations")]
+async fn redeem_failure_rolls_back_token_so_link_survives(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let known = seed_recoverable(fx.db(), "boom-redeem", "boom-redeem@example.com").await;
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
+        .await
+        .unwrap();
+    let session_id = fx.anonymous_session().await;
+
+    // Force a mid-redeem failure: the restricted-session stash aborts, so
+    // the whole redemption (consume + sibling retirement) must roll back
+    // and the link survive (the claim-link rollback rule; DDL through
+    // `query!` is precedented — claim.rs does exactly this pair).
+    sqlx::query!(
+        "CREATE FUNCTION sessions_recover_boom() RETURNS trigger
+         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'"
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    sqlx::query!(
+        "CREATE TRIGGER fail_pending_recovery_stash BEFORE UPDATE ON sessions
+         FOR EACH ROW WHEN (NEW.pending_recovery IS NOT NULL)
+         EXECUTE FUNCTION sessions_recover_boom()"
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+
+    let response = fx
+        .post_form("/recover/verify", session_id, &[("token", &secret)])
+        .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // The link survived: the redemption was rolled back with the stash.
+    let unused: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens
+           WHERE used_at IS NULL"#,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(unused, 1, "transient redeem failure burned the link");
+
+    // With the failure gone, the same token redeems normally.
+    sqlx::query!("DROP TRIGGER fail_pending_recovery_stash ON sessions")
+        .execute(fx.db())
+        .await
+        .unwrap();
+    sqlx::query!("DROP FUNCTION sessions_recover_boom()")
+        .execute(fx.db())
+        .await
+        .unwrap();
+    let response = fx
+        .post_form("/recover/verify", session_id, &[("token", &secret)])
+        .await;
+    assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
+}
+
+#[sqlx::test(migrations = "../migrations")]
 async fn redeem_kills_sibling_tokens(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "siblings", "siblings@example.com").await;
-    let first = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let first = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
-    let second = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let second = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
 
@@ -819,7 +883,7 @@ async fn redeem_kills_sibling_tokens(pool: PgPool) {
 async fn cancel_clears_recovery(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "canceller", "canceller@example.com").await;
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
     let session_id = fx.anonymous_session().await;
@@ -963,21 +1027,35 @@ fn pending_user_id(value: serde_json::Value) -> Uuid {
 /// past 64 descriptors; the server caps at 20).
 #[sqlx::test(migrations = "../migrations")]
 async fn recovery_start_caps_exclude_credentials(pool: PgPool) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+
     let fx = Fx::new(pool);
-    let known = seed_recoverable(fx.db(), "cap-user", "cap@example.com").await;
-    for n in 0..65 {
+    let known = create_native_user(fx.db(), "cap-user").await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        known,
+        "cap@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    // Encoded (round-trippable) ids: recovery_passkey_start drops ids that
+    // don't decode as unpadded base64url, so raw "cred-cap-{n}" strings
+    // would silently shrink the exclude list.
+    for n in 0..66 {
         sqlx::query!(
             "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
              VALUES ($1, $2, $3, 'Key')",
             known,
-            format!("cred-cap-{n}"),
+            URL_SAFE_NO_PAD.encode(format!("cap-{n}")),
             serde_json::json!({}),
         )
         .execute(fx.db())
         .await
         .unwrap();
     }
-    let secret = recovery::create_token(&mut *fx.db().acquire().await.unwrap(), known)
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
         .await
         .unwrap();
     let session_id = fx.anonymous_session().await;
