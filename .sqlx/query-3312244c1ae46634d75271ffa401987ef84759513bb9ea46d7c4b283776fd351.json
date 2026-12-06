@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO clips (source, moment_clear_id, status)\n                   VALUES ('moment', $1, 'pending')\n                   ON CONFLICT (moment_clear_id) DO NOTHING\n                   RETURNING clip_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clip_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "clip_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3312244c1ae46634d75271ffa401987ef84759513bb9ea46d7c4b283776fd351"
+}

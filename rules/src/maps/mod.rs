@@ -19,7 +19,8 @@
 //! The [`GameMap`] hooks model exactly those three seams. For
 //! `battlesnake play` games whose map comes from the layer
 //! (`ResolvedGame.map == Some`, currently the hz maps plus
-//! `healing_pools` and `sinkholes`), all three hooks
+//! `healing_pools`, `sinkholes`, `solo_maze` and `arcade_maze`), all
+//! three hooks
 //! are live, in Go's `createNextBoardState` order, via
 //! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
 //! The four legacy maps (standard, royale, empty, snail_mode) still run
@@ -70,6 +71,7 @@
 //! test `rules/tests/map_fixtures.rs` drives this layer in Go's order
 //! against those fixtures.
 
+pub mod arcade_maze;
 pub mod castle_wall;
 pub mod empty;
 pub mod hazard_pits;
@@ -82,6 +84,7 @@ pub mod rng;
 pub mod royale;
 pub mod sinkholes;
 pub mod snail_mode;
+pub mod solo_maze;
 pub mod standard;
 
 // Re-exports so the layer's public surface is rules::maps::{GameMap,
@@ -197,6 +200,8 @@ static REGISTRY: &[&dyn GameMap] = &[
     &castle_wall::CastleWallMediumHazardsMap as &dyn GameMap,
     &castle_wall::CastleWallLargeHazardsMap as &dyn GameMap,
     &castle_wall::CastleWallExtraLargeHazardsMap as &dyn GameMap,
+    &solo_maze::SoloMazeMap as &dyn GameMap,
+    &arcade_maze::ArcadeMazeMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -242,7 +247,9 @@ mod tests {
                 "sinkholes",
                 "hz_castle_wall",
                 "hz_castle_wall_lg",
-                "hz_castle_wall_xl"
+                "hz_castle_wall_xl",
+                "solo_maze",
+                "arcade_maze"
             ]
         );
         // Unique.
@@ -256,8 +263,9 @@ mod tests {
             let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from registry"));
             assert_eq!(map.id(), id);
         }
-        // `solo_maze` is a Go map left unregistered until DEV-2800.
-        assert!(get_map("solo_maze").is_none());
+        // `arcade_maze` registered in DEV-2799.
+        assert!(get_map("arcade_maze").is_some());
+        assert!(get_map("solo_maze").is_some());
         assert!(get_map("wrapped").is_none());
         assert!(get_map("").is_none());
     }
@@ -481,6 +489,37 @@ mod tests {
                     meta::TAG_SNAKE_PLACEMENT,
                 ] as &[&str],
             ),
+            (
+                "solo_maze",
+                "Solo Maze",
+                "coreyja",
+                "Solo Maze where you need to find the food",
+                1,
+                1,
+                1,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19), (19, 21), (25, 25)]),
+                &[
+                    meta::TAG_EXPERIMENTAL,
+                    meta::TAG_FOOD_PLACEMENT,
+                    meta::TAG_HAZARD_PLACEMENT,
+                    meta::TAG_SNAKE_PLACEMENT,
+                ] as &[&str],
+            ),
+            (
+                "arcade_maze",
+                "Arcade Maze",
+                "Battlesnake",
+                "Generic arcade maze map with deadly hazard walls.",
+                1,
+                1,
+                6,
+                BoardSizes::Fixed(&[(19, 21)]),
+                &[
+                    meta::TAG_FOOD_PLACEMENT,
+                    meta::TAG_HAZARD_PLACEMENT,
+                    meta::TAG_SNAKE_PLACEMENT,
+                ] as &[&str],
+            ),
         ];
 
         for (id, name, author, description, version, min_players, max_players, sizes, tags) in
@@ -555,7 +594,15 @@ mod tests {
     /// too (Go's order), so at 7x7 they report their own size text —
     /// the probe below keeps 7x7 only for maps whose 1-snake 7x7 setup
     /// is `Ok`, and falls back to the map's own size (asserting the
-    /// 7x7 text is exactly Go's) for maps like castle_wall.
+    /// 7x7 text is exactly Go's) for maps like castle_wall. The
+    /// flag-false solo_maze map checks its one-snake count before
+    /// anything else, so 17 snakes on it report the map's own
+    /// "exactly one snake" text rather than the cap — Go's order, not
+    /// a bug (DEV-2800). The flag-false arcade_maze map (DEV-2799) has
+    /// no square size at all: its 7x7 probe is pinned to its own size
+    /// text (Go's capital X — never case-folded), and 17 snakes are
+    /// probed at its one fixed 19x21, where the size passes first and
+    /// its own 6-player cap surfaces as `TooManySnakes` (Go's order).
     #[test]
     fn map_layer_caps_sixteen_but_rules_level_does_not() {
         let settings = MapSettings {
@@ -601,34 +648,62 @@ mod tests {
                 // Keep the 7x7 probe whenever a 1-snake 7x7 setup is
                 // `Ok` (every map registered before castle_wall);
                 // otherwise pin the 7x7 text to Go's exact size error
-                // and probe 17 snakes at the map's own size.
+                // (arcade_maze's carries Go's capital X) and probe 17
+                // snakes at the map's own size — a square size when
+                // one accepts 1 snake, else the map's single fixed
+                // size (arcade_maze has no square size at all).
                 let one = vec!["s0".to_string()];
                 let probe = if map.setup_board(7, 7, &one, &settings).is_ok() {
-                    7
+                    (7, 7)
                 } else {
                     let (w, h) = match map.meta().board_sizes {
                         BoardSizes::Fixed(sizes) if sizes.len() == 1 => sizes[0],
                         _ => panic!("{}: the 7x7 fallback needs a single fixed size", map.id()),
                     };
+                    let expected_7x7 = if map.id() == "arcade_maze" {
+                        "This map can only be played on a 19X21 board".to_string()
+                    } else {
+                        format!("This map can only be played on a {}x{} board", w, h)
+                    };
                     assert_eq!(
                         err.to_string(),
-                        format!("This map can only be played on a {}x{} board", w, h),
+                        expected_7x7,
                         "{}: 17 snakes on 7x7 reports the size, not the cap (Go's order)",
                         map.id()
                     );
                     (3..=27)
-                        .find(|&s| map.setup_board(s, s, &one, &settings).is_ok())
-                        .unwrap_or_else(|| {
-                            panic!("{}: no square size in 3..=27 accepts 1 snake", map.id())
+                        .find_map(|s| {
+                            map.setup_board(s, s, &one, &settings)
+                                .is_ok()
+                                .then_some((s, s))
                         })
+                        .unwrap_or((w, h))
                 };
-                let err = map.setup_board(probe, probe, &ids, &settings).unwrap_err();
-                assert_eq!(
-                    err,
-                    crate::types::RulesError::TooManySnakes,
-                    "{}: 17 snakes at {probe}x{probe}",
-                    map.id()
-                );
+                let err = map
+                    .setup_board(probe.0, probe.1, &ids, &settings)
+                    .unwrap_err();
+                if map.id() == "solo_maze" {
+                    // Go's `SetupBoard` checks the one-snake count
+                    // FIRST, so 17 snakes report the map's own text,
+                    // not the cap — Go's order, not a bug.
+                    assert_eq!(
+                        err.to_string(),
+                        "This map requires exactly one snake",
+                        "{}: 17 snakes at {}x{}",
+                        map.id(),
+                        probe.0,
+                        probe.1
+                    );
+                } else {
+                    assert_eq!(
+                        err,
+                        crate::types::RulesError::TooManySnakes,
+                        "{}: 17 snakes at {}x{}",
+                        map.id(),
+                        probe.0,
+                        probe.1
+                    );
+                }
             }
         }
 
@@ -672,7 +747,9 @@ mod tests {
     ///   errors with validate's exact size text iff
     ///   `owns_player_and_size_refusals()` (flag-false maps don't
     ///   validate size — e.g. standard places 1 snake on 3x3 fine).
-    /// - **Count probe:** at a supported size with `max_players + 1`
+    /// - **Count probe:** at a supported size (the first validating
+    ///   square size; a `Fixed` map with no square size uses its first
+    ///   listed size) with `max_players + 1`
     ///   snakes (or `min_players − 1` when max is 0/limitless; none
     ///   when both are 0/limitless — `hz_hazard_pits`'s MinPlayers 0
     ///   made the old 0-snake-only shape unable to see its refusal),
@@ -697,15 +774,21 @@ mod tests {
             let id = map.id();
             let flag = map.owns_player_and_size_refusals();
 
-            // A supported square size must exist — a map with none must
+            // A supported size must exist — the square search first,
+            // else the map's first listed size (a `Fixed` map with no
+            // square size, like arcade_maze). A map with neither must
             // update this test deliberately.
             let supported = (3..=27)
-                .find(|&s| meta.validate(s, s, 1).is_ok())
+                .find_map(|s| meta.validate(s, s, 1).is_ok().then_some((s, s)))
                 .unwrap_or_else(|| {
-                    panic!(
-                        "{id}: no square size in 3..=27 — a future map that doesn't \
-                         support one must update this test deliberately"
-                    )
+                    let (sw, sh) = match meta.board_sizes {
+                        BoardSizes::Fixed(sizes) => sizes[0],
+                        _ => panic!(
+                            "{id}: no square size in 3..=27 and no fixed sizes — a future \
+                             map that supports neither must update this test deliberately"
+                        ),
+                    };
+                    (sw, sh)
                 });
 
             // Size probe (skipped only for a map no square size refuses
@@ -743,14 +826,16 @@ mod tests {
                     "This map can only be played with {}-{} players",
                     meta.min_players, meta.max_players
                 );
-                let result = map.setup_board(supported, supported, &ids, &settings);
+                let result = map.setup_board(supported.0, supported.1, &ids, &settings);
                 let refused_with_players_text =
                     matches!(&result, Err(e) if e.to_string() == players_text);
                 assert_eq!(
                     refused_with_players_text,
                     flag,
                     "{id}: flag ({flag}) and setup behavior disagree — {count} snakes at \
-                     {supported}x{supported} gives {:?}",
+                     {}x{} gives {:?}",
+                    supported.0,
+                    supported.1,
                     result.err().map(|e| e.to_string())
                 );
             }

@@ -97,8 +97,26 @@ struct FixtureJson {
     /// frame 0 and the final frame (non-empty implies `hooks_only`).
     #[serde(default, rename = "recordTurns")]
     record_turns: Vec<i32>,
+    /// The generator's `-clearFood` flag (DEV-2800): the hooks-only
+    /// loop empties the food before each turn's hooks — how the
+    /// solo_maze level-up traces force a level-up every turn
+    /// (no CYCLE-walking snake ever eats under `MaxRand`, so no game
+    /// can capture the progression). `omitempty` on the Go side, so
+    /// every older fixture deserializes as `false`.
+    #[serde(default, rename = "clearFood")]
+    clear_food: bool,
+    /// The generator's `-gametype` flag (DEV-2814): the Go game type
+    /// the fixture ran under. Empty in every pre-DEV-2814 fixture
+    /// (omitempty on the Go side), so `standard` is the default and
+    /// older fixtures parse unchanged.
+    #[serde(default = "default_game_type", rename = "gameType")]
+    game_type: String,
     frames: Vec<FrameJson>,
     stopped: String,
+}
+
+fn default_game_type() -> String {
+    "standard".into()
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +144,155 @@ fn cycle_moves(board: &BoardState) -> Vec<SnakeMove> {
             direction: CYCLE[(board.turn + i as i32) as usize % 4],
         })
         .collect()
+}
+
+/// The mode-aware fixture move script (DEV-2814): CYCLE for
+/// standard/solo/royale, the greedy self-avoiding walk for the
+/// constrictor/wrapped family. Mirrored byte-identically in the Go
+/// generator (`rules/testdata/go-fixtures/main.go::computeMoves`) —
+/// CYCLE is an infinite tail-chase under standard/solo/royale but
+/// suicide under the constrictor family (the 4th move re-enters the
+/// start square at turn ~4), and its 2x2 box never touches a board
+/// edge, so no wrapped fixture could show an edge crossing.
+fn scripted_moves(board: &BoardState, mode: engine_core::GameMode) -> Vec<SnakeMove> {
+    match mode {
+        engine_core::GameMode::Constrictor
+        | engine_core::GameMode::WrappedConstrictor
+        | engine_core::GameMode::Wrapped => walk_moves(board, mode),
+        engine_core::GameMode::Standard
+        | engine_core::GameMode::Solo
+        | engine_core::GameMode::Royale
+        | engine_core::GameMode::SnailMode => cycle_moves(board),
+    }
+}
+
+/// The greedy self-avoiding walk (the constrictor/wrapped family's
+/// move script). INPUT: the board AFTER the map's pre hook (the
+/// runner computes it there, Go's CLI order; no registered map's pre
+/// hook touches snakes, so the walk's inputs are the same either way —
+/// pinned so a future map cannot silently fork the two sides). Each
+/// alive snake (board order) keeps the direction of its last move
+/// (right for a stacked start: no direction yet) and takes the first
+/// clockwise candidate whose cell is unoccupied; under the wrapped
+/// family the candidate wraps at the edges, under constrictor
+/// off-board candidates are skipped. `occupied` is the set of every
+/// body cell of every ALIVE snake (tails included; eliminated snakes
+/// excluded — both engines' collision stages skip them). A boxed-in
+/// snake keeps its current direction and dies this turn. Each move is
+/// a pure function of the pre-move board, so the move vector's order
+/// cannot change its content.
+fn walk_moves(board: &BoardState, mode: engine_core::GameMode) -> Vec<SnakeMove> {
+    let wraps = matches!(
+        mode,
+        engine_core::GameMode::Wrapped | engine_core::GameMode::WrappedConstrictor
+    );
+    let (w, h) = (board.width, board.height);
+
+    let mut occupied: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    for s in &board.snakes {
+        if s.eliminated_cause.is_eliminated() {
+            continue;
+        }
+        for p in &s.body {
+            occupied.insert((p.x, p.y));
+        }
+    }
+
+    let mut moves = Vec::new();
+    for s in &board.snakes {
+        if s.eliminated_cause.is_eliminated() {
+            continue;
+        }
+        let cur = if s.body.len() < 2 || s.body[1] == s.body[0] {
+            Direction::Right
+        } else {
+            unit_dir(
+                s.body[0].x - s.body[1].x,
+                s.body[0].y - s.body[1].y,
+                w,
+                h,
+                &s.id,
+            )
+        };
+        let mut placed = false;
+        for k in 0..4 {
+            let d = rotate_cw(cur, k);
+            let (dx, dy) = d.to_delta();
+            let mut nx = s.body[0].x + dx;
+            let mut ny = s.body[0].y + dy;
+            if wraps {
+                nx = wrap_int(nx, 0, w - 1);
+                ny = wrap_int(ny, 0, h - 1);
+            } else if nx < 0 || nx >= w || ny < 0 || ny >= h {
+                continue;
+            }
+            if !occupied.contains(&(nx, ny)) {
+                moves.push(SnakeMove {
+                    id: s.id.clone(),
+                    direction: d,
+                });
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            // Boxed in: keep the current direction; the snake dies.
+            moves.push(SnakeMove {
+                id: s.id.clone(),
+                direction: cur,
+            });
+        }
+    }
+    moves
+}
+
+/// Go's `wrap()`: < min → max, > max → min.
+fn wrap_int(value: i32, min: i32, max: i32) -> i32 {
+    if value < min {
+        max
+    } else if value > max {
+        min
+    } else {
+        value
+    }
+}
+
+/// The cw rotation order: up→right→down→left→up (k=0 is `cur` itself).
+const CW_ORDER: [Direction; 4] = [
+    Direction::Up,
+    Direction::Right,
+    Direction::Down,
+    Direction::Left,
+];
+
+fn rotate_cw(cur: Direction, k: usize) -> Direction {
+    let i = CW_ORDER
+        .iter()
+        .position(|&d| d == cur)
+        .expect("a direction is in CW_ORDER");
+    CW_ORDER[(i + k) % 4]
+}
+
+/// The direction of a snake's last move from its head-minus-neck
+/// delta: plain one-step cases first, then the wrap-seam cases (Go's
+/// own `getDefaultMove` zero-axis anchors). Anything else is a loud
+/// error — a real neck is exactly one step from the head, plain or
+/// across a seam.
+fn unit_dir(dx: i32, dy: i32, w: i32, h: i32, snake: &str) -> Direction {
+    match (dx, dy) {
+        (0, 1) => Direction::Up,
+        (0, -1) => Direction::Down,
+        (1, 0) => Direction::Right,
+        (-1, 0) => Direction::Left,
+        (dx, 0) if dx == w - 1 => Direction::Left,
+        (dx, 0) if dx == -(w - 1) => Direction::Right,
+        (0, dy) if dy == h - 1 => Direction::Down,
+        (0, dy) if dy == -(h - 1) => Direction::Up,
+        _ => panic!(
+            "walk: snake {snake} neck delta ({dx},{dy}) is not a one-step or seam move \
+             (board {w}x{h})"
+        ),
+    }
 }
 
 /// One recorded driver turn: the board after the turn plus the moves
@@ -208,6 +375,7 @@ fn run_map_hooks_only(
     snake_ids: &[String],
     settings: &MapSettings,
     turns: i32,
+    clear_food: bool,
 ) -> Result<(Vec<BoardState>, &'static str), String> {
     let mut board = map
         .setup_board(width, height, snake_ids, settings)
@@ -215,6 +383,12 @@ fn run_map_hooks_only(
 
     let mut boards = vec![board.clone()];
     while board.turn < turns {
+        // The generator's `-clearFood` mode: empty the food before each
+        // turn's hooks (the solo_maze level-up traces — a level-up
+        // every turn).
+        if clear_food {
+            board.food.clear();
+        }
         map.pre_update_board(&mut board, settings)
             .map_err(|e| format!("pre_update_board: {e}"))?;
         map.post_update_board(&mut board, settings)
@@ -223,6 +397,87 @@ fn run_map_hooks_only(
         boards.push(board.clone());
     }
     Ok((boards, "turn_limit"))
+}
+
+/// The engine mode a fixture's `gameType` runs (Go's six names;
+/// anything else is a generator bug — panic, test code).
+fn fixture_mode(game_type: &str) -> engine_core::GameMode {
+    match game_type {
+        "standard" => engine_core::GameMode::Standard,
+        "solo" => engine_core::GameMode::Solo,
+        "royale" => engine_core::GameMode::Royale,
+        "constrictor" => engine_core::GameMode::Constrictor,
+        "wrapped" => engine_core::GameMode::Wrapped,
+        "wrapped_constrictor" => engine_core::GameMode::WrappedConstrictor,
+        other => panic!("fixture gameType {other:?} is not a Go game type"),
+    }
+}
+
+/// Drive an `engine_core` map game (built by `create_map_game` — the
+/// CLI's `-m` path, DEV-2814's game-type route) with the mode-aware
+/// fixture move script. Mirrors the Go generator's loop: the
+/// game-over check (`stop_reason`, the CLI's own stop shape) first,
+/// then the map's pre hook, then the moves (from the pre-updated
+/// board — Go's CLI order), then `advance_map_turn` (the game type's
+/// engine stages, the map's post hook, the increment). One snake gets
+/// the CLI's `AllSnakesDead` override so `stop_reason` matches the
+/// generator's `GameOverSolo` check. Returns the frames (the boards
+/// after every turn, frame 0 the setup output) and the stop reason
+/// (`"game_over"` | `"turn_limit"`).
+fn run_engine_map_game(
+    map: &'static dyn GameMap,
+    mode: engine_core::GameMode,
+    width: i32,
+    height: i32,
+    snake_ids: &[String],
+    settings: &MapSettings,
+    turns: i32,
+) -> Result<(Vec<BoardState>, &'static str), String> {
+    let snakes: Vec<engine_core::InitialSnake> = snake_ids
+        .iter()
+        .map(|id| engine_core::InitialSnake {
+            id: id.clone(),
+            name: id.clone(),
+        })
+        .collect();
+    let mut game = engine_core::create_map_game(
+        uuid::Uuid::from_u128(1),
+        width,
+        height,
+        mode,
+        map,
+        settings,
+        &snakes,
+    )
+    .map_err(|e| format!("create_map_game: {e:#}"))?;
+    if snake_ids.len() < 2 {
+        game.meta.game_over_rule = engine_core::GameOverRule::AllSnakesDead;
+    }
+
+    let mut frames = vec![game.board.clone()];
+    // The generator's stop order: the turn cap first (its `for` condition
+    // runs before the game-over check), then the game over — a board
+    // that becomes over exactly at the cap records `"turn_limit"`
+    // (the wrapped-sinkholes fixture: s1 dies on the final turn).
+    // `stop_reason` checks game-over first, so it is consulted only
+    // below the cap, where TurnCap cannot fire.
+    let mut stopped = "turn_limit";
+    while game.board.turn < turns {
+        if engine_core::stop_reason(&game, Some(turns)).is_some() {
+            stopped = "game_over";
+            break;
+        }
+        engine_core::pre_update_map_turn(&mut game, map, settings)
+            .map_err(|e| format!("pre_update_map_turn: {e:#}"))?;
+        let moves: Vec<(String, Direction)> = scripted_moves(&game.board, mode)
+            .into_iter()
+            .map(|m| (m.id, m.direction))
+            .collect();
+        engine_core::advance_map_turn(&mut game, &moves, map, settings)
+            .map_err(|e| format!("advance_map_turn: {e:#}"))?;
+        frames.push(game.board.clone());
+    }
+    Ok((frames, stopped))
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +533,15 @@ fn hazard_check(fixture: &FixtureJson) -> HazardCheck {
         // Go's listed order (the wire order of board.hazards),
         // duplicates included — exact order on every frame.
         "hz_castle_wall" | "hz_castle_wall_lg" | "hz_castle_wall_xl" => HazardCheck::Ordered,
+        // DEV-2800: solo_maze lays its hazards in a fixed order (the
+        // bit row, then the de-duplicated maze, then the outer walls)
+        // with no Go map iteration anywhere on the output path —
+        // exact order on every frame.
+        "solo_maze" => HazardCheck::Ordered,
+        // DEV-2799: arcade_maze's hazards are a static list in Go's
+        // order (y descending, then x ascending) with no Go map
+        // iteration anywhere — exact order on every frame.
+        "arcade_maze" => HazardCheck::Ordered,
         "healing_pools" => {
             // 7x7 lays one pool, so Go's `Intn(1)` is 0 on both sides —
             // exact on every frame. The multi-pool sizes are exact
@@ -483,6 +747,10 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
         fixture.record_turns.is_empty() || fixture.hooks_only,
         "record_turns requires hooksOnly (the generator refuses the pair)"
     );
+    assert!(
+        !fixture.clear_food || fixture.hooks_only,
+        "clear_food requires hooksOnly (the generator refuses the pair)"
+    );
 
     // The turns the comparator selects: every driver frame (game
     // fixtures and record-every-turn hooks-only fixtures), or the
@@ -494,7 +762,17 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
 
     // (turn, board, issued moves) for each selected driver frame —
     // hooks-only frames carry no moves, exactly like frame 0 (their
-    // loop never runs a move round).
+    // loop never runs a move round). Game fixtures route by game type
+    // (DEV-2814): standard keeps the map-level driver; every other
+    // Go game type runs `run_engine_map_game` (create_map_game +
+    // advance_map_turn, the CLI's path) with the mode-aware script, and
+    // the frame's moves are recomputed from the PREVIOUS frame's board
+    // — no registered map's pre hook touches snakes, so the walk's
+    // inputs are the pre-hook board and the recorded frame alike —
+    // which is mismatch detector (b): the recomputed moves must equal
+    // the fixture's recorded moves (the Go generator's walk), so a
+    // Go/Rust walk drift fails on the frame and snake that diverged,
+    // before the boards are compared.
     let (frames, stopped): (Vec<DriverFrame>, &str) = if fixture.hooks_only {
         let (boards, s) = run_map_hooks_only(
             map,
@@ -503,6 +781,7 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             &fixture.snakes,
             &settings,
             fixture.turns,
+            fixture.clear_food,
         )
         .unwrap_or_else(|e| panic!("hooks-only driver failed: {e}"));
         (
@@ -515,7 +794,7 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
                 .collect(),
             s,
         )
-    } else {
+    } else if fixture.game_type == "standard" {
         run_map_driver(
             map,
             fixture.width,
@@ -525,6 +804,28 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             fixture.turns,
         )
         .unwrap_or_else(|e| panic!("driver failed: {e}"))
+    } else {
+        let mode = fixture_mode(&fixture.game_type);
+        let (boards, s) = run_engine_map_game(
+            map,
+            mode,
+            fixture.width,
+            fixture.height,
+            &fixture.snakes,
+            &settings,
+            fixture.turns,
+        )
+        .unwrap_or_else(|e| panic!("game-type driver failed: {e}"));
+        let mut engine_frames: Vec<DriverFrame> = Vec::with_capacity(boards.len());
+        for (i, board) in boards.into_iter().enumerate() {
+            let moves = if i == 0 {
+                vec![]
+            } else {
+                scripted_moves(&engine_frames[i - 1].board, mode)
+            };
+            engine_frames.push(DriverFrame { board, moves });
+        }
+        (engine_frames, s)
     };
     let selected: Vec<(i32, &BoardState, &[SnakeMove])> = frames
         .iter()
@@ -663,7 +964,18 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     if fixture.map.starts_with("hz_castle_wall") {
         let expected = rules::maps::castle_wall::hazards(&fixture.map)
             .unwrap_or_else(|| panic!("{}: no castle_wall hazards row", fixture.map));
+        // DEV-2814: royale wipes the castle hazards from frame 1 (the
+        // royale stage clears and rebuilds the ring every turn), so the
+        // static-table pin holds for frame 0 — the setup — only there;
+        // every other game type keeps the every-frame pin. The royale
+        // fixtures' later frames are compared exactly by `compare_frame`
+        // (`hazard_check` = Ordered, and `populate_hazards`' ring order
+        // — x outer, y inner — equals Go's `PopulateHazardsRoyale`).
+        let royale = fixture.game_type == "royale";
         for frame in &fixture.frames {
+            if royale && frame.turn > 0 {
+                continue;
+            }
             let got: Vec<Point> = frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
             if got.as_slice() != expected {
                 mismatches.push(format!(
@@ -675,6 +987,9 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             }
         }
         for (turn, actual, _moves) in &selected {
+            if royale && *turn > 0 {
+                continue;
+            }
             if actual.hazards.as_slice() != expected {
                 mismatches.push(format!(
                     "frame {turn}: hazards (castle table) {} entries != Go's exact {}",
@@ -936,6 +1251,25 @@ fn go_fixture_files_match_the_driver() {
     assert_eq!(
         files.as_slice(),
         [
+            // DEV-2799: the arcade_maze fixtures (byte order).
+            "arcade_maze_19x21_6snakes_deadly_min.json",
+            "arcade_maze_19x21_chance0_min.json",
+            "arcade_maze_19x21_max.json",
+            "arcade_maze_19x21_max_chance100.json",
+            "arcade_maze_19x21_min.json",
+            "arcade_maze_19x21_setup_max.json",
+            "arcade_maze_19x21_setup_min.json",
+            "arcade_maze_19x21_setup_nofood_min.json",
+            // DEV-2814: the game-type fixtures (byte order; `-` sorts
+            // before `_`, so every `<gametype>-<map>` file groups by
+            // gametype ahead of the map-prefixed names).
+            "constrictor-hz_castle_wall_11x11_2snakes_max.json",
+            "constrictor-hz_castle_wall_11x11_2snakes_min.json",
+            "constrictor-hz_spiral_11x11_2snakes_max.json",
+            "constrictor-hz_spiral_11x11_2snakes_min.json",
+            "constrictor-royale_11x11_2snakes_min.json",
+            "constrictor-snail_mode_11x11_2snakes_min.json",
+            "constrictor-standard_11x11_2snakes_min.json",
             "empty_11x11_min.json",
             "healing_pools_11x11_12snakes_setup_min.json",
             "healing_pools_11x11_max.json",
@@ -1189,6 +1523,13 @@ fn go_fixture_files_match_the_driver() {
             "hz_spiral_7x7_long_min.json",
             "hz_spiral_8x8_30t_min.json",
             "hz_spiral_9x9_30t_min.json",
+            "royale-empty_11x11_2snakes_min.json",
+            "royale-hz_castle_wall_11x11_2snakes_max.json",
+            "royale-hz_castle_wall_11x11_2snakes_min.json",
+            "royale-hz_hazard_pits_11x11_2snakes_max.json",
+            "royale-hz_hazard_pits_11x11_2snakes_min.json",
+            "royale-snail_mode_11x11_2snakes_min.json",
+            "royale-standard_11x11_2snakes_min.json",
             "royale_11x11_min.json",
             "sinkholes_11x11_shrink25_min.json",
             "sinkholes_11x11_shrink3_max.json",
@@ -1205,6 +1546,31 @@ fn go_fixture_files_match_the_driver() {
             "sinkholes_7x7_shrink3_min.json",
             "sinkholes_8x8_shrink1_min.json",
             "snail_mode_11x11_min.json",
+            "solo-empty_11x11_1snakes_min.json",
+            "solo-royale_11x11_1snakes_min.json",
+            "solo-snail_mode_11x11_1snakes_min.json",
+            "solo-solo_maze_11x11_1snakes_max.json",
+            "solo-solo_maze_11x11_1snakes_min.json",
+            "solo_maze_11x11_levelups_max.json",
+            "solo_maze_11x11_levelups_min.json",
+            "solo_maze_11x11_max.json",
+            "solo_maze_11x11_min.json",
+            "solo_maze_13x9_levelups_max.json",
+            "solo_maze_13x9_levelups_min.json",
+            "solo_maze_13x9_max.json",
+            "solo_maze_13x9_min.json",
+            "solo_maze_19x19_max.json",
+            "solo_maze_19x19_min.json",
+            "solo_maze_19x21_levelups_max.json",
+            "solo_maze_19x21_levelups_min.json",
+            "solo_maze_19x21_max.json",
+            "solo_maze_19x21_min.json",
+            "solo_maze_25x25_levelups_max.json",
+            "solo_maze_25x25_levelups_min.json",
+            "solo_maze_25x25_max.json",
+            "solo_maze_25x25_min.json",
+            "solo_maze_7x7_max.json",
+            "solo_maze_7x7_min.json",
             "standard_11x11_12snakes_min.json",
             "standard_11x11_max.json",
             "standard_11x11_min.json",
@@ -1219,7 +1585,20 @@ fn go_fixture_files_match_the_driver() {
             "standard_8x8_max.json",
             "standard_8x8_min.json",
             "standard_9x9_12snakes_max.json",
-            "standard_9x9_12snakes_min.json"
+            "standard_9x9_12snakes_min.json",
+            "wrapped-arcade_maze_19x21_2snakes_max.json",
+            "wrapped-arcade_maze_19x21_2snakes_min.json",
+            "wrapped-empty_11x11_2snakes_min.json",
+            "wrapped-hz_islands_bridges_11x11_4snakes_max.json",
+            "wrapped-hz_islands_bridges_11x11_4snakes_min.json",
+            "wrapped-royale_11x11_2snakes_min.json",
+            "wrapped-sinkholes_8x8_2snakes_min.json",
+            "wrapped-snail_mode_11x11_2snakes_min.json",
+            "wrapped_constrictor-hz_inner_wall_11x11_2snakes_max.json",
+            "wrapped_constrictor-hz_inner_wall_11x11_2snakes_min.json",
+            "wrapped_constrictor-royale_11x11_2snakes_min.json",
+            "wrapped_constrictor-snail_mode_11x11_2snakes_min.json",
+            "wrapped_constrictor-standard_11x11_2snakes_min.json"
         ],
         "the fixture census changed — add/remove fixtures deliberately, and \
          update this list (and the README's regenerate commands)"
@@ -1228,6 +1607,12 @@ fn go_fixture_files_match_the_driver() {
     let mut all_mismatches = Vec::new();
     for file in &files {
         let fixture = load_fixture(&dir.join(file));
+        // The `-clearFood` flag belongs to the solo_maze level-up
+        // traces only — every other fixture deserializes as false.
+        assert!(
+            !fixture.clear_food || file.contains("_levelups_"),
+            "{file}: clear_food outside the solo_maze level-up traces"
+        );
         let mismatches = driver_matches_fixture(&fixture);
         for m in &mismatches {
             all_mismatches.push(format!("{file}: {m}"));
@@ -1238,6 +1623,386 @@ fn go_fixture_files_match_the_driver() {
         "the map layer diverged from Go's boards:\n{}",
         all_mismatches.join("\n")
     );
+}
+
+/// A hand-built board for the walk goldens: the given snakes (body
+/// cells as `(x, y)` tuples, `alive` driving the elimination cause —
+/// the walk excludes dead bodies from `occupied`).
+type WalkSnake<'a> = (&'a str, &'a [(i32, i32)], bool);
+
+fn walk_board(width: i32, height: i32, snakes: &[WalkSnake<'_>]) -> BoardState {
+    BoardState {
+        turn: 0,
+        width,
+        height,
+        food: vec![],
+        hazards: vec![],
+        snakes: snakes
+            .iter()
+            .map(|(id, body, alive)| rules::types::Snake {
+                id: (*id).to_string(),
+                body: body.iter().map(|&(x, y)| Point::new(x, y)).collect(),
+                health: 100,
+                eliminated_cause: if *alive {
+                    rules::types::EliminationCause::NotEliminated
+                } else {
+                    rules::types::EliminationCause::Collision
+                },
+                eliminated_by: String::new(),
+                eliminated_on_turn: 0,
+            })
+            .collect(),
+    }
+}
+
+/// Compare-friendly view of a move list: (id, direction-string)
+/// pairs — `SnakeMove` deliberately doesn't derive `PartialEq`.
+fn moves_of(moves: Vec<SnakeMove>) -> Vec<(String, String)> {
+    moves
+        .into_iter()
+        .map(|m| (m.id, m.direction.to_string()))
+        .collect()
+}
+
+/// The walk goldens (mismatch detector a, DEV-2814): hand-built boards
+/// — a stacked start, plain and post-wrap necks on both seams, a
+/// boxed-in head, the same edge-positioned snake under constrictor vs
+/// wrapped, and a dead body NOT blocking — with expected directions,
+/// so a Rust-side misreading of the move-script spec fails with a
+/// clear name (the byte-identical Go copy is cross-checked against
+/// the fixtures' recorded moves by `go_fixture_files_match_the_driver`).
+#[test]
+fn scripted_moves_walk_goldens() {
+    use engine_core::GameMode;
+
+    // A stacked start (neck == head): no direction yet, so the first
+    // candidate is `right`.
+    let board = walk_board(11, 11, &[("s0", &[(5, 5), (5, 5), (5, 5)], true)]);
+    let moves = moves_of(scripted_moves(&board, GameMode::Constrictor));
+    assert_eq!(
+        moves,
+        vec![("s0".to_string(), "right".to_string())],
+        "stacked start: right is the first candidate"
+    );
+
+    // A plain neck: head above the neck → `up`.
+    let board = walk_board(11, 11, &[("s0", &[(5, 6), (5, 5), (5, 4)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "up".to_string())],
+        "plain neck: up is the current direction and free"
+    );
+
+    // Post-wrap necks, x seam, both polarities (Go's zero-axis
+    // anchors): head on the left edge with the neck on the right went
+    // RIGHT across the seam (and vice versa).
+    let board = walk_board(11, 11, &[("s0", &[(0, 5), (10, 5), (10, 5)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "right".to_string())],
+        "x seam, head at the left edge: last move was right"
+    );
+    let board = walk_board(11, 11, &[("s0", &[(10, 5), (0, 5), (0, 5)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "left".to_string())],
+        "x seam, head at the right edge: last move was left"
+    );
+
+    // Post-wrap necks, y seam, both polarities: head at the bottom
+    // with the neck at the top went UP across the seam (and vice
+    // versa).
+    let board = walk_board(11, 11, &[("s0", &[(5, 0), (5, 10), (5, 10)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "up".to_string())],
+        "y seam, head at the bottom: last move was up"
+    );
+    let board = walk_board(11, 11, &[("s0", &[(5, 10), (5, 0), (5, 0)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "down".to_string())],
+        "y seam, head at the top: last move was down"
+    );
+
+    // A boxed-in head: all four candidates are occupied by another
+    // alive snake's body → the snake keeps its current direction
+    // (down) and dies this turn.
+    let board = walk_board(
+        11,
+        11,
+        &[
+            ("s0", &[(5, 5), (5, 6), (5, 7)], true),
+            (
+                "s1",
+                &[(5, 4), (5, 4), (6, 5), (6, 5), (4, 5), (5, 6)],
+                true,
+            ),
+        ],
+    );
+    let moves = scripted_moves(&board, GameMode::Constrictor);
+    assert_eq!(
+        moves.iter().find(|m| m.id == "s0").map(|m| m.direction),
+        Some(Direction::Down),
+        "boxed in: the current direction is kept"
+    );
+
+    // The same edge-positioned snake (head at x=10, moving right)
+    // under constrictor vs wrapped: constrictor skips the off-board
+    // right and takes the next clockwise (down); wrapped wraps the
+    // right candidate onto x=0 and takes it.
+    let board = walk_board(11, 11, &[("s0", &[(10, 5), (9, 5), (8, 5)], true)]);
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Constrictor)),
+        vec![("s0".to_string(), "down".to_string())],
+        "constrictor: the off-board candidate is skipped"
+    );
+    assert_eq!(
+        moves_of(scripted_moves(&board, GameMode::Wrapped)),
+        vec![("s0".to_string(), "right".to_string())],
+        "wrapped: the edge candidate wraps and is taken"
+    );
+
+    // Eliminated bodies are not `occupied`: the dead snake's cell does
+    // not block the alive snake's candidate.
+    let board = walk_board(
+        11,
+        11,
+        &[
+            ("s0", &[(5, 5), (5, 6), (5, 7)], true),
+            ("s1", &[(5, 4), (5, 4), (5, 4)], false),
+        ],
+    );
+    let moves = scripted_moves(&board, GameMode::Constrictor);
+    assert_eq!(
+        moves.iter().find(|m| m.id == "s0").map(|m| m.direction),
+        Some(Direction::Down),
+        "dead bodies do not block (the collision stages skip them)"
+    );
+    assert!(
+        moves.iter().all(|m| m.id != "s1"),
+        "no move is issued for a dead snake"
+    );
+}
+
+/// The §6 event coverage (DEV-2814), asserted on the game-type
+/// fixtures — not just compared — so a no-event fixture can't pass
+/// vacuously: wrapped edge crossings, the royale castle wipe, the pits
+/// cycle against the ring, constrictor's food-removal signature, the
+/// off-board sinkhole points, and solo's game-over law.
+#[test]
+fn game_type_fixtures_cover_their_events() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+
+    // Every wrapped-family fixture crosses an edge: a snake's head
+    // moves by width-1 in x or height-1 in y between consecutive
+    // frames while alive ("while alive" = alive in the EARLIER frame —
+    // a move into death still counts; the counting rule is stated
+    // here because a later-frame-alive rule counts two fewer on the
+    // islands min fixture). This fails under CYCLE from any standard
+    // start (the 2x2 box never reaches an edge) — it passes only
+    // because of the generator's mode-aware walk, which is the point.
+    for name in [
+        "wrapped-arcade_maze_19x21_2snakes_max.json",
+        "wrapped-arcade_maze_19x21_2snakes_min.json",
+        "wrapped-empty_11x11_2snakes_min.json",
+        "wrapped-hz_islands_bridges_11x11_4snakes_max.json",
+        "wrapped-hz_islands_bridges_11x11_4snakes_min.json",
+        "wrapped-royale_11x11_2snakes_min.json",
+        "wrapped-sinkholes_8x8_2snakes_min.json",
+        "wrapped-snail_mode_11x11_2snakes_min.json",
+        "wrapped_constrictor-hz_inner_wall_11x11_2snakes_max.json",
+        "wrapped_constrictor-hz_inner_wall_11x11_2snakes_min.json",
+        "wrapped_constrictor-royale_11x11_2snakes_min.json",
+        "wrapped_constrictor-snail_mode_11x11_2snakes_min.json",
+        "wrapped_constrictor-standard_11x11_2snakes_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(name));
+        let (w, h) = (fixture.width, fixture.height);
+        let mut crossings = 0;
+        for (a, b) in fixture.frames.iter().zip(fixture.frames.iter().skip(1)) {
+            for (sa, sb) in a.snakes.iter().zip(&b.snakes) {
+                if !sa.eliminated_cause.is_empty() {
+                    continue;
+                }
+                let (ha, hb) = (&sa.body[0], &sb.body[0]);
+                if (ha.x - hb.x).abs() == w - 1 || (ha.y - hb.y).abs() == h - 1 {
+                    crossings += 1;
+                }
+            }
+        }
+        assert!(
+            crossings > 0,
+            "{name}: no snake crossed an edge in {} frames",
+            fixture.frames.len()
+        );
+    }
+
+    // royale + hz_castle_wall: the frame-1 wipe — hazards go from the
+    // static castle count (28) to 0 (pre-shrink) to the first ring
+    // (11) at frames 0-2.
+    let castle = load_fixture(&dir.join("royale-hz_castle_wall_11x11_2snakes_min.json"));
+    for (i, expected) in [(0usize, 28usize), (1, 0), (2, 11)] {
+        assert_eq!(
+            castle.frames[i].hazards.len(),
+            expected,
+            "royale castle frame {i}: the wipe/ring sequence"
+        );
+    }
+
+    // royale + hz_hazard_pits: the pits replace the ring for one frame
+    // (the map's cycle ClearHazards), and the next turn's royale stage
+    // brings the ring back. Frames 0-7 hold 0, 0, 0, 11, 21, 11, 22,
+    // 42 hazard entries (derived from the Go source at 11x11, shrink
+    // 3, Min and Max alike) — the Go fixture is the truth.
+    for name in [
+        "royale-hz_hazard_pits_11x11_2snakes_min.json",
+        "royale-hz_hazard_pits_11x11_2snakes_max.json",
+    ] {
+        let pits = load_fixture(&dir.join(name));
+        let counts: Vec<usize> = (0..8).map(|i| pits.frames[i].hazards.len()).collect();
+        assert_eq!(
+            counts,
+            vec![0, 0, 0, 11, 21, 11, 22, 42],
+            "{name}: the frames 0-7 hazard sequence"
+        );
+
+        // Structural predicates, not the border test (which is false
+        // after the second shrink — the ring moves inward):
+        // a ring frame's hazards are duplicate-free and equal exactly
+        // the cells outside one axis-aligned rectangle (frame 5, the
+        // ring after the pits frame), and a pits frame's multiset is
+        // the 21 pit cells (odd-x/odd-y minus the four corner-region
+        // starts) repeated `layers` times (frame 4, one layer).
+        let ring = &pits.frames[5].hazards;
+        let ring_set: BTreeSet<(i32, i32)> = ring.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(
+            ring_set.len(),
+            ring.len(),
+            "{name} frame 5: a ring frame is duplicate-free"
+        );
+        let non_hazard: BTreeSet<(i32, i32)> = (0..pits.width)
+            .flat_map(|x| (0..pits.height).map(move |y| (x, y)))
+            .filter(|c| !ring_set.contains(c))
+            .collect();
+        let (min_x, max_x) = (
+            non_hazard.iter().map(|c| c.0).min().unwrap(),
+            non_hazard.iter().map(|c| c.0).max().unwrap(),
+        );
+        let (min_y, max_y) = (
+            non_hazard.iter().map(|c| c.1).min().unwrap(),
+            non_hazard.iter().map(|c| c.1).max().unwrap(),
+        );
+        let rectangle: BTreeSet<(i32, i32)> = (min_x..=max_x)
+            .flat_map(|x| (min_y..=max_y).map(move |y| (x, y)))
+            .collect();
+        assert_eq!(
+            non_hazard, rectangle,
+            "{name} frame 5: the non-hazard cells form one rectangle"
+        );
+
+        let starts = [(1, 1), (9, 1), (1, 9), (9, 9)];
+        let pit_cells: Vec<(i32, i32)> = (0..pits.width)
+            .flat_map(|x| (0..pits.height).map(move |y| (x, y)))
+            .filter(|&(x, y)| x % 2 == 1 && y % 2 == 1 && !starts.contains(&(x, y)))
+            .collect();
+        assert_eq!(pit_cells.len(), 21, "{name}: 21 pit cells at 11x11");
+        let mut frame4: Vec<(i32, i32)> =
+            pits.frames[4].hazards.iter().map(|p| (p.x, p.y)).collect();
+        let mut expected_pits = pit_cells.clone();
+        frame4.sort_unstable();
+        expected_pits.sort_unstable();
+        assert_eq!(
+            frame4, expected_pits,
+            "{name} frame 4: the pits multiset (one layer, duplicates counted)"
+        );
+
+        // Liveness guard: the game was still live when the ring came
+        // back (the cycle comparison is not between two dead boards).
+        assert!(
+            pits.frames[5]
+                .snakes
+                .iter()
+                .any(|s| s.eliminated_cause.is_empty()),
+            "{name} frame 5: a snake was alive when the ring returned"
+        );
+    }
+
+    // constrictor + hz_castle_wall: the removal-before-post-hook
+    // signature — `remove_food` clears all food inside the stages, so
+    // only the hook's one candidate per turn is ever on the board
+    // (every frame's food count is <= 1, in deliberate contrast with
+    // the standard castle_wall Min long fixture, which reaches its
+    // max_food 2 by frame 12). Food first exists in frame 11 (the
+    // frame after the turn-10 post hook) — the >= 13-frames bound is
+    // the vacuity guard (under CYCLE the game dies at turn ~4 and no
+    // such frame exists).
+    for name in [
+        "constrictor-hz_castle_wall_11x11_2snakes_min.json",
+        "constrictor-hz_castle_wall_11x11_2snakes_max.json",
+    ] {
+        let castle = load_fixture(&dir.join(name));
+        assert!(
+            castle.frames.len() >= 13,
+            "{name}: too short ({}) to reach the castle food turn",
+            castle.frames.len()
+        );
+        assert!(
+            castle
+                .frames
+                .iter()
+                .any(|f| f.turn >= 11 && !f.food.is_empty()),
+            "{name}: no frame at turn >= 11 has food"
+        );
+        for frame in &castle.frames {
+            assert!(
+                frame.food.len() <= 1,
+                "{name} frame {}: {} food — the cap invariant broke",
+                frame.turn,
+                frame.food.len()
+            );
+        }
+    }
+
+    // wrapped + sinkholes: an off-board hazard point (the growth
+    // reaches y == 8 on an 8x8 board at cadence 1; under wrapped it
+    // never damages — no head is ever off-board — but the raw point
+    // is recorded).
+    let sinkholes = load_fixture(&dir.join("wrapped-sinkholes_8x8_2snakes_min.json"));
+    assert!(
+        sinkholes.frames.iter().any(|f| f
+            .hazards
+            .iter()
+            .any(|p| p.x < 0 || p.x >= 8 || p.y < 0 || p.y >= 8)),
+        "wrapped-sinkholes: no off-board hazard point in any frame"
+    );
+
+    // solo + solo_maze: the solo game-over law — `game_over` stops
+    // only at zero alive (never at one), and a `turn_limit` stop has
+    // the lone snake alive.
+    for name in [
+        "solo-solo_maze_11x11_1snakes_min.json",
+        "solo-solo_maze_11x11_1snakes_max.json",
+    ] {
+        let solo = load_fixture(&dir.join(name));
+        let last_alive = solo
+            .frames
+            .last()
+            .unwrap()
+            .snakes
+            .iter()
+            .filter(|s| s.eliminated_cause.is_empty())
+            .count();
+        if solo.stopped == "game_over" {
+            assert_eq!(
+                last_alive, 0,
+                "{name}: a solo game_over stop with a live snake"
+            );
+        } else {
+            assert_eq!(solo.stopped, "turn_limit", "{name}: unexpected stop reason");
+            assert_eq!(last_alive, 1, "{name}: the lone snake is alive");
+        }
+    }
 }
 
 /// The comparator can fail: perturb one fixture in memory — shift a
@@ -2599,6 +3364,17 @@ fn fixtures_cover_their_event_classes() {
             })
     }
 
+    // DEV-2800: decode a solo_maze frame's row-0 hazard bits (MSB at
+    // x = 0) back to the level — the map's on-board state.
+    fn decoded_level(frame: &FrameJson, width: i32) -> i64 {
+        let mut value: i64 = 0;
+        for x in 0..width {
+            let one = frame.hazards.iter().any(|p| p.x == x && p.y == 0);
+            value = value * 2 + i64::from(one);
+        }
+        value
+    }
+
     // The 27 sweep/any-size fixtures (20 square sweep + 7 any-size):
     // frame 0 starts clean (dynamic maps lay no hazards at setup),
     // the first-spawn frame carries exactly 1 hazard (turn 3 spiral /
@@ -3472,6 +4248,308 @@ fn fixtures_cover_their_event_classes() {
             "{file}: the game was live at turn 99"
         );
     }
+
+    // DEV-2800 event classes — the solo_maze fixtures (checked against
+    // the loaded fixture JSON, Go's output being the truth).
+    //
+    // The Min games: game_over, a level-up every turn (frame i's row-0
+    // bits decode to level i — a Min-rand food never lands, so the
+    // post hook regenerates every turn), no food at setup, and the
+    // snake-self-collision death on turn 3.
+    for size in ["7x7", "11x11", "19x19", "19x21", "25x25", "13x9"] {
+        let file = format!("solo_maze_{size}_min.json");
+        let fixture = load_fixture(&dir.join(&file));
+        assert_eq!(fixture.stopped, "game_over", "{file}");
+        assert_eq!(fixture.frames.len(), 4, "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(
+                decoded_level(frame, fixture.width),
+                i as i64,
+                "{file} frame {i}: a level-up every turn"
+            );
+        }
+        assert!(
+            fixture.frames[0].food.is_empty(),
+            "{file}: no food at setup"
+        );
+        let last = fixture.frames.last().unwrap();
+        let snake = &last.snakes[0];
+        assert_eq!(snake.eliminated_cause, "snake-self-collision", "{file}");
+        assert_eq!(snake.eliminated_by, "s0", "{file}");
+        assert_eq!(snake.eliminated_on_turn, 3, "{file}");
+    }
+
+    // The 11x11 Min game's (1,1) hazard: level 0's outer ring covers
+    // it; at levels 1 and 2 (maxBoardSize 9, offset 1) it is maze
+    // (0,0) — the head's cell — so the regenerated board drops it.
+    let min11 = load_fixture(&dir.join("solo_maze_11x11_min.json"));
+    assert!(
+        min11.frames[0].hazards.iter().any(|p| p.x == 1 && p.y == 1),
+        "solo_maze_11x11_min frame 0: (1,1) on level 0's ring"
+    );
+    for (i, frame) in min11.frames.iter().enumerate().take(3).skip(1) {
+        assert!(
+            !frame.hazards.iter().any(|p| p.x == 1 && p.y == 1),
+            "solo_maze_11x11_min frame {i}: (1,1) is the head's cell"
+        );
+    }
+
+    // The Max games: turn_limit, 31 frames, level 0 throughout (the
+    // walker never eats), exactly one food (the corner) in every
+    // frame.
+    for size in ["7x7", "11x11", "19x19", "19x21", "25x25", "13x9"] {
+        let file = format!("solo_maze_{size}_max.json");
+        let fixture = load_fixture(&dir.join(&file));
+        assert_eq!(fixture.stopped, "turn_limit", "{file}");
+        assert_eq!(fixture.frames.len(), 31, "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(decoded_level(frame, fixture.width), 0, "{file} frame {i}");
+            assert_eq!(frame.food.len(), 1, "{file} frame {i}: one corner food");
+        }
+    }
+
+    // The level-up traces: hooks-only with clearFood (and no
+    // recordTurns — every frame recorded), every frame a level up
+    // (frame i decodes to level i).
+    for file in [
+        "solo_maze_11x11_levelups_min.json",
+        "solo_maze_11x11_levelups_max.json",
+        "solo_maze_13x9_levelups_min.json",
+        "solo_maze_13x9_levelups_max.json",
+        "solo_maze_19x21_levelups_min.json",
+        "solo_maze_19x21_levelups_max.json",
+        "solo_maze_25x25_levelups_min.json",
+        "solo_maze_25x25_levelups_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(fixture.clear_food, "{file}");
+        assert!(fixture.record_turns.is_empty(), "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(
+                decoded_level(frame, fixture.width),
+                i as i64,
+                "{file} frame {i}: a level-up every turn"
+            );
+        }
+    }
+
+    // The 11x11 Max trace's frame 2 has no food and frame 3 has it —
+    // the previous-ring exclusion (the corner sits under level 1's
+    // ring, still in the temp board).
+    let trace = load_fixture(&dir.join("solo_maze_11x11_levelups_max.json"));
+    assert!(
+        trace.frames[2].food.is_empty(),
+        "solo_maze_11x11_levelups_max frame 2: the corner under the old ring"
+    );
+    assert_eq!(
+        trace.frames[3].food.len(),
+        1,
+        "solo_maze_11x11_levelups_max frame 3: the corner clears the old ring"
+    );
+
+    // The 25x25 Max trace's frame 16 has no food — level 16 is the
+    // first level at the maximum actual (23), and its corner sits
+    // under level 15's ring.
+    let trace = load_fixture(&dir.join("solo_maze_25x25_levelups_max.json"));
+    assert!(
+        trace.frames[16].food.is_empty(),
+        "solo_maze_25x25_levelups_max frame 16: the corner under the old ring"
+    );
+}
+
+/// DEV-2799 event classes — the arcade_maze fixtures (checked
+/// against the loaded fixture JSON, Go's output being the truth;
+/// split into per-fixture helpers). Every frame of every fixture
+/// carries Go's hazard list in Go's exact order — the static layout
+/// scan, 187 points from (0,20) to (18,0).
+#[test]
+fn arcade_maze_fixtures_hold_go_order_and_events() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+    let expected_hazards = rules::maps::arcade_maze::arcade_maze_hazards();
+
+    for file in [
+        "arcade_maze_19x21_6snakes_deadly_min.json",
+        "arcade_maze_19x21_chance0_min.json",
+        "arcade_maze_19x21_max.json",
+        "arcade_maze_19x21_max_chance100.json",
+        "arcade_maze_19x21_min.json",
+        "arcade_maze_19x21_setup_max.json",
+        "arcade_maze_19x21_setup_min.json",
+        "arcade_maze_19x21_setup_nofood_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        for frame in &fixture.frames {
+            let hazards: Vec<Point> = frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
+            assert_eq!(
+                hazards, expected_hazards,
+                "{file} frame {}: hazards must be Go's list in exact order",
+                frame.turn
+            );
+        }
+    }
+
+    arcade_maze_setup_min_events(&dir);
+    arcade_maze_setup_max_events(&dir);
+    arcade_maze_setup_nofood_events(&dir);
+    arcade_maze_min_game_events(&dir);
+    arcade_maze_max_game_events(&dir);
+    arcade_maze_max_chance100_events(&dir);
+    arcade_maze_chance0_events(&dir);
+    arcade_maze_deadly_events(&dir);
+}
+
+/// `setup_min`: one frame at turn 0, stopped at the turn limit, six
+/// snakes at the un-shuffled starts (bodies of three stacked head
+/// copies, health 100) and exactly the centre food.
+fn arcade_maze_setup_min_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_min.json"));
+    assert_eq!(fixture.stopped, "turn_limit");
+    assert_eq!(fixture.frames.len(), 1);
+    assert_eq!(fixture.frames[0].turn, 0);
+    let frame = &fixture.frames[0];
+    assert_eq!(frame.snakes.len(), 6);
+    for (snake, head) in
+        frame
+            .snakes
+            .iter()
+            .zip([(4, 7), (14, 7), (4, 17), (14, 17), (9, 9), (9, 13)])
+    {
+        assert_eq!((snake.body[0].x, snake.body[0].y), head, "{}", snake.id);
+        assert_eq!(
+            snake.body,
+            vec![
+                PointJson {
+                    x: head.0,
+                    y: head.1
+                };
+                3
+            ],
+            "{}: three stacked head copies",
+            snake.id
+        );
+        assert_eq!(snake.health, 100, "{}", snake.id);
+    }
+    assert_eq!(frame.food, vec![PointJson { x: 9, y: 11 }]);
+}
+
+/// `setup_max`: MaxRand's rotate-by-one of the first four starts; the
+/// 5th/6th never move. Go's frame is the truth — if it disagrees with
+/// the derivation, fix the derivation, never the fixture.
+fn arcade_maze_setup_max_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_max.json"));
+    let frame = &fixture.frames[0];
+    let heads: Vec<(i32, i32)> = frame
+        .snakes
+        .iter()
+        .map(|s| (s.body[0].x, s.body[0].y))
+        .collect();
+    assert_eq!(heads, [(14, 7), (4, 17), (14, 17), (4, 7), (9, 9), (9, 13)]);
+}
+
+/// `setup_nofood_min`: `minimum_food` 0 places no food.
+fn arcade_maze_setup_nofood_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_nofood_min.json"));
+    assert!(fixture.frames[0].food.is_empty());
+}
+
+/// `min` (chance 15): MinRand passes the roll every turn, so food is
+/// added at most one per turn — at least five frames add one, and
+/// every added point is a candidate from Go's fixed list.
+fn arcade_maze_min_game_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_min.json"));
+    let candidates = rules::maps::arcade_maze::arcade_maze_food_positions();
+    let mut adds = 0;
+    for pair in fixture.frames.windows(2) {
+        let added: Vec<&PointJson> = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .collect();
+        assert!(
+            added.len() <= 1,
+            "turn {}: {} new food in one turn",
+            pair[1].turn,
+            added.len()
+        );
+        adds += added.len();
+        for p in added {
+            assert!(
+                candidates.contains(&Point::new(p.x, p.y)),
+                "turn {}: added food ({}, {}) is not a candidate",
+                pair[1].turn,
+                p.x,
+                p.y
+            );
+        }
+    }
+    assert!(adds >= 5, "only {adds} frames added food (expected 11)");
+}
+
+/// `max` (chance 15): MaxRand's roll is 99 > 15 every turn — no frame
+/// ever adds a food.
+fn arcade_maze_max_game_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_max.json"));
+    for pair in fixture.frames.windows(2) {
+        let added = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .count();
+        assert_eq!(
+            added, 0,
+            "turn {}: food added under MaxRand at chance 15",
+            pair[1].turn
+        );
+    }
+}
+
+/// `max_chance100`: chance 100 passes even MaxRand's roll — at least
+/// one frame adds a food.
+fn arcade_maze_max_chance100_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_max_chance100.json"));
+    let adds: usize = fixture
+        .frames
+        .windows(2)
+        .map(|pair| {
+            pair[1]
+                .food
+                .iter()
+                .filter(|p| !pair[0].food.contains(p))
+                .count()
+        })
+        .sum();
+    assert!(adds >= 1, "no frame added food at chance 100 under MaxRand");
+}
+
+/// `chance0_min`: a zero chance never spawns — no frame adds a food.
+fn arcade_maze_chance0_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_chance0_min.json"));
+    for pair in fixture.frames.windows(2) {
+        let added = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .count();
+        assert_eq!(added, 0, "turn {}: food added at chance 0", pair[1].turn);
+    }
+}
+
+/// `6snakes_deadly_min`: hazard damage 100 kills — the game ends with
+/// at least one snake eliminated by `hazard`.
+fn arcade_maze_deadly_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_6snakes_deadly_min.json"));
+    assert_eq!(fixture.stopped, "game_over");
+    assert!(
+        fixture
+            .frames
+            .last()
+            .unwrap()
+            .snakes
+            .iter()
+            .any(|s| s.eliminated_cause == "hazard"),
+        "the deadly fixture must record a hazard death"
+    );
 }
 
 /// §C (DEV-2796): sinkholes hazards are RNG-free, so a seeded game
@@ -3759,8 +4837,16 @@ fn map_engine_frames(
         shrink_every_n_turns: 25,
         rand: MapRand::Seeded(k),
     };
-    let mut game = engine_core::create_map_game(game_id, 11, 11, map, &settings, &snakes)
-        .expect("valid map game");
+    let mut game = engine_core::create_map_game(
+        game_id,
+        11,
+        11,
+        engine_core::GameMode::Standard,
+        map,
+        &settings,
+        &snakes,
+    )
+    .expect("valid map game");
 
     let mut frames = vec![game.board.clone()];
     let mut stopped = "turn_limit";
@@ -3938,39 +5024,16 @@ fn run_engine_map_loop(
     settings: &MapSettings,
     turns: i32,
 ) -> Result<Vec<BoardState>, String> {
-    let snakes: Vec<engine_core::InitialSnake> = snake_ids
-        .iter()
-        .map(|id| engine_core::InitialSnake {
-            id: id.clone(),
-            name: id.clone(),
-        })
-        .collect();
-    let mut game = engine_core::create_map_game(
-        uuid::Uuid::from_u128(1),
+    run_engine_map_game(
+        map,
+        engine_core::GameMode::Standard,
         width,
         height,
-        map,
+        snake_ids,
         settings,
-        &snakes,
+        turns,
     )
-    .map_err(|e| format!("create_map_game: {e:#}"))?;
-    if snake_ids.len() < 2 {
-        game.meta.game_over_rule = engine_core::GameOverRule::AllSnakesDead;
-    }
-
-    let mut frames = vec![game.board.clone()];
-    while engine_core::stop_reason(&game, Some(turns)).is_none() {
-        engine_core::pre_update_map_turn(&mut game, map, settings)
-            .map_err(|e| format!("pre_update_map_turn: {e:#}"))?;
-        let moves: Vec<(String, Direction)> = cycle_moves(&game.board)
-            .into_iter()
-            .map(|m| (m.id, m.direction))
-            .collect();
-        engine_core::advance_map_turn(&mut game, &moves, map, settings)
-            .map_err(|e| format!("advance_map_turn: {e:#}"))?;
-        frames.push(game.board.clone());
-    }
-    Ok(frames)
+    .map(|(frames, _)| frames)
 }
 
 /// A test-only map with real per-turn hooks (never registered): the pre
@@ -4111,6 +5174,9 @@ fn assert_hook_loop_matches_driver(
 /// `MapRand::Min` (the crowded-quadrant arms, the latter at the player
 /// ceiling), and the castle xl map with 12 snakes (the third start
 /// group).
+/// `arcade_maze` (DEV-2799) runs the table at its own 19x21 (the
+/// map's one fixed size — the first non-square map in the table)
+/// plus a 6-snake arm at the map's own player ceiling.
 /// `healing_pools` (DEV-2795) runs at all three of its sizes with
 /// healing settings (damage −10, shrink 10 — the removals at post-turns
 /// 10/20/30 are crossed by the 40-turn runs), plus a 16-snake healing
@@ -4255,6 +5321,54 @@ fn cli_hook_loop_matches_run_map_driver() {
     for rand in [MapRand::Seeded(42), MapRand::Min, MapRand::Max] {
         assert_hook_loop_matches_driver(&PROBE, 11, 11, &table_settings(rand), &one);
     }
+
+    // The solo_maze rows (DEV-2800): one snake (the map's own setup
+    // requirement — and the CLI's #147 solo game-over override on both
+    // sides), 11x11 over the five rand values, plus a 13x9 `Seeded(7)`
+    // row (a size Go runs that isn't in the map's metadata list).
+    let solo_maze = rules::maps::get_map("solo_maze").unwrap();
+    for rand in [
+        MapRand::Seeded(7),
+        MapRand::Seeded(42),
+        MapRand::Seeded(1234),
+        MapRand::Min,
+        MapRand::Max,
+    ] {
+        assert_hook_loop_matches_driver(solo_maze, 11, 11, &table_settings(rand), &one);
+    }
+    assert_hook_loop_matches_driver(solo_maze, 13, 9, &table_settings(MapRand::Seeded(7)), &one);
+
+    // Event coverage: the Min row's final frame decodes to level 3 —
+    // the hook-driven level-ups really happen through
+    // `advance_map_turn` (the game dies at turn 3, so the final frame
+    // IS the level-3 board).
+    let (min_frames, min_stopped) =
+        run_map_driver(solo_maze, 11, 11, &one, &table_settings(MapRand::Min), 40)
+            .unwrap_or_else(|e| panic!("solo_maze min driver failed: {e}"));
+    assert_eq!(min_stopped, "game_over");
+    let final_board = &min_frames.last().unwrap().board;
+    let level: i64 = (0..final_board.width).fold(0i64, |acc, x| {
+        acc * 2 + i64::from(final_board.hazards.contains(&Point::new(x, 0)))
+    });
+    assert_eq!(level, 3, "the final frame's bit row decodes to level 3");
+
+    // The arcade_maze rows (DEV-2799): 19x21 (the map's one fixed
+    // size — the first non-square map in the table) over the five
+    // rand values with two snakes, plus the 6-snake arm at the map's
+    // own player ceiling under Min and Seeded(42).
+    let arcade = rules::maps::get_map("arcade_maze").unwrap();
+    for rand in [
+        MapRand::Seeded(7),
+        MapRand::Seeded(42),
+        MapRand::Seeded(1234),
+        MapRand::Min,
+        MapRand::Max,
+    ] {
+        assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(rand), &two);
+    }
+    let six: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+    assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(MapRand::Min), &six);
+    assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(MapRand::Seeded(42)), &six);
 }
 
 /// The probe really did per-turn work in the Seeded(42) run: hazards

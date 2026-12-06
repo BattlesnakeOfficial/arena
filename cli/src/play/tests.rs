@@ -971,6 +971,22 @@ mod run_game_tests {
             (("standard", Some("hz_castle_wall")), 2, 25, 11),
             (("standard", Some("hz_castle_wall_lg")), 2, 25, 19),
             (("standard", Some("hz_castle_wall_xl")), 2, 25, 25),
+            // The solo_maze map game (DEV-2800): one snake, always-up —
+            // it walks up its maze column through hazards and leaves
+            // the board within about ten turns per level unless it eats
+            // on the way.
+            (("standard", Some("solo_maze")), 1, 25, 11),
+            // The DEV-2814 game-type rows: the map layer under every Go
+            // game type, self-consistency (the same map seed from the
+            // same stream). Royale rows carry their shrink as `extra`.
+            (("wrapped", Some("hz_islands_bridges")), 2, 25, 11),
+            (("wrapped_constrictor", Some("hz_inner_wall")), 2, 25, 11),
+            (("constrictor", Some("hz_castle_wall")), 2, 25, 11),
+            (("royale", Some("hz_castle_wall")), 2, 2, 11),
+            (("royale", Some("hz_hazard_pits")), 2, 3, 11),
+            (("solo", Some("solo_maze")), 1, 25, 11),
+            (("wrapped", Some("royale")), 2, 5, 11),
+            (("royale", Some("standard")), 2, 5, 11),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -984,6 +1000,39 @@ mod run_game_tests {
             cfg.royale_shrink = extra;
             cfg.width = size;
             cfg.height = size;
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+        }
+
+        // The wrapped arcade_maze row (DEV-2814) at the map's one
+        // fixed size, 19x21 — non-square, so it is set on the
+        // `PlayArgs` before `validate` (the table's single `size`
+        // field is square-only), same replay shape as the table.
+        {
+            let mode_args = ("wrapped", Some("arcade_maze"));
+            let server = always_up_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let args = PlayArgs {
+                urls: urls.clone(),
+                names: vec!["A".into(), "B".into()],
+                gametype: mode_args.0.into(),
+                map: mode_args.1.map(String::from),
+                seed: Some(42),
+                width: 19,
+                height: 21,
+                ..base_args()
+            };
+            let mut cfg = validate(&args, false).expect("valid config");
+            cfg.output_path = Some("out.jsonl".into());
+            cfg.royale_shrink = 25;
 
             let (out1, _log1, o1) = run_with_output(&cfg).await;
             let (out2, _log2, o2) = run_with_output(&cfg).await;
@@ -1419,6 +1468,33 @@ mod run_game_tests {
                 "{mode_args:?} frame 8: plus the second layer (stacked)"
             );
         }
+
+        // The arcade_maze row (DEV-2799): the same row-local shape at
+        // the map's own 19x21 — the table's size column is square, so
+        // the width/height overrides stay row-local. Two always-up
+        // snakes with the default settings; the always-up walk crosses
+        // maze walls at 14 damage a turn, so the game ends early by
+        // hazard death — self-consistency of the two runs is what is
+        // asserted, exactly like the castle medium/lg rows.
+        {
+            let mode_args = ("standard", Some("arcade_maze"));
+            let server = always_up_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let mut cfg = config_for_mode(mode_args, &urls, &["A", "B"]);
+            cfg.royale_shrink = 25;
+            cfg.width = 19;
+            cfg.height = 21;
+
+            let (out1, _log1, o1) = run_with_output(&cfg).await;
+            let (out2, _log2, o2) = run_with_output(&cfg).await;
+
+            assert_eq!(o1.final_turn, o2.final_turn, "{mode_args:?}");
+            assert_eq!(
+                strip_latency(&out1),
+                strip_latency(&out2),
+                "{mode_args:?}: replay diverged"
+            );
+        }
     }
 
     // -------------------------------------------------------------------
@@ -1438,6 +1514,92 @@ mod run_game_tests {
         Direction::Down,
         Direction::Left,
     ];
+
+    /// §5's completion matrix (DEV-2814): every registered map runs a
+    /// 10-turn game under every Go game type — `run_game` returns
+    /// `Ok` (the exit-status analogue at the library level). The shape
+    /// is sampled from the map's metadata (see `sample_shape`), with
+    /// explicit overrides where a map's own `setup_board` is stricter
+    /// than its metadata.
+    #[tokio::test]
+    async fn every_map_completes_under_every_go_game_type() {
+        /// Sample a board shape and snake count from the map's
+        /// metadata: the first fixed size, or 11 when any/odd allows
+        /// it (else the odd minimum); one snake for solo or
+        /// single-player maps, else 2 clamped into the map's player
+        /// range (0 = "no limit" → 8, Go's standard ceiling for
+        /// sampled shapes).
+        fn sample_shape(map: &dyn GameMap, gametype: &str) -> (i32, i32, usize) {
+            // Maps whose `setup_board` refuses the metadata-derived
+            // sample (metadata isn't authoritative for every map):
+            // sinkholes' metadata claims Any/16 but its setup
+            // delegates to StandardMap's placement, which is fine at
+            // 11x11/2 — kept here as the documented override point.
+            let override_shape: &[(&str, i32, i32, usize)] = &[];
+            if let Some((_, w, h, n)) = override_shape.iter().find(|(id, ..)| *id == map.id()) {
+                return (*w, *h, *n);
+            }
+            let meta = map.meta();
+            let size: (i32, i32) = match meta.board_sizes {
+                BoardSizes::Fixed(list) => list[0],
+                BoardSizes::Odd { min, max } => {
+                    if (min..=max).contains(&11) {
+                        (11, 11)
+                    } else {
+                        (min, min)
+                    }
+                }
+                BoardSizes::Any => (11, 11),
+            };
+            let snakes = if gametype == "solo" || meta.max_players == 1 {
+                1
+            } else {
+                2usize.clamp(
+                    meta.min_players.max(1),
+                    if meta.max_players == 0 {
+                        8
+                    } else {
+                        meta.max_players
+                    },
+                )
+            };
+            (size.0, size.1, snakes)
+        }
+
+        for id in rules::maps::ids() {
+            let map = rules::maps::get_map(id).unwrap();
+            for gametype in [
+                "standard",
+                "solo",
+                "royale",
+                "constrictor",
+                "wrapped",
+                "wrapped_constrictor",
+            ] {
+                let (width, height, snake_count) = sample_shape(map, gametype);
+                let server = always_up_server().await;
+                let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
+                let names: Vec<&str> = (0..snake_count)
+                    .map(|i| if i == 0 { "A" } else { "B" })
+                    .collect();
+                let mut cfg = config_for_mode((gametype, Some(id)), &urls, &names);
+                cfg.width = width;
+                cfg.height = height;
+                cfg.max_turns = Some(10);
+
+                let client = SnakeHttpClient::new(cfg.timeout_ms, false);
+                let mut out = Vec::new();
+                let mut log = Vec::new();
+                let mut board = Vec::new();
+                let result = run_game(&cfg, &client, Some(&mut out), &mut log, &mut board).await;
+                assert!(
+                    result.is_ok(),
+                    "{gametype} + {id} at {width}x{height} x{snake_count}: {:#?}",
+                    result.err()
+                );
+            }
+        }
+    }
 
     /// The hazard-pits rows' shared seed (§3b, §4 and the wire test
     /// below): the map seed is drawn from the game stream, so one
@@ -1839,6 +2001,7 @@ mod run_game_tests {
             game_id,
             cfg.width,
             cfg.height,
+            cfg.resolved.mode,
             map,
             &map_settings,
             &initial_snakes,
@@ -1950,6 +2113,94 @@ mod run_game_tests {
             )
             .expect("independent loop runs");
             assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The DEV-2814 game-type rows: the map layer under every Go game
+        // type through the real `run_game`, frame-equal to the
+        // independently driven hook loop. `square_walk_server`'s CYCLE
+        // rule is suicide under the constrictor types (game over at
+        // ~turn 4-5) and never crosses an edge under `wrapped` — the
+        // equality assertion stays valid (both sides see the same short
+        // game, frame for frame), and the late-turn map-stage evidence
+        // lives in the generator's mode-aware fixtures (§6) and the §1
+        // engine tests. The royale rows carry their shrink; the solo row
+        // one snake at the map's size.
+        for (gametype, map_id, shrink, snake_count) in [
+            ("wrapped", "hz_islands_bridges", 25, 2usize),
+            ("wrapped_constrictor", "hz_inner_wall", 25, 2),
+            ("constrictor", "hz_castle_wall", 25, 2),
+            ("royale", "hz_castle_wall", 2, 2),
+            ("royale", "hz_hazard_pits", 3, 2),
+            ("solo", "solo_maze", 25, 1),
+            ("wrapped", "royale", 5, 2),
+            ("royale", "standard", 5, 2),
+        ] {
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
+            let names: Vec<&str> = (0..snake_count)
+                .map(|i| if i == 0 { "A" } else { "B" })
+                .collect();
+            let mut cfg = config_for_mode((gametype, Some(map_id)), &urls, &names);
+            cfg.royale_shrink = shrink;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &names).expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(
+                &format!("{gametype}+{map_id}"),
+                &out,
+                &log,
+                &outcome,
+                &driven,
+            );
+        }
+
+        // The wrapped arcade_maze row (DEV-2814) at the map's one fixed
+        // size, 19x21 — set on the `PlayArgs` before `validate`
+        // (`config_for_mode` is square-only through its callers).
+        {
+            let server = square_walk_server().await;
+            let urls: Vec<String> = (0..2).map(|_| server.uri()).collect();
+            let args = PlayArgs {
+                urls: urls.clone(),
+                names: vec!["A".into(), "B".into()],
+                gametype: "wrapped".into(),
+                map: Some("arcade_maze".into()),
+                seed: Some(42),
+                width: 19,
+                height: 21,
+                ..base_args()
+            };
+            let mut cfg = validate(&args, false).expect("valid config");
+            cfg.output_path = Some("out.jsonl".into());
+            cfg.royale_shrink = 25;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map("arcade_maze").unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop("wrapped+arcade_maze", &out, &log, &outcome, &driven);
         }
 
         // The lg rivers map at its own size (19x19): the same proof with
@@ -2366,6 +2617,75 @@ mod run_game_tests {
             assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
         }
 
+        // The solo_maze map (DEV-2800) at 11x11 with ONE snake through
+        // the real `run_game` path: the map's own post hook is the only
+        // food source and the only level-up trigger (no food → a bigger
+        // maze), so the frames match the independently driven hook loop
+        // only if the CLI never routes map games through the engine's
+        // `spawn_food` (whose food would land from turn 1 and prevent
+        // every level-up). Default settings: the square-walking snake
+        // crosses maze walls at 14 damage a turn, so the game ends early
+        // — self-consistency of both loops is what is asserted, exactly
+        // like the castle medium/lg rows.
+        {
+            let map_id = "solo_maze";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A"]);
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &["A"]).expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            assert_eq!(snake_ids.len(), 1);
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The arcade_maze map (DEV-2799) at its own 19x21 through the
+        // real `run_game` path — the first non-square map row: the
+        // map's own post hook is the only food source, so the frames
+        // match the independently driven hook loop only if the CLI
+        // never routes map games through the engine's `spawn_food`
+        // (whose food would land from turn 1) and keeps width 19 and
+        // height 21 everywhere. Default settings: the square-walking
+        // snakes cross maze walls at 14 damage a turn, so the game may
+        // end around turn 22 — self-consistency of both loops is what
+        // is asserted, exactly like the castle medium/lg rows.
+        {
+            let map_id = "arcade_maze";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.width = 19;
+            cfg.height = 21;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
         // The probe row through the private seam (an unregistered map).
         let server = square_walk_server().await;
         let urls = vec![server.uri(), server.uri()];
@@ -2507,6 +2827,82 @@ mod run_game_tests {
         for (i, frame) in frames.iter().enumerate().skip(1) {
             assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
         }
+    }
+
+    /// DEV-2799: an `arcade_maze` game's exported frames keep width 19
+    /// and height 21 (never swapped) — the first non-square map. Every
+    /// frame's `board.width`/`board.height` pair, the wire map id and
+    /// ruleset, and the full 187-point hazard list in Go's order (all
+    /// on-board: a swapped board would drop y=20 from the wire view
+    /// and the count check would catch it). The clean-transport checks
+    /// run first: a mock whose routing branch never fired makes any
+    /// frame comparison vacuous.
+    #[tokio::test]
+    async fn arcade_maze_output_frames_keep_19_by_21() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("arcade_maze")), &urls, &["A", "B"]);
+        cfg.width = 19;
+        cfg.height = 21;
+        cfg.max_turns = Some(10);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        // A broken mock route (fallback moves, decode warnings) makes
+        // the frame comparison below vacuous — check it first.
+        let log_text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+        for forbidden in [
+            "Request to ",
+            "Got non-ok status code from",
+            "Failed to decode JSON from",
+        ] {
+            assert!(
+                !log_text.contains(forbidden),
+                "the log carries {forbidden:?}"
+            );
+        }
+
+        let expected: Vec<(i64, i64)> = rules::maps::arcade_maze::arcade_maze_hazards()
+            .iter()
+            .map(|p| (p.x as i64, p.y as i64))
+            .collect();
+        let frames = parse_play_frames(&out);
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["board"]["width"], 19, "frame {i}: width");
+            assert_eq!(frame["board"]["height"], 21, "frame {i}: height");
+            assert_eq!(
+                frame["game"]["map"], "arcade_maze",
+                "frame {i}: the wire map"
+            );
+            assert_eq!(
+                frame["game"]["ruleset"]["name"], "standard",
+                "frame {i}: the wire ruleset"
+            );
+            let hazards: Vec<(i64, i64)> = frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect();
+            assert_eq!(
+                hazards, expected,
+                "frame {i}: the hazard list in Go's order"
+            );
+            assert!(hazards.contains(&(0, 20)), "frame {i}: (0,20) present");
+            assert!(hazards.contains(&(18, 0)), "frame {i}: (18,0) present");
+            for (x, y) in &hazards {
+                assert!(
+                    *x < 19 && *y < 21,
+                    "frame {i}: hazard ({x},{y}) off the 19x21 board"
+                );
+            }
+        }
+
+        assert!(outcome.final_turn >= 1, "{outcome:?}");
+        assert_eq!(
+            frames.len(),
+            outcome.final_turn as usize + 1,
+            "frame count = final turn + 1"
+        );
     }
 
     /// A dynamic map game's wire (DEV-2792): `game.map` is the map id

@@ -506,7 +506,7 @@ impl ArchiveReader {
     /// The clip window's frames for one archived game, in ascending turn
     /// order, parsed as EngineGameFrames. The window is computed inside the
     /// closure from the object's final frame's `Turn` via
-    /// `crate::achievement_clips::clip_window` (frames are ascending, so the
+    /// `crate::clips::clip_window` (frames are ascending, so the
     /// last parsed frame's Turn is the game's last turn). Any frame that
     /// fails to parse, or lacks a numeric `Turn`, fails the whole call — a
     /// clip must not drop or reorder frames (unlike the social card, which
@@ -545,7 +545,7 @@ impl ArchiveReader {
                 parsed.push(frame);
             }
             let last_turn = last_turn.unwrap_or(0);
-            let (from, to) = crate::achievement_clips::clip_window(earning_turn, last_turn);
+            let (from, to) = crate::clips::clip_window(earning_turn, last_turn);
             parsed
                 .into_iter()
                 // Every frame carries a numeric Turn (checked above), so

@@ -325,6 +325,28 @@ Board Sizes (WxH): 25x25
 Tags: food-placement hazard-placement snake-placement
 ";
 
+    const GOLDEN_SOLO_MAZE: &str = "\
+Name: Solo Maze
+Author: coreyja
+Description: Solo Maze where you need to find the food
+Version: 1
+Min Players: 1
+Max Players: 1
+Board Sizes (WxH): 7x7 11x11 19x19 19x21 25x25
+Tags: experimental food-placement hazard-placement snake-placement
+";
+
+    const GOLDEN_ARCADE_MAZE: &str = "\
+Name: Arcade Maze
+Author: Battlesnake
+Description: Generic arcade maze map with deadly hazard walls.
+Version: 1
+Min Players: 1
+Max Players: 6
+Board Sizes (WxH): 19x21
+Tags: food-placement hazard-placement snake-placement
+";
+
     /// The golden block for one registered map, captured from a Go
     /// build of `BattlesnakeOfficial/rules` at `87e094e`
     /// (`cli/commands/info.go::display`). Exhaustive by construction:
@@ -355,6 +377,8 @@ Tags: food-placement hazard-placement snake-placement
             "hz_castle_wall" => GOLDEN_HZ_CASTLE_WALL,
             "hz_castle_wall_lg" => GOLDEN_HZ_CASTLE_WALL_LG,
             "hz_castle_wall_xl" => GOLDEN_HZ_CASTLE_WALL_XL,
+            "solo_maze" => GOLDEN_SOLO_MAZE,
+            "arcade_maze" => GOLDEN_ARCADE_MAZE,
             other => panic!(
                 "no Go golden for map '{other}' — capture it from a Go build at 87e094e and add the row"
             ),

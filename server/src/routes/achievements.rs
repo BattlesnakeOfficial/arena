@@ -137,7 +137,7 @@ pub(crate) async fn load_share_view(
         Some(_) => {
             sqlx::query!(
                 r#"SELECT EXISTS (
-                SELECT 1 FROM achievement_clips ac
+                SELECT 1 FROM clips ac
                 WHERE ac.achievement_earn_id = (
                     SELECT achievement_earn_id FROM achievement_earns ae
                     WHERE ae.user_id = $1 AND ae.achievement = $2
@@ -639,24 +639,23 @@ pub async fn share_clip(
     let Some(game_id) = earn.game_id else {
         return Err(not_found_error());
     };
-    let clip = sqlx::query!(
-        "SELECT 1 AS one FROM achievement_clips
-         WHERE achievement_earn_id = $1 AND status = 'rendered'",
-        earn.achievement_earn_id,
+    // Serves only when a rendered clip row exists (today's first check).
+    let Some(path) = crate::clips::rendered_clip_object_path(
+        &state.db,
+        crate::clips::ClipSubject::AchievementEarn(earn.achievement_earn_id),
     )
-    .fetch_optional(&state.db)
     .await
-    .wrap_err("Failed to read achievement clip row")?;
-    if clip.is_none() {
+    .wrap_err("Failed to read achievement clip row")?
+    else {
         return Err(not_found_error());
-    }
-    // Serve-time privacy re-check. No existence check is needed: the FK
-    // sets game_id NULL when the game row is deleted, so a non-NULL id
-    // always references an existing game.
+    };
+    // Serve-time privacy re-check (stays AFTER the rendered check and
+    // BEFORE the object fetch, as today). No existence check is needed:
+    // the FK sets game_id NULL when the game row is deleted, so a non-NULL
+    // id always references an existing game.
     if game_is_hidden(&state.db, game_id).await? {
         return Err(not_found_error());
     }
-    let path = crate::achievement_clips::clip_object_path(earn.achievement_earn_id);
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         state.object_store.get(&path),

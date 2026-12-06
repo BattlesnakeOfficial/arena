@@ -22,7 +22,7 @@ const seededSnakes: string[] = [];
 test.afterEach(async () => {
   for (const { id, own } of seededUsers.splice(0)) {
     await query(
-      'DELETE FROM achievement_clips WHERE achievement_earn_id IN (SELECT achievement_earn_id FROM achievement_earns WHERE user_id = $1)',
+      'DELETE FROM clips WHERE achievement_earn_id IN (SELECT achievement_earn_id FROM achievement_earns WHERE user_id = $1)',
       [id],
     );
     await query('DELETE FROM achievement_earns WHERE user_id = $1', [id]);
@@ -324,8 +324,8 @@ async function seedEarnWithClip(
     [userId, snake.battlesnake_id, game.game_id],
   );
   await query(
-    `INSERT INTO achievement_clips (achievement_earn_id, status, byte_size, render_ms, rendered_at)
-     SELECT achievement_earn_id, $2, 1000, 10, CASE WHEN $2 = 'rendered' THEN NOW() ELSE NULL END
+    `INSERT INTO clips (source, achievement_earn_id, status, byte_size, render_ms, rendered_at)
+     SELECT 'achievement', achievement_earn_id, $2, 1000, 10, CASE WHEN $2 = 'rendered' THEN NOW() ELSE NULL END
      FROM achievement_earns WHERE user_id = $1 AND achievement = 'first_win'`,
     [userId, status],
   );
