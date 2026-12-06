@@ -438,6 +438,83 @@ async fn browser_streams_whole_game_in_every_mode() {
     }
 }
 
+// --- C.1b: an arcade_maze map game streams at 19x21 ---
+
+/// DEV-2799: a `--browser` `arcade_maze` game streams the whole game
+/// at its own 19x21 (the first non-square map): the info endpoint
+/// carries `Width` 19 / `Height` 21 / `Map` `arcade_maze`, the frame stream
+/// is complete, and frame 0's hazards are the full 187-point maze in
+/// the wire view — all on-board, both corners present (a swapped
+/// board would drop y=20 off-board and the count would catch it).
+#[tokio::test]
+async fn browser_streams_arcade_maze_at_19x21() {
+    let snake = MockSnake::spawn();
+    let urls: Vec<String> = (0..2).map(|_| snake.url()).collect();
+    let mut args: Vec<String> = [
+        "play",
+        "-m",
+        "arcade_maze",
+        "-W",
+        "19",
+        "-H",
+        "21",
+        "--browser",
+        "-r",
+        "42",
+        "--max-turns",
+        "5",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for url in &urls {
+        args.push("--url".into());
+        args.push(url.clone());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut run = StreamingRun::spawn(&arg_refs, &[dont_open_browser()]);
+
+    let (engine_url, game_id, _url_line) = wait_for_board(&mut run).await;
+    let response = reqwest::get(format!("{engine_url}/games/{game_id}"))
+        .await
+        .expect("info get");
+    assert_eq!(response.status(), 200);
+    let info: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(info["Game"]["ID"], game_id);
+    assert_eq!(info["Game"]["Width"], 19, "the board stays 19 wide");
+    assert_eq!(info["Game"]["Height"], 21, "the board stays 21 tall");
+    assert_eq!(info["Game"]["Map"], "arcade_maze");
+
+    let (messages, close_code) = read_board_stream(&engine_url, &game_id).await;
+    assert_complete_frame_stream(&messages);
+    assert_eq!(messages[0]["Type"], "frame");
+    assert_eq!(messages[0]["Data"]["Turn"], 0, "turn 0 first");
+
+    let hazards = messages[0]["Data"]["Hazards"]
+        .as_array()
+        .expect("hazards array");
+    assert_eq!(hazards.len(), 187, "the full on-board maze");
+    assert!(
+        hazards.contains(&serde_json::json!({"X": 0, "Y": 20})),
+        "the top-left wall cell"
+    );
+    assert!(
+        hazards.contains(&serde_json::json!({"X": 18, "Y": 0})),
+        "the bottom-right wall cell"
+    );
+    for h in hazards {
+        let (x, y) = (h["X"].as_i64().expect("X"), h["Y"].as_i64().expect("Y"));
+        assert!(
+            x < 19 && y < 21,
+            "hazard ({x},{y}) off the 19x21 board — a width/height swap"
+        );
+    }
+
+    assert_eq!(close_code, Some(1000), "close code");
+    let status = run.wait_exit().await;
+    assert_eq!(status.code(), Some(0));
+}
+
 // --- C.2: no browser -> exit 0 within the bound ---
 
 #[tokio::test]

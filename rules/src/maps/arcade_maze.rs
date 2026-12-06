@@ -69,7 +69,7 @@ const SNAKE_STARTS: [Point; 6] = [
 ];
 
 /// Go's `PostUpdateBoard` `foodPositions`, in Go's order (MinRand
-/// takes it in list order, MaxRand rotates by one, Seeded shuffles).
+/// takes it in list order, `MaxRand` rotates by one, `Seeded` shuffles).
 const FOOD_POSITIONS: [Point; 12] = [
     Point { x: 1, y: 1 },
     Point { x: 3, y: 11 },
@@ -96,10 +96,7 @@ pub fn arcade_maze_hazards() -> Vec<Point> {
         let y = HEIGHT - 1 - row as i32;
         for (x, c) in line.bytes().enumerate() {
             if c == b'#' {
-                hazards.push(Point {
-                    x: x as i32,
-                    y,
-                });
+                hazards.push(Point { x: x as i32, y });
             }
         }
     }
@@ -199,8 +196,8 @@ impl GameMap for ArcadeMazeMap {
     /// Go `PostUpdateBoard` — arcade's own food rule (NOT the standard
     /// algorithm): draw the rand for `lastBoardState.Turn`, roll
     /// `Intn(100) > chance` (return early when the chance is 0 or the
-    /// roll exceeds it — under MinRand this always spawns, under
-    /// MaxRand only at chance ≥ 99), shuffle the candidate list, and
+    /// roll exceeds it — under `MinRand` this always spawns, under
+    /// `MaxRand` only at chance ≥ 99), shuffle the candidate list, and
     /// add the first point no snake body (ALL snakes, eliminated
     /// included) or existing food occupies. Hazards are ignored, at
     /// most one food per turn, and there is no `minimum_food` top-up.
@@ -252,7 +249,11 @@ mod tests {
     }
 
     fn heads(board: &BoardState) -> Vec<(i32, i32)> {
-        board.snakes.iter().map(|s| (s.head().x, s.head().y)).collect()
+        board
+            .snakes
+            .iter()
+            .map(|s| (s.head().x, s.head().y))
+            .collect()
     }
 
     /// Port of Go's `TestArcadeMazeMap` (MinRand — Go's test uses
@@ -289,9 +290,7 @@ mod tests {
     #[test]
     fn go_test_arcade_maze_map_with_snakes() {
         let s = settings(MapRand::Min);
-        let board = ArcadeMazeMap
-            .setup_board(19, 21, &ids(6), &s)
-            .unwrap();
+        let board = ArcadeMazeMap.setup_board(19, 21, &ids(6), &s).unwrap();
         assert_eq!(board.snakes.len(), 6);
         for snake in &board.snakes {
             assert_eq!(snake.body, vec![snake.head(); 3]);
@@ -318,14 +317,23 @@ mod tests {
         assert_eq!(hazards.len(), 187);
         for p in &hazards {
             assert!(seen.insert((p.x, p.y)), "duplicate hazard {p:?}");
-            assert!((0..19).contains(&p.x) && (0..21).contains(&p.y), "{p:?} off-board");
+            assert!(
+                (0..19).contains(&p.x) && (0..21).contains(&p.y),
+                "{p:?} off-board"
+            );
         }
         assert_eq!((hazards[0].x, hazards[0].y), (0, 20));
-        assert_eq!((hazards.last().unwrap().x, hazards.last().unwrap().y), (18, 0));
+        assert_eq!(
+            (hazards.last().unwrap().x, hazards.last().unwrap().y),
+            (18, 0)
+        );
 
         // The side openings stay open (the maze's four wall gaps).
         for open in [(1, 20), (17, 20), (1, 0), (17, 0), (0, 11), (18, 11)] {
-            assert!(!hazards.contains(&Point::new(open.0, open.1)), "{open:?} walled");
+            assert!(
+                !hazards.contains(&Point::new(open.0, open.1)),
+                "{open:?} walled"
+            );
         }
         // No start or food point is a wall.
         for p in SNAKE_STARTS.iter().chain(FOOD_POSITIONS.iter()) {
@@ -370,7 +378,10 @@ mod tests {
 
         // The size check fires first (Go's order).
         let err = ArcadeMazeMap.setup_board(19, 19, &ids(7), &s).unwrap_err();
-        assert_eq!(err.to_string(), "This map can only be played on a 19X21 board");
+        assert_eq!(
+            err.to_string(),
+            "This map can only be played on a 19X21 board"
+        );
 
         // Six is exactly at the cap and runs.
         assert!(ArcadeMazeMap.setup_board(19, 21, &ids(6), &s).is_ok());
@@ -407,7 +418,10 @@ mod tests {
             let h = heads(&board);
             let mut first_four: Vec<(i32, i32)> = h[..4].to_vec();
             first_four.sort_unstable();
-            assert_eq!(first_four, corners, "seed {seed}: first four are the corners");
+            assert_eq!(
+                first_four, corners,
+                "seed {seed}: first four are the corners"
+            );
             assert_eq!(h[4], (9, 9), "seed {seed}");
             assert_eq!(h[5], (9, 13), "seed {seed}");
 
@@ -552,10 +566,16 @@ mod tests {
                 board.turn = turn;
                 let before = board.food.clone();
                 ArcadeMazeMap.post_update_board(&mut board, &s).unwrap();
-                assert!(board.food.len() <= before.len() + 1, "seed {seed} turn {turn}");
+                assert!(
+                    board.food.len() <= before.len() + 1,
+                    "seed {seed} turn {turn}"
+                );
                 if board.food.len() > before.len() {
                     let &added = board.food.last().unwrap();
-                    assert!(candidates.contains(&added), "seed {seed} turn {turn}: {added:?}");
+                    assert!(
+                        candidates.contains(&added),
+                        "seed {seed} turn {turn}: {added:?}"
+                    );
                     assert!(
                         !board.snakes.iter().any(|snake| snake.body.contains(&added)),
                         "seed {seed} turn {turn}: food on a body"
@@ -615,7 +635,10 @@ mod tests {
         let m = ArcadeMazeMap.meta();
         assert_eq!(m.name, "Arcade Maze");
         assert_eq!(m.author, "Battlesnake");
-        assert_eq!(m.description, "Generic arcade maze map with deadly hazard walls.");
+        assert_eq!(
+            m.description,
+            "Generic arcade maze map with deadly hazard walls."
+        );
         assert_eq!(m.version, 1);
         assert_eq!(m.min_players, 1);
         assert_eq!(m.max_players, 6);

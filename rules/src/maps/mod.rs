@@ -679,7 +679,9 @@ mod tests {
                         })
                         .unwrap_or((w, h))
                 };
-                let err = map.setup_board(probe.0, probe.1, &ids, &settings).unwrap_err();
+                let err = map
+                    .setup_board(probe.0, probe.1, &ids, &settings)
+                    .unwrap_err();
                 if map.id() == "solo_maze" {
                     // Go's `SetupBoard` checks the one-snake count
                     // FIRST, so 17 snakes report the map's own text,

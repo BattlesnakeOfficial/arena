@@ -3679,8 +3679,7 @@ fn arcade_maze_fixtures_hold_go_order_and_events() {
     ] {
         let fixture = load_fixture(&dir.join(file));
         for frame in &fixture.frames {
-            let hazards: Vec<Point> =
-                frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
+            let hazards: Vec<Point> = frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
             assert_eq!(
                 hazards, expected_hazards,
                 "{file} frame {}: hazards must be Go's list in exact order",
@@ -3709,13 +3708,22 @@ fn arcade_maze_setup_min_events(dir: &Path) {
     assert_eq!(fixture.frames[0].turn, 0);
     let frame = &fixture.frames[0];
     assert_eq!(frame.snakes.len(), 6);
-    for (snake, head) in frame.snakes.iter().zip(
-        [(4, 7), (14, 7), (4, 17), (14, 17), (9, 9), (9, 13)],
-    ) {
+    for (snake, head) in
+        frame
+            .snakes
+            .iter()
+            .zip([(4, 7), (14, 7), (4, 17), (14, 17), (9, 9), (9, 13)])
+    {
         assert_eq!((snake.body[0].x, snake.body[0].y), head, "{}", snake.id);
         assert_eq!(
             snake.body,
-            vec![PointJson { x: head.0, y: head.1 }; 3],
+            vec![
+                PointJson {
+                    x: head.0,
+                    y: head.1
+                };
+                3
+            ],
             "{}: three stacked head copies",
             snake.id
         );
@@ -3730,8 +3738,11 @@ fn arcade_maze_setup_min_events(dir: &Path) {
 fn arcade_maze_setup_max_events(dir: &Path) {
     let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_max.json"));
     let frame = &fixture.frames[0];
-    let heads: Vec<(i32, i32)> =
-        frame.snakes.iter().map(|s| (s.body[0].x, s.body[0].y)).collect();
+    let heads: Vec<(i32, i32)> = frame
+        .snakes
+        .iter()
+        .map(|s| (s.body[0].x, s.body[0].y))
+        .collect();
     assert_eq!(heads, [(14, 7), (4, 17), (14, 17), (4, 7), (9, 9), (9, 13)]);
 }
 
@@ -3784,7 +3795,11 @@ fn arcade_maze_max_game_events(dir: &Path) {
             .iter()
             .filter(|p| !pair[0].food.contains(p))
             .count();
-        assert_eq!(added, 0, "turn {}: food added under MaxRand at chance 15", pair[1].turn);
+        assert_eq!(
+            added, 0,
+            "turn {}: food added under MaxRand at chance 15",
+            pair[1].turn
+        );
     }
 }
 
