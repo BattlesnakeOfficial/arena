@@ -81,6 +81,9 @@ fn valid_maps() -> String {
 /// | `standard` | `hz_hazard_pits` | Standard (map game) | `standard` | `hz_hazard_pits` |
 /// | `standard` | `healing_pools` | Standard (map game) | `standard` | `healing_pools` |
 /// | `standard` | `sinkholes` | Standard (map game) | `standard` | `sinkholes` |
+/// | `standard` | `hz_castle_wall` | Standard (map game) | `standard` | `hz_castle_wall` |
+/// | `standard` | `hz_castle_wall_lg` | Standard (map game) | `standard` | `hz_castle_wall_lg` |
+/// | `standard` | `hz_castle_wall_xl` | Standard (map game) | `standard` | `hz_castle_wall_xl` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -327,6 +330,33 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "standard".into(),
             wire_map: "sinkholes".into(),
             map: Some("sinkholes"),
+        },
+        // The castle_wall fixed-layout maps (DEV-2148): the standard
+        // ruleset with the map layer driving setup (the map's own size
+        // and player-count refusals, its stacked hazard wall, its
+        // shuffled fixed starts) and per-turn food through DEV-2806's
+        // hook loop (the turn-10 start, one add per turn, the cap).
+        // Go's `SetupBoard` never calls `Meta().Validate` — its size
+        // text is its own — so the CLI's snake-count pre-flight stays
+        // on for these maps (see `validate`). Other game types,
+        // `-g wrapped` included, are DEV-2814.
+        ("standard", Some("hz_castle_wall")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_castle_wall".into(),
+            map: Some("hz_castle_wall"),
+        },
+        ("standard", Some("hz_castle_wall_lg")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_castle_wall_lg".into(),
+            map: Some("hz_castle_wall_lg"),
+        },
+        ("standard", Some("hz_castle_wall_xl")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "hz_castle_wall_xl".into(),
+            map: Some("hz_castle_wall_xl"),
         },
         (g, Some(m))
             if [
@@ -665,10 +695,34 @@ mod tests {
                 "sinkholes",
                 Some("sinkholes"),
             ),
+            (
+                "standard",
+                Some("hz_castle_wall"),
+                GameMode::Standard,
+                "standard",
+                "hz_castle_wall",
+                Some("hz_castle_wall"),
+            ),
+            (
+                "standard",
+                Some("hz_castle_wall_lg"),
+                GameMode::Standard,
+                "standard",
+                "hz_castle_wall_lg",
+                Some("hz_castle_wall_lg"),
+            ),
+            (
+                "standard",
+                Some("hz_castle_wall_xl"),
+                GameMode::Standard,
+                "standard",
+                "hz_castle_wall_xl",
+                Some("hz_castle_wall_xl"),
+            ),
         ];
-        // 32 rows: the table in the plan counts `-m` omitted and the row
+        // 35 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 32);
+        assert_eq!(expected.len(), 35);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -714,6 +768,15 @@ mod tests {
             // game type; DEV-2814 flips these rows.
             ("solo", "sinkholes"),
             ("royale", "sinkholes"),
+            // DEV-2148: castle_wall carries the same DEV-2814 gate.
+            // Rejected until DEV-2814 pairs map-layer maps with every
+            // game type; DEV-2814 flips these rows.
+            ("solo", "hz_castle_wall"),
+            ("royale", "hz_castle_wall_lg"),
+            ("constrictor", "hz_castle_wall_xl"),
+            ("snail_mode", "hz_castle_wall"),
+            ("wrapped", "hz_castle_wall"),
+            ("wrapped_constrictor", "hz_castle_wall_lg"),
             // DEV-2793: grow_box carries the same DEV-2814 gate.
             ("solo", "hz_grow_box"),
             // DEV-2815: expand_box and expand_scatter carry the same
@@ -744,7 +807,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl"
                 ),
                 "{g} {m}: {err}"
             );
@@ -753,8 +816,8 @@ mod tests {
 
     /// Go game types arena doesn't run hit the unknown-value errors — never
     /// a silent standard fallback. A map id as a gametype stays the
-    /// unknown-gametype error; `hz_castle_wall_xl` is still an
-    /// unregistered map.
+    /// unknown-gametype error; `solo_maze` is a Go map still unregistered
+    /// here (until DEV-2800).
     #[test]
     fn unrun_go_gametypes_and_maps_are_rejected() {
         for g in ["hz_rings", "squad"] {
@@ -771,12 +834,7 @@ mod tests {
                 "{g}: {err}"
             );
         }
-        for m in [
-            "hz_castle_wall_xl",
-            "wrapped",
-            "wrapped_constrictor",
-            "islands",
-        ] {
+        for m in ["solo_maze", "wrapped", "wrapped_constrictor", "islands"] {
             let err = resolve_mode("standard", Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
@@ -788,7 +846,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl"
                 ),
                 "{m}: {err}"
             );
@@ -797,11 +855,11 @@ mod tests {
 
     /// An unregistered map is a pure map error, never a pair error:
     /// the message names the map, lists the valid maps, and never says
-    /// "game type" (both sides of that assertion). `hz_castle_wall_xl`
-    /// is a Go map still unregistered here.
+    /// "game type" (both sides of that assertion). `solo_maze` is a
+    /// Go map still unregistered here (until DEV-2800).
     #[test]
     fn unregistered_map_is_a_map_error_not_a_pair_error() {
-        for (g, m) in [("standard", "hz_castle_wall_xl"), ("royale", "wrapped")] {
+        for (g, m) in [("standard", "solo_maze"), ("royale", "wrapped")] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
@@ -813,7 +871,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl"
                 ),
                 "{g} {m}: {err}"
             );
@@ -830,7 +888,7 @@ mod tests {
             "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns, hz_spiral, hz_scatter, \
              hz_grow_box, hz_expand_box, hz_expand_scatter, hz_rivers_bridges, \
              hz_rivers_bridges_lg, hz_rivers_bridges_xl, \
-             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes"
+             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl"
         );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
         let ids = rules::maps::ids();
@@ -856,14 +914,17 @@ mod tests {
                 "hz_islands_bridges_lg",
                 "hz_hazard_pits",
                 "healing_pools",
-                "sinkholes"
+                "sinkholes",
+                "hz_castle_wall",
+                "hz_castle_wall_lg",
+                "hz_castle_wall_xl"
             ]
         );
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate map IDs");
     }
 
-    /// The fifteen map-game rows' `map` values round-trip through the
+    /// The map-game rows' `map` values round-trip through the
     /// registry: the row's literal can't be a typo'd id — `get_map`
     /// finds it and its own `id()` matches (pins the row literal at the
     /// unit level).
@@ -886,6 +947,9 @@ mod tests {
             "hz_hazard_pits",
             "healing_pools",
             "sinkholes",
+            "hz_castle_wall",
+            "hz_castle_wall_lg",
+            "hz_castle_wall_xl",
         ] {
             let r = resolve("standard", Some(id));
             assert_eq!(r.map, Some(id), "{id}");
