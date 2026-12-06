@@ -567,14 +567,20 @@ pub(crate) fn setup_castle_wall_board(
 ) -> Result<BoardState, RulesError> {
     // The size check first, Go's order: each castle_wall map has
     // exactly one fixed size and its own hand-written text
-    // ("... on a 11x11 board", singular, lowercase "x").
+    // ("... on a 11x11 board", singular, lowercase "x"). The fixed
+    // size is extracted up front so the impossible non-Fixed arm is
+    // an error, not a panic: all three callers are `Fixed`, but the
+    // `pub(crate)` family function must not take down the process on
+    // a future caller's metadata.
+    let (expected_w, expected_h) = match meta.board_sizes {
+        BoardSizes::Fixed(sizes) => sizes[0],
+        BoardSizes::Any | BoardSizes::Odd { .. } => {
+            return Err(RulesError::Ruleset(
+                "castle_wall maps have a single fixed board size".to_string(),
+            ));
+        }
+    };
     if !meta.board_sizes.is_allowable(width, height) {
-        let (expected_w, expected_h) = match meta.board_sizes {
-            BoardSizes::Fixed(sizes) => sizes[0],
-            BoardSizes::Any | BoardSizes::Odd { .. } => {
-                unreachable!("castle_wall maps have a single fixed board size")
-            }
-        };
         return Err(RulesError::Ruleset(format!(
             "This map can only be played on a {expected_w}x{expected_h} board"
         )));
@@ -1671,9 +1677,11 @@ mod tests {
     }
 
     /// One rule per row: a candidate 4-adjacent to a live head is
-    /// skipped; on existing food is skipped; 4-adjacent to existing
-    /// food is skipped; ON a stacked hazard is NOT skipped (hazards
-    /// are ignored) (rand: Min).
+    /// skipped; the adjacency looks at the HEAD only (a non-head body
+    /// cell next to a candidate does not block); an eliminated
+    /// snake's head still blocks; a candidate on existing food is
+    /// skipped; 4-adjacent to existing food is skipped; ON a stacked
+    /// hazard is NOT skipped (hazards are ignored) (rand: Min).
     #[test]
     fn post_update_avoids_heads_and_food() {
         let settings = go_test_settings();
@@ -1689,6 +1697,42 @@ mod tests {
             .post_update_board(&mut board, &settings)
             .unwrap();
         assert_eq!(board.food, vec![Point::new(5, 2)]);
+
+        // Adjacency is head-only: the head (1,4) sits at manhattan 2
+        // from (2,5), so the non-head body cell (2,4) next to (2,5)
+        // must NOT block it (Go tests `i == 0` only).
+        let mut board = board_at(11, 11, 10);
+        board.snakes = vec![crate::test_utils::make_snake(
+            "s0",
+            &[(1, 4), (2, 4), (3, 4)],
+            100,
+        )];
+        CastleWallMediumHazardsMap
+            .post_update_board(&mut board, &settings)
+            .unwrap();
+        assert_eq!(
+            board.food,
+            vec![Point::new(2, 5)],
+            "a non-head body cell adjacent to (2,5) does not block it"
+        );
+
+        // An eliminated snake's head still blocks: (2,4) is
+        // 4-adjacent to (2,5) and the body never covers (2,5), so
+        // only the dead head's adjacency rejects it (Go iterates all
+        // snakes with no elimination filter).
+        let mut board = board_at(11, 11, 10);
+        let mut dead = crate::test_utils::make_snake("s0", &[(2, 4), (2, 3), (2, 2)], 0);
+        dead.eliminated_cause = EliminationCause::Hazard;
+        dead.eliminated_on_turn = 9;
+        board.snakes = vec![dead];
+        CastleWallMediumHazardsMap
+            .post_update_board(&mut board, &settings)
+            .unwrap();
+        assert_eq!(
+            board.food,
+            vec![Point::new(5, 2)],
+            "the eliminated head (2,4) blocks (2,5); the next candidate is chosen"
+        );
 
         // A candidate on existing food is skipped.
         let mut board = board_at(11, 11, 10);
