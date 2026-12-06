@@ -177,14 +177,28 @@ async fn request_link_is_enumeration_safe(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(row.user_id, known);
-    // The typed identifier never persists anywhere.
+    // The typed identifier never persists anywhere: recovery_attempts has
+    // no identifier column, and each validated POST writes exactly one
+    // 'request' row that is never tied to an account.
     let attempts: i64 = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts WHERE user_id IS NULL"#,
     )
     .fetch_one(fx.db())
     .await
     .unwrap();
-    assert_eq!(attempts, 0, "no XFF → no ip rows; identifier never stored");
+    assert_eq!(attempts, 4, "one account-less 'request' row per POST");
+    // No XFF → no client IP → no ip_hash stored; only the eligible
+    // account's email wrote a 'sent' row.
+    let (request_rows, sent_rows): (i64, i64) = sqlx::query!(
+        r#"SELECT
+            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'request' AND ip_hash IS NOT NULL) AS "request_rows!",
+            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'sent' AND user_id IS NOT NULL) AS "sent_rows!""#,
+    )
+    .fetch_one(fx.db())
+    .await
+    .map(|row| (row.request_rows, row.sent_rows))
+    .unwrap();
+    assert_eq!((request_rows, sent_rows), (0, 1));
 }
 
 #[sqlx::test(migrations = "../migrations")]
