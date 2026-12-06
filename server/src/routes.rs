@@ -324,6 +324,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/recover/cancel", post(recovery::recovery_cancel))
         .route("/settings/security", get(security::security_page))
         .route(
+            "/settings/security/github/link",
+            post(github_auth::github_link_start),
+        )
+        .route(
+            "/settings/security/github/unlink",
+            post(security::github_unlink),
+        )
+        .route(
             "/settings/security/passkeys/start",
             post(security::register_start),
         )
