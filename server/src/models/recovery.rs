@@ -26,7 +26,10 @@ pub const RECOVERY_TOKEN_TTL_MINUTES: i64 = 15;
 /// The restricted recovery session window (a superset of the token TTL so
 /// the WebAuthn ceremony has room after the link is redeemed).
 pub const RECOVERY_SESSION_MINUTES: i64 = 30;
-/// Recovery link requests per IP per hour.
+/// Recovery link requests per IP per hour. This trusts the LB only with
+/// INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER (infrastructure
+/// gcp/terraform/arena.tf, DEV-2910); the global cap backs it up if
+/// widened ingress makes XFF attacker-controlled again.
 pub const MAX_RECOVERY_PER_IP_PER_HOUR: i64 = 10;
 /// At most one recovery email per account per this many minutes. Bounded
 /// by `RECOVERY_TOKEN_TTL_MINUTES` by design: tokens are minted at
@@ -185,19 +188,29 @@ pub async fn find_recovery_targets(
         .collect())
 }
 
+/// Counts for one validated request, including the just-recorded row.
+#[derive(Debug)]
+pub struct RecoveryAttemptCounts {
+    pub by_ip: i64,
+    pub global: i64,
+}
+
 /// Record ONE `request` row for this validated POST — the per-IP charge;
 /// `ip_hash` is the salted digest when a client IP is known and NULL
-/// otherwise — then count `request` rows for that IP in the trailing hour,
-/// including this one, so callers reject when the count is strictly
+/// otherwise — then count `request` rows globally and for that IP in the
+/// trailing hour, including this one, so callers reject when the count is strictly
 /// greater than [`MAX_RECOVERY_PER_IP_PER_HOUR`]. Record-before-check
 /// keeps the per-IP cap race-safe: a hammering IP never earns extra
 /// requests, and refused requests still spend budget. A NULL ip records
-/// the row (exactly one per validated POST) but never matches the count —
+/// the row (exactly one per validated POST) globally but never matches by IP —
 /// a NULL bind never equals a stored hash. There is deliberately NO
 /// per-account request budget: refused requests carry no per-account
 /// state (that was the lockout bug), so per-account abuse control is the
 /// [`sent_recently`] spacing rule on emails actually enqueued.
-pub async fn record_and_count_requests(pool: &sqlx::PgPool, ip: Option<&str>) -> cja::Result<i64> {
+pub async fn record_and_count_requests(
+    pool: &sqlx::PgPool,
+    ip: Option<&str>,
+) -> cja::Result<RecoveryAttemptCounts> {
     let ip_hash = ip.map(hash_ip);
     sqlx::query!(
         "INSERT INTO recovery_attempts (kind, ip_hash, user_id) VALUES ('request', $1, NULL)",
@@ -219,7 +232,15 @@ pub async fn record_and_count_requests(pool: &sqlx::PgPool, ip: Option<&str>) ->
     .await
     .wrap_err("Failed to count recovery requests by IP")?;
 
-    Ok(by_ip)
+    let global = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "global!" FROM recovery_attempts
+           WHERE kind = 'request' AND attempted_at > NOW() - INTERVAL '1 hour'"#,
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count global recovery requests")?;
+
+    Ok(RecoveryAttemptCounts { by_ip, global })
 }
 
 /// Whether a recovery email was enqueued for `user_id` within the resend
@@ -630,27 +651,54 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
+    async fn global_request_count_excludes_sent_rows_and_slides(pool: PgPool) -> cja::Result<()> {
+        assert_eq!(
+            record_and_count_requests(&pool, Some("203.0.113.1"))
+                .await?
+                .global,
+            1
+        );
+        let counts = record_and_count_requests(&pool, Some("198.51.100.2")).await?;
+        assert_eq!((counts.global, counts.by_ip), (2, 1));
+        let user = recoverable_user(&pool, "global-sent", "global-sent@example.com").await?;
+        let mut connection = pool.acquire().await?;
+        record_sent(&mut connection, user).await?;
+        drop(connection);
+        sqlx::query("UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours' WHERE ip_hash = $1")
+            .bind(hash_ip("203.0.113.1")).execute(&pool).await?;
+        let counts = record_and_count_requests(&pool, None).await?;
+        assert_eq!((counts.global, counts.by_ip), (2, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
     async fn requests_record_one_row_per_post_and_count_by_ip(pool: PgPool) -> cja::Result<()> {
         // One row per request, counted by IP — the request is the charge,
         // not the accounts it resolves to (there is no per-account request
         // budget: that was the lockout bug).
         assert_eq!(
-            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            record_and_count_requests(&pool, Some("203.0.113.10"))
+                .await?
+                .by_ip,
             1
         );
         assert_eq!(
-            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            record_and_count_requests(&pool, Some("203.0.113.10"))
+                .await?
+                .by_ip,
             2
         );
         // By-IP isolation.
         assert_eq!(
-            record_and_count_requests(&pool, Some("198.51.100.1")).await?,
+            record_and_count_requests(&pool, Some("198.51.100.1"))
+                .await?
+                .by_ip,
             1
         );
         // NULL ip: the row is still recorded (exactly one per validated
         // POST) but never matches the count — a NULL bind never equals a
         // stored hash.
-        assert_eq!(record_and_count_requests(&pool, None).await?, 0);
+        assert_eq!(record_and_count_requests(&pool, None).await?.by_ip, 0);
         assert_eq!(request_row_count(&pool).await?, 4);
 
         // 'sent' rows never count as requests.
@@ -659,7 +707,9 @@ mod tests {
         record_sent(&mut connection, a).await?;
         drop(connection);
         assert_eq!(
-            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            record_and_count_requests(&pool, Some("203.0.113.10"))
+                .await?
+                .by_ip,
             3
         );
 
@@ -673,11 +723,13 @@ mod tests {
         .execute(&pool)
         .await?;
         assert_eq!(
-            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            record_and_count_requests(&pool, Some("203.0.113.10"))
+                .await?
+                .by_ip,
             1
         );
         // A NULL-ip request row (2 hours old) still never matches.
-        assert_eq!(record_and_count_requests(&pool, None).await?, 0);
+        assert_eq!(record_and_count_requests(&pool, None).await?.by_ip, 0);
         Ok(())
     }
 

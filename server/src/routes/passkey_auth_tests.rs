@@ -40,7 +40,10 @@ pub(super) struct Fx {
 
 impl Fx {
     pub fn new(pool: PgPool) -> Self {
-        let state = AppState::test_from_pool(pool);
+        Self::with_state(AppState::test_from_pool(pool))
+    }
+
+    pub fn with_state(state: AppState) -> Self {
         let app = crate::routes::routes(state.clone())
             .expect("asset router")
             .into_router();

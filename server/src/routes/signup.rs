@@ -104,17 +104,13 @@ pub struct SignupStartRequest {
     pub email: String,
 }
 
-/// The trustworthy client IP from `X-Forwarded-For` (committed design):
-/// the SECOND-TO-LAST NON-BLANK entry when ≥2 entries (on prod's LB path —
-/// custom domain → Google external LB → Cloud Run — the LB appends the
-/// real client IP and the Cloud Run frontend appends another entry, so the
-/// last entry is one shared Google-internal address); the only entry when
-/// exactly 1 (direct-exposure fallback); `None` when absent/blank or when
-/// every entry is blank. Blank entries (empty/whitespace-only) are
-/// filtered before indexing so a stray comma can never select one. On the
-/// public `*.run.app` path XFF is attacker-controlled, so the by-IP
-/// bucket is best-effort there — the per-email 24h cap is the
-/// key-independent bound.
+/// The second-to-last non-blank XFF entry is the LB-appended real client
+/// IP when arena's Cloud Run ingress is INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER
+/// (infrastructure gcp/terraform/arena.tf, DEV-2910), closing the *.run.app
+/// path. The Cloud Run frontend appends the last entry. If ingress is ever
+/// widened again, XFF is attacker-controlled and the by-IP cap is bypassable;
+/// the Postgres global cap is the backstop. A single entry is returned as-is
+/// for direct-exposure tests/dev; absent or all-blank headers return None.
 pub(crate) fn client_ip(headers: &HeaderMap) -> Option<String> {
     let header = headers.get("x-forwarded-for")?.to_str().ok()?.trim();
     if header.is_empty() {
@@ -184,15 +180,34 @@ pub async fn passkey_start(
     }
 
     // Record-before-check, rejected attempts still count (same pattern as
-    // the other attempt tables). The per-email 24h cap is the
-    // key-independent bound; the by-IP hour cap is best-effort on the
-    // attacker-controlled XFF path.
+    // the other attempt tables). The by-IP cap trusts the LB with
+    // INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER (infrastructure
+    // gcp/terraform/arena.tf, DEV-2910); the global cap is the backstop
+    // if widened ingress ever makes XFF attacker-controlled again.
     let counts = rate_limit::record_and_count_signup_attempts(
         &state.db,
         client_ip(&headers).as_deref(),
         email,
     )
     .await?;
+    let limit = state.config.signup_global_max_per_hour;
+    if counts.global > limit {
+        tracing::warn!(
+            event_type = "signup_global_cap",
+            count = counts.global,
+            limit,
+            "Signup start refused by global cap"
+        );
+        match rate_limit::claim_global_cap_alert(&state.db, "signup").await {
+            Ok(true) => state.discord.notify_global_cap_tripped("signup", limit),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "Failed to claim signup global-cap alert"),
+        }
+        return Ok(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Signups are temporarily paused — please try again later.",
+        ));
+    }
     if counts.by_ip > MAX_SIGNUPS_PER_IP_PER_HOUR || counts.by_email > MAX_SIGNUPS_PER_EMAIL_PER_DAY
     {
         return Ok(json_error(

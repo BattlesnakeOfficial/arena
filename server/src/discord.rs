@@ -81,6 +81,18 @@ impl DiscordNotifier {
         Ok(())
     }
 
+    /// Notify that a global cap tripped. Labels are static, with no caller
+    /// identifiers; failures are logged without affecting the refused request.
+    pub fn notify_global_cap_tripped(&self, what: &str, limit: i64) {
+        let message = global_cap_message(what, limit);
+        let notifier = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = notifier.send(&message).await {
+                tracing::warn!(error = %e, "Failed to send Discord global-cap notification");
+            }
+        });
+    }
+
     /// Notify that a new user signed up via GitHub OAuth. Fire-and-forget:
     /// runs in a spawned task, failures are logged, never propagated.
     pub fn notify_user_signup(&self, username: &str) {
@@ -131,6 +143,12 @@ fn truncated(name: &str) -> String {
         let cut: String = name.chars().take(MAX_NAME_CHARS).collect();
         format!("{cut}…")
     }
+}
+
+fn global_cap_message(what: &str, limit: i64) -> String {
+    format!(
+        "⚠️ Global {what} cap tripped: more than {limit} in the last hour; new requests are being refused."
+    )
 }
 
 fn user_signup_message(username: &str) -> String {
@@ -311,6 +329,21 @@ mod tests {
         let notifier = configured_notifier(server.uri()).await;
         let err = notifier.send("test").await.unwrap_err();
         assert!(err.to_string().contains("429"));
+    }
+
+    #[test]
+    fn global_cap_message_has_only_label_and_limit() {
+        for what in ["signup", "recovery"] {
+            let message = global_cap_message(what, 600);
+            assert_eq!(
+                message,
+                format!(
+                    "⚠️ Global {what} cap tripped: more than 600 in the last hour; new requests are being refused."
+                )
+            );
+            assert!(!message.contains("run.app"));
+            assert!(!message.contains('@'));
+        }
     }
 
     #[test]

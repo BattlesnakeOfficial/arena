@@ -1338,3 +1338,149 @@ async fn recovery_start_caps_exclude_credentials(pool: PgPool) {
         "{excluded:?}"
     );
 }
+
+fn global_cap_state(pool: PgPool, limit: i64) -> crate::state::AppState {
+    let mut state = crate::state::AppState::test_from_pool(pool);
+    let mut config = (*state.config).clone();
+    config.signup_global_max_per_hour = limit;
+    state.config = std::sync::Arc::new(config);
+    state
+}
+
+async fn assert_global_refusal(response: axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = body_string(response).await;
+    assert!(
+        body.contains("Too many recovery requests right now — try again later."),
+        "{body}"
+    );
+    assert!(body.contains(r#"action="/recover""#), "{body}");
+    assert!(!body.contains("Check your email"), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn recovery_global_cap_ignores_xff_and_identifier(pool: PgPool) {
+    let fx = Fx::with_state(global_cap_state(pool, 5));
+    let session_id = fx.anonymous_session().await;
+    let allowed = seed_recoverable(fx.db(), "global-allowed", "allowed@example.com").await;
+    let refused = seed_recoverable(fx.db(), "global-refused", "refused@example.com").await;
+    for n in 1..=5 {
+        let identifier = if n == 1 {
+            "global-allowed".to_string()
+        } else {
+            format!("unknown-{n}@example.com")
+        };
+        let response = request_link_from_ip(
+            &fx,
+            session_id,
+            &identifier,
+            &format!("10.0.0.{n}, 10.1.0.{n}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_notice_page(&body_string(response).await);
+    }
+    assert_eq!(user_recovery_count(&fx, allowed).await, 1);
+    assert_global_refusal(
+        request_link_from_ip(&fx, session_id, "global-refused", "10.0.0.6, 10.1.0.6").await,
+    )
+    .await;
+    assert_global_refusal(request_link(&fx, session_id, "refused@example.com").await).await;
+    assert_eq!(user_recovery_count(&fx, refused).await, 0);
+    assert_eq!(notification_count(&fx, "passkey_recovery").await, 1);
+    let emails: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_emails")
+        .fetch_one(fx.db())
+        .await
+        .unwrap();
+    assert_eq!(emails, 1);
+    let requests: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'request'")
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(requests, 7);
+    let null_ip: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'request' AND ip_hash IS NULL",
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(null_ip, 1);
+    let sent: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'sent'")
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(sent, 1);
+}
+
+async fn wait_for_webhooks(mock: &wiremock::MockServer, expected: usize) -> Vec<wiremock::Request> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let requests = mock.received_requests().await.unwrap();
+            if requests.len() >= expected {
+                return requests;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("spawned Discord send completed")
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn recovery_global_cap_alerts_once_without_pii(pool: PgPool) {
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    let mut state = global_cap_state(pool, 1);
+    state.discord = crate::discord::DiscordNotifier::new(
+        Some(crate::discord::test_webhook_url(&mock.uri()).await),
+        reqwest::Client::new(),
+    );
+    let fx = Fx::with_state(state);
+    let session_id = fx.anonymous_session().await;
+    let response = request_link_from_ip(
+        &fx,
+        session_id,
+        "leak-check-1@example.com",
+        "10.0.0.1, 10.1.0.1",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_notice_page(&body_string(response).await);
+    for n in 2..=4 {
+        assert_global_refusal(
+            request_link_from_ip(
+                &fx,
+                session_id,
+                &format!("leak-check-{n}@example.com"),
+                &format!("10.0.0.{n}, 10.1.0.{n}"),
+            )
+            .await,
+        )
+        .await;
+    }
+    wait_for_webhooks(&mock, 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let requests = mock.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let payload: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        payload["content"],
+        "⚠️ Global recovery cap tripped: more than 1 in the last hour; new requests are being refused."
+    );
+    let body = String::from_utf8_lossy(&requests[0].body);
+    for secret in ["leak-check", "@example.com", "10.0.0.", "10.1.0."] {
+        assert!(!body.contains(secret), "{body}");
+    }
+    sqlx::query("DELETE FROM global_cap_alerts WHERE kind = 'recovery'")
+        .execute(fx.db())
+        .await
+        .unwrap();
+    assert_global_refusal(request_link(&fx, session_id, "leak-check-next@example.com").await).await;
+    assert_eq!(wait_for_webhooks(&mock, 2).await.len(), 2);
+}
