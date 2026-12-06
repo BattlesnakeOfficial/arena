@@ -971,6 +971,11 @@ mod run_game_tests {
             (("standard", Some("hz_castle_wall")), 2, 25, 11),
             (("standard", Some("hz_castle_wall_lg")), 2, 25, 19),
             (("standard", Some("hz_castle_wall_xl")), 2, 25, 25),
+            // The solo_maze map game (DEV-2800): one snake, always-up —
+            // it walks up its maze column through hazards and leaves
+            // the board within about ten turns per level unless it eats
+            // on the way.
+            (("standard", Some("solo_maze")), 1, 25, 11),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -2355,6 +2360,40 @@ mod run_game_tests {
             let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
                 .expect("reconstruction builds");
             let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
+        // The solo_maze map (DEV-2800) at 11x11 with ONE snake through
+        // the real `run_game` path: the map's own post hook is the only
+        // food source and the only level-up trigger (no food → a bigger
+        // maze), so the frames match the independently driven hook loop
+        // only if the CLI never routes map games through the engine's
+        // `spawn_food` (whose food would land from turn 1 and prevent
+        // every level-up). Default settings: the square-walking snake
+        // crosses maze walls at 14 damage a turn, so the game ends early
+        // — self-consistency of both loops is what is asserted, exactly
+        // like the castle medium/lg rows.
+        {
+            let map_id = "solo_maze";
+            let server = square_walk_server().await;
+            let urls = vec![server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A"]);
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) =
+                reconstruct_map_game(cfg.seed, map, &cfg, &["A"]).expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            assert_eq!(snake_ids.len(), 1);
             let driven = drive_hook_loop_independently(
                 &mut game,
                 map,

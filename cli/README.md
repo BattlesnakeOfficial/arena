@@ -86,9 +86,9 @@ With `--browser`, Chrome and other Chromium browsers ask once: "board.battlesnak
 - Game types (`-g`): `standard`, `solo`, `royale`, `constrictor`, `snail_mode`, `wrapped`, `wrapped_constrictor`
 - Board sizes: any `-W`/`-H` (snake placement follows the Go rules: fixed on square boards 7 wide and up, distributed for 9–16 snakes on square boards 11 wide and up, random otherwise; more than 16 snakes or more than 8 on square boards under 7 wide exit 1)
 - Snakes: 1 to 16
-- Maps (`-m`): `standard`, `royale`, `empty`, `snail_mode`, `hz_inner_wall`, `hz_rings`, `hz_columns`, `hz_spiral`, `hz_scatter`, `hz_grow_box`, `hz_expand_box`, `hz_expand_scatter`, `hz_rivers_bridges`, `hz_rivers_bridges_lg`, `hz_rivers_bridges_xl`, `hz_islands_bridges`, `hz_islands_bridges_lg`, `hz_hazard_pits`, `healing_pools`, `sinkholes`, `hz_castle_wall`, `hz_castle_wall_lg`, `hz_castle_wall_xl`
+- Maps (`-m`): `standard`, `royale`, `empty`, `snail_mode`, `hz_inner_wall`, `hz_rings`, `hz_columns`, `hz_spiral`, `hz_scatter`, `hz_grow_box`, `hz_expand_box`, `hz_expand_scatter`, `hz_rivers_bridges`, `hz_rivers_bridges_lg`, `hz_rivers_bridges_xl`, `hz_islands_bridges`, `hz_islands_bridges_lg`, `hz_hazard_pits`, `healing_pools`, `sinkholes`, `hz_castle_wall`, `hz_castle_wall_lg`, `hz_castle_wall_xl`, `solo_maze`
 
-Not ported yet: the remaining 2 maps from the Go CLI. More than 16 snakes isn't supported by the Go rules either.
+Not ported yet: the remaining map from the Go CLI. More than 16 snakes isn't supported by the Go rules either.
 
 `-m healing_pools --hazardDamagePerTurn -10` makes the map's pools heal
 (a negative hazard damage; health caps at 100); one pool disappears every
