@@ -70,6 +70,7 @@
 //! test `rules/tests/map_fixtures.rs` drives this layer in Go's order
 //! against those fixtures.
 
+pub mod castle_wall;
 pub mod empty;
 pub mod hazard_pits;
 pub mod hazards;
