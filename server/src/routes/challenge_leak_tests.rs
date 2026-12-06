@@ -287,3 +287,344 @@ async fn api_challenge_start_404s_before_release(db: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, "Challenge not found");
 }
+
+// ---------------------------------------------------------------------------
+// DEV-2868: clear share pages — release gates and needle sweeps
+// ---------------------------------------------------------------------------
+
+use crate::components::flash::Flash;
+use crate::components::page_factory::PageFactory;
+
+fn clear_page_factory() -> PageFactory {
+    PageFactory {
+        flash: Flash {
+            message: None,
+            flash_type: None,
+        },
+        user: None,
+        path: "/challenges".to_string(),
+        base_url: "http://localhost:3000".to_string(),
+        unread_count: None,
+    }
+}
+
+fn clear_browser_headers() -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::USER_AGENT,
+        axum::http::HeaderValue::from_static(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        ),
+    );
+    headers
+}
+
+async fn clear_leak_user(db: &sqlx::PgPool, n: i64) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+        .bind(format!("clear-leak-{n}"))
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn clear_leak_snake(db: &sqlx::PgPool, owner: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, $2, 'https://example.com') RETURNING battlesnake_id",
+    )
+    .bind(owner)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn clear_leak_game(db: &sqlx::PgPool) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO games (board_size, game_type, status, finished_at) VALUES ('11x11', 'Standard', 'finished', NOW()) RETURNING game_id",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// A base clear per challenge def, all pointing at the game — clear rows
+/// seeded for scheduled defs, impossible via awarding (that's the
+/// defense-in-depth proof).
+async fn clear_leak_base_clears(
+    db: &sqlx::PgPool,
+    owner: Uuid,
+    snake: Uuid,
+    game: Uuid,
+) -> std::collections::HashMap<String, Uuid> {
+    let mut clears = std::collections::HashMap::new();
+    for def in crate::customizations::challenges::production_registry() {
+        let clear_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO challenge_clears (user_id, challenge, tier, battlesnake_id, game_id, turn_number, earned_at)
+             VALUES ($1, $2, 'base', $3, $4, 30, TIMESTAMPTZ '2027-01-02 12:00:00+00')
+             RETURNING challenge_clear_id",
+        )
+        .bind(owner)
+        .bind(def.slug)
+        .bind(snake)
+        .bind(game)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        clears.insert(def.slug.to_string(), clear_id);
+    }
+    clears
+}
+
+/// A rendered clip row + stored bytes: the clip route must still 404
+/// pre-release (the def-live gate fires before the rendered check).
+async fn clear_leak_rendered_clip(state: &AppState, clear_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO clips (source, challenge_clear_id, status, byte_size, render_ms, rendered_at)
+         VALUES ('challenge', $1, 'rendered', 1000, 10, NOW())",
+    )
+    .bind(clear_id)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let path = format!("clips/challenges/{clear_id}.gif");
+    state
+        .object_store
+        .put(&path, b"GIF89a-clear-leak".to_vec())
+        .await
+        .unwrap();
+}
+
+/// DEV-2868 hard rule: with clear rows seeded for scheduled defs, every
+/// share surface 404s before the def's release — byte-identical to a
+/// made-up slug — and serves at release.
+#[sqlx::test(migrations = "../migrations")]
+async fn clear_share_routes_404_before_release_and_live_at_release(db: PgPool) {
+    crate::test_capture::Capture::shared();
+    let state = AppState::test_from_pool(db.clone());
+    let registry = crate::customizations::challenges::production_registry();
+    let owner = clear_leak_user(&db, 1).await;
+    let snake = clear_leak_snake(&db, owner, "clear leak snake").await;
+    let game = clear_leak_game(&db).await;
+    sqlx::query(
+        "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement) VALUES ($1, $2, 1)",
+    )
+    .bind(game)
+    .bind(snake)
+    .execute(&db)
+    .await
+    .unwrap();
+    let clears = clear_leak_base_clears(&db, owner, snake, game).await;
+    clear_leak_rendered_clip(&state, *clears["survive_box"]).await;
+
+    for def in registry {
+        // Every def here is scheduled; the wall-clock-independent loop
+        // shape keeps this test green after the releases pass.
+        let Some(schedule) = def.release.schedule() else {
+            continue;
+        };
+        // Just inside the teaser window for some defs — a teaser is not
+        // live, the page still 404s.
+        let just_before = schedule.release_at - chrono::Duration::hours(1);
+
+        // Page: 404, byte-equal to the not-a-slug case.
+        let before = crate::routes::clear_share::challenge_clear_page_response(
+            &state,
+            None,
+            registry,
+            just_before,
+            def.slug,
+            "base",
+            &owner.to_string(),
+            &clear_browser_headers(),
+            clear_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(before.status(), StatusCode::NOT_FOUND, "{}", def.slug);
+        let before_body = body_string(before).await;
+        let probe = crate::routes::clear_share::challenge_clear_page_response(
+            &state,
+            None,
+            registry,
+            just_before,
+            "not-a-slug",
+            "base",
+            &owner.to_string(),
+            &clear_browser_headers(),
+            clear_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(probe.status(), StatusCode::NOT_FOUND);
+        let probe_body = body_string(probe).await;
+        assert_eq!(before_body, probe_body, "{}", def.slug);
+
+        // Clip: 404, the rendered row notwithstanding.
+        let clip = crate::routes::clear_share::challenge_clear_clip_response(
+            &state,
+            registry,
+            just_before,
+            def.slug,
+            "base",
+            &owner.to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(clip.status(), StatusCode::NOT_FOUND, "{}", def.slug);
+
+        // Share-action and cta-click: 404.
+        let action = crate::routes::clear_share::challenge_clear_share_action_response(
+            &state,
+            None,
+            registry,
+            just_before,
+            def.slug,
+            "base",
+            &owner.to_string(),
+            "copy",
+        )
+        .await
+        .unwrap();
+        assert_eq!(action, StatusCode::NOT_FOUND, "{}", def.slug);
+        let cta = crate::routes::clear_share::challenge_clear_cta_click_response(
+            &state,
+            registry,
+            just_before,
+            def.slug,
+            "base",
+            &owner.to_string(),
+            "challenge",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cta, StatusCode::NOT_FOUND, "{}", def.slug);
+
+        // OG card: Ok(None), same as a made-up slug.
+        let card = crate::routes::og::challenge_clear_card_response(
+            &state,
+            registry,
+            just_before,
+            def.slug,
+            "base",
+            owner,
+        )
+        .await
+        .unwrap();
+        assert!(card.is_none(), "{}", def.slug);
+        let probe_card = crate::routes::og::challenge_clear_card_response(
+            &state,
+            registry,
+            just_before,
+            "not-a-slug",
+            "base",
+            owner,
+        )
+        .await
+        .unwrap();
+        assert!(probe_card.is_none());
+    }
+
+    // At exactly release_at, survive_box serves everything.
+    let release_at = registry
+        .iter()
+        .find(|def| def.slug == "survive_box")
+        .and_then(|def| def.release.schedule())
+        .expect("survive_box is scheduled")
+        .release_at;
+    let page = crate::routes::clear_share::challenge_clear_page_response(
+        &state,
+        None,
+        registry,
+        release_at,
+        "survive_box",
+        "base",
+        &owner.to_string(),
+        &clear_browser_headers(),
+        clear_page_factory(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let clip = crate::routes::clear_share::challenge_clear_clip_response(
+        &state,
+        registry,
+        release_at,
+        "survive_box",
+        "base",
+        &owner.to_string(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(clip.status(), StatusCode::OK);
+    assert_eq!(clip.headers()[header::CONTENT_TYPE], "image/gif");
+    let clip_body = body_string(clip).await;
+    assert_eq!(clip_body, "GIF89a-clear-leak");
+    let action = crate::routes::clear_share::challenge_clear_share_action_response(
+        &state,
+        None,
+        registry,
+        release_at,
+        "survive_box",
+        "base",
+        &owner.to_string(),
+        "copy",
+    )
+    .await
+    .unwrap();
+    assert_eq!(action, StatusCode::NO_CONTENT);
+    let card = crate::routes::og::challenge_clear_card_response(
+        &state,
+        registry,
+        release_at,
+        "survive_box",
+        "base",
+        owner,
+    )
+    .await
+    .unwrap();
+    assert!(card.is_some());
+}
+
+/// The registry needle sweep (from DEV-2864's tests, generalized): a
+/// page rendered just after its def's release names nothing that is
+/// still unreleased at that instant — across all three registries.
+#[sqlx::test(migrations = "../migrations")]
+async fn clear_share_needle_sweep_after_release(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let registry = crate::customizations::challenges::production_registry();
+    let owner = clear_leak_user(&db, 2).await;
+    let snake = clear_leak_snake(&db, owner, "sweep snake").await;
+    let game = clear_leak_game(&db).await;
+    clear_leak_base_clears(&db, owner, snake, game).await;
+
+    for def in registry {
+        let Some(schedule) = def.release.schedule() else {
+            continue;
+        };
+        let just_after = schedule.release_at + chrono::Duration::hours(1);
+        let page = crate::routes::clear_share::challenge_clear_page_response(
+            &state,
+            None,
+            registry,
+            just_after,
+            def.slug,
+            "base",
+            &owner.to_string(),
+            &clear_browser_headers(),
+            clear_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.status(), StatusCode::OK, "{}", def.slug);
+        let page_body = body_string(page).await;
+        for needle in crate::routes::test_support::unreleased_needles(just_after) {
+            assert!(
+                !page_body.contains(&needle),
+                "{} page at {just_after} leaks {needle:?}",
+                def.slug
+            );
+        }
+        // The sweep isn't vacuous: the page names its own def.
+        assert!(page_body.contains(def.name), "{}", def.slug);
+    }
+}

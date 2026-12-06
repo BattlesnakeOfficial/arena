@@ -15,7 +15,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::{OnceCell, Semaphore};
 use uuid::Uuid;
 
-use crate::customizations::{Head, Tail, achievements::Achievement, challenges::ChallengeDef};
+use crate::customizations::{
+    Head, Tail,
+    achievements::Achievement,
+    challenges::{ChallengeDef, ChallengeTier},
+    moments::{MomentDef, MomentTier},
+    sets::SetDef,
+};
 use arena::design_kit::AssetKind;
 
 use crate::{
@@ -509,6 +515,18 @@ pub fn achievement_card_path(slug: &str, user_id: Uuid) -> String {
     format!("/og/achievements/{slug}/{user_id}.png")
 }
 
+pub fn challenge_clear_card_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/og/challenges/{slug}/{tier}/{user_id}.png")
+}
+
+pub fn moment_clear_card_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/og/moments/{slug}/{tier}/{user_id}.png")
+}
+
+pub fn set_completion_card_path(slug: &str, user_id: Uuid) -> String {
+    format!("/og/sets/{slug}/{user_id}.png")
+}
+
 /// Ratings, records and ladders move every game; an hour is plenty fresh
 /// for a link preview.
 const HOUR: u32 = 60 * 60;
@@ -849,6 +867,263 @@ fn achievement_profile_card(earn: &crate::routes::achievements::EarnView) -> Pro
             color,
             def.head.slug(),
             def.tail.map_or("default", |tail| tail.slug()),
+        ),
+    }
+}
+
+/// The card for one challenge clear, or None when any gate fails
+/// (unknown slug, unreleased def, tier that doesn't exist, no clear).
+/// The card's input is the clear's core only, so no game or opponent
+/// data can render.
+pub(crate) async fn challenge_clear_card_response(
+    state: &AppState,
+    registry: &[ChallengeDef],
+    now: chrono::DateTime<chrono::Utc>,
+    slug: &str,
+    tier: &str,
+    user_id: Uuid,
+) -> ServerResult<Option<ProfileCard>, StatusCode> {
+    let view = crate::routes::clear_share::load_challenge_clear_view(
+        &state.db, registry, now, slug, tier, user_id,
+    )
+    .await
+    .wrap_err("Failed to load challenge clear for social card")?;
+    Ok(view.map(|view| challenge_clear_profile_card(&view)))
+}
+
+/// GET /og/challenges/{slug}/{tier}/{user_id}.png — the share card for
+/// one challenge clear (DEV-2868).
+pub async fn challenge_clear_card(
+    State(state): State<AppState>,
+    Path((slug, tier, file)): Path<(String, String, String)>,
+) -> ServerResult<Response, StatusCode> {
+    let user_id = png_id(&file)?;
+    let card = challenge_clear_card_response(
+        &state,
+        crate::customizations::challenges::production_registry(),
+        chrono::Utc::now(),
+        &slug,
+        &tier,
+        user_id,
+    )
+    .await?;
+    let Some(card) = card else {
+        return Err(not_found());
+    };
+    let bytes = render(move || cards::profile_card(&card)).await?;
+    Ok(png(bytes, HOUR))
+}
+
+fn challenge_clear_profile_card(
+    view: &crate::routes::clear_share::ChallengeClearView<'_>,
+) -> ProfileCard {
+    let def = view.def;
+    let color = view
+        .snake
+        .as_ref()
+        .map_or_else(palette::pink, |snake| snake_color(&snake.color));
+    let subtitle = match &view.snake {
+        Some(snake) => format!("{} · {}", view.owner.public_name(), snake.name),
+        None => format!("Cleared by {}", view.owner.public_name()),
+    };
+    let tier_name = crate::routes::clear_share::challenge_tier_name(def, view.tier);
+    let mut stats = vec![
+        Stat::new("Cleared", view.cleared_at.format("%b %-d, %Y").to_string()),
+        Stat::new("Tier", tier_name.to_string()),
+    ];
+    if let Some(reward) = def.reward {
+        let reward_name = match view.tier {
+            ChallengeTier::Base => reward.head.def().display_name,
+            ChallengeTier::Hard => reward.tail.map_or(reward.head.def().display_name, |tail| {
+                tail.def().display_name
+            }),
+        };
+        stats.push(Stat::new("Reward", reward_name.to_string()));
+    }
+    ProfileCard {
+        kicker: "Challenge".to_string(),
+        title: def.name.to_string(),
+        subtitle,
+        avatar: def
+            .reward
+            .map(|reward| (shape(AssetKind::Head, reward.head.slug()), color)),
+        stats,
+        highlight: None,
+        // The board wears the def's full reward: the head any tier's
+        // owner holds, the tail a hard clear unlocked (reward-less defs
+        // wear the default outfit).
+        board: portrait_board(
+            color,
+            def.reward.map_or("default", |reward| reward.head.slug()),
+            match (def.reward, view.tier) {
+                (Some(reward), ChallengeTier::Hard) => {
+                    reward.tail.map_or("default", |tail| tail.slug())
+                }
+                _ => "default",
+            },
+        ),
+    }
+}
+
+/// The card for one moment clear, or None when any gate fails.
+pub(crate) async fn moment_clear_card_response(
+    state: &AppState,
+    registry: &[MomentDef],
+    now: chrono::DateTime<chrono::Utc>,
+    slug: &str,
+    tier: &str,
+    user_id: Uuid,
+) -> ServerResult<Option<ProfileCard>, StatusCode> {
+    let view = crate::routes::clear_share::load_moment_clear_view(
+        &state.db, registry, now, slug, tier, user_id,
+    )
+    .await
+    .wrap_err("Failed to load moment clear for social card")?;
+    Ok(view.map(|view| moment_clear_profile_card(&view)))
+}
+
+/// GET /og/moments/{slug}/{tier}/{user_id}.png — the share card for one
+/// moment clear (DEV-2868).
+pub async fn moment_clear_card(
+    State(state): State<AppState>,
+    Path((slug, tier, file)): Path<(String, String, String)>,
+) -> ServerResult<Response, StatusCode> {
+    let user_id = png_id(&file)?;
+    let card = moment_clear_card_response(
+        &state,
+        crate::customizations::moments::production_registry(),
+        chrono::Utc::now(),
+        &slug,
+        &tier,
+        user_id,
+    )
+    .await?;
+    let Some(card) = card else {
+        return Err(not_found());
+    };
+    let bytes = render(move || cards::profile_card(&card)).await?;
+    Ok(png(bytes, HOUR))
+}
+
+fn moment_clear_profile_card(
+    view: &crate::routes::clear_share::MomentClearView<'_>,
+) -> ProfileCard {
+    let def = view.def;
+    let color = view
+        .snake
+        .as_ref()
+        .map_or_else(palette::pink, |snake| snake_color(&snake.color));
+    let subtitle = match &view.snake {
+        Some(snake) => format!("{} · {}", view.owner.public_name(), snake.name),
+        None => format!("Earned by {}", view.owner.public_name()),
+    };
+    let tier_name = crate::routes::clear_share::moment_tier_name(def, view.tier);
+    let mut stats = vec![
+        Stat::new("Cleared", view.cleared_at.format("%b %-d, %Y").to_string()),
+        Stat::new("Tier", tier_name.to_string()),
+    ];
+    if let Some(reward) = def.reward {
+        let reward_name = match view.tier {
+            MomentTier::Base => reward.head.def().display_name,
+            MomentTier::Hard => reward.tail.map_or(reward.head.def().display_name, |tail| {
+                tail.def().display_name
+            }),
+        };
+        stats.push(Stat::new("Reward", reward_name.to_string()));
+    }
+    ProfileCard {
+        kicker: "Moment".to_string(),
+        title: def.name.to_string(),
+        subtitle,
+        avatar: def
+            .reward
+            .map(|reward| (shape(AssetKind::Head, reward.head.slug()), color)),
+        stats,
+        highlight: None,
+        // The board wears the def's full reward, like the challenge card.
+        board: portrait_board(
+            color,
+            def.reward.map_or("default", |reward| reward.head.slug()),
+            match (def.reward, view.tier) {
+                (Some(reward), MomentTier::Hard) => {
+                    reward.tail.map_or("default", |tail| tail.slug())
+                }
+                _ => "default",
+            },
+        ),
+    }
+}
+
+/// The card for one set completion, or None when any gate fails (the
+/// gate is the set's OWN release, the award gate — not the DEV-2864
+/// reveal).
+pub(crate) async fn set_completion_card_response(
+    state: &AppState,
+    sets: &[SetDef],
+    challenges: &[ChallengeDef],
+    moments: &[MomentDef],
+    now: chrono::DateTime<chrono::Utc>,
+    slug: &str,
+    user_id: Uuid,
+) -> ServerResult<Option<ProfileCard>, StatusCode> {
+    // Takes all three registries because it delegates to
+    // load_set_clear_view, whose member resolution it then ignores; the
+    // card has no member list.
+    let view = crate::routes::clear_share::load_set_clear_view(
+        &state.db, sets, challenges, moments, now, slug, user_id,
+    )
+    .await
+    .wrap_err("Failed to load set completion for social card")?;
+    Ok(view.map(|view| set_completion_profile_card(&view)))
+}
+
+/// GET /og/sets/{slug}/{user_id}.png — the share card for one set
+/// completion (DEV-2868).
+pub async fn set_completion_card(
+    State(state): State<AppState>,
+    Path((slug, file)): Path<(String, String)>,
+) -> ServerResult<Response, StatusCode> {
+    let user_id = png_id(&file)?;
+    let card = set_completion_card_response(
+        &state,
+        crate::customizations::sets::production_registry(),
+        crate::customizations::challenges::production_registry(),
+        crate::customizations::moments::production_registry(),
+        chrono::Utc::now(),
+        &slug,
+        user_id,
+    )
+    .await?;
+    let Some(card) = card else {
+        return Err(not_found());
+    };
+    let bytes = render(move || cards::profile_card(&card)).await?;
+    Ok(png(bytes, HOUR))
+}
+
+fn set_completion_profile_card(view: &crate::routes::clear_share::SetClearView<'_>) -> ProfileCard {
+    let def = view.def;
+    ProfileCard {
+        kicker: "Set complete".to_string(),
+        title: def.name.to_string(),
+        subtitle: format!("Completed by {}", view.owner.public_name()),
+        // A set clear has no snake: the pink default, like a player card.
+        avatar: Some((
+            shape(AssetKind::Head, def.reward.head.slug()),
+            palette::pink(),
+        )),
+        stats: vec![
+            Stat::new(
+                "Completed",
+                view.completed_at.format("%b %-d, %Y").to_string(),
+            ),
+            Stat::new("Reward", def.reward.head.def().display_name.to_string()),
+        ],
+        highlight: None,
+        board: portrait_board(
+            palette::pink(),
+            def.reward.head.slug(),
+            def.reward.tail.map_or("default", |tail| tail.slug()),
         ),
     }
 }
@@ -2446,5 +2721,363 @@ mod tests {
         assert!(
             crate::customizations::season1_art::svg(AssetKind::Tail, "perfect-frame").is_some()
         );
+    }
+
+    // ------------------------------------------------------------------
+    // DEV-2868: clear/set completion share cards
+    // ------------------------------------------------------------------
+
+    /// 2027-03-01T00:00:00Z — after every Season 1 release.
+    const CLEAR_ALL_LIVE_NOW: chrono::DateTime<chrono::Utc> =
+        crate::customizations::release::utc(1_803_859_200);
+
+    async fn clear_share_user(pool: &PgPool, github_id: i64) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(format!("og-clear-{github_id}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn clear_share_snake(pool: &PgPool, owner: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, $2, 'https://example.com') RETURNING battlesnake_id",
+        )
+        .bind(owner)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_clear_share_challenge_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        challenge: &str,
+        tier: &str,
+        snake: Option<Uuid>,
+    ) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO challenge_clears (user_id, challenge, tier, battlesnake_id, game_id, turn_number, earned_at)
+             VALUES ($1, $2, $3, $4, NULL, 30, TIMESTAMPTZ '2027-01-02 12:00:00+00')
+             RETURNING challenge_clear_id",
+        )
+        .bind(user_id)
+        .bind(challenge)
+        .bind(tier)
+        .bind(snake)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_clear_share_moment_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        moment: &str,
+        tier: &str,
+        snake: Option<Uuid>,
+    ) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO moment_clears (user_id, moment, tier, battlesnake_id, game_id, turn_number, earned_at)
+             VALUES ($1, $2, $3, $4, NULL, 30, TIMESTAMPTZ '2027-01-02 12:00:00+00')
+             RETURNING moment_clear_id",
+        )
+        .bind(user_id)
+        .bind(moment)
+        .bind(tier)
+        .bind(snake)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_clear_share_set_clear(pool: &PgPool, user_id: Uuid, set_slug: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO set_clears (user_id, set_slug, completed_at)
+             VALUES ($1, $2, TIMESTAMPTZ '2027-02-06 12:00:00+00')
+             RETURNING set_clear_id",
+        )
+        .bind(user_id)
+        .bind(set_slug)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn clear_cards_render_and_carry_the_core(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let now = CLEAR_ALL_LIVE_NOW;
+
+        // A challenge base clear with its snake.
+        let owner = clear_share_user(&pool, 2132101).await;
+        let owner_snake = clear_share_snake(&pool, owner, "card clear snake").await;
+        seed_clear_share_challenge_clear(&pool, owner, "survive_box", "base", Some(owner_snake))
+            .await;
+        let card = challenge_clear_card_response(
+            &state,
+            crate::customizations::challenges::production_registry(),
+            now,
+            "survive_box",
+            "base",
+            owner,
+        )
+        .await
+        .unwrap()
+        .expect("card");
+        let challenge_clear_card = card.clone();
+        assert_eq!(card.kicker, "Challenge");
+        assert_eq!(card.title, "Survive the Box");
+        assert_eq!(
+            card.subtitle,
+            format!("og-clear-2132101 · card clear snake")
+        );
+        assert_eq!(
+            stats(&card),
+            [
+                ("Cleared", "Jan 2, 2027"),
+                ("Tier", "Survive 500"),
+                ("Reward", "Survive the Box")
+            ]
+        );
+        assert_eq!(
+            card.avatar.and_then(|(h, _)| h).map(|h| h.file),
+            Some("survive-box")
+        );
+        assert_eq!(card.highlight, None);
+        // The board wears the head (base tier) with the default tail.
+        assert_eq!(
+            card.board.snakes[0].head.map(|h| h.file),
+            Some("survive-box")
+        );
+        assert_eq!(card.board.snakes[0].tail.map(|t| t.file), Some("default"));
+
+        // A snake-less clear: subtitle falls back to "Cleared by …".
+        let snakeless = clear_share_user(&pool, 2132102).await;
+        seed_clear_share_challenge_clear(&pool, snakeless, "survive_box", "base", None).await;
+        let card = challenge_clear_card_response(
+            &state,
+            crate::customizations::challenges::production_registry(),
+            now,
+            "survive_box",
+            "base",
+            snakeless,
+        )
+        .await
+        .unwrap()
+        .expect("card");
+        assert_eq!(card.subtitle, "Cleared by og-clear-2132102");
+
+        // A reward-less def: two stats, no Reward, no avatar.
+        let rewardless = clear_share_user(&pool, 2132103).await;
+        seed_clear_share_challenge_clear(&pool, rewardless, "avoid_walls", "base", None).await;
+        let card = challenge_clear_card_response(
+            &state,
+            crate::customizations::challenges::production_registry(),
+            now,
+            "avoid_walls",
+            "base",
+            rewardless,
+        )
+        .await
+        .unwrap()
+        .expect("card");
+        assert_eq!(
+            stats(&card),
+            [("Cleared", "Jan 2, 2027"), ("Tier", "Avoid Walls")]
+        );
+        assert!(card.avatar.is_none());
+
+        // A hard moment clear: the Reward stat names the tail.
+        let moment_owner = clear_share_user(&pool, 2132104).await;
+        seed_clear_share_moment_clear(&pool, moment_owner, "giant_slayer", "hard", None).await;
+        let card = moment_clear_card_response(
+            &state,
+            crate::customizations::moments::production_registry(),
+            now,
+            "giant_slayer",
+            "hard",
+            moment_owner,
+        )
+        .await
+        .unwrap()
+        .expect("card");
+        let moment_card = card.clone();
+        assert_eq!(card.kicker, "Moment");
+        assert_eq!(card.title, "Giant Slayer");
+        assert_eq!(
+            stats(&card),
+            [
+                ("Cleared", "Jan 2, 2027"),
+                ("Tier", "Slay a snake 20+ longer"),
+                ("Reward", "Giant Slayer")
+            ]
+        );
+        // The board wears the hard-earned tail.
+        assert_eq!(
+            card.board.snakes[0].head.map(|h| h.file),
+            Some("giant-slayer")
+        );
+        assert_eq!(
+            card.board.snakes[0].tail.map(|t| t.file),
+            Some("giant-slayer")
+        );
+
+        // A set completion: pink default board, the set reward head.
+        let set_owner = clear_share_user(&pool, 2132105).await;
+        seed_clear_share_set_clear(&pool, set_owner, "season_1").await;
+        let card = set_completion_card_response(
+            &state,
+            crate::customizations::sets::production_registry(),
+            crate::customizations::challenges::production_registry(),
+            crate::customizations::moments::production_registry(),
+            now,
+            "season_1",
+            set_owner,
+        )
+        .await
+        .unwrap()
+        .expect("card");
+        let set_card = card.clone();
+        assert_eq!(card.kicker, "Set complete");
+        assert_eq!(card.title, "Season One");
+        assert_eq!(card.subtitle, "Completed by og-clear-2132105");
+        assert_eq!(
+            stats(&card),
+            [("Completed", "Feb 6, 2027"), ("Reward", "Season One")]
+        );
+        assert_eq!(
+            card.avatar.and_then(|(h, _)| h).map(|h| h.file),
+            Some("season-one")
+        );
+        assert_eq!(
+            card.board.snakes[0].head.map(|h| h.file),
+            Some("season-one")
+        );
+
+        // Each family's card renders a real 1200x630 PNG at the pinned
+        // instant (the router handlers use the real wall clock, where
+        // these defs are still unreleased — the router-level 404s are
+        // pinned wall-clock-safely in clear_card_png_routes_404_with_no_clear_row).
+        for card in [&challenge_clear_card, &moment_card, &set_card] {
+            let bytes = cards::profile_card(card).unwrap();
+            let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+            let info = decoder.read_info().unwrap();
+            assert_eq!((info.info().width, info.info().height), (1200, 630));
+        }
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn clear_cards_404_on_every_gate(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let now = CLEAR_ALL_LIVE_NOW;
+        let owner = clear_share_user(&pool, 2132111).await;
+        // A clear exists for this owner, so the gates below fail on the
+        // slug/tier/row — not the user.
+        seed_clear_share_challenge_clear(&pool, owner, "survive_box", "base", None).await;
+        seed_clear_share_moment_clear(&pool, owner, "giant_slayer", "base", None).await;
+        seed_clear_share_set_clear(&pool, owner, "starter_ladder").await;
+        let challenges = crate::customizations::challenges::production_registry();
+        let moments = crate::customizations::moments::production_registry();
+        let sets = crate::customizations::sets::production_registry();
+
+        // Unknown slug.
+        assert!(
+            challenge_clear_card_response(&state, challenges, now, "not-a-slug", "base", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            moment_clear_card_response(&state, moments, now, "not-a-slug", "base", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            set_completion_card_response(
+                &state,
+                sets,
+                challenges,
+                moments,
+                now,
+                "not-a-slug",
+                owner
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        // Unreleased at `now` (corners_frame releases Jan 29).
+        let before = crate::customizations::season1::RELEASE_JAN_29 - chrono::Duration::hours(1);
+        assert!(
+            challenge_clear_card_response(
+                &state,
+                challenges,
+                before,
+                "corners_frame",
+                "base",
+                owner
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        // A tier the def doesn't have.
+        assert!(
+            challenge_clear_card_response(&state, challenges, now, "avoid_walls", "hard", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // No clear row for this user (a valid slug, a real tier).
+        assert!(
+            challenge_clear_card_response(&state, challenges, now, "max_snake", "base", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            moment_clear_card_response(&state, moments, now, "clean_sweep", "base", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            set_completion_card_response(&state, sets, challenges, moments, now, "season_1", owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn clear_card_png_routes_404_with_no_clear_row(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        // A random user id at every wall clock: no clear row exists, so
+        // the 404 holds before and after every release (the gates with
+        // pinned instants live in clear_cards_404_on_every_gate).
+        let stranger = Uuid::new_v4();
+        for path in [
+            format!("/og/challenges/survive_box/base/{stranger}.png"),
+            format!("/og/moments/giant_slayer/base/{stranger}.png"),
+            format!("/og/sets/season_1/{stranger}.png"),
+            // A def that is live at every wall clock since 2026-12: the
+            // starter ladder members release Jan 1, so pre-2027 this
+            // still 404s on the release gate; post-release it 404s on
+            // the missing clear row. Either way: 404.
+            format!("/og/challenges/avoid_walls/base/{stranger}.png"),
+            // png_id rejects a malformed id before anything runs.
+            "/og/challenges/survive_box/base/not-a-uuid.png".to_string(),
+            "/og/moments/giant_slayer/base/not-a-uuid.png".to_string(),
+            "/og/sets/season_1/not-a-uuid.png".to_string(),
+        ] {
+            assert_eq!(
+                get(&state, &path).await.status,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
     }
 }

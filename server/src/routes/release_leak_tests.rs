@@ -57,6 +57,25 @@ async fn body(response: Response) -> String {
     .unwrap()
 }
 
+/// POST with a form body: the Form extractor 415s a bodyless POST
+/// before any handler runs, so the made-up-slug POST sweep must
+/// carry the content type (challenge_leak_tests.rs notes the same).
+async fn post_form(state: &AppState, path: &str, body: &str) -> Response {
+    crate::routes::routes(state.clone())
+        .expect("asset router")
+        .into_router()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 /// The strings only a scheduled (teaser or released) item could produce.
 /// None may appear on any player surface with the empty prod registry.
 const NEW_CONTENT: [&str; 8] = [
@@ -180,6 +199,73 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
             &format!("/achievements/not-a-slug/{user_id}/clip.gif"),
             StatusCode::NOT_FOUND,
         ),
+        // DEV-2868 clear-share routes: made-up-slug forms…
+        (
+            &format!("/challenges/not-a-slug/cleared/base/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/challenges/not-a-slug/cleared/base/{user_id}/clip.gif"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/not-a-slug/cleared/base/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/not-a-slug/cleared/base/{user_id}/clip.gif"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/sets/not-a-slug/completed/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/challenges/not-a-slug/base/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/moments/not-a-slug/base/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/sets/not-a-slug/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
+        // …and real-slug/no-clear-row forms (a random uuid has no clear
+        // row at every wall clock).
+        (
+            &format!("/challenges/survive_box/cleared/base/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/challenges/survive_box/cleared/base/{user_id}/clip.gif"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/giant_slayer/cleared/base/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/giant_slayer/cleared/base/{user_id}/clip.gif"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/sets/season_1/completed/{user_id}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/challenges/survive_box/base/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/moments/giant_slayer/base/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/og/sets/season_1/{user_id}.png"),
+            StatusCode::NOT_FOUND,
+        ),
     ] {
         let response = request(&state, None, path).await;
         assert_eq!(response.status(), status, "{path}");
@@ -188,6 +274,37 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
             !text.contains("data-countdown-until") && !text.contains("cz-coming"),
             "{path} leaked teaser markup on a 404"
         );
+    }
+
+    // POST arms (DEV-2868): the share-action and cta-click routes 404
+    // for made-up slugs through the real router, with a form body (a
+    // bodyless POST would 415 before any handler runs, for every slug
+    // alike). Status-only: the POST 404 body is ServerError's bodyless
+    // response — no teaser markup by construction.
+    for path in [
+        format!("/challenges/not-a-slug/cleared/base/{user_id}/share-action"),
+        format!("/moments/not-a-slug/cleared/base/{user_id}/share-action"),
+        format!("/sets/not-a-slug/completed/{user_id}/share-action"),
+    ] {
+        let response = post_form(&state, &path, "channel=copy").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    for (path, form) in [
+        (
+            format!("/challenges/not-a-slug/cleared/base/{user_id}/cta-click"),
+            "cta=challenge",
+        ),
+        (
+            format!("/moments/not-a-slug/cleared/base/{user_id}/cta-click"),
+            "cta=challenge",
+        ),
+        (
+            format!("/sets/not-a-slug/completed/{user_id}/cta-click"),
+            "cta=achievements",
+        ),
+    ] {
+        let response = post_form(&state, &path, form).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
 }
 
@@ -227,4 +344,248 @@ async fn drawer_and_profile_carry_no_new_content(db: PgPool) {
     let profile = body(request(&state, None, "/users/test-user-1677012").await).await;
     assert!(profile.contains("First Win"), "the profile badge renders");
     assert_no_new_content(&profile, "/users/{login}");
+}
+
+// ---------------------------------------------------------------------------
+// DEV-2868: set completion share pages — release gates and needle sweep
+// ---------------------------------------------------------------------------
+
+use crate::components::flash::Flash;
+use crate::components::page_factory::PageFactory;
+
+fn set_page_factory() -> PageFactory {
+    PageFactory {
+        flash: Flash {
+            message: None,
+            flash_type: None,
+        },
+        user: None,
+        path: "/challenges".to_string(),
+        base_url: "http://localhost:3000".to_string(),
+        unread_count: None,
+    }
+}
+
+fn set_browser_headers() -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::USER_AGENT,
+        axum::http::HeaderValue::from_static(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        ),
+    );
+    headers
+}
+
+async fn set_leak_user(db: &sqlx::PgPool, n: i64) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+        .bind(format!("set-clear-leak-{n}"))
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn set_leak_clear(db: &sqlx::PgPool, owner: Uuid, set_slug: &str) {
+    sqlx::query(
+        "INSERT INTO set_clears (user_id, set_slug, completed_at)
+         VALUES ($1, $2, TIMESTAMPTZ '2027-02-06 12:00:00+00')",
+    )
+    .bind(owner)
+    .bind(set_slug)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// DEV-2868 hard rule: the set page's gate is the set's OWN release
+/// (the award gate), not the DEV-2864 `reveal` — a seeded set_clears
+/// row pre-release still 404s, byte-identically to a made-up slug,
+/// even when the set card has long since been revealed.
+#[sqlx::test(migrations = "../migrations")]
+async fn set_share_page_404s_before_set_release_even_when_cleared(db: PgPool) {
+    crate::test_capture::Capture::shared();
+    let state = AppState::test_from_pool(db.clone());
+    let sets = crate::customizations::sets::production_registry();
+    let challenges = crate::customizations::challenges::production_registry();
+    let moments = crate::customizations::moments::production_registry();
+    let owner = set_leak_user(&db, 1).await;
+    set_leak_clear(&db, owner, "season_1").await;
+    set_leak_clear(&db, owner, "starter_ladder").await;
+
+    let season1 = crate::customizations::season1;
+
+    // Before the season_1 award gate (Feb 5): the set card has been
+    // revealed since Jan 1 (DEV-2864), but the share page still 404s —
+    // and byte-identically to a made-up slug.
+    let before_feb = season1::RELEASE_FEB_05 - chrono::Duration::hours(1);
+    let page = crate::routes::clear_share::set_completion_page_response(
+        &state,
+        None,
+        sets,
+        challenges,
+        moments,
+        before_feb,
+        "season_1",
+        &owner.to_string(),
+        &set_browser_headers(),
+        set_page_factory(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    let before_body = body(page).await;
+    let probe = crate::routes::clear_share::set_completion_page_response(
+        &state,
+        None,
+        sets,
+        challenges,
+        moments,
+        before_feb,
+        "not-a-slug",
+        &owner.to_string(),
+        &set_browser_headers(),
+        set_page_factory(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe.status(), StatusCode::NOT_FOUND);
+    let probe_body = body(probe).await;
+    assert_eq!(before_body, probe_body);
+
+    // Share-action and cta-click: 404. OG card: Ok(None).
+    let action = crate::routes::clear_share::set_share_action_response(
+        &state,
+        None,
+        sets,
+        before_feb,
+        "season_1",
+        &owner.to_string(),
+        "copy",
+    )
+    .await
+    .unwrap();
+    assert_eq!(action, StatusCode::NOT_FOUND);
+    let cta = crate::routes::clear_share::set_cta_click_response(
+        &state,
+        sets,
+        before_feb,
+        "season_1",
+        &owner.to_string(),
+        "achievements",
+    )
+    .await
+    .unwrap();
+    assert_eq!(cta, StatusCode::NOT_FOUND);
+    let card = crate::routes::og::set_completion_card_response(
+        &state, sets, challenges, moments, before_feb, "season_1", owner,
+    )
+    .await
+    .unwrap();
+    assert!(card.is_none());
+
+    // starter_ladder before its release (Jan 1): its reveal IS its own
+    // release, so both gates coincide — same 404s.
+    let before_jan = season1::RELEASE_JAN_01 - chrono::Duration::hours(1);
+    let page = crate::routes::clear_share::set_completion_page_response(
+        &state,
+        None,
+        sets,
+        challenges,
+        moments,
+        before_jan,
+        "starter_ladder",
+        &owner.to_string(),
+        &set_browser_headers(),
+        set_page_factory(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
+    let before_body = body(page).await;
+    let probe = crate::routes::clear_share::set_completion_page_response(
+        &state,
+        None,
+        sets,
+        challenges,
+        moments,
+        before_jan,
+        "not-a-slug",
+        &owner.to_string(),
+        &set_browser_headers(),
+        set_page_factory(),
+    )
+    .await
+    .unwrap();
+    let probe_body = body(probe).await;
+    assert_eq!(before_body, probe_body);
+    let card = crate::routes::og::set_completion_card_response(
+        &state,
+        sets,
+        challenges,
+        moments,
+        before_jan,
+        "starter_ladder",
+        owner,
+    )
+    .await
+    .unwrap();
+    assert!(card.is_none());
+
+    // At the respective release_ats: 200.
+    for (slug, at) in [
+        ("starter_ladder", season1::RELEASE_JAN_01),
+        ("season_1", season1::RELEASE_FEB_05),
+    ] {
+        let page = crate::routes::clear_share::set_completion_page_response(
+            &state,
+            None,
+            sets,
+            challenges,
+            moments,
+            at,
+            slug,
+            &owner.to_string(),
+            &set_browser_headers(),
+            set_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.status(), StatusCode::OK, "{slug}");
+        let card = crate::routes::og::set_completion_card_response(
+            &state, sets, challenges, moments, at, slug, owner,
+        )
+        .await
+        .unwrap();
+        assert!(card.is_some(), "{slug}");
+    }
+
+    // The set needle sweep: the starter_ladder page at Jan 1 + 1h
+    // (seeded clear) contains no unreleased needle from any registry
+    // and does contain its three member names.
+    let just_after = season1::RELEASE_JAN_01 + chrono::Duration::hours(1);
+    let page = crate::routes::clear_share::set_completion_page_response(
+        &state,
+        None,
+        sets,
+        challenges,
+        moments,
+        just_after,
+        "starter_ladder",
+        &owner.to_string(),
+        &set_browser_headers(),
+        set_page_factory(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page_body = body(page).await;
+    for needle in crate::routes::test_support::unreleased_needles(just_after) {
+        assert!(
+            !page_body.contains(&needle),
+            "starter_ladder page at {just_after} leaks {needle:?}"
+        );
+    }
+    for name in ["Avoid Walls", "Avoid Yourself", "Find Food"] {
+        assert!(page_body.contains(name), "member {name} missing");
+    }
 }

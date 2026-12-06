@@ -556,27 +556,42 @@ fn metrics() -> Result<Vec<NamedMetric>, String> {
         .unit("attempts")
         .build()?,
         ProductMetricBuilder::count("product.shares.page_views", "share_page_view")
-        .display_name("Achievement share page views")
+        .display_name("Share page views")
         .unit("views")
         .build()?,
         ProductMetricBuilder::count("product.shares.page_views.daily", "share_page_view")
-        .display_name("Achievement share page views")
+        .display_name("Share page views")
         .unit("views")
         .bucket_seconds(86_400)
         .build()?,
         ProductMetricBuilder::count("product.shares.page_views.by_referrer", "share_page_view")
-        .display_name("Achievement share page views by referrer")
+        .display_name("Share page views by referrer")
         .breakdown("referrer")
         .unit("views")
         .build()?,
         ProductMetricBuilder::count("product.shares.actions", "share_action")
-        .display_name("Achievement share actions")
+        .display_name("Share actions")
         .breakdown("channel")
         .unit("actions")
         .build()?,
         ProductMetricBuilder::count("product.shares.cta_clicks", "share_cta_click")
-        .display_name("Achievement share CTA clicks")
+        .display_name("Share CTA clicks")
         .breakdown("cta")
+        .unit("clicks")
+        .build()?,
+        ProductMetricBuilder::count("product.shares.page_views.by_source", "share_page_view")
+        .display_name("Share page views by source")
+        .breakdown("source")
+        .unit("views")
+        .build()?,
+        ProductMetricBuilder::count("product.shares.actions.by_source", "share_action")
+        .display_name("Share actions by source")
+        .breakdown("source")
+        .unit("actions")
+        .build()?,
+        ProductMetricBuilder::count("product.shares.cta_clicks.by_source", "share_cta_click")
+        .display_name("Share CTA clicks by source")
+        .breakdown("source")
         .unit("clicks")
         .build()?,
     ])
@@ -745,7 +760,10 @@ fn product_dashboard() -> Result<NamedDashboard, String> {
                 .item(Item::time_series("product.shares.page_views.daily"))
                 .item(Item::table("product.shares.page_views.by_referrer"))
                 .item(Item::table("product.shares.actions"))
-                .item(Item::table("product.shares.cta_clicks")),
+                .item(Item::table("product.shares.cta_clicks"))
+                .item(Item::table("product.shares.page_views.by_source"))
+                .item(Item::table("product.shares.actions.by_source"))
+                .item(Item::table("product.shares.cta_clicks.by_source")),
         ))
 }
 

@@ -198,7 +198,7 @@ pub(crate) async fn game_is_hidden(pool: &sqlx::PgPool, game_id: Uuid) -> cja::R
 /// The game's replay context, or None when the game is gone or any hiding
 /// route covers it: a leaderboard link, a participant entry, or a
 /// non-public tournament match. Over-hiding is the safe direction.
-async fn public_game(
+pub(crate) async fn public_game(
     pool: &sqlx::PgPool,
     game_id: Uuid,
     owner_id: Uuid,
@@ -256,7 +256,7 @@ const CRAWLER_UA_FRAGMENTS: &[&str] = &[
     "okhttp",
 ];
 
-fn is_crawler(headers: &HeaderMap) -> bool {
+pub(crate) fn is_crawler(headers: &HeaderMap) -> bool {
     // A prefetch is the same visitor's browser warming the link; the real
     // navigation is what counts, so prefetches are not views either.
     if headers
@@ -279,7 +279,7 @@ fn is_crawler(headers: &HeaderMap) -> bool {
 
 /// "direct" (no Referer), "internal" (same host as the site), "external"
 /// (anywhere else), "other" (unparseable).
-fn referrer_class(headers: &HeaderMap, base_url: &str) -> &'static str {
+pub(crate) fn referrer_class(headers: &HeaderMap, base_url: &str) -> &'static str {
     fn host(url: &str) -> Option<&str> {
         url.split_once("://")
             .map(|(_, rest)| rest)
@@ -462,7 +462,7 @@ pub(crate) fn share_clip_path(slug: &str, user_id: Uuid) -> String {
 }
 
 /// Up to three opponent names, then "and N more" for longer rosters.
-fn opponent_list(opponents: &[String]) -> String {
+pub(crate) fn opponent_list(opponents: &[String]) -> String {
     match opponents.len() {
         0 => String::new(),
         1 => opponents[0].clone(),
@@ -487,6 +487,7 @@ fn emit_page_view(achievement: Achievement, owner_id: Uuid, referrer: &str) {
             slug = achievement.slug(),
             owner_id = %owner_id,
             referrer = referrer,
+            source = "achievement",
         }
     );
 }
@@ -536,6 +537,7 @@ pub async fn share_action(
             owner_id = %user_id,
             channel = %form.channel,
             sharer = sharer,
+            source = "achievement",
         }
     );
     Ok(StatusCode::NO_CONTENT)
@@ -565,6 +567,7 @@ pub async fn share_cta_click(
             slug = achievement.slug(),
             owner_id = %user_id,
             cta = %form.cta,
+            source = "achievement",
         }
     );
     Ok(StatusCode::NO_CONTENT)
@@ -1532,6 +1535,14 @@ mod tests {
         let action_count = crate::test_capture::Capture::shared()
             .events_with_field("share_action", "owner_id", &owner.to_string())
             .len();
+        // DEV-2868: the achievement share events carry their own source
+        // bucket — no null source rows on the by_source breakdowns.
+        assert!(
+            crate::test_capture::Capture::shared()
+                .events_with_field("share_action", "owner_id", &owner.to_string())
+                .iter()
+                .all(|fields| fields.get("source").map(String::as_str) == Some("achievement"))
+        );
         let reply = request(
             &state,
             "POST",

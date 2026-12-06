@@ -173,6 +173,9 @@ mod tests {
             ("product.shares.page_views.by_referrer", "referrer"),
             ("product.shares.actions", "channel"),
             ("product.shares.cta_clicks", "cta"),
+            ("product.shares.page_views.by_source", "source"),
+            ("product.shares.actions.by_source", "source"),
+            ("product.shares.cta_clicks.by_source", "source"),
         ] {
             let metric = wire["metrics"]
                 .as_array()
@@ -915,6 +918,9 @@ mod tests {
                 "product.shares.page_views.by_referrer",
                 "product.shares.actions",
                 "product.shares.cta_clicks",
+                "product.shares.page_views.by_source",
+                "product.shares.actions.by_source",
+                "product.shares.cta_clicks.by_source",
             ]
         );
 

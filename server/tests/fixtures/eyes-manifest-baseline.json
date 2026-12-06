@@ -498,6 +498,27 @@
               "query_id": "product.shares.cta_clicks",
               "unit": null,
               "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "product.shares.page_views.by_source",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "product.shares.actions.by_source",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "product.shares.cta_clicks.by_source",
+              "unit": null,
+              "window_seconds": null
             }
           ],
           "title": "Sharing"
@@ -871,6 +892,18 @@
     },
     {
       "id": "product.shares.cta_clicks",
+      "result_shape": "table"
+    },
+    {
+      "id": "product.shares.page_views.by_source",
+      "result_shape": "table"
+    },
+    {
+      "id": "product.shares.actions.by_source",
+      "result_shape": "table"
+    },
+    {
+      "id": "product.shares.cta_clicks.by_source",
       "result_shape": "table"
     }
   ],
