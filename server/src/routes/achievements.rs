@@ -1532,17 +1532,22 @@ mod tests {
             );
             assert!(actions.iter().all(|fields| !fields.contains_key("user_id")));
         }
-        let action_count = crate::test_capture::Capture::shared()
-            .events_with_field("share_action", "owner_id", &owner.to_string())
-            .len();
         // DEV-2868: the achievement share events carry their own source
-        // bucket — no null source rows on the by_source breakdowns.
-        assert!(
-            crate::test_capture::Capture::shared()
-                .events_with_field("share_action", "owner_id", &owner.to_string())
-                .iter()
-                .all(|fields| fields.get("source").map(String::as_str) == Some("achievement"))
+        // bucket — no null source rows on the by_source breakdowns. The
+        // non-empty check first keeps the all() from passing vacuously.
+        let actions = crate::test_capture::Capture::shared().events_with_field(
+            "share_action",
+            "owner_id",
+            &owner.to_string(),
         );
+        assert!(!actions.is_empty(), "share actions recorded");
+        assert!(
+            actions
+                .iter()
+                .all(|fields| fields.get("source").map(String::as_str) == Some("achievement")),
+            "every share action carries source=achievement"
+        );
+        let action_count = actions.len();
         let reply = request(
             &state,
             "POST",

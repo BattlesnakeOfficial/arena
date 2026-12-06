@@ -412,7 +412,7 @@ async fn set_share_page_404s_before_set_release_even_when_cleared(db: PgPool) {
     set_leak_clear(&db, owner, "season_1").await;
     set_leak_clear(&db, owner, "starter_ladder").await;
 
-    let season1 = crate::customizations::season1;
+    use crate::customizations::season1;
 
     // Before the season_1 award gate (Feb 5): the set card has been
     // revealed since Jan 1 (DEV-2864), but the share page still 404s —

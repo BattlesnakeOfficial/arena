@@ -308,7 +308,7 @@ async fn moment_clear_share_routes_404_before_release_and_live_at_release(db: Pg
     .await
     .unwrap();
     let clears = moment_leak_base_clears(&db, owner, snake, game).await;
-    moment_leak_rendered_clip(&state, *clears["giant_slayer"]).await;
+    moment_leak_rendered_clip(&state, clears["giant_slayer"]).await;
 
     for def in registry {
         let Some(schedule) = def.release.schedule() else {

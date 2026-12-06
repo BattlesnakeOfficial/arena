@@ -414,7 +414,7 @@ async fn clear_share_routes_404_before_release_and_live_at_release(db: PgPool) {
     .await
     .unwrap();
     let clears = clear_leak_base_clears(&db, owner, snake, game).await;
-    clear_leak_rendered_clip(&state, *clears["survive_box"]).await;
+    clear_leak_rendered_clip(&state, clears["survive_box"]).await;
 
     for def in registry {
         // Every def here is scheduled; the wall-clock-independent loop

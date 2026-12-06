@@ -1806,11 +1806,21 @@ mod tests {
     /// source + exactly one clear-id column satisfies the
     /// num_nonnulls/CHECK shape).
     async fn seed_rendered_clip(state: &AppState, source: &str, column: &str, clear_id: Uuid) {
-        let sql = format!(
-            "INSERT INTO clips (source, {column}, status, byte_size, render_ms, rendered_at)
-             VALUES ($1, $2, 'rendered', 1000, 10, NOW())"
-        );
-        sqlx::query(&sql)
+        // sqlx only accepts literal SQL (SqlSafeStr), so select the
+        // literal per column — the column values are this module's own
+        // call sites, not user input.
+        let sql = match column {
+            "challenge_clear_id" => {
+                "INSERT INTO clips (source, challenge_clear_id, status, byte_size, render_ms, rendered_at)
+                 VALUES ($1, $2, 'rendered', 1000, 10, NOW())"
+            }
+            "moment_clear_id" => {
+                "INSERT INTO clips (source, moment_clear_id, status, byte_size, render_ms, rendered_at)
+                 VALUES ($1, $2, 'rendered', 1000, 10, NOW())"
+            }
+            _ => unreachable!("unknown clips column {column}"),
+        };
+        sqlx::query(sql)
             .bind(source)
             .bind(clear_id)
             .execute(&state.db)
@@ -1833,8 +1843,16 @@ mod tests {
         clear_id: Uuid,
         status: &str,
     ) {
-        let sql = format!("INSERT INTO clips (source, {column}, status) VALUES ($1, $2, $3)");
-        sqlx::query(&sql)
+        let status_sql = match column {
+            "challenge_clear_id" => {
+                "INSERT INTO clips (source, challenge_clear_id, status) VALUES ($1, $2, $3)"
+            }
+            "moment_clear_id" => {
+                "INSERT INTO clips (source, moment_clear_id, status) VALUES ($1, $2, $3)"
+            }
+            _ => unreachable!("unknown clips column {column}"),
+        };
+        sqlx::query(status_sql)
             .bind(source)
             .bind(clear_id)
             .bind(status)
@@ -1899,7 +1917,7 @@ mod tests {
 
     #[test]
     fn pinned_instant_boundaries() {
-        let season1 = crate::customizations::season1;
+        use crate::customizations::season1;
         assert!(season1::RELEASE_JAN_01 < ALL_LIVE_NOW);
         assert!(season1::RELEASE_FEB_05 < ALL_LIVE_NOW);
         // Every release in both registries and both sets is live at
@@ -2155,6 +2173,11 @@ mod tests {
         let visitor = user(&pool, 2132022).await;
         seed_set_clear(&pool, owner, "season_1").await;
         let factory = test_page_factory;
+        // Bind the borrowed args outside the closure: the future it
+        // returns borrows them, and temporaries created inside the
+        // closure body are dropped before the caller's .await (E0515).
+        let owner_id = owner.to_string();
+        let headers = browser_headers();
         let set_page = |viewer_user| {
             set_completion_page_response(
                 &state,
@@ -2164,8 +2187,8 @@ mod tests {
                 crate::customizations::moments::production_registry(),
                 ALL_LIVE_NOW,
                 "season_1",
-                &owner.to_string(),
-                &browser_headers(),
+                &owner_id,
+                &headers,
                 factory(),
             )
         };
@@ -2860,7 +2883,7 @@ mod tests {
             !body.contains("/games/"),
             "no replay link for a hidden game"
         );
-        assert!(!body.contains(hidden_game.to_string()), "game id leaked");
+        assert!(!body.contains(&hidden_game.to_string()), "game id leaked");
         assert!(
             !body.contains("Hidden Moment Rival"),
             "opponent name leaked"
