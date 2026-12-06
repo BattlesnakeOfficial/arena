@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE TRIGGER fail_sessions_signout BEFORE UPDATE ON sessions\n         FOR EACH ROW\n         WHEN (OLD.user_id IS NOT NULL AND NEW.user_id IS NULL)\n         EXECUTE FUNCTION sessions_signout_boom()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c0946ac70060311a7423bf9432074e4e56fde6738e3fdbb91d67963658f15a5e"
+}

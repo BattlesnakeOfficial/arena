@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.kind, e.recipient_override, e.text, e.recovery_user_id\n         FROM notifications n JOIN notification_emails e USING (notification_id)\n         WHERE n.kind IN ('security_recovery_used', 'security_passkey_added')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "recipient_override",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recipient_override"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "recovery_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recovery_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "885e2de18dcdcde0a782ac7fb67ef2f635774fab0f9619525e82e38df562add1"
+}

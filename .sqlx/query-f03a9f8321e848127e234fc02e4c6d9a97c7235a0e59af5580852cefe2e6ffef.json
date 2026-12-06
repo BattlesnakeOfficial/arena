@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE TRIGGER fail_pending_recovery_stash BEFORE UPDATE ON sessions\n         FOR EACH ROW WHEN (NEW.pending_recovery IS NOT NULL)\n         EXECUTE FUNCTION sessions_recover_boom()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f03a9f8321e848127e234fc02e4c6d9a97c7235a0e59af5580852cefe2e6ffef"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET pending_github_signup = '{\"github_id\":1}'::jsonb WHERE session_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "df64381d0be4a8c88d4861832084efc4e01cd2e1feb3124a3d63e86d0d738641"
+}

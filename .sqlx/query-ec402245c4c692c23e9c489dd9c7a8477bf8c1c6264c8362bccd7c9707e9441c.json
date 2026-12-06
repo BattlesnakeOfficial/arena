@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT used_at IS NULL AS \"token_unused!\" FROM claim_email_tokens\n             WHERE imported_account_id = $1 AND requested_by_user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_unused!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ec402245c4c692c23e9c489dd9c7a8477bf8c1c6264c8362bccd7c9707e9441c"
+}

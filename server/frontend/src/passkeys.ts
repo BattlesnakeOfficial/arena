@@ -191,7 +191,11 @@
     btn.addEventListener('click', async () => {
       clearError();
       try {
-        const ccr = await postJson('/settings/security/passkeys/start', {});
+        // Recovery registration (DEV-2853) rides this wiring with its own
+        // start URL (`data-start-url`); the Security page's default is
+        // the attribute's absence.
+        const startUrl: string = btn.dataset.startUrl || '/settings/security/passkeys/start';
+        const ccr = await postJson(startUrl, {});
         const publicKey = ccr.publicKey as Json;
         publicKey.challenge = b64urlDecode(publicKey.challenge as string);
         const user = publicKey.user as Json;

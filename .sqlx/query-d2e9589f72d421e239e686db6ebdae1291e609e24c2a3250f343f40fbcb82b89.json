@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)\n         VALUES ($1, 'cred-recovery-mail', $2, 'Key')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2e9589f72d421e239e686db6ebdae1291e609e24c2a3250f343f40fbcb82b89"
+}

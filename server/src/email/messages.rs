@@ -358,6 +358,270 @@ pub fn claim_verification(play_username: &str, verify_url: &str) -> EmailContent
     }
 }
 
+/// The passkey-recovery magic link (DEV-2853): sent to a verified email
+/// when its owner (or anyone who knows the address) asks to recover an
+/// account whose login method is a passkey. The TTL and single-use rules
+/// are facts, not urgency.
+pub fn passkey_recovery(username: &str, url: &str) -> EmailContent {
+    let text = format!(
+        "Hi {username},\n\
+         \n\
+         Someone asked to recover access to a Battlesnake account using \
+         this address. If that was you, open this link within 15 minutes \
+         to add a new passkey:\n\
+         \n\
+         {url}\n\
+         \n\
+         The link works once. Your existing passkeys keep working — \
+         recovering never removes them.\n\
+         \n\
+         If this wasn't you, you can ignore this email — nothing changes \
+         without the link.\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "Set a new passkey for your Battlesnake account".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi " (username) "," }
+            p { "Someone asked to recover access to a Battlesnake account using this address. If that was you, open this link within 15 minutes to add a new passkey:" }
+            (action_button("Set a new passkey", url))
+            p { "The link works once. Your existing passkeys keep working — recovering never removes them." }
+            p { "If this wasn't you, you can ignore this email — nothing changes without the link." }
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice (DEV-2853): a passkey was added to the account — fires
+/// on both Security-page adds and recovery enrollments.
+pub fn security_passkey_added(passkey_name: &str, security_url: &str) -> EmailContent {
+    let text = format!(
+        "Hi,\n\
+         \n\
+         A new passkey called \"{passkey_name}\" was just added to your \
+         Battlesnake account.\n\
+         \n\
+         If this wasn't you, remove it from your Security settings. If \
+         you can't sign in anymore, recover your account from the sign-in \
+         page.\n\
+         \n\
+         {security_url}\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "A new passkey was added to your Battlesnake account".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi," }
+            p { "A new passkey called \"" (passkey_name) "\" was just added to your Battlesnake account." }
+            p { "If this wasn't you, remove it from your Security settings. If you can't sign in anymore, recover your account from the sign-in page." }
+            (action_button("Review your security settings", security_url))
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice (DEV-2853): a passkey was removed from the account.
+pub fn security_passkey_removed(passkey_name: &str, security_url: &str) -> EmailContent {
+    let text = format!(
+        "Hi,\n\
+         \n\
+         The passkey \"{passkey_name}\" was just removed from your \
+         Battlesnake account. You can no longer sign in with it.\n\
+         \n\
+         If this wasn't you, review your Security settings and recover \
+         your account from the sign-in page if you can no longer sign in.\n\
+         \n\
+         {security_url}\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "A passkey was removed from your Battlesnake account".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi," }
+            p { "The passkey \"" (passkey_name) "\" was just removed from your Battlesnake account. You can no longer sign in with it." }
+            p { "If this wasn't you, review your Security settings and recover your account from the sign-in page if you can no longer sign in." }
+            (action_button("Review your security settings", security_url))
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice: GitHub was linked to the account. The firing point
+/// (link route) arrives with DEV-2854; the copy lands here so the email
+/// surface ships complete.
+pub fn security_github_linked(github_login: &str, security_url: &str) -> EmailContent {
+    let text = format!(
+        "Hi,\n\
+         \n\
+         The GitHub account @{github_login} was just linked to your \
+         Battlesnake account. It can now be used to sign in.\n\
+         \n\
+         If this wasn't you, unlink it from your Security settings.\n\
+         \n\
+         {security_url}\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "GitHub was linked to your Battlesnake account".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi," }
+            p { "The GitHub account @" (github_login) " was just linked to your Battlesnake account. It can now be used to sign in." }
+            p { "If this wasn't you, unlink it from your Security settings." }
+            (action_button("Review your security settings", security_url))
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice: GitHub was unlinked from the account. The firing point
+/// (unlink route) arrives with DEV-2854; the copy lands here so the email
+/// surface ships complete.
+pub fn security_github_unlinked(github_login: &str, security_url: &str) -> EmailContent {
+    let text = format!(
+        "Hi,\n\
+         \n\
+         The GitHub account @{github_login} was just unlinked from your \
+         Battlesnake account. It can no longer be used to sign in.\n\
+         \n\
+         If this wasn't you, review your Security settings.\n\
+         \n\
+         {security_url}\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "GitHub was unlinked from your Battlesnake account".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi," }
+            p { "The GitHub account @" (github_login) " was just unlinked from your Battlesnake account. It can no longer be used to sign in." }
+            p { "If this wasn't you, review your Security settings." }
+            (action_button("Review your security settings", security_url))
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice (DEV-2853): a recovery link was redeemed — a new
+/// passkey now exists on the account. Whoever could read the recovery
+/// email did this; say so.
+pub fn security_recovery_used(security_url: &str) -> EmailContent {
+    let text = format!(
+        "Hi,\n\
+         \n\
+         A recovery link sent to this address was just used to add a new \
+         passkey to your Battlesnake account.\n\
+         \n\
+         If this wasn't you, remove the new passkey from your Security \
+         settings — and secure this email inbox, because whoever used the \
+         link can read this mailbox.\n\
+         \n\
+         {security_url}\n\
+         \n\
+         — Battlesnake\n"
+    );
+
+    EmailContent {
+        subject: "Your Battlesnake recovery link was used".to_string(),
+        text,
+        html_body: html! {
+            p { "Hi," }
+            p { "A recovery link sent to this address was just used to add a new passkey to your Battlesnake account." }
+            p { "If this wasn't you, remove the new passkey from your Security settings — and secure this email inbox, because whoever used the link can read this mailbox." }
+            (action_button("Review your security settings", security_url))
+            p { "— Battlesnake" }
+        }.into_string(),
+    }
+}
+
+/// Security notice (DEV-2853): the confirmed notification email was
+/// swapped for a new address. Sent to the OLD address (the new one gets
+/// its own confirmation email through the request flow). The Discord CTA
+/// is hardcoded so model-layer callers with no base_url in scope can
+/// record this notice; `finish` appends the per-recipient settings link.
+pub fn security_email_changed(old_email: &str, new_email: &str) -> EmailContent {
+    discord_cta_email(
+        "Your Battlesnake email was changed",
+        html! {
+            p { "Hi," }
+            p { "Your Battlesnake notification email was just changed from " (old_email) " to " (new_email) "." }
+            p { "If this wasn't you, get help on Discord right away — someone with access to this mailbox can change your account's sign-in methods." }
+        },
+        format!(
+            "Hi,\n\
+             \n\
+             Your Battlesnake notification email was just changed from \
+             {old_email} to {new_email}.\n\
+             \n\
+             If this wasn't you, get help on Discord right away — someone \
+             with access to this mailbox can change your account's sign-in \
+             methods.\n\
+             \n\
+             {DISCORD_HELP_URL}\n\
+             \n\
+             — Battlesnake\n"
+        ),
+    )
+}
+
+/// Security notice (DEV-2853): the confirmed notification email was
+/// removed outright. Same kind as the swap notice (`SecurityEmailChanged`)
+/// — one kind, two content functions. Sent to the removed address.
+pub fn security_email_removed(old_email: &str) -> EmailContent {
+    discord_cta_email(
+        "Your Battlesnake email was removed",
+        html! {
+            p { "Hi," }
+            p { "Your notification email address (" (old_email) ") was just removed from your Battlesnake account." }
+            p { "You can add a new one from your profile settings while signed in. If this wasn't you, get help on Discord right away." }
+        },
+        format!(
+            "Hi,\n\
+             \n\
+             Your notification email address ({old_email}) was just removed \
+             from your Battlesnake account.\n\
+             \n\
+             You can add a new one from your profile settings while signed \
+             in. If this wasn't you, get help on Discord right away.\n\
+             \n\
+             {DISCORD_HELP_URL}\n\
+             \n\
+             — Battlesnake\n"
+        ),
+    )
+}
+
+/// The public help URL for the two email-change security notices. Hardcoded
+/// (not `{base}`-plumbed) so model-layer callers with no base_url in scope
+/// can record them.
+const DISCORD_HELP_URL: &str = "https://arena.battlesnake.com/discord";
+
+fn discord_cta_email(subject: &str, html_body: Markup, text: String) -> EmailContent {
+    EmailContent {
+        subject: subject.to_string(),
+        text,
+        html_body: html! {
+            (html_body)
+            (action_button("Get help on Discord", DISCORD_HELP_URL))
+            p { "— Battlesnake" }
+        }
+        .into_string(),
+    }
+}
+
 /// Inert examples built with the same content functions as delivery jobs.
 /// An exhaustive match makes a new kind require an explicit sample decision.
 pub fn sample_notification(kind: NotificationKind, base_url: &str) -> Option<EmailContent> {
@@ -402,6 +666,32 @@ pub fn sample_notification(kind: NotificationKind, base_url: &str) -> Option<Ema
             ],
             &format!("{base}/customizations/achievements"),
         )),
+        NotificationKind::PasskeyRecovery => Some(passkey_recovery(
+            "sample-player",
+            &format!("{base}/recover/verify?token=sample-invalid-token"),
+        )),
+        NotificationKind::SecurityPasskeyAdded => Some(security_passkey_added(
+            "Sample Key",
+            &format!("{base}/settings/security"),
+        )),
+        NotificationKind::SecurityPasskeyRemoved => Some(security_passkey_removed(
+            "Sample Key",
+            &format!("{base}/settings/security"),
+        )),
+        NotificationKind::SecurityGithubLinked => Some(security_github_linked(
+            "sample-player",
+            &format!("{base}/settings/security"),
+        )),
+        NotificationKind::SecurityGithubUnlinked => Some(security_github_unlinked(
+            "sample-player",
+            &format!("{base}/settings/security"),
+        )),
+        NotificationKind::SecurityRecoveryUsed => {
+            Some(security_recovery_used(&format!("{base}/settings/security")))
+        }
+        NotificationKind::SecurityEmailChanged => {
+            Some(security_email_changed("old@example.com", "new@example.com"))
+        }
     }
 }
 
@@ -458,6 +748,13 @@ fn notification_preheader(kind: NotificationKind) -> &'static str {
         NotificationKind::ClaimVerification => "Finish your play account claim within 30 minutes.",
         NotificationKind::NotificationEmailConfirmation => "Confirm this address within 24 hours.",
         NotificationKind::AchievementEarned => "You unlocked new snake cosmetics.",
+        NotificationKind::PasskeyRecovery => "Add a new passkey within 15 minutes.",
+        NotificationKind::SecurityPasskeyAdded => "A new passkey was added to your account.",
+        NotificationKind::SecurityPasskeyRemoved => "A passkey was removed from your account.",
+        NotificationKind::SecurityGithubLinked => "GitHub was linked to your account.",
+        NotificationKind::SecurityGithubUnlinked => "GitHub was unlinked from your account.",
+        NotificationKind::SecurityRecoveryUsed => "Your recovery link was used.",
+        NotificationKind::SecurityEmailChanged => "Your Battlesnake notification email changed.",
     }
 }
 
@@ -1136,4 +1433,54 @@ mod tests {
         assert!(msg.text.contains("0 snake(s)"));
         assert!(msg.text.contains("0 customization unlock(s)"));
     }
+}
+
+#[test]
+fn passkey_recovery_copy_pins_ttl_single_use_and_retention() {
+    let msg = passkey_recovery(
+        "coolsnake",
+        "https://arena.example.com/recover/verify?token=abc",
+    );
+    assert_eq!(
+        msg.subject,
+        "Set a new passkey for your Battlesnake account"
+    );
+    assert!(msg.text.contains("Hi coolsnake,"));
+    assert!(msg.text.contains("within 15 minutes"));
+    assert!(msg.text.contains("The link works once."));
+    assert!(msg.text.contains("Your existing passkeys keep working"));
+    assert!(msg.text.contains("ignore this email"));
+    assert!(
+        msg.text
+            .contains("https://arena.example.com/recover/verify?token=abc")
+    );
+}
+
+#[test]
+fn security_email_changed_copy_names_both_addresses_and_discord() {
+    let msg = security_email_changed("old@example.com", "new@example.com");
+    assert_eq!(msg.subject, "Your Battlesnake email was changed");
+    assert!(msg.text.contains("old@example.com"));
+    assert!(msg.text.contains("new@example.com"));
+    assert!(msg.text.contains("get help on Discord right away"));
+    assert!(msg.text.contains("https://arena.battlesnake.com/discord"));
+    assert!(
+        !msg.text
+            .contains("was changed from old@example.com to new@example.com and")
+    );
+    assert_eq!(msg.html_body.matches("class=\"email-cta\"").count(), 1);
+}
+
+#[test]
+fn security_email_removed_copy_names_the_address_and_discord() {
+    let msg = security_email_removed("old@example.com");
+    assert_eq!(msg.subject, "Your Battlesnake email was removed");
+    assert!(msg.text.contains("old@example.com"));
+    assert!(
+        msg.text
+            .contains("add a new one from your profile settings")
+    );
+    assert!(msg.text.contains("get help on Discord right away"));
+    assert!(msg.text.contains("https://arena.battlesnake.com/discord"));
+    assert_eq!(msg.html_body.matches("class=\"email-cta\"").count(), 1);
 }

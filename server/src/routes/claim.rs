@@ -424,6 +424,7 @@ pub async fn submit_email_claim(
                 recipient: crate::notifications::EmailRecipient::Override(account.email.clone()),
                 claim_imported_account_id: Some(account.imported_account_id),
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         };
         if let Err(error) = crate::notifications::record(&state.db, event).await {
@@ -831,15 +832,15 @@ mod tests {
     }
 
     async fn seed_play_account(pool: &PgPool, suffix: i32) -> cja::Result<uuid::Uuid> {
-        let id = sqlx::query_scalar::<_, uuid::Uuid>(
+        let id = sqlx::query_scalar!(
             "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, password_hash, is_email_verified)
              VALUES ($1, $2, $3, $4, $5, true) RETURNING imported_account_id",
+            format!("claim-route-user-{suffix}"),
+            format!("claim-route-account-{suffix}"),
+            format!("play-{suffix}@example.com"),
+            format!("play-{suffix}"),
+            "pbkdf2_sha256$260000$saltysalt$fdr4GEVFxx0kLHYGvrnFQUyTekgaAA8DbWRR6Z+A7/A=",
         )
-        .bind(format!("claim-route-user-{suffix}"))
-        .bind(format!("claim-route-account-{suffix}"))
-        .bind(format!("play-{suffix}@example.com"))
-        .bind(format!("play-{suffix}"))
-        .bind("pbkdf2_sha256$260000$saltysalt$fdr4GEVFxx0kLHYGvrnFQUyTekgaAA8DbWRR6Z+A7/A=")
         .fetch_one(pool)
         .await?;
         Ok(id)
@@ -853,12 +854,12 @@ mod tests {
         grants: usize,
     ) -> cja::Result<()> {
         for index in 0..snakes {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url, head, tail, color, is_public, engine_region)
                  VALUES ($1, $2, 'Imported snake', 'https://s.example', 'default', 'default', '#123456', true, 'us-west1')",
+                account_id,
+                format!("claim-route-snake-{suffix}-{index}"),
             )
-            .bind(account_id)
-            .bind(format!("claim-route-snake-{suffix}-{index}"))
             .execute(pool)
             .await?;
         }
@@ -866,13 +867,13 @@ mod tests {
             .into_iter()
             .take(grants)
         {
-            sqlx::query(
+            sqlx::query!(
                 "INSERT INTO imported_grants (imported_account_id, customization_type, slug)
                  VALUES ($1, $2, $3)",
+                account_id,
+                kind,
+                slug,
             )
-            .bind(account_id)
-            .bind(kind)
-            .bind(slug)
             .execute(pool)
             .await?;
         }
@@ -886,24 +887,24 @@ mod tests {
         snakes: i64,
         grants: i64,
     ) -> cja::Result<()> {
-        let claimed_by: Option<uuid::Uuid> = sqlx::query_scalar(
+        let claimed_by: Option<uuid::Uuid> = sqlx::query_scalar!(
             "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+            account_id,
         )
-        .bind(account_id)
         .fetch_one(pool)
         .await?;
         assert_eq!(claimed_by, Some(user_id));
-        let materialized_snakes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM imported_snakes WHERE imported_account_id = $1 AND materialized_battlesnake_id IS NOT NULL",
+        let materialized_snakes: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM imported_snakes WHERE imported_account_id = $1 AND materialized_battlesnake_id IS NOT NULL"#,
+            account_id,
         )
-        .bind(account_id)
         .fetch_one(pool)
         .await?;
         assert_eq!(materialized_snakes, snakes);
-        let materialized_grants: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM customization_grants WHERE user_id = $1 AND source = 'play_import'",
+        let materialized_grants: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM customization_grants WHERE user_id = $1 AND source = 'play_import'"#,
+            user_id,
         )
-        .bind(user_id)
         .fetch_one(pool)
         .await?;
         assert_eq!(materialized_grants, grants);
@@ -915,24 +916,20 @@ mod tests {
         user_id: uuid::Uuid,
         address: &str,
     ) -> cja::Result<()> {
-        let rows = sqlx::query_as::<_, (String, String, String)>(
+        let rows = sqlx::query!(
             "SELECT n.kind, e.recipient_override, j.name
              FROM notifications n
              JOIN notification_emails e USING (notification_id)
              JOIN jobs j ON j.payload->>'notification_id' = n.notification_id::text
              WHERE n.user_id = $1 AND n.kind = 'play_account_claimed'",
+            user_id,
         )
-        .bind(user_id)
         .fetch_all(pool)
         .await?;
-        assert_eq!(
-            rows,
-            [(
-                "play_account_claimed".into(),
-                address.into(),
-                "SendNotificationEmailJob".into()
-            )]
-        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, "play_account_claimed");
+        assert_eq!(rows[0].recipient_override.as_deref(), Some(address));
+        assert_eq!(rows[0].name, "SendNotificationEmailJob");
         Ok(())
     }
 
@@ -965,23 +962,22 @@ mod tests {
             "matched and unknown addresses must render the same response"
         );
 
-        let notices = sqlx::query_as::<_, (String, uuid::Uuid, String, uuid::Uuid, String)>(
+        let notices = sqlx::query!(
             "SELECT n.kind, n.user_id, e.recipient_override, e.claim_imported_account_id, j.name
              FROM notifications n JOIN notification_emails e USING (notification_id)
              JOIN jobs j ON j.payload->>'notification_id' = n.notification_id::text",
         )
         .fetch_all(&pool)
         .await?;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].kind, "claim_verification");
+        assert_eq!(notices[0].user_id, user_id);
         assert_eq!(
-            notices,
-            [(
-                "claim_verification".into(),
-                user_id,
-                "play-110@example.com".into(),
-                account_id,
-                "SendNotificationEmailJob".into()
-            )]
+            notices[0].recipient_override.as_deref(),
+            Some("play-110@example.com")
         );
+        assert_eq!(notices[0].claim_imported_account_id, Some(account_id));
+        assert_eq!(notices[0].name, "SendNotificationEmailJob");
         Ok(())
     }
 
@@ -1053,11 +1049,11 @@ mod tests {
         let user_id = session_user_id(&pool, session).await;
         let cookie = signed_session_cookie(&state, session);
         let account_id = seed_play_account(&pool, 101).await?;
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url, head, tail, color, is_public, engine_region)
              VALUES ($1, 'snake-1', 'n', 'https://s.example', 'default', 'default', '#123456', true, 'us-west1')",
+            account_id,
         )
-        .bind(account_id)
         .execute(&pool)
         .await?;
 
@@ -1066,16 +1062,17 @@ mod tests {
         drop(connection);
 
         // Force a mid-claim failure: materializing the staged snake aborts.
-        // (DDL as two separate non-macro statements, never `query!`.)
-        sqlx::query(
-            "CREATE FUNCTION battlesnakes_insert_boom() RETURNS trigger AS $$
-             BEGIN RAISE EXCEPTION 'boom'; END $$ LANGUAGE plpgsql",
+        // (DDL through `query!` is precedented: oauth_tests.rs does exactly
+        // this CREATE/DROP FUNCTION + TRIGGER pair.)
+        sqlx::query!(
+            "CREATE FUNCTION battlesnakes_insert_boom() RETURNS trigger
+             LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'"
         )
         .execute(&pool)
         .await?;
-        sqlx::query(
+        sqlx::query!(
             "CREATE TRIGGER fail_battlesnakes_insert BEFORE INSERT ON battlesnakes
-             FOR EACH ROW EXECUTE FUNCTION battlesnakes_insert_boom()",
+             FOR EACH ROW EXECUTE FUNCTION battlesnakes_insert_boom()"
         )
         .execute(&pool)
         .await?;
@@ -1090,28 +1087,28 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
         // The link survived: neither the token nor the account transitioned.
-        let token_unused: bool = sqlx::query_scalar(
-            "SELECT used_at IS NULL FROM claim_email_tokens
-             WHERE imported_account_id = $1 AND requested_by_user_id = $2",
+        let token_unused: bool = sqlx::query_scalar!(
+            r#"SELECT used_at IS NULL AS "token_unused!" FROM claim_email_tokens
+             WHERE imported_account_id = $1 AND requested_by_user_id = $2"#,
+            account_id,
+            user_id,
         )
-        .bind(account_id)
-        .bind(user_id)
         .fetch_one(&pool)
         .await?;
         assert!(token_unused, "transient claim failure burned the link");
-        let unclaimed: bool = sqlx::query_scalar(
-            "SELECT claimed_by_user_id IS NULL FROM imported_accounts WHERE imported_account_id = $1",
+        let unclaimed: bool = sqlx::query_scalar!(
+            r#"SELECT claimed_by_user_id IS NULL AS "unclaimed!" FROM imported_accounts WHERE imported_account_id = $1"#,
+            account_id,
         )
-        .bind(account_id)
         .fetch_one(&pool)
         .await?;
         assert!(unclaimed);
 
         // Repair the failure mode: the SAME link now completes the claim.
-        sqlx::query("DROP TRIGGER fail_battlesnakes_insert ON battlesnakes")
+        sqlx::query!("DROP TRIGGER fail_battlesnakes_insert ON battlesnakes")
             .execute(&pool)
             .await?;
-        sqlx::query("DROP FUNCTION battlesnakes_insert_boom()")
+        sqlx::query!("DROP FUNCTION battlesnakes_insert_boom()")
             .execute(&pool)
             .await?;
         let response = post_form(
@@ -1129,27 +1126,27 @@ mod tests {
             .map(str::to_string);
         assert_eq!(location.as_deref(), Some("/battlesnakes"));
 
-        let token_used: bool = sqlx::query_scalar(
-            "SELECT used_at IS NOT NULL FROM claim_email_tokens
-             WHERE imported_account_id = $1 AND requested_by_user_id = $2",
+        let token_used: bool = sqlx::query_scalar!(
+            r#"SELECT used_at IS NOT NULL AS "token_used!" FROM claim_email_tokens
+             WHERE imported_account_id = $1 AND requested_by_user_id = $2"#,
+            account_id,
+            user_id,
         )
-        .bind(account_id)
-        .bind(user_id)
         .fetch_one(&pool)
         .await?;
         assert!(token_used);
-        let claimed_by: Option<uuid::Uuid> = sqlx::query_scalar(
+        let claimed_by: Option<uuid::Uuid> = sqlx::query_scalar!(
             "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+            account_id,
         )
-        .bind(account_id)
         .fetch_one(&pool)
         .await?;
         assert_eq!(claimed_by, Some(user_id));
-        let materialized: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM imported_snakes
-             WHERE imported_account_id = $1 AND materialized_battlesnake_id IS NOT NULL",
+        let materialized: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM imported_snakes
+             WHERE imported_account_id = $1 AND materialized_battlesnake_id IS NOT NULL"#,
+            account_id,
         )
-        .bind(account_id)
         .fetch_one(&pool)
         .await?;
         assert_eq!(materialized, 1);
@@ -1196,12 +1193,12 @@ mod tests {
         let app = app(&state);
         let session = create_user_session(&db, 31002, false).await;
         let user_id = session_user_id(&db, session).await;
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO imported_accounts
                  (play_user_id, play_account_id, email, username, claimed_by_user_id, claimed_at)
              VALUES ('usr_31002', 'act_31002', 'p31002@example.com', 'p31002', $1, NOW())",
+            user_id,
         )
-        .bind(user_id)
         .execute(&db)
         .await
         .unwrap();
@@ -1248,10 +1245,10 @@ mod tests {
     }
 
     async fn flash_of(pool: &PgPool, session_id: uuid::Uuid) -> Option<String> {
-        sqlx::query_scalar::<_, Option<String>>(
+        sqlx::query_scalar!(
             "SELECT flash_message FROM sessions WHERE session_id = $1",
+            session_id,
         )
-        .bind(session_id)
         .fetch_one(pool)
         .await
         .unwrap()
@@ -1264,15 +1261,15 @@ mod tests {
         username: &str,
         password_hash: &str,
     ) -> cja::Result<uuid::Uuid> {
-        let id = sqlx::query_scalar::<_, uuid::Uuid>(
+        let id = sqlx::query_scalar!(
             "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, password_hash, is_email_verified)
              VALUES ($1, $2, $3, $4, $5, true) RETURNING imported_account_id",
+            play_user_id,
+            format!("{play_user_id}-account"),
+            email,
+            username,
+            password_hash,
         )
-        .bind(play_user_id)
-        .bind(format!("{play_user_id}-account"))
-        .bind(email)
-        .bind(username)
-        .bind(password_hash)
         .fetch_one(pool)
         .await?;
         Ok(id)
@@ -1462,10 +1459,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
         assert_claim_materialized(&pool, first, user_id, 1, 0).await?;
-        let claimed: Option<uuid::Uuid> = sqlx::query_scalar(
+        let claimed: Option<uuid::Uuid> = sqlx::query_scalar!(
             "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+            second,
         )
-        .bind(second)
         .fetch_one(&pool)
         .await?;
         assert_eq!(claimed, None, "the other row stays unclaimed");
@@ -1528,18 +1525,19 @@ mod tests {
             flash_of(&pool, session).await.as_deref(),
             Some("That play account doesn't match your verified email.")
         );
-        let claimed: Option<uuid::Uuid> = sqlx::query_scalar(
+        let claimed: Option<uuid::Uuid> = sqlx::query_scalar!(
             "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+            other,
         )
-        .bind(other)
         .fetch_one(&pool)
         .await?;
         assert_eq!(claimed, None);
-        let snakes: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM battlesnakes WHERE user_id = $1")
-                .bind(user_id)
-                .fetch_one(&pool)
-                .await?;
+        let snakes: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM battlesnakes WHERE user_id = $1"#,
+            user_id,
+        )
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(snakes, 0);
         Ok(())
     }

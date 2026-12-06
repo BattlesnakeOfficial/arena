@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_grants (imported_account_id, customization_type, slug)\n                 VALUES ($1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc7d653e402f9487f820cfe40fc4bd0cbf4bb5c500e42d2f712b0a0a0ab0561c"
+}

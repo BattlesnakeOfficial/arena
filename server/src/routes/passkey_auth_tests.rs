@@ -946,6 +946,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     assert!(body.contains(r#" defer></script>"#), "{body}");
     assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
+    assert!(body.contains(r#"href="/recover""#), "{body}");
     assert!(body.contains(r#"data-cli="false""#), "{body}");
 
     let response = fx.get_anonymous("/login?cli=true&resume=true").await;

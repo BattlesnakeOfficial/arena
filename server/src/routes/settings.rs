@@ -76,10 +76,13 @@ pub async fn save_notification_email(
         // The model's locked guard: a passkey-only account's confirmed email
         // is their verification + recovery anchor and is refused; everyone
         // else (GitHub-linked, or only a pending request) clears as before.
-        let cleared =
+        let outcome =
             notification_email::clear_unless_sole_verified_email(&mut tx, user.user_id).await?;
         tx.commit().await?;
-        if !cleared {
+        if let notification_email::ClearOutcome::ClearedNotified { receipt } = &outcome {
+            receipt.log_enqueued();
+        }
+        if matches!(outcome, notification_email::ClearOutcome::Refused) {
             flasher
                 .error(
                     "Passkey-only accounts need a verified email — replace it with a different address instead of clearing it.",
@@ -1148,11 +1151,12 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/me");
-        let flash: Option<String> =
-            sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
-                .bind(session_id)
-                .fetch_one(&pool)
-                .await?;
+        let flash: Option<String> = sqlx::query_scalar!(
+            "SELECT flash_message FROM sessions WHERE session_id = $1",
+            session_id,
+        )
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(
             flash.as_deref(),
             Some(

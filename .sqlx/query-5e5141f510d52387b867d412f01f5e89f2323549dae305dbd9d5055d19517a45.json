@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE email_log SET sent_at = NOW() - INTERVAL '2 hours' WHERE purpose LIKE 'security\\_%'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5e5141f510d52387b867d412f01f5e89f2323549dae305dbd9d5055d19517a45"
+}

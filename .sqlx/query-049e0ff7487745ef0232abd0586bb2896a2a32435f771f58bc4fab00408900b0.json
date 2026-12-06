@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n               SELECT 1 FROM recovery_attempts\n               WHERE kind = 'sent' AND user_id = $1\n                 AND attempted_at > NOW() - make_interval(mins => $2)\n           ) AS \"recent!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recent!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "049e0ff7487745ef0232abd0586bb2896a2a32435f771f58bc4fab00408900b0"
+}

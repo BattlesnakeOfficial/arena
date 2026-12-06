@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.username, u.notification_email,\n                              EXISTS(SELECT 1 FROM passkey_credentials pc\n                                     WHERE pc.user_id = u.user_id) AS \"has_passkey!\"\n                       FROM users u WHERE u.user_id = $1 FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "notification_email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "notification_email"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "has_passkey!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "bc6305fb33fc4ba47b6cb7e4985ee04f113d7254c6a050219fe3ac8bf499a3a2"
+}

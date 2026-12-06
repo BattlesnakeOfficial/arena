@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_accounts\n                 (play_user_id, play_account_id, email, username, claimed_by_user_id, claimed_at)\n             VALUES ('usr_31002', 'act_31002', 'p31002@example.com', 'p31002', $1, NOW())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5affadba3516d3ab5a57683e7e9b543c3513c22403818de50e5daf219f7878e5"
+}

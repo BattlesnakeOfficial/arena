@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT user_id, username, notification_email AS \"verified_email!\"\n        FROM users\n        WHERE notification_email IS NOT NULL\n          AND EXISTS (\n              SELECT 1 FROM passkey_credentials pc WHERE pc.user_id = users.user_id\n          )\n          AND (LOWER(username) = LOWER($1) OR LOWER(notification_email) = LOWER($1))\n        ORDER BY user_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "verified_email!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "notification_email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6e69022087869b28aa36cdb0bd5092b7b07b03149ae3c5c4dc504f6bb60de792"
+}
