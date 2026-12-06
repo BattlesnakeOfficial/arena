@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT imported_account_id FROM imported_accounts\n         WHERE imported_account_id = $1\n           AND claimed_by_user_id IS NULL\n           AND lower(email) = lower($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "imported_account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "imported_accounts",
+            "name": "imported_account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7d52ff20d06873abd41b1b0aee9300ba771427211a87de49c3fc5e765a97ddfa"
+}

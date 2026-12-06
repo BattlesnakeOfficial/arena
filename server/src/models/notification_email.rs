@@ -103,14 +103,32 @@ async fn enqueue(
     )
     .execute(&mut **tx)
     .await?;
+    // The in-app notification copy mirrors the email-body choice
+    // (`SendNotificationEmailJob`): for a gated native signup the address
+    // is verification, not optional updates — "optional email updates"
+    // would mislead a user whose snakes depend on it. Same predicate, same
+    // tx.
+    let needs_signup_copy =
+        crate::models::user::needs_email_verification(&mut **tx, user_id).await?;
+    let (title, body) = if needs_signup_copy {
+        (
+            "Verify your email".to_string(),
+            "Verify your email address to create snakes and join ladders.".to_string(),
+        )
+    } else {
+        (
+            "Confirm notification email".to_string(),
+            "Confirm your notification email address to receive optional email updates."
+                .to_string(),
+        )
+    };
     let receipt = notifications::record_in_tx(
         tx,
         NewNotification {
             user_id,
             kind: NotificationKind::NotificationEmailConfirmation,
-            title: "Confirm notification email".into(),
-            body: "Confirm your notification email address to receive optional email updates."
-                .into(),
+            title,
+            body,
             link: Some("/me".into()),
             email: Some(NewEmail {
                 subject: None,

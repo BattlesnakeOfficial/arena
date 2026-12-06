@@ -48,6 +48,15 @@ pub const RESERVED_USERNAMES: &[&str] = &[
     "webmaster",
 ];
 
+/// Case-insensitive reserved-name check, shared by `validate_username`
+/// and the GitHub login path (a GitHub signup whose login IS a reserved
+/// name must be sent to the pick-a-username prompt, not created).
+pub fn is_reserved(username: &str) -> bool {
+    RESERVED_USERNAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(username))
+}
+
 /// Trim, shape-check (GitHub rules), reserved-list check
 /// (case-insensitive). `Ok(trimmed)` or `Err(user-facing message)`.
 pub fn validate_username(input: &str) -> Result<String, &'static str> {
@@ -70,10 +79,7 @@ pub fn validate_username(input: &str) -> Result<String, &'static str> {
     if trimmed.contains("--") {
         return Err("Usernames can't contain two hyphens in a row.");
     }
-    if RESERVED_USERNAMES
-        .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(trimmed))
-    {
+    if is_reserved(trimmed) {
         return Err("That username is reserved.");
     }
     Ok(trimmed.to_string())
@@ -108,6 +114,15 @@ mod tests {
         assert!(!username_available(&pool, "Alice").await?);
         assert!(username_available(&pool, "alice-2").await?);
         Ok(())
+    }
+
+    #[test]
+    fn is_reserved_is_case_insensitive() {
+        assert!(is_reserved("admin"));
+        assert!(is_reserved("Support"));
+        assert!(is_reserved("STAFF"));
+        assert!(!is_reserved("admin-2"));
+        assert!(!is_reserved(""));
     }
 
     #[test]

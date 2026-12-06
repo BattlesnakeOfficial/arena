@@ -204,14 +204,14 @@ pub async fn github_auth_callback(
     {
         GithubLoginOutcome::Created { user, identity } => (user, identity, true),
         GithubLoginOutcome::Existing { user, identity } => (user, identity, false),
-        GithubLoginOutcome::UsernameTaken { login } => {
+        GithubLoginOutcome::UsernameUnavailable { login } => {
             if current_session.user.is_some() {
                 // Signed-in users keep today's refusal: creating a second
                 // account mid-session is out of scope (decision 1: no
                 // merges in v1).
                 Flasher::new(current_session.session.session_id, state.db.clone())
                         .error(format!(
-                            "Could not create your account: the username \"{login}\" is already taken on Battlesnake."
+                            "Could not create your account: the username \"{login}\" isn't available on Battlesnake."
                         ))
                         .await?;
                 return Ok(Redirect::to("/").into_response());
@@ -295,8 +295,8 @@ pub struct UsernamePromptForm {
     pub username: String,
 }
 
-/// GET /auth/github/username — pick a username for a colliding GitHub
-/// signup. Only for ANONYMOUS sessions with a stashed pending identity
+/// GET /auth/github/username — pick a username for a colliding or
+/// reserved-name GitHub signup. Only for ANONYMOUS sessions with a stashed pending identity
 /// (signed-in users keep the flash refusal — no second account
 /// mid-session); the signed-in redirect also stops a pending stashed for
 /// visitor A from being consumed after a DIFFERENT user logs into that
@@ -332,7 +332,7 @@ pub async fn username_prompt_page(
                 }
                 p class="lede" {
                     "Your GitHub name " strong { "@" (pending.github_login) }
-                    " is already taken on Battlesnake. Choose a different username for your account — you'll still sign in with GitHub as "
+                    " isn't available on Battlesnake. Choose a different username for your account — you'll still sign in with GitHub as "
                     "@" (pending.github_login) "."
                 }
                 form class="form-stack" method="post" action="/auth/github/username" {
@@ -394,7 +394,7 @@ pub async fn username_prompt_submit(
         {
             GithubLoginOutcome::Created { user, identity } => (user, identity, true),
             GithubLoginOutcome::Existing { user, identity } => (user, identity, false),
-            GithubLoginOutcome::UsernameTaken { .. } => {
+            GithubLoginOutcome::UsernameUnavailable { .. } => {
                 set_pending_github_signup(&state.db, session_id, &pending).await?;
                 flasher
                     .error("That username is taken — pick another.")
@@ -404,7 +404,8 @@ pub async fn username_prompt_submit(
         };
 
     // Zero-friction migration path, same as the callback: claim any
-    // unaccount for this GitHub ID. Errors are logged, not fatal.
+    // unclaimed play account for this GitHub ID. Errors are logged, not
+    // fatal.
     let auto_claim = match crate::models::imported_account::try_auto_claim(
         &state.db,
         user.user_id,

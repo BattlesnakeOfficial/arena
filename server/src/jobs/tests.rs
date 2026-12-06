@@ -2856,6 +2856,21 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
     .await?;
     assert_eq!(outcome.as_deref(), Some("sent"));
 
+    // The in-app notification row carries the signup-verification copy
+    // too (same predicate as the email body, chosen inside the request
+    // tx): "optional email updates" would mislead a gated native user.
+    let in_app = sqlx::query!(
+        "SELECT title, body FROM notifications WHERE notification_id = $1",
+        confirmation_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(in_app.title, "Verify your email");
+    assert_eq!(
+        in_app.body,
+        "Verify your email address to create snakes and join ladders."
+    );
+
     // Control: a GitHub-linked user's notification-email request keeps the
     // old "optional" copy.
     let github_user = crate::routes::test_support::create_user(&pool, 2_852_201, false).await;
@@ -2884,6 +2899,18 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
         assert!(body.contains("optional Battlesnake emails"), "{body}");
         assert!(!body.contains("create snakes"), "{body}");
     }
+    // Control: the in-app notification keeps the old optional-updates copy.
+    let control_in_app = sqlx::query!(
+        "SELECT title, body FROM notifications WHERE notification_id = $1",
+        control_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(control_in_app.title, "Confirm notification email");
+    assert_eq!(
+        control_in_app.body,
+        "Confirm your notification email address to receive optional email updates."
+    );
     Ok(())
 }
 

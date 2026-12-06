@@ -142,7 +142,11 @@ async fn signup_page_renders_form_and_links_login(pool: PgPool) {
     assert!(body.contains(r#"type="email""#), "{body}");
     assert!(body.contains(r#"id="passkey-signup-btn""#), "{body}");
     assert!(body.contains(r#"href="/login""#), "{body}");
-    assert!(body.contains(r#"src="/assets/passkeys-"#), "{body}");
+    assert_eq!(
+        body.matches(r#"src="/assets/passkeys."#).count(),
+        1,
+        "{body}"
+    );
     assert!(body.contains(r#" defer></script>"#), "{body}");
 
     // Signed-in: bounced home.
@@ -534,6 +538,94 @@ async fn signup_finish_username_race_flashes_taken(pool: PgPool) {
     assert_eq!(requests, 0);
 }
 
+/// The finish handler's `passkey_credentials_credential_id_key` branch:
+/// a second signup whose credential id is ALREADY registered (a cloned
+/// or re-restored authenticator re-issuing the same credential) is
+/// refused with the sign-in hint, and the whole signup aborts — no
+/// second user row, no second credential, no email request.
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_finish_duplicate_passkey_flashes_already_registered(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let mut authenticator = authenticator();
+
+    // First signup completes: the credential is registered on Battlesnake.
+    let (first_user, _first_session) = signup(
+        &fx,
+        &mut authenticator,
+        "dup-first",
+        "dup-first@example.com",
+    )
+    .await;
+
+    // A second ceremony produces a fresh, valid attestation — whose
+    // credential id is already taken (registered again here under the
+    // first user, simulating an authenticator that re-issues an existing
+    // credential). The finish's insert must trip the unique constraint.
+    let session_id = fx.anonymous_session().await;
+    let response = start(&fx, session_id, "dup-second", "dup-second@example.com").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let ccr: CreationChallengeResponse =
+        serde_json::from_str(&body_string(response).await).unwrap();
+    let credential = authenticator.do_registration(origin(), ccr).unwrap();
+    let credential_json = serde_json::to_string(&credential).unwrap();
+    let credential_id = URL_SAFE_NO_PAD.encode(credential.raw_id.as_ref());
+    match crate::models::passkey::insert_credential(
+        fx.db(),
+        first_user,
+        &credential_id,
+        &serde_json::json!({}),
+        "Clone",
+    )
+    .await
+    .unwrap()
+    {
+        crate::models::passkey::InsertOutcome::Inserted { .. } => {}
+        crate::models::passkey::InsertOutcome::AlreadyRegistered => {
+            panic!("seeding the duplicate must insert");
+        }
+    }
+
+    let response = fx
+        .post_form(
+            "/signup/passkey/finish",
+            session_id,
+            &[
+                ("username", "dup-second"),
+                ("email", "dup-second@example.com"),
+                ("credential", &credential_json),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/signup");
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("That passkey is already registered on Battlesnake — sign in with it instead.")
+    );
+
+    // The whole second signup aborted: no second user row, no second
+    // credential owner, no email request for it.
+    let users: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM users"#)
+        .fetch_one(fx.db())
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+    let second: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT user_id FROM users WHERE username = $1",
+        "dup-second"
+    )
+    .fetch_optional(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(second, None);
+    let requests: i64 =
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM notification_email_requests"#)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(requests, 1, "only the first signup's request");
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPool) {
     let fx = Fx::new(pool);
@@ -542,7 +634,9 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
         signup(&fx, &mut authenticator, "gated-user", "gated@example.com").await;
     let board = leaderboard_id(fx.db()).await;
 
-    // Web snake creation: flash + redirect, nothing created.
+    // Web snake creation: flash + redirect, nothing created. The form is
+    // complete and valid so the refusal provably comes from the gate, not
+    // from form parsing.
     let response = fx
         .post_form(
             "/battlesnakes",
@@ -551,6 +645,7 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
                 ("name", "Gate Snake"),
                 ("url", "https://example.com/snake"),
                 ("visibility", "public"),
+                ("engine_region", "us-west1"),
             ],
         )
         .await;
@@ -629,6 +724,10 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("/leaderboards/{board}")
+    );
+    assert_eq!(
         fx.flash(session_id).await.as_deref(),
         Some("Verify your email address before joining a ladder.")
     );
@@ -676,6 +775,7 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
                 ("name", "Gate Snake"),
                 ("url", "https://example.com/snake"),
                 ("visibility", "public"),
+                ("engine_region", "us-west1"),
             ],
         )
         .await;
@@ -689,6 +789,39 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
     .await
     .unwrap();
     assert_eq!(snakes, 2, "Seeded + newly created");
+
+    // The WEB ladder join unblocks too: the just-created snake joins and
+    // gets a registration row.
+    let gate_snake: Uuid = sqlx::query_scalar!(
+        "SELECT battlesnake_id FROM battlesnakes WHERE user_id = $1 AND name = $2",
+        user_id,
+        "Gate Snake",
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    let response = fx
+        .post_form(
+            &format!("/leaderboards/{board}/join"),
+            session_id,
+            &[("battlesnake_id", &gate_snake.to_string())],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("/leaderboards/{board}")
+    );
+    let flash = fx.flash(session_id).await.unwrap_or_default();
+    assert!(flash.contains("matchmaking rotation"), "flash: {flash}");
+    let gate_entries: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM leaderboard_registrations WHERE battlesnake_id = $1"#,
+        gate_snake,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(gate_entries, 1);
 
     let (status, body) = post_api_bearer(
         &fx,
@@ -729,6 +862,7 @@ async fn github_user_is_not_gated(pool: PgPool) {
                 ("name", "Free Snake"),
                 ("url", "https://example.com/snake"),
                 ("visibility", "public"),
+                ("engine_region", "us-west1"),
             ],
         )
         .await;

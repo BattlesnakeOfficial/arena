@@ -120,7 +120,7 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     assert!(body.contains("2 hours ago"), "{body}");
     assert!(body.contains(r#"id="passkey-add-btn""#), "{body}");
     assert_eq!(
-        body.matches(r#"<script src="/assets/passkeys-"#).count(),
+        body.matches(r#"<script src="/assets/passkeys."#).count(),
         1,
         "{body}"
     );

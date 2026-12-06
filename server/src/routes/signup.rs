@@ -105,19 +105,26 @@ pub struct SignupStartRequest {
 }
 
 /// The trustworthy client IP from `X-Forwarded-For` (committed design):
-/// the SECOND-TO-LAST entry when ≥2 entries (on prod's LB path — custom
-/// domain → Google external LB → Cloud Run — the LB appends the real client
-/// IP and the Cloud Run frontend appends another entry, so the last entry
-/// is one shared Google-internal address); the only entry when exactly 1
-/// (direct-exposure fallback); `None` when absent/blank. On the public
-/// `*.run.app` path XFF is attacker-controlled, so the by-IP bucket is
-/// best-effort there — the per-email 24h cap is the key-independent bound.
+/// the SECOND-TO-LAST NON-BLANK entry when ≥2 entries (on prod's LB path —
+/// custom domain → Google external LB → Cloud Run — the LB appends the
+/// real client IP and the Cloud Run frontend appends another entry, so the
+/// last entry is one shared Google-internal address); the only entry when
+/// exactly 1 (direct-exposure fallback); `None` when absent/blank or when
+/// every entry is blank. Blank entries (empty/whitespace-only) are
+/// filtered before indexing so a stray comma can never select one. On the
+/// public `*.run.app` path XFF is attacker-controlled, so the by-IP
+/// bucket is best-effort there — the per-email 24h cap is the
+/// key-independent bound.
 fn client_ip(headers: &HeaderMap) -> Option<String> {
     let header = headers.get("x-forwarded-for")?.to_str().ok()?.trim();
     if header.is_empty() {
         return None;
     }
-    let entries: Vec<&str> = header.split(',').map(str::trim).collect();
+    let entries: Vec<&str> = header
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
     match entries.len() {
         0 => None,
         1 => Some(entries[0].to_string()),
@@ -414,5 +421,21 @@ mod tests {
             header::HeaderValue::from_static("  , 203.0.113.10 , 10.0.0.1"),
         );
         assert_eq!(client_ip(&headers).as_deref(), Some("203.0.113.10"));
+
+        // Only blank entries → no client IP at all.
+        headers.insert("x-forwarded-for", header::HeaderValue::from_static(","));
+        assert_eq!(client_ip(&headers), None);
+
+        // A trailing blank is dropped before indexing, so the sole real
+        // entry is chosen (second-to-last of the filtered list).
+        headers.insert("x-forwarded-for", header::HeaderValue::from_static("a,"));
+        assert_eq!(client_ip(&headers).as_deref(), Some("a"));
+
+        // A blank in the middle never becomes the pick.
+        headers.insert(
+            "x-forwarded-for",
+            header::HeaderValue::from_static("a, , b"),
+        );
+        assert_eq!(client_ip(&headers).as_deref(), Some("a"));
     }
 }

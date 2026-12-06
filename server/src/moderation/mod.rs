@@ -1248,6 +1248,20 @@ mod moderation_tests {
         )
         .fetch_one(pool)
         .await?;
+        // DEV-2852 round-1 follow-up: the fixture's intent is a GITHUB
+        // user (`gh-user-{github_id}`), so link the identity row exactly
+        // as `routes/test_support.rs::create_user` does — without it the
+        // user is an unverified native account and the snake-creation
+        // gate correctly blocks the tests.
+        sqlx::query!(
+            "INSERT INTO github_identities (user_id, github_id, github_login)
+             VALUES ($1, $2, $3)",
+            row.user_id,
+            github_id,
+            format!("gh-user-{github_id}"),
+        )
+        .execute(pool)
+        .await?;
         Ok(row.user_id)
     }
 

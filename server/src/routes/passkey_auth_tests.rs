@@ -940,7 +940,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
         "{body}"
     );
     assert_eq!(
-        body.matches(r#"<script src="/assets/passkeys-"#).count(),
+        body.matches(r#"<script src="/assets/passkeys."#).count(),
         1,
         "{body}"
     );

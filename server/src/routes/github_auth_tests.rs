@@ -26,6 +26,13 @@ const MOCK_GITHUB_ID: i64 = 424242;
 /// fetch. Both live under the server root; the callback only ever hits
 /// `token_url` and `{api_url}/user`.
 async fn github_mocks() -> MockServer {
+    github_mocks_with_login("cli-login").await
+}
+
+/// Same, with a configurable GitHub login (the reserved-name tests use
+/// `Support` — a name no seeded user holds, so the refusal can only come
+/// from the reserved check, not the unique index).
+async fn github_mocks_with_login(login: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(matchers::method("POST"))
         .and(matchers::path("/login/oauth/access_token"))
@@ -40,7 +47,7 @@ async fn github_mocks() -> MockServer {
         .and(matchers::path("/user"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "id": MOCK_GITHUB_ID,
-            "login": "cli-login",
+            "login": login,
             "name": "CLI User",
             "email": null,
             "avatar_url": "https://example.com/a.png",
@@ -1031,7 +1038,7 @@ async fn signed_in_user_colliding_with_own_username_keeps_the_flash_refusal(pool
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/");
     let flash = flash_of(&pool, fx.session_id).await.unwrap_or_default();
-    assert!(flash.contains("already taken"), "flash: {flash:?}");
+    assert!(flash.contains("isn't available"), "flash: {flash:?}");
     assert!(flash.contains("cli-login"), "flash: {flash:?}");
 
     // No pending was stashed, and no rows were created.
@@ -1060,4 +1067,120 @@ async fn github_identities_of(pool: &PgPool, github_id: i64) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+/// Reserved names (DEV-2852 round-1 follow-up): a brand-new GitHub signup
+/// whose login IS a reserved name — even though NO user holds that name —
+/// is sent to the pick-a-username prompt instead of being created. Mixed
+/// case (`Support`) proves the check is case-insensitive, and no seeded
+/// user means the refusal can only come from the reserved check, never
+/// the unique index.
+#[sqlx::test(migrations = "../migrations")]
+async fn github_login_that_is_reserved_redirects_to_the_prompt(pool: PgPool) {
+    let github = github_mocks_with_login("Support").await;
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/auth/github/username"
+    );
+
+    // No user row was created, and the pending is stashed.
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 0);
+    assert_eq!(github_identities_of(&pool, MOCK_GITHUB_ID).await, 0);
+    let pending = pending_of(&pool, fx.session_id).await;
+    assert_eq!(
+        pending["github_login"].as_str(),
+        Some("Support"),
+        "{pending}"
+    );
+    assert_eq!(
+        pending["github_id"].as_i64(),
+        Some(MOCK_GITHUB_ID),
+        "{pending}"
+    );
+
+    // The prompt page names the GitHub login and the new copy.
+    let get = fx
+        .app
+        .clone()
+        .oneshot(fx.prompt_request("GET", None))
+        .await
+        .unwrap();
+    assert_eq!(get.status(), StatusCode::OK);
+    let body = body_string(get).await;
+    assert!(body.contains("Support"), "{body}");
+    assert!(body.contains("isn't available on Battlesnake"), "{body}");
+}
+
+/// Completing the reserved-name prompt with a normal name creates the
+/// user under that name, with the GitHub identity attached.
+#[sqlx::test(migrations = "../migrations")]
+async fn reserved_login_prompt_completes_with_a_normal_name(pool: PgPool) {
+    let github = github_mocks_with_login("Support").await;
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/auth/github/username"
+    );
+
+    let post = fx
+        .app
+        .clone()
+        .oneshot(fx.prompt_request("POST", Some("username=support-fan".into())))
+        .await
+        .unwrap();
+    assert_eq!(post.status(), StatusCode::SEE_OTHER);
+    assert_eq!(post.headers()[header::LOCATION], "/");
+
+    let user_id: Uuid = sqlx::query_scalar!(
+        "SELECT user_id FROM users WHERE username = $1",
+        "support-fan"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (identity_login, identity_user): (String, Uuid) =
+        sqlx::query_as("SELECT github_login, user_id FROM github_identities WHERE github_id = $1")
+            .bind(MOCK_GITHUB_ID)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(identity_login, "Support");
+    assert_eq!(identity_user, user_id);
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+}
+
+/// A pre-list account whose arena user already holds a reserved name
+/// (direct DB insert: username `staff` plus the identity row — the shape
+/// a pre-list account would have) still logs in normally: the identity
+/// lookup wins before the reserved check can run.
+#[sqlx::test(migrations = "../migrations")]
+async fn existing_reserved_named_user_still_logs_in(pool: PgPool) {
+    let github = github_mocks().await;
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+
+    let legacy = seed_user_with_username(&pool, "staff").await;
+    sqlx::query(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, 'cli-login')",
+    )
+    .bind(legacy)
+    .bind(MOCK_GITHUB_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE user_id = $1")
+        .bind(legacy)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(username, "staff");
 }

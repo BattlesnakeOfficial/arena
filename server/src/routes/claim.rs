@@ -703,17 +703,23 @@ pub async fn claim_verified_account(
         return Ok(Redirect::to("/me"));
     };
 
+    // The POST validates with the SAME predicate as the GET page: the
+    // account must exist, be unclaimed, and match the user's verified
+    // email case-insensitively — never which branch the GET chose. The
+    // match lives in SQL (lower(email) = lower($2)), not a Rust
+    // comparison.
     let account = sqlx::query!(
-        "SELECT claimed_by_user_id, lower(email) AS email_lower FROM imported_accounts WHERE imported_account_id = $1",
+        "SELECT imported_account_id FROM imported_accounts
+         WHERE imported_account_id = $1
+           AND claimed_by_user_id IS NULL
+           AND lower(email) = lower($2)",
         imported_account_id,
+        confirmed,
     )
     .fetch_optional(&state.db)
     .await
     .wrap_err("Failed to fetch play account for verified claim")?;
-    let matches = account.is_some_and(|row| {
-        row.claimed_by_user_id.is_none() && row.email_lower == Some(confirmed.to_lowercase())
-    });
-    if !matches {
+    if account.is_none() {
         flasher
             .error("That play account doesn't match your verified email.")
             .await?;
@@ -1492,7 +1498,10 @@ mod tests {
             &format!("token={secret}"),
         )
         .await;
-        assert_eq!(response.headers()[header::LOCATION], "/claim/verified");
+        // The user's verified email matches no seeded play account, so the
+        // confirm redirect is /me (the same rule signup_tests asserts for
+        // no-match verifications), not the claim offer.
+        assert_eq!(response.headers()[header::LOCATION], "/me");
 
         // Unverified user (no confirmed email yet): directed to /me.
         let unverified = create_native_user_session(&pool, "claim-unverified").await;
