@@ -5410,7 +5410,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DROP TABLE moment_clears")
+        // CASCADE: the clips FK (DEV-2867) depends on this table — the
+        // drop's dependents are incidental to what this test probes.
+        sqlx::query("DROP TABLE moment_clears CASCADE")
             .execute(&pool)
             .await
             .unwrap();

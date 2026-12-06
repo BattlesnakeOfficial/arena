@@ -11,12 +11,12 @@ use color_eyre::eyre::{Context as _, eyre};
 use state::AppState;
 use tracing::info;
 
-mod achievement_clips;
 mod activity;
 mod archive;
 mod backup;
 mod brand;
 mod cache;
+mod clips;
 mod config;
 mod countries;
 mod cron;
