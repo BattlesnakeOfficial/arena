@@ -85,6 +85,7 @@ fn valid_maps() -> String {
 /// | `standard` | `hz_castle_wall_lg` | Standard (map game) | `standard` | `hz_castle_wall_lg` |
 /// | `standard` | `hz_castle_wall_xl` | Standard (map game) | `standard` | `hz_castle_wall_xl` |
 /// | `standard` | `solo_maze` | Standard (map game) | `standard` | `solo_maze` |
+/// | `standard` | `arcade_maze` | Standard (map game) | `standard` | `arcade_maze` |
 pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
@@ -370,6 +371,15 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
             wire_ruleset: "standard".into(),
             wire_map: "solo_maze".into(),
             map: Some("solo_maze"),
+        },
+        // arcade_maze (DEV-2799): a fixed 19x21 maze; the map layer owns
+        // setup and food through DEV-2806's hook loop. `-g wrapped`
+        // pairing is DEV-2814.
+        ("standard", Some("arcade_maze")) => ResolvedGame {
+            mode: engine_core::GameMode::Standard,
+            wire_ruleset: "standard".into(),
+            wire_map: "arcade_maze".into(),
+            map: Some("arcade_maze"),
         },
         (g, Some(m))
             if [
@@ -740,10 +750,18 @@ mod tests {
                 "solo_maze",
                 Some("solo_maze"),
             ),
+            (
+                "standard",
+                Some("arcade_maze"),
+                GameMode::Standard,
+                "standard",
+                "arcade_maze",
+                Some("arcade_maze"),
+            ),
         ];
-        // 36 rows: the table in the plan counts `-m` omitted and the row
+        // 37 rows: the table in the plan counts `-m` omitted and the row
         // default as separate accepted inputs.
-        assert_eq!(expected.len(), 36);
+        assert_eq!(expected.len(), 37);
         for (g, m, mode, wire_ruleset, wire_map, map) in expected {
             let r = resolve(g, m);
             assert_eq!(r.mode, mode, "{g} {m:?}");
@@ -807,6 +825,15 @@ mod tests {
             ("snail_mode", "solo_maze"),
             ("wrapped", "solo_maze"),
             ("wrapped_constrictor", "solo_maze"),
+            // DEV-2799: arcade_maze carries the same DEV-2814 gate.
+            // Rejected until DEV-2814 pairs map-layer maps with every
+            // game type; DEV-2814 flips these rows.
+            ("solo", "arcade_maze"),
+            ("royale", "arcade_maze"),
+            ("constrictor", "arcade_maze"),
+            ("snail_mode", "arcade_maze"),
+            ("wrapped", "arcade_maze"),
+            ("wrapped_constrictor", "arcade_maze"),
             // DEV-2793: grow_box carries the same DEV-2814 gate.
             ("solo", "hz_grow_box"),
             // DEV-2815: expand_box and expand_scatter carry the same
@@ -837,7 +864,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze, arcade_maze"
                 ),
                 "{g} {m}: {err}"
             );
@@ -846,8 +873,8 @@ mod tests {
 
     /// Go game types arena doesn't run hit the unknown-value errors — never
     /// a silent standard fallback. A map id as a gametype stays the
-    /// unknown-gametype error; `arcade_maze` is a Go map still unregistered
-    /// here (until DEV-2799).
+    /// unknown-gametype error; since DEV-2799 every Go map is registered,
+    /// so the examples are ids that aren't Go maps at all.
     #[test]
     fn unrun_go_gametypes_and_maps_are_rejected() {
         for g in ["hz_rings", "squad"] {
@@ -864,7 +891,7 @@ mod tests {
                 "{g}: {err}"
             );
         }
-        for m in ["arcade_maze", "wrapped", "wrapped_constrictor", "islands"] {
+        for m in ["wrapped", "wrapped_constrictor", "islands"] {
             let err = resolve_mode("standard", Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
@@ -876,7 +903,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze, arcade_maze"
                 ),
                 "{m}: {err}"
             );
@@ -885,11 +912,12 @@ mod tests {
 
     /// An unregistered map is a pure map error, never a pair error:
     /// the message names the map, lists the valid maps, and never says
-    /// "game type" (both sides of that assertion). `arcade_maze` is a
-    /// Go map still unregistered here (until DEV-2799).
+    /// "game type" (both sides of that assertion). Since DEV-2799 every
+    /// Go map is registered, so the examples are ids that aren't Go maps
+    /// at all.
     #[test]
     fn unregistered_map_is_a_map_error_not_a_pair_error() {
-        for (g, m) in [("standard", "arcade_maze"), ("royale", "wrapped")] {
+        for (g, m) in [("standard", "islands"), ("royale", "wrapped")] {
             let err = resolve_mode(g, Some(m)).unwrap_err().to_string();
             assert!(
                 err.contains(&format!("map '{m}' isn't available yet")),
@@ -901,7 +929,7 @@ mod tests {
                      hz_rings, hz_columns, hz_spiral, hz_scatter, hz_grow_box, hz_expand_box, \
                      hz_expand_scatter, hz_rivers_bridges, \
                      hz_rivers_bridges_lg, hz_rivers_bridges_xl, hz_islands_bridges, \
-                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze"
+                     hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze, arcade_maze"
                 ),
                 "{g} {m}: {err}"
             );
@@ -910,7 +938,7 @@ mod tests {
     }
 
     /// The "valid maps" string is generated from the registry, and the
-    /// registry is exactly the nineteen maps in display order, unique.
+    /// registry is exactly all 25 of Go's maps in display order, unique.
     #[test]
     fn valid_maps_string_matches_the_registry() {
         assert_eq!(
@@ -918,7 +946,7 @@ mod tests {
             "standard, royale, empty, snail_mode, hz_inner_wall, hz_rings, hz_columns, hz_spiral, hz_scatter, \
              hz_grow_box, hz_expand_box, hz_expand_scatter, hz_rivers_bridges, \
              hz_rivers_bridges_lg, hz_rivers_bridges_xl, \
-             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze"
+             hz_islands_bridges, hz_islands_bridges_lg, hz_hazard_pits, healing_pools, sinkholes, hz_castle_wall, hz_castle_wall_lg, hz_castle_wall_xl, solo_maze, arcade_maze"
         );
         assert_eq!(valid_maps(), rules::maps::ids().join(", "));
         let ids = rules::maps::ids();
@@ -948,7 +976,8 @@ mod tests {
                 "hz_castle_wall",
                 "hz_castle_wall_lg",
                 "hz_castle_wall_xl",
-                "solo_maze"
+                "solo_maze",
+                "arcade_maze"
             ]
         );
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
@@ -982,6 +1011,7 @@ mod tests {
             "hz_castle_wall_lg",
             "hz_castle_wall_xl",
             "solo_maze",
+            "arcade_maze",
         ] {
             let r = resolve("standard", Some(id));
             assert_eq!(r.map, Some(id), "{id}");

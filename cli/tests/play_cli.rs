@@ -1277,6 +1277,299 @@ fn castle_wall_refuses_too_many_snakes_with_go_text() {
     }
 }
 
+// --- DEV-2799: arcade_maze ---
+
+/// DEV-2799: the turn-0 viewmap of an `arcade_maze` game renders 21
+/// rows of 19 cells — the first non-square map, so a vertical flip or
+/// a width/height swap shows up here. The grid is 21 consecutive
+/// 19-char lines of board glyphs only; y=20 and y=19 are the maze's
+/// top wall rows with their openings (x=1/x=17) clear; the `Hazards`
+/// header lists points. The clean-transport asserts prove the mock's
+/// `/move` route fired.
+#[test]
+fn arcade_maze_viewmap_renders_19_columns_by_21_rows() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "arcade_maze",
+            "-W",
+            "19",
+            "-H",
+            "21",
+            "-u",
+            &snake.url(),
+            "-u",
+            &snake.url(),
+            "--max-turns",
+            "3",
+            "-v",
+            "-r",
+            "42",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Failed to decode JSON from"),
+        "{}",
+        out.stderr
+    );
+
+    // The Hazards header lists a non-empty set of points.
+    let hazards_line = out
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("Hazards ") && l.contains(": ["))
+        .unwrap_or_else(|| panic!("no Hazards point list in the viewmap:\n{}", out.stdout));
+    assert!(hazards_line.matches('{').count() > 0, "{}", hazards_line);
+
+    // Locate the turn-0 frame by its exact `Turn: 0` line, then skip
+    // the Turn/Hazards/Food lines plus one line per snake (the
+    // per-snake lines carry ": Health: "), then take the next 21
+    // lines as the grid. render_map prints rows from y = 20 down.
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| *l == "Turn: 0")
+        .expect("a Turn: 0 frame header");
+    let snake_count = lines[start + 3..]
+        .iter()
+        .take_while(|l| l.contains(": Health: "))
+        .count();
+    let grid_start = start + 3 + snake_count;
+    let grid: Vec<&str> = lines[grid_start..grid_start + 21].to_vec();
+    for (i, row) in grid.iter().enumerate() {
+        assert_eq!(
+            row.chars().count(),
+            19,
+            "grid row {i} (y={}): 19 cells",
+            20 - i
+        );
+        for c in row.chars() {
+            assert!(
+                ["◦", "░", "⚕", "■", "⌀", "●", "☻", "◘", "☺", "□", "⍟"]
+                    .contains(&c.to_string().as_str()),
+                "grid row {i}: unexpected glyph {c:?}"
+            );
+        }
+    }
+    // No snake or food is on y >= 19 at turn 0: the top two rows are
+    // pure maze (the side openings stay open).
+    assert_eq!(grid[0], "░◦░░░░░░░░░░░░░░░◦░");
+    assert_eq!(grid[1], "░◦◦◦◦◦◦◦◦░◦◦◦◦◦◦◦◦░");
+}
+
+/// DEV-2799: a full six-snake `arcade_maze` game (the map's ceiling)
+/// against the localhost `MockSnake`: exit 0, a completion line, a
+/// clean transport — and no decode warnings (the fallback warning a
+/// silently-broken mock route produces).
+#[test]
+fn arcade_maze_runs_six_snakes() {
+    let snake = MockSnake::spawn();
+    let url = snake.url();
+    let mut args: Vec<&str> = vec![
+        "play",
+        "-m",
+        "arcade_maze",
+        "-W",
+        "19",
+        "-H",
+        "21",
+        "--max-turns",
+        "6",
+        "-r",
+        "42",
+    ];
+    for _ in 0..6 {
+        args.push("-u");
+        args.push(&url);
+    }
+    let out = run_play(&args, &[]);
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Failed to decode JSON from"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The shared refusal shape: exit 1, Go's text exactly once, and none
+/// of the other refusal family's text, the debug/pair leaks, or any
+/// transport output (the board is built before any HTTP — unreachable
+/// URLs are fine).
+fn assert_arcade_refusal(out: &RunOutput, text: &str, other_family: &str) {
+    assert_eq!(out.status, 1, "exit status\n{}", out.stderr);
+    assert_eq!(
+        out.stderr.matches(text).count(),
+        1,
+        "Go's refusal text, exactly once:\n{}",
+        out.stderr
+    );
+    // Both sides of the guards: the other refusal family must stay
+    // absent, and so must the debug/pair/transport leaks.
+    assert!(!out.stderr.contains(other_family), "{}", out.stderr);
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("isn't available yet"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("games support"), "{}", out.stderr);
+    assert!(!out.stderr.contains("TooManySnakes"), "{}", out.stderr);
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Location:"), "{}", out.stderr);
+}
+
+/// DEV-2799: `arcade_maze` refuses exactly the boards Go refuses, with
+/// Go's own text (capital X) through `create_map_game`'s Display path
+/// — no `Ruleset(` debug leak, no arena pre-flight text, no pair
+/// error. 19x19 is the most likely user mistake (a square board).
+#[test]
+fn arcade_maze_refuses_square_19x19_with_go_text() {
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "arcade_maze",
+            "-W",
+            "19",
+            "-H",
+            "19",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+            "-n",
+            "B",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_arcade_refusal(
+        &out,
+        "This map can only be played on a 19X21 board",
+        "too many snakes",
+    );
+}
+
+/// DEV-2799: the swapped board (21 wide, 19 tall) — the same refusal.
+#[test]
+fn arcade_maze_refuses_swapped_21x19_with_go_text() {
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "arcade_maze",
+            "-W",
+            "21",
+            "-H",
+            "19",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+            "-n",
+            "B",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_arcade_refusal(
+        &out,
+        "This map can only be played on a 19X21 board",
+        "too many snakes",
+    );
+}
+
+/// DEV-2799: the default board (no -W/-H, 11x11) — the same refusal.
+#[test]
+fn arcade_maze_refuses_default_11x11_with_go_text() {
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "arcade_maze",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+            "-n",
+            "B",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_arcade_refusal(
+        &out,
+        "This map can only be played on a 19X21 board",
+        "too many snakes",
+    );
+}
+
+/// DEV-2799: more than 6 snakes at 19x21 is Go's `ErrorTooManySnakes`
+/// text, exactly once — arena's pre-flight passes 7 (7 <= 16), so the
+/// refusal is the map's own.
+#[test]
+fn arcade_maze_refuses_seven_snakes_with_go_text() {
+    let urls = |count: usize| {
+        let mut args: Vec<&str> = Vec::new();
+        for _ in 0..count {
+            args.extend(["-u", "http://127.0.0.1:1"]);
+        }
+        args
+    };
+    let args = [
+        vec!["play", "-m", "arcade_maze", "-W", "19", "-H", "21"],
+        urls(7),
+    ]
+    .concat();
+    let out = run_play(&args, &[]);
+    assert_arcade_refusal(
+        &out,
+        "too many snakes for fixed start positions",
+        "This map can only",
+    );
+}
+
 // --- DEV-2794: hz_hazard_pits ---
 
 /// A full `-m hz_hazard_pits` game against the localhost MockSnake
