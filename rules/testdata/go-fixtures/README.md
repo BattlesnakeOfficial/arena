@@ -527,3 +527,61 @@ after their "nothing grows past here" frames (11 and 17), so they
 are kept as-is, no `_nodmg` regeneration. The long 19x19 cadence-25
 progression is captured with `-recordTurns` (the growth turns plus
 their +1s, and the stop frame 177 which must add nothing).
+
+## DEV-2148: the castle_wall maps
+
+`hz_castle_wall` (11x11, 1–8 players, max 2 food), `hz_castle_wall_lg`
+(19x19, 1–8, max 2) and `hz_castle_wall_xl` (25x25, 1–12, max 4) — a
+fixed hazard wall whose bridge-flank cells are stacked (damage applies
+once per entry, so bridges cost double), snakes start on a shuffled
+fixed list, and food comes only from the map's own post hook: nothing
+before turn 10, then at most one food per turn from a fixed candidate
+list, capped. castle_wall MaxRand *game* fixtures are exact only
+through frame 11 (Go's post hook shuffles the package-global food
+slice in place; arena's hook shuffles a fresh copy — see
+`rules/src/maps/castle_wall.rs`). MinRand fixtures are exact.
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 2 -turns 0 -rand min -out ../maps/hz_castle_wall_11x11_setup_2snakes_min.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 2 -turns 0 -rand max -out ../maps/hz_castle_wall_11x11_setup_2snakes_max.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 5 -turns 0 -rand min -out ../maps/hz_castle_wall_11x11_setup_5snakes_min.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 5 -turns 0 -rand max -out ../maps/hz_castle_wall_11x11_setup_5snakes_max.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 8 -turns 0 -rand min -out ../maps/hz_castle_wall_11x11_setup_8snakes_min.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 8 -turns 0 -rand max -out ../maps/hz_castle_wall_11x11_setup_8snakes_max.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 2 -turns 0 -rand min -out ../maps/hz_castle_wall_lg_19x19_setup_2snakes_min.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 2 -turns 0 -rand max -out ../maps/hz_castle_wall_lg_19x19_setup_2snakes_max.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 5 -turns 0 -rand min -out ../maps/hz_castle_wall_lg_19x19_setup_5snakes_min.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 5 -turns 0 -rand max -out ../maps/hz_castle_wall_lg_19x19_setup_5snakes_max.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 8 -turns 0 -rand min -out ../maps/hz_castle_wall_lg_19x19_setup_8snakes_min.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 8 -turns 0 -rand max -out ../maps/hz_castle_wall_lg_19x19_setup_8snakes_max.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 2 -turns 0 -rand min -out ../maps/hz_castle_wall_xl_25x25_setup_2snakes_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 2 -turns 0 -rand max -out ../maps/hz_castle_wall_xl_25x25_setup_2snakes_max.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 5 -turns 0 -rand min -out ../maps/hz_castle_wall_xl_25x25_setup_5snakes_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 5 -turns 0 -rand max -out ../maps/hz_castle_wall_xl_25x25_setup_5snakes_max.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 9 -turns 0 -rand min -out ../maps/hz_castle_wall_xl_25x25_setup_9snakes_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 9 -turns 0 -rand max -out ../maps/hz_castle_wall_xl_25x25_setup_9snakes_max.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 12 -turns 0 -rand min -out ../maps/hz_castle_wall_xl_25x25_setup_12snakes_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 12 -turns 0 -rand max -out ../maps/hz_castle_wall_xl_25x25_setup_12snakes_max.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand min -out ../maps/hz_castle_wall_11x11_2snakes_hazard0_min.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand max -out ../maps/hz_castle_wall_11x11_2snakes_hazard0_max.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand min -out ../maps/hz_castle_wall_lg_19x19_2snakes_hazard0_min.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand max -out ../maps/hz_castle_wall_lg_19x19_2snakes_hazard0_max.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand min -out ../maps/hz_castle_wall_xl_25x25_2snakes_hazard0_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 2 -turns 40 -hazardDamagePerTurn 0 -rand max -out ../maps/hz_castle_wall_xl_25x25_2snakes_hazard0_max.json
+go run . -map hz_castle_wall    -width 11 -height 11 -snakes 2 -turns 40  -rand min -out ../maps/hz_castle_wall_11x11_2snakes_deadly_min.json
+go run . -map hz_castle_wall_lg -width 19 -height 19 -snakes 2 -turns 40  -rand min -out ../maps/hz_castle_wall_lg_19x19_2snakes_deadly_min.json
+go run . -map hz_castle_wall_xl -width 25 -height 25 -snakes 2 -turns 110 -rand min -out ../maps/hz_castle_wall_xl_25x25_2snakes_deadly_min.json
+```
+
+What Go produced (all 58 double-runs exit 0, byte-identical): the 20
+setups are one frame, turn 0, `turn_limit`, empty food, N stacked
+3-cell bodies at health 100 and 28/112/160 hazards; the 6 hazard0
+games run to `turn_limit` at turn 40 with both walkers alive, first
+food at frame 11, medium/lg capped at 2 from frame 12 and xl at 4 from
+frame 14; the medium/lg deadly games end `game_over` at turn 22 with
+both snakes `hazard` on turn 22, and the xl deadly game ends
+`game_over` at turn 100 with both `out-of-health` (no CYCLE loop from
+any xl start reaches the wall — all loops stay in the outer moat, so
+xl's terminal transition is starvation; medium/lg carry the
+hazard-cause coverage). No snake grows in any of the 29 files.
