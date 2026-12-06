@@ -2028,7 +2028,7 @@ mod tests {
         let page_url = format!(
             "http%3A%2F%2Flocalhost%3A3000%2Fchallenges%2Fsurvive_box%2Fcleared%2Fbase%2F{owner}"
         );
-        let third = format!("clear-2132001%20cleared%20Survive%20the%20Box%20on%20Battlesnake%21");
+        let third = "clear-2132001%20cleared%20Survive%20the%20Box%20on%20Battlesnake%21";
         assert!(body.contains(&format!(
             "https://bsky.app/intent/compose?text={third}%20{page_url}"
         )));
@@ -2147,8 +2147,7 @@ mod tests {
                 let page_url = format!(
                     "http%3A%2F%2Flocalhost%3A3000%2Fmoments%2Fgiant_slayer%2Fcleared%2Fbase%2F{owner}"
                 );
-                let third =
-                    format!("clear-2132011%20earned%20Giant%20Slayer%20on%20Battlesnake%21");
+                let third = "clear-2132011%20earned%20Giant%20Slayer%20on%20Battlesnake%21";
                 assert!(body.contains(&format!(
                     "https://bsky.app/intent/compose?text={third}%20{page_url}"
                 )));
