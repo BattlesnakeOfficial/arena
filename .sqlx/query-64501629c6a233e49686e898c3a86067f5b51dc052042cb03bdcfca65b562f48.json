@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE sessions\n        SET\n            github_oauth_state = $2,\n            is_cli_auth = $3\n        WHERE session_id = $1\n        RETURNING\n            session_id,\n            user_id,\n            github_oauth_state,\n            flash_message,\n            flash_type,\n            is_cli_auth,\n            created_at,\n            updated_at,\n            expires_at\n        ",
+  "query": "\n        SELECT\n            session_id,\n            user_id,\n            github_oauth_state,\n            flash_message,\n            flash_type,\n            is_cli_auth,\n            github_link_intent,\n            created_at,\n            updated_at,\n            expires_at\n        FROM sessions\n        WHERE\n            session_id = $1\n            AND expires_at > NOW()\n        ",
   "describe": {
     "columns": [
       {
@@ -35,25 +35,28 @@
       },
       {
         "ordinal": 6,
+        "name": "github_link_intent",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "updated_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "expires_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text",
-        "Bool"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -65,8 +68,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "80212359b7298460a13406d0c34d47c05b35372f4d30f80814d2e30c811f7da1"
+  "hash": "64501629c6a233e49686e898c3a86067f5b51dc052042cb03bdcfca65b562f48"
 }

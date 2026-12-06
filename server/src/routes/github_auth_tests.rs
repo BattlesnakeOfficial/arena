@@ -67,18 +67,7 @@ impl Fixture {
     /// Real router plus an anonymous session primed with the OAuth state.
     /// `is_cli` picks the CLI or web login branch.
     async fn new(pool: PgPool, github: &MockServer, is_cli: bool) -> Self {
-        let mut state = AppState::test_from_pool(pool.clone());
-        // test_from_pool builds a uniquely-owned Arc<AppConfig>, so get_mut
-        // succeeds (precedent: snake_health_sweeper tests).
-        let config = std::sync::Arc::get_mut(&mut state.config).expect("unique config Arc");
-        config.github = Some(GitHubOAuthConfig {
-            client_id: "client".into(),
-            client_secret: "secret".into(),
-            redirect_uri: "https://arena.example/auth/github/callback".into(),
-            oauth_url: github.uri(),
-            token_url: format!("{}/login/oauth/access_token", github.uri()),
-            api_url: github.uri(),
-        });
+        let state = Self::state(pool.clone(), github);
         let session = session::create_session(&pool).await.unwrap();
         let session_id = session.session_id;
         session::set_github_oauth_state_with_cli(
@@ -98,6 +87,54 @@ impl Fixture {
             session_id,
             app,
         }
+    }
+
+    fn state(pool: PgPool, github: &MockServer) -> AppState {
+        let mut state = AppState::test_from_pool(pool);
+        // test_from_pool builds a uniquely-owned Arc<AppConfig>, so get_mut
+        // succeeds (precedent: snake_health_sweeper tests).
+        let config = std::sync::Arc::get_mut(&mut state.config).expect("unique config Arc");
+        config.github = Some(GitHubOAuthConfig {
+            client_id: "client".into(),
+            client_secret: "secret".into(),
+            redirect_uri: "https://arena.example/auth/github/callback".into(),
+            oauth_url: format!("{}/authorize", github.uri()),
+            token_url: format!("{}/login/oauth/access_token", github.uri()),
+            api_url: github.uri(),
+        });
+        state
+    }
+
+    /// Signed-in native link target; tests prime ceremony state explicitly.
+    async fn new_signed_in(pool: PgPool, github: &MockServer) -> (Self, Uuid) {
+        let state = Self::state(pool.clone(), github);
+        let session_id = super::test_support::create_native_user_session(&pool, "link-user").await;
+        let uid = super::test_support::session_user_id(&pool, session_id).await;
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+        (
+            Self {
+                state,
+                session_id,
+                app,
+            },
+            uid,
+        )
+    }
+
+    fn link_start_request(&self) -> Request<Body> {
+        Request::post("/settings/security/github/link")
+            .header(
+                header::COOKIE,
+                format!(
+                    "{}={}",
+                    SESSION_COOKIE_NAME,
+                    signed_session_cookie(&self.state, self.session_id)
+                ),
+            )
+            .body(Body::empty())
+            .unwrap()
     }
 
     fn callback_request(&self) -> Request<Body> {
@@ -1224,4 +1261,312 @@ async fn existing_reserved_named_user_still_logs_in(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(username, "staff");
+}
+
+async fn prime_link(pool: &PgPool, fx: &Fixture) {
+    session::set_github_oauth_state_for_link(pool, fx.session_id, "test-state".into())
+        .await
+        .unwrap();
+}
+
+async fn link_email(pool: &PgPool, uid: Uuid) {
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        uid,
+        "link@example.com"
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn assert_link_redirect(response: &axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/settings/security");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn link_callback_attaches_the_identity_without_logging_in(pool: PgPool) {
+    let capture = crate::test_capture::Capture::shared();
+    let github = github_mocks().await;
+    let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;
+    link_email(&pool, uid).await;
+    prime_link(&pool, &fx).await;
+    let before = count_users(&pool).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_link_redirect(&response);
+    let identity = crate::models::github_identity::get_by_user_id(&pool, uid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.user_id, uid);
+    assert_eq!(identity.github_id, MOCK_GITHUB_ID);
+    assert_eq!(identity.github_login, "cli-login");
+    assert_eq!(count_users(&pool).await, before);
+    let session = session::get_active_session_by_id(&pool, fx.session_id)
+        .await
+        .unwrap()
+        .expect("same live session");
+    assert_eq!(session.user_id, Some(uid));
+    assert!(session.github_oauth_state.is_none());
+    assert!(!session.github_link_intent);
+    assert!(!session.is_cli_auth);
+    let flash = session.flash_message.unwrap();
+    assert!(flash.contains("GitHub linked"), "{flash}");
+    assert!(!flash.contains("Successfully logged in"), "{flash}");
+    assert!(capture.events("user_authenticated", uid).is_empty());
+    assert_eq!(count_api_tokens(&pool).await, 0);
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_github_linked'",
+        uid,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.recipient_override.as_deref(), Some("link@example.com"));
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("@cli-login")),
+        "{:?}",
+        row.text
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn link_callback_refuses_a_github_id_owned_by_another_user(pool: PgPool) {
+    let github = github_mocks().await;
+    let owner = super::test_support::create_user(&pool, MOCK_GITHUB_ID, false).await;
+    let original = crate::models::github_identity::get_by_user_id(&pool, owner)
+        .await
+        .unwrap()
+        .unwrap();
+    let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;
+    link_email(&pool, uid).await;
+    prime_link(&pool, &fx).await;
+    let before = count_users(&pool).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_link_redirect(&response);
+    let flash = flash_of(&pool, fx.session_id).await.unwrap();
+    assert!(flash.contains("already linked to another"), "{flash}");
+    assert!(!flash.contains("GitHub linked —"), "{flash}");
+    assert!(
+        !flash.contains(&format!("test-user-{MOCK_GITHUB_ID}")),
+        "{flash}"
+    );
+    assert!(
+        crate::models::github_identity::get_by_user_id(&pool, uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let retained = crate::models::github_identity::get_by_user_id(&pool, owner)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.github_id, original.github_id);
+    assert_eq!(retained.github_login, original.github_login);
+    assert_eq!(retained.github_avatar_url, original.github_avatar_url);
+    assert_eq!(count_users(&pool).await, before);
+    let notices = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_github_linked'"#, uid)
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(notices, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn link_callback_auto_claims_the_play_account(pool: PgPool) {
+    let capture = crate::test_capture::Capture::shared();
+    let github = github_mocks().await;
+    let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;
+    prime_link(&pool, &fx).await;
+    let imported_account_id = sqlx::query_scalar!(
+        "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, github_uid)
+         VALUES ('github-auto-claim', 'github-auto-claim', 'play-auto@example.com', 'play-auto', $1)
+         RETURNING imported_account_id",
+        MOCK_GITHUB_ID,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url)
+         VALUES ($1, 'github-auto-snake', 'Auto Snake', 'https://example.com/snake')",
+        imported_account_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Distinct nonzero counts catch swapped snakes/grants event properties.
+    sqlx::query!(
+        "INSERT INTO imported_grants (imported_account_id, customization_type, slug)
+         VALUES ($1, 'head', 'alligator'), ($1, 'tail', 'alligator')",
+        imported_account_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_link_redirect(&response);
+    let claimed_by = sqlx::query_scalar!(
+        "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+        imported_account_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed_by, Some(uid));
+    let events = capture.events("play_claim_succeeded", uid);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].get("snakes").map(String::as_str), Some("1"));
+    assert_eq!(events[0].get("grants").map(String::as_str), Some("2"));
+    let flash = flash_of(&pool, fx.session_id).await.unwrap();
+    assert!(
+        flash.contains("play-auto") && flash.contains("was claimed"),
+        "{flash}"
+    );
+    assert!(!flash.contains("you can now sign in with it"), "{flash}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn link_callback_on_an_anonymous_session_refuses_without_logging_in(pool: PgPool) {
+    let github = github_mocks().await;
+    let fx = Fixture::new(pool.clone(), &github, false).await;
+    prime_link(&pool, &fx).await;
+    let before = count_users(&pool).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/login");
+    assert_eq!(count_users(&pool).await, before);
+    assert!(
+        crate::models::github_identity::get_by_github_id(&pool, MOCK_GITHUB_ID)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let flash = flash_of(&pool, fx.session_id).await.unwrap();
+    assert!(flash.contains("link expired"), "{flash}");
+    assert!(!flash.contains("GitHub linked —"), "{flash}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn link_callback_when_the_user_already_holds_another_identity_flashes_already_linked(
+    pool: PgPool,
+) {
+    let github = github_mocks().await;
+    let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;
+    sqlx::query!(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+        uid,
+        555000_i64,
+        "old-login"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    prime_link(&pool, &fx).await;
+    let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
+    assert_link_redirect(&response);
+    let flash = flash_of(&pool, fx.session_id).await.unwrap();
+    assert!(flash.contains("already linked"), "{flash}");
+    assert!(!flash.contains("GitHub linked —"), "{flash}");
+    assert_eq!(
+        crate::models::github_identity::get_by_user_id(&pool, uid)
+            .await
+            .unwrap()
+            .unwrap()
+            .github_id,
+        555000
+    );
+    assert!(
+        crate::models::github_identity::get_by_github_id(&pool, MOCK_GITHUB_ID)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_link_start_requires_sign_in(pool: PgPool) {
+    let github = github_mocks().await;
+    let fx = Fixture::new(pool, &github, false).await;
+    let response = fx
+        .app
+        .clone()
+        .oneshot(fx.link_start_request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = body_string(response).await;
+    assert!(body.contains("Sign in required"), "{body}");
+    assert!(body.contains(r#"href="/login""#), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_link_start_redirects_to_github_and_primes_the_session(pool: PgPool) {
+    let github = github_mocks().await;
+    let (fx, _) = Fixture::new_signed_in(pool.clone(), &github).await;
+    session::set_github_oauth_state_with_cli(&pool, fx.session_id, "old-cli-state".into(), true)
+        .await
+        .unwrap();
+    // GET cannot initiate account mutation with a cross-site Lax cookie.
+    let mut get = fx.link_start_request();
+    *get.method_mut() = axum::http::Method::GET;
+    let rejected = fx.app.clone().oneshot(get).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let response = fx
+        .app
+        .clone()
+        .oneshot(fx.link_start_request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(
+        location.starts_with(&format!("{}/authorize?client_id=client&", github.uri())),
+        "{location}"
+    );
+    let session = session::get_active_session_by_id(&pool, fx.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let oauth_state = session.github_oauth_state.unwrap();
+    assert!(
+        location.contains(&format!("state={oauth_state}")),
+        "{location}"
+    );
+    assert!(session.github_link_intent);
+    assert!(!session.is_cli_auth);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_link_start_refuses_when_already_linked(pool: PgPool) {
+    let github = github_mocks().await;
+    let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;
+    sqlx::query!(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+        uid,
+        MOCK_GITHUB_ID,
+        "existing"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = fx
+        .app
+        .clone()
+        .oneshot(fx.link_start_request())
+        .await
+        .unwrap();
+    assert_link_redirect(&response);
+    let flash = flash_of(&pool, fx.session_id).await.unwrap();
+    assert!(flash.contains("already linked"), "{flash}");
+    assert!(!flash.contains("GitHub linked —"), "{flash}");
+    let session = session::get_active_session_by_id(&pool, fx.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(session.github_oauth_state.is_none());
+    assert!(!session.github_link_intent);
 }

@@ -1,6 +1,7 @@
 //! Settings > Security (DEV-2851): a user's login methods — their linked
 //! GitHub identity and their passkeys — plus add/rename/revoke for
-//! passkeys. Revoking refuses to remove the last login method.
+//! passkeys and link/unlink for GitHub (DEV-2854). Removing a method
+//! refuses to remove the last login method.
 
 use axum::{
     Form,
@@ -25,7 +26,7 @@ use crate::{
     errors::{ServerError, ServerResult},
     flasher::Flasher,
     models::{
-        github_identity,
+        github_identity::{self, UnlinkOutcome},
         passkey::{self, RevokeOutcome},
     },
     notifications::{self, NotificationKind},
@@ -33,7 +34,7 @@ use crate::{
     state::AppState,
 };
 
-const SECURITY_PATH: &str = "/settings/security";
+pub(crate) const SECURITY_PATH: &str = "/settings/security";
 const ADD_FAILED_MESSAGE: &str = "Adding that passkey didn't work. Try again.";
 
 /// GET /settings/security — login-method management.
@@ -62,9 +63,18 @@ pub async fn security_page(
                         h3 style="margin: 0;" { "GitHub — @" (identity.github_login) }
                         span class="badge" { "linked " (identity.created_at.format("%b %d, %Y")) }
                         p class="help" { "Managed by GitHub sign-in." }
+                        form method="post" style="margin-top: 12px;" action="/settings/security/github/unlink" {
+                            button type="submit" class="btn danger" style="min-height: 44px; font-size: 16px;"
+                                data-confirm="Unlink GitHub? You'll no longer be able to sign in with it. Signing in with GitHub afterwards would create a separate account — re-link it here instead." {
+                                "Unlink GitHub"
+                            }
+                        }
                     }
                 } @else {
                     p class="help" { "GitHub isn't linked." }
+                    form method="post" style="margin-top: 12px;" action="/settings/security/github/link" {
+                        button type="submit" class="btn" style="min-height: 44px; font-size: 16px;" { "Link GitHub" }
+                    }
                 }
 
                 @for pk in &passkeys {
@@ -409,6 +419,74 @@ pub async fn revoke_passkey(
         }
         RevokeOutcome::NotFound => {
             flasher.error("That passkey no longer exists.").await?;
+        }
+    }
+    Ok(Redirect::to(SECURITY_PATH))
+}
+
+/// Remove GitHub only when a passkey and verified email remain. Removal
+/// notices are best-effort after commit, matching revoke_passkey: a notice
+/// failure cannot turn a successful removal into a misleading 500.
+pub async fn github_unlink(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    flasher: Flasher,
+) -> ServerResult<Redirect, StatusCode> {
+    match github_identity::unlink(&state.db, user.user_id).await? {
+        UnlinkOutcome::Unlinked { github_login } => {
+            let notice: cja::Result<()> = async {
+                let mut tx = state.db.begin().await?;
+                let verified: Option<String> = sqlx::query_scalar!(
+                    "SELECT notification_email FROM users WHERE user_id = $1",
+                    user.user_id,
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                if let Some(verified) = verified {
+                    let security_url = format!(
+                        "{}/settings/security",
+                        state.config.base_url.trim_end_matches('/')
+                    );
+                    let receipt = notifications::record_security_notice_in_tx(
+                        &mut tx,
+                        user.user_id,
+                        NotificationKind::SecurityGithubUnlinked,
+                        format!(
+                            "The GitHub account @{github_login} was unlinked from your account."
+                        ),
+                        messages::security_github_unlinked(&github_login, &security_url),
+                        &verified,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    receipt.log_enqueued();
+                } else {
+                    // Defensive: unlink requires a verified email.
+                    drop(tx);
+                }
+                cja::Result::Ok(())
+            }
+            .await;
+            if let Err(error) = notice {
+                tracing::error!(user_id = %user.user_id, error = %format!("{error:#}"), "Failed to record GitHub-unlinked security notice");
+            }
+            flasher.success("GitHub unlinked — you can no longer sign in with it. Signing in with GitHub now would create a separate account; re-link from Security settings if you want it back.").await?;
+        }
+        UnlinkOutcome::RefusedLastLoginMethod => {
+            flasher
+                .error("You can't remove your last login method — add another passkey first.")
+                .await?;
+        }
+        UnlinkOutcome::RefusedNoVerifiedEmail => {
+            // The passkey.rs revoke caveat: the stored Passkey cannot tell
+            // discoverability. Verified email keeps a non-discoverable last
+            // passkey from stranding the user: /recover enrolls a new one.
+            flasher.error("Add a verified email before unlinking GitHub — it's how you'd recover your account. Set one on your profile page (/me) first.").await?;
+        }
+        UnlinkOutcome::NotFound => {
+            flasher
+                .error("GitHub isn't linked to your account.")
+                .await?;
         }
     }
     Ok(Redirect::to(SECURITY_PATH))

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO sessions (user_id, post_login_redirect, expires_at)\n        VALUES ($1, $2, NOW() + make_interval(secs => $3))\n        RETURNING\n            session_id, user_id, github_oauth_state, flash_message, flash_type,\n            is_cli_auth, created_at, updated_at, expires_at\n        ",
+  "query": "\n        UPDATE sessions\n        SET\n            flash_message = $2,\n            flash_type = $3\n        WHERE session_id = $1\n        RETURNING\n            session_id,\n            user_id,\n            github_oauth_state,\n            flash_message,\n            flash_type,\n            is_cli_auth,\n            github_link_intent,\n            created_at,\n            updated_at,\n            expires_at\n        ",
   "describe": {
     "columns": [
       {
@@ -35,16 +35,21 @@
       },
       {
         "ordinal": 6,
+        "name": "github_link_intent",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "updated_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "expires_at",
         "type_info": "Timestamptz"
       }
@@ -53,7 +58,7 @@
       "Left": [
         "Uuid",
         "Text",
-        "Float8"
+        "Text"
       ]
     },
     "nullable": [
@@ -65,8 +70,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "a1fc19df4488a0f727d57a5d3b2f7f11842aefe6eb141b5746809e613f94edfe"
+  "hash": "7226c19d61941875872cceaffa7326f1353e3a3cf182bcc336bad2efe7ce41e5"
 }
