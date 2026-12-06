@@ -97,6 +97,14 @@ struct FixtureJson {
     /// frame 0 and the final frame (non-empty implies `hooks_only`).
     #[serde(default, rename = "recordTurns")]
     record_turns: Vec<i32>,
+    /// The generator's `-clearFood` flag (DEV-2800): the hooks-only
+    /// loop empties the food before each turn's hooks — how the
+    /// solo_maze level-up traces force a level-up every turn
+    /// (no CYCLE-walking snake ever eats under `MaxRand`, so no game
+    /// can capture the progression). `omitempty` on the Go side, so
+    /// every older fixture deserializes as `false`.
+    #[serde(default, rename = "clearFood")]
+    clear_food: bool,
     frames: Vec<FrameJson>,
     stopped: String,
 }
@@ -208,6 +216,7 @@ fn run_map_hooks_only(
     snake_ids: &[String],
     settings: &MapSettings,
     turns: i32,
+    clear_food: bool,
 ) -> Result<(Vec<BoardState>, &'static str), String> {
     let mut board = map
         .setup_board(width, height, snake_ids, settings)
@@ -215,6 +224,12 @@ fn run_map_hooks_only(
 
     let mut boards = vec![board.clone()];
     while board.turn < turns {
+        // The generator's `-clearFood` mode: empty the food before each
+        // turn's hooks (the solo_maze level-up traces — a level-up
+        // every turn).
+        if clear_food {
+            board.food.clear();
+        }
         map.pre_update_board(&mut board, settings)
             .map_err(|e| format!("pre_update_board: {e}"))?;
         map.post_update_board(&mut board, settings)
@@ -278,6 +293,11 @@ fn hazard_check(fixture: &FixtureJson) -> HazardCheck {
         // Go's listed order (the wire order of board.hazards),
         // duplicates included — exact order on every frame.
         "hz_castle_wall" | "hz_castle_wall_lg" | "hz_castle_wall_xl" => HazardCheck::Ordered,
+        // DEV-2800: solo_maze lays its hazards in a fixed order (the
+        // bit row, then the de-duplicated maze, then the outer walls)
+        // with no Go map iteration anywhere on the output path —
+        // exact order on every frame.
+        "solo_maze" => HazardCheck::Ordered,
         "healing_pools" => {
             // 7x7 lays one pool, so Go's `Intn(1)` is 0 on both sides —
             // exact on every frame. The multi-pool sizes are exact
@@ -483,6 +503,10 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
         fixture.record_turns.is_empty() || fixture.hooks_only,
         "record_turns requires hooksOnly (the generator refuses the pair)"
     );
+    assert!(
+        !fixture.clear_food || fixture.hooks_only,
+        "clear_food requires hooksOnly (the generator refuses the pair)"
+    );
 
     // The turns the comparator selects: every driver frame (game
     // fixtures and record-every-turn hooks-only fixtures), or the
@@ -503,6 +527,7 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
             &fixture.snakes,
             &settings,
             fixture.turns,
+            fixture.clear_food,
         )
         .unwrap_or_else(|e| panic!("hooks-only driver failed: {e}"));
         (
@@ -1205,6 +1230,26 @@ fn go_fixture_files_match_the_driver() {
             "sinkholes_7x7_shrink3_min.json",
             "sinkholes_8x8_shrink1_min.json",
             "snail_mode_11x11_min.json",
+            "solo_maze_11x11_levelups_max.json",
+            "solo_maze_11x11_levelups_min.json",
+            "solo_maze_11x11_max.json",
+            "solo_maze_11x11_min.json",
+            "solo_maze_13x9_levelups_max.json",
+            "solo_maze_13x9_levelups_min.json",
+            "solo_maze_13x9_max.json",
+            "solo_maze_13x9_min.json",
+            "solo_maze_19x19_max.json",
+            "solo_maze_19x19_min.json",
+            "solo_maze_19x21_levelups_max.json",
+            "solo_maze_19x21_levelups_min.json",
+            "solo_maze_19x21_max.json",
+            "solo_maze_19x21_min.json",
+            "solo_maze_25x25_levelups_max.json",
+            "solo_maze_25x25_levelups_min.json",
+            "solo_maze_25x25_max.json",
+            "solo_maze_25x25_min.json",
+            "solo_maze_7x7_max.json",
+            "solo_maze_7x7_min.json",
             "standard_11x11_12snakes_min.json",
             "standard_11x11_max.json",
             "standard_11x11_min.json",
@@ -1228,6 +1273,12 @@ fn go_fixture_files_match_the_driver() {
     let mut all_mismatches = Vec::new();
     for file in &files {
         let fixture = load_fixture(&dir.join(file));
+        // The `-clearFood` flag belongs to the solo_maze level-up
+        // traces only — every other fixture deserializes as false.
+        assert!(
+            !fixture.clear_food || file.contains("_levelups_"),
+            "{file}: clear_food outside the solo_maze level-up traces"
+        );
         let mismatches = driver_matches_fixture(&fixture);
         for m in &mismatches {
             all_mismatches.push(format!("{file}: {m}"));
@@ -2599,6 +2650,17 @@ fn fixtures_cover_their_event_classes() {
             })
     }
 
+    // DEV-2800: decode a solo_maze frame's row-0 hazard bits (MSB at
+    // x = 0) back to the level — the map's on-board state.
+    fn decoded_level(frame: &FrameJson, width: i32) -> i64 {
+        let mut value: i64 = 0;
+        for x in 0..width {
+            let one = frame.hazards.iter().any(|p| p.x == x && p.y == 0);
+            value = value * 2 + i64::from(one);
+        }
+        value
+    }
+
     // The 27 sweep/any-size fixtures (20 square sweep + 7 any-size):
     // frame 0 starts clean (dynamic maps lay no hazards at setup),
     // the first-spawn frame carries exactly 1 hazard (turn 3 spiral /
@@ -3472,6 +3534,114 @@ fn fixtures_cover_their_event_classes() {
             "{file}: the game was live at turn 99"
         );
     }
+
+    // DEV-2800 event classes — the solo_maze fixtures (checked against
+    // the loaded fixture JSON, Go's output being the truth).
+    //
+    // The Min games: game_over, a level-up every turn (frame i's row-0
+    // bits decode to level i — a Min-rand food never lands, so the
+    // post hook regenerates every turn), no food at setup, and the
+    // snake-self-collision death on turn 3.
+    for size in ["7x7", "11x11", "19x19", "19x21", "25x25", "13x9"] {
+        let file = format!("solo_maze_{size}_min.json");
+        let fixture = load_fixture(&dir.join(&file));
+        assert_eq!(fixture.stopped, "game_over", "{file}");
+        assert_eq!(fixture.frames.len(), 4, "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(
+                decoded_level(frame, fixture.width),
+                i as i64,
+                "{file} frame {i}: a level-up every turn"
+            );
+        }
+        assert!(
+            fixture.frames[0].food.is_empty(),
+            "{file}: no food at setup"
+        );
+        let last = fixture.frames.last().unwrap();
+        let snake = &last.snakes[0];
+        assert_eq!(snake.eliminated_cause, "snake-self-collision", "{file}");
+        assert_eq!(snake.eliminated_by, "s0", "{file}");
+        assert_eq!(snake.eliminated_on_turn, 3, "{file}");
+    }
+
+    // The 11x11 Min game's (1,1) hazard: level 0's outer ring covers
+    // it; at levels 1 and 2 (maxBoardSize 9, offset 1) it is maze
+    // (0,0) — the head's cell — so the regenerated board drops it.
+    let min11 = load_fixture(&dir.join("solo_maze_11x11_min.json"));
+    assert!(
+        min11.frames[0].hazards.iter().any(|p| p.x == 1 && p.y == 1),
+        "solo_maze_11x11_min frame 0: (1,1) on level 0's ring"
+    );
+    for (i, frame) in min11.frames.iter().enumerate().take(3).skip(1) {
+        assert!(
+            !frame.hazards.iter().any(|p| p.x == 1 && p.y == 1),
+            "solo_maze_11x11_min frame {i}: (1,1) is the head's cell"
+        );
+    }
+
+    // The Max games: turn_limit, 31 frames, level 0 throughout (the
+    // walker never eats), exactly one food (the corner) in every
+    // frame.
+    for size in ["7x7", "11x11", "19x19", "19x21", "25x25", "13x9"] {
+        let file = format!("solo_maze_{size}_max.json");
+        let fixture = load_fixture(&dir.join(&file));
+        assert_eq!(fixture.stopped, "turn_limit", "{file}");
+        assert_eq!(fixture.frames.len(), 31, "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(decoded_level(frame, fixture.width), 0, "{file} frame {i}");
+            assert_eq!(frame.food.len(), 1, "{file} frame {i}: one corner food");
+        }
+    }
+
+    // The level-up traces: hooks-only with clearFood (and no
+    // recordTurns — every frame recorded), every frame a level up
+    // (frame i decodes to level i).
+    for file in [
+        "solo_maze_11x11_levelups_min.json",
+        "solo_maze_11x11_levelups_max.json",
+        "solo_maze_13x9_levelups_min.json",
+        "solo_maze_13x9_levelups_max.json",
+        "solo_maze_19x21_levelups_min.json",
+        "solo_maze_19x21_levelups_max.json",
+        "solo_maze_25x25_levelups_min.json",
+        "solo_maze_25x25_levelups_max.json",
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert!(fixture.hooks_only, "{file}");
+        assert!(fixture.clear_food, "{file}");
+        assert!(fixture.record_turns.is_empty(), "{file}");
+        for (i, frame) in fixture.frames.iter().enumerate() {
+            assert_eq!(
+                decoded_level(frame, fixture.width),
+                i as i64,
+                "{file} frame {i}: a level-up every turn"
+            );
+        }
+    }
+
+    // The 11x11 Max trace's frame 2 has no food and frame 3 has it —
+    // the previous-ring exclusion (the corner sits under level 1's
+    // ring, still in the temp board).
+    let trace = load_fixture(&dir.join("solo_maze_11x11_levelups_max.json"));
+    assert!(
+        trace.frames[2].food.is_empty(),
+        "solo_maze_11x11_levelups_max frame 2: the corner under the old ring"
+    );
+    assert_eq!(
+        trace.frames[3].food.len(),
+        1,
+        "solo_maze_11x11_levelups_max frame 3: the corner clears the old ring"
+    );
+
+    // The 25x25 Max trace's frame 16 has no food — level 16 is the
+    // first level at the maximum actual (23), and its corner sits
+    // under level 15's ring.
+    let trace = load_fixture(&dir.join("solo_maze_25x25_levelups_max.json"));
+    assert!(
+        trace.frames[16].food.is_empty(),
+        "solo_maze_25x25_levelups_max frame 16: the corner under the old ring"
+    );
 }
 
 /// §C (DEV-2796): sinkholes hazards are RNG-free, so a seeded game
@@ -4255,6 +4425,36 @@ fn cli_hook_loop_matches_run_map_driver() {
     for rand in [MapRand::Seeded(42), MapRand::Min, MapRand::Max] {
         assert_hook_loop_matches_driver(&PROBE, 11, 11, &table_settings(rand), &one);
     }
+
+    // The solo_maze rows (DEV-2800): one snake (the map's own setup
+    // requirement — and the CLI's #147 solo game-over override on both
+    // sides), 11x11 over the five rand values, plus a 13x9 `Seeded(7)`
+    // row (a size Go runs that isn't in the map's metadata list).
+    let solo_maze = rules::maps::get_map("solo_maze").unwrap();
+    for rand in [
+        MapRand::Seeded(7),
+        MapRand::Seeded(42),
+        MapRand::Seeded(1234),
+        MapRand::Min,
+        MapRand::Max,
+    ] {
+        assert_hook_loop_matches_driver(solo_maze, 11, 11, &table_settings(rand), &one);
+    }
+    assert_hook_loop_matches_driver(solo_maze, 13, 9, &table_settings(MapRand::Seeded(7)), &one);
+
+    // Event coverage: the Min row's final frame decodes to level 3 —
+    // the hook-driven level-ups really happen through
+    // `advance_map_turn` (the game dies at turn 3, so the final frame
+    // IS the level-3 board).
+    let (min_frames, min_stopped) =
+        run_map_driver(solo_maze, 11, 11, &one, &table_settings(MapRand::Min), 40)
+            .unwrap_or_else(|e| panic!("solo_maze min driver failed: {e}"));
+    assert_eq!(min_stopped, "game_over");
+    let final_board = &min_frames.last().unwrap().board;
+    let level: i64 = (0..final_board.width).fold(0i64, |acc, x| {
+        acc * 2 + i64::from(final_board.hazards.contains(&Point::new(x, 0)))
+    });
+    assert_eq!(level, 3, "the final frame's bit row decodes to level 3");
 }
 
 /// The probe really did per-turn work in the Seeded(42) run: hazards

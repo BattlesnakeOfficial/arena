@@ -228,7 +228,10 @@ frozen after setup and snakes never move, so a wrong hazard or food on
 any intermediate turn persists into the next recorded frame. Game
 fixtures (every frame) still cover hazard damage, food, moves and
 eliminations. `-recordTurns` without `-hooksOnly` exits 1; entries must
-be ints `t` with `1 <= t < turns`, strictly increasing.
+be ints `t` with `1 <= t < turns`, strictly increasing. `-clearFood`
+(requires `-hooksOnly`) empties the food before each turn's hooks,
+which is how the solo_maze level-up traces force a level-up every
+turn.
 
 **No fixture for these maps may use a board 3 or fewer cells wide or
 tall**: Go's Min/Max `Range` doesn't panic there (they return min/max
@@ -585,3 +588,50 @@ both snakes `hazard` on turn 22, and the xl deadly game ends
 any xl start reaches the wall — all loops stay in the outer moat, so
 xl's terminal transition is starvation; medium/lg carry the
 hazard-cause coverage). No snake grows in any of the 29 files.
+
+## DEV-2800: the solo_maze map
+
+`solo_maze` (one snake, any board ≥ 7x7): a recursive-division maze,
+the snake at the maze origin, one food at a distance, hazard walls
+outside the maze, and a regenerated BIGGER maze every time the food is
+gone (the level stored as hazards in row y = 0, MSB at x = 0). The
+level-up progression can never be captured by a game — no CYCLE walker
+eats under Min or Max rand (Min never places food at all; Max's corner
+food never gets eaten by a square walker before it dies) — so the
+traces use `-hooksOnly -clearFood` to force a level-up every turn.
+Byte-stable: no Go map iteration on the output path, so every command
+regenerates byte-identically (each was run twice and cmp'd).
+
+```sh
+cd rules/testdata/go-fixtures
+go run . -map solo_maze -width 7  -height 7  -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_7x7_min.json
+go run . -map solo_maze -width 7  -height 7  -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_7x7_max.json
+go run . -map solo_maze -width 11 -height 11 -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_11x11_min.json
+go run . -map solo_maze -width 11 -height 11 -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_11x11_max.json
+go run . -map solo_maze -width 19 -height 19 -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_19x19_min.json
+go run . -map solo_maze -width 19 -height 19 -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_19x19_max.json
+go run . -map solo_maze -width 19 -height 21 -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_19x21_min.json
+go run . -map solo_maze -width 19 -height 21 -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_19x21_max.json
+go run . -map solo_maze -width 25 -height 25 -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_25x25_min.json
+go run . -map solo_maze -width 25 -height 25 -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_25x25_max.json
+go run . -map solo_maze -width 13 -height 9  -snakes 1 -turns 30 -rand min -out ../maps/solo_maze_13x9_min.json
+go run . -map solo_maze -width 13 -height 9  -snakes 1 -turns 30 -rand max -out ../maps/solo_maze_13x9_max.json
+go run . -map solo_maze -width 11 -height 11 -snakes 1 -turns 4  -rand min -hooksOnly -clearFood -out ../maps/solo_maze_11x11_levelups_min.json
+go run . -map solo_maze -width 11 -height 11 -snakes 1 -turns 4  -rand max -hooksOnly -clearFood -out ../maps/solo_maze_11x11_levelups_max.json
+go run . -map solo_maze -width 13 -height 9  -snakes 1 -turns 4  -rand min -hooksOnly -clearFood -out ../maps/solo_maze_13x9_levelups_min.json
+go run . -map solo_maze -width 13 -height 9  -snakes 1 -turns 4  -rand max -hooksOnly -clearFood -out ../maps/solo_maze_13x9_levelups_max.json
+go run . -map solo_maze -width 19 -height 21 -snakes 1 -turns 14 -rand min -hooksOnly -clearFood -out ../maps/solo_maze_19x21_levelups_min.json
+go run . -map solo_maze -width 19 -height 21 -snakes 1 -turns 14 -rand max -hooksOnly -clearFood -out ../maps/solo_maze_19x21_levelups_max.json
+go run . -map solo_maze -width 25 -height 25 -snakes 1 -turns 18 -rand min -hooksOnly -clearFood -out ../maps/solo_maze_25x25_levelups_min.json
+go run . -map solo_maze -width 25 -height 25 -snakes 1 -turns 18 -rand max -hooksOnly -clearFood -out ../maps/solo_maze_25x25_levelups_max.json
+```
+
+What Go produced (all 20 double-runs exit 0, byte-identical): the Min
+games end `game_over` at turn 3 — the walker self-collides on its
+regrown body (levels 0..3, body lengths 3..6, health 100 every frame
+from the post-hook reset, row-0 bit counts 0,1,1,2); the Max games run
+to `turn_limit` at 31 frames, level 0 throughout, the corner food in
+every frame, hazards constant; the traces level up every frame (frame
+`i` decodes to level `i`), Max placing the corner food except where it
+sits under the previous level's ring (the 11x11 trace's frame 2 and
+the 25x25 trace's frame 16 place none).
