@@ -852,7 +852,7 @@ impl GameMap for CastleWallExtraLargeHazardsMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::maps::MapRand;
+    use crate::maps::{MapRand, get_map};
     use crate::types::StandardSettings;
 
     /// The Go-test settings shape: every food/hazard param 0 and
@@ -1870,6 +1870,12 @@ mod tests {
                 !map.owns_player_and_size_refusals(),
                 "{id}: the flag stays false (Go never calls Validate here)"
             );
+        }
+
+        // The registry resolves each id (with the registry commit).
+        for id in ["hz_castle_wall", "hz_castle_wall_lg", "hz_castle_wall_xl"] {
+            let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from the registry"));
+            assert_eq!(map.id(), id);
         }
     }
 
