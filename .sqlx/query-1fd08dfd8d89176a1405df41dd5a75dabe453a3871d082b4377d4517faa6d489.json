@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM clips WHERE clip_id = $1\n             RETURNING source, achievement_earn_id, challenge_clear_id, moment_clear_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "achievement_earn_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "achievement_earn_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "challenge_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "challenge_clear_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "moment_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "moment_clear_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1fd08dfd8d89176a1405df41dd5a75dabe453a3871d082b4377d4517faa6d489"
+}

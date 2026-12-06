@@ -451,40 +451,41 @@ impl Job<AppState> for ReconcileRecentAchievementsJob {
     }
 }
 
-/// Cron job: terminally fail stranded clips, re-drive stale pending
-/// clips, and enqueue renders for new public live earns. See
-/// [`crate::achievement_clips`].
+/// Cron job: sweep every clip source (achievement earns, challenge
+/// clears, moment clears) to a rendered GIF (bounded retries). See
+/// [`crate::clips`].
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AchievementClipsSweepJob;
+pub struct ClipsSweepJob;
 
 #[async_trait::async_trait]
-impl Job<AppState> for AchievementClipsSweepJob {
-    const NAME: &'static str = "AchievementClipsSweepJob";
+impl Job<AppState> for ClipsSweepJob {
+    const NAME: &'static str = "ClipsSweepJob";
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::achievement_clips::run_clip_sweep(&app_state).await
+        crate::clips::run_clip_sweep(&app_state, chrono::Utc::now()).await
     }
 }
 
-/// Render one earn's clip GIF. Enqueued by the sweep at
+/// Render one clip row's GIF. Enqueued by the sweep at
 /// CLIP_JOB_PRIORITY; idempotent (a duplicate run is refused by the
 /// attempt claim and no-ops). Renders serialize per process via
-/// `CONCURRENCY = PerProcess(1)`, enforced at claim (DEV-2427).
+/// `CONCURRENCY = PerProcess(1)`, enforced at claim (DEV-2427) — one
+/// GIF render at a time per process across ALL clip sources, so peak
+/// memory is exactly the achievement-clip path's, whatever the source mix.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct RenderAchievementClipJob {
-    pub achievement_earn_id: Uuid,
+pub struct RenderClipJob {
+    pub clip_id: Uuid,
 }
 
 #[async_trait::async_trait]
-impl Job<AppState> for RenderAchievementClipJob {
-    const NAME: &'static str = "RenderAchievementClipJob";
+impl Job<AppState> for RenderClipJob {
+    const NAME: &'static str = "RenderClipJob";
     /// Replaces the old in-body `CLIP_RENDER_SLOT`: cja enforces the cap
     /// at claim, so no worker parks waiting for a render (DEV-2427).
     const CONCURRENCY: Concurrency = Concurrency::PerProcess(NonZeroUsize::MIN);
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::achievement_clips::render_achievement_clip(&app_state, self.achievement_earn_id)
-            .await
+        crate::clips::render_clip(&app_state, self.clip_id).await
     }
 }
 
@@ -817,8 +818,8 @@ cja::impl_job_registry!(
     AwardAchievementsForGameJob,
     BackfillAchievementsJob,
     ReconcileRecentAchievementsJob,
-    AchievementClipsSweepJob,
-    RenderAchievementClipJob,
+    ClipsSweepJob,
+    RenderClipJob,
     NativeGameBackupJob,
     NativeBackupSingleGameJob,
     TurnRetentionJob,

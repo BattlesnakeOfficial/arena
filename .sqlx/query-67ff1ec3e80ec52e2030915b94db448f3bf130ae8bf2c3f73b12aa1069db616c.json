@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, attempts, byte_size, render_ms\n                       FROM clips WHERE challenge_clear_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "byte_size",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "byte_size"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "render_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "render_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "67ff1ec3e80ec52e2030915b94db448f3bf130ae8bf2c3f73b12aa1069db616c"
+}

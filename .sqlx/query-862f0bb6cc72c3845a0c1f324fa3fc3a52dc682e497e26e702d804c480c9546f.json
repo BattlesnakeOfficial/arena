@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                SELECT 1 FROM clips ac\n                WHERE ac.achievement_earn_id = (\n                    SELECT achievement_earn_id FROM achievement_earns ae\n                    WHERE ae.user_id = $1 AND ae.achievement = $2\n                ) AND ac.status = 'rendered'\n            ) AS \"clip_ready!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clip_ready!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "862f0bb6cc72c3845a0c1f324fa3fc3a52dc682e497e26e702d804c480c9546f"
+}

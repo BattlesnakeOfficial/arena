@@ -1,12 +1,13 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COUNT(*) AS \"count!\" FROM achievement_clips WHERE status = 'pending'",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM clips WHERE status = 'pending'",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
         "name": "count!",
-        "type_info": "Int8"
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -16,5 +17,5 @@
       null
     ]
   },
-  "hash": "33fdea3588e236cb8802d5aa4624769255843ac598fba31ba5522468d7b578c8"
+  "hash": "b1310c10ec616b862e14c3d26d4bf6a92fbdce4409bde7f7a4693ea430aa1384"
 }

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clips\n           SET updated_at = NOW()\n           WHERE status = 'pending' AND attempts < $1\n             AND updated_at < NOW() - make_interval(secs => $2)\n           RETURNING clip_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clip_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clips",
+            "name": "clip_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35517cabb9f092a4872c7c88cea36b659eac770f6c18ec18c30bcb3f50e91654"
+}
