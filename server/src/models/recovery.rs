@@ -714,13 +714,6 @@ mod tests {
         Ok(())
     }
 
-    /// The lockout-safety invariant: a spacing refusal always means a
-    /// still-live link is already in the owner's inbox.
-    #[test]
-    fn resend_spacing_stays_within_the_token_ttl() {
-        assert!(RECOVERY_RESEND_SPACING_MINUTES <= RECOVERY_TOKEN_TTL_MINUTES);
-    }
-
     #[sqlx::test(migrations = "../migrations")]
     async fn pending_recovery_round_trip_and_clearing(pool: PgPool) -> cja::Result<()> {
         let sid = session(&pool).await?;

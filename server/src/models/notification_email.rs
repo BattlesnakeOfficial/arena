@@ -249,7 +249,7 @@ pub async fn clear_unless_sole_verified_email(
             // Same retirement rule as the swap: links minted for the
             // removed address die with it, in this tx, under the
             // users-row lock `start_recovery` also takes before consuming.
-            crate::models::recovery::invalidate_outstanding_tokens(&mut **tx, user_id).await?;
+            crate::models::recovery::invalidate_outstanding_tokens(tx, user_id).await?;
             let receipt = notifications::record_security_notice_in_tx(
                 tx,
                 user_id,
