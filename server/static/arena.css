@@ -1110,6 +1110,18 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
   .cz-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
 }
 
+/* DEV-2877: the Sets/Moments/More text-card grids ride .cz-grid (display
+   + gap) but must NOT inherit the catalog's swatch columns —
+   minmax(120px, 1fr) at the .cz-grid rule above and minmax(100px, 1fr)
+   in the 640px media query directly above squeeze text cards to ~130px
+   and names wrap mid-word. Same specificity as .cz-grid, so this MUST
+   sit after that media query to win the cascade at <= 640px too.
+   Template matches .profile-achievements-list; min(100%, 320px) keeps a
+   lone column from overflowing at 375px. */
+.cz-sets-grid, .cz-moments-grid, .cz-more-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+}
+
 /* --- page: claim/import (slice 7) ------------------------------------------ */
 
 /* Narrow centered column for the play-account claim/recovery flow. */

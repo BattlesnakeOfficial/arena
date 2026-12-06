@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/test';
 import { query } from '../fixtures/db';
+import type { Page } from '@playwright/test';
 
 const ACHIEVEMENTS = '/customizations/achievements';
 const NAMES = ['First Win', 'Crowd Pleaser', 'Constrictor Champ', 'Slow and Steady', 'Ladder Regular'];
@@ -78,4 +79,96 @@ test('signed-in Frog reward unlocks only the first step', async ({ authenticated
   await expect(steps.nth(1).locator('.cz-step-state')).toHaveText('Locked');
   await expect(steps.nth(1).locator('.cz-next-up')).toHaveText('Next up');
   await expect(steps.locator('.cz-next-up')).toHaveCount(1);
+});
+
+// DEV-2877: Sets/Moments/More text-card grids ride .cz-grid but need wide
+// columns. The e2e server runs the production registry at the real wall
+// clock, so the real grids render only from 2027-01-01T17:00Z (Sets) and
+// 2027-01-08T17:00Z (Moments — Giant Slayer); before those dates the only
+// layout-true guard is to mount the real markup classes on the real page
+// and measure them against the served stylesheet. Server-side rendering
+// (content + no-leak) is covered by the achievements_page_response_* and
+// season1_* tests in server/src/routes/customizations.rs.
+const TEXT_CARD_GRIDS = ['cz-sets-grid', 'cz-moments-grid', 'cz-more-grid'];
+const GRID_FIXTURE = 'dev2877';
+
+type GridMeasure = { itemWidth: number; gridWidth: number; tracks: number };
+
+// Mirrors achievements_body (customizations.rs:668–703):
+// section.cz-ladder-section > div.cz-grid.<override> > div.cz-item.
+// Track sizing is content-independent (auto-fill), so one .cz-item per
+// grid measures the same columns the real cards will get.
+async function mountGridFixtures(page: Page): Promise<void> {
+  await page.evaluate(({ fixture, grids }) => {
+    const host = document.querySelector('main .page')!;
+    for (const gridClass of grids) {
+      const section = document.createElement('section');
+      section.className = 'cz-ladder-section';
+      section.dataset.fixture = fixture;
+      const grid = document.createElement('div');
+      grid.className = `cz-grid ${gridClass}`;
+      grid.innerHTML = `
+        <div class="cz-item">
+          <div class="cz-step-heading"><h3>Starter Ladder</h3></div>
+          <p class="cz-step-description">Finish the three starter challenges.</p>
+        </div>`;
+      section.appendChild(grid);
+      host.appendChild(section);
+    }
+  }, { fixture: GRID_FIXTURE, grids: TEXT_CARD_GRIDS });
+}
+
+async function measureGrid(page: Page, gridClass: string): Promise<GridMeasure> {
+  return page.evaluate(({ fixture, gridClass }) => {
+    const grid = document.querySelector(`[data-fixture="${fixture}"] .cz-grid.${gridClass}`)!;
+    const item = grid.querySelector('.cz-item')!;
+    return {
+      itemWidth: item.getBoundingClientRect().width,
+      gridWidth: grid.clientWidth,
+      // auto-fill keeps its empty tracks in the used value, so this counts
+      // the real column count even with a single card.
+      tracks: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length,
+    };
+  }, { fixture: GRID_FIXTURE, gridClass });
+}
+
+test('text-card achievement grids are wide at 1280 and single-column at 375', async ({ page }) => {
+  // Desktop: the 860px .cz-ladder-section fits two ~423px columns.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(ACHIEVEMENTS);
+  await page.evaluate(() => document.fonts.ready);
+  await mountGridFixtures(page);
+  for (const gridClass of TEXT_CARD_GRIDS) {
+    const { itemWidth, tracks } = await measureGrid(page, gridClass);
+    expect(itemWidth, `${gridClass} card width at 1280w`).toBeGreaterThanOrEqual(280);
+    expect(tracks, `${gridClass} column count at 1280w`).toBe(2);
+  }
+
+  // Phone: exactly one column filling the content width, and the page
+  // (real content + fixtures) must not scroll horizontally.
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const gridClass of TEXT_CARD_GRIDS) {
+    const { itemWidth, gridWidth, tracks } = await measureGrid(page, gridClass);
+    expect(tracks, `${gridClass} column count at 375w`).toBe(1);
+    expect(itemWidth, `${gridClass} card fills the content width at 375w`).toBeGreaterThanOrEqual(gridWidth - 1);
+  }
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+  ).toBe(true);
+});
+
+test('catalog swatch grids keep swatch-width columns', async ({ page }) => {
+  // .cz-grid is shared with the catalog swatch tiles; DEV-2877 must not
+  // broaden it. At 1280w the ~1136px content area resolves 8 tracks of
+  // ~130px; the 320px text-card template would resolve 3.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/customizations');
+  const grids = page.locator('main .cz-grid');
+  await expect(grids.first()).toBeVisible();
+  for (const grid of await grids.all()) {
+    const tracks = await grid.evaluate(
+      (el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length,
+    );
+    expect(tracks).toBeGreaterThanOrEqual(4);
+  }
 });
