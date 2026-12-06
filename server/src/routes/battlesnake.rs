@@ -651,6 +651,15 @@ pub async fn create_battlesnake(
         session.flash_message.is_some()
     );
 
+    // Native accounts must verify their email before creating snakes
+    // (DEV-2852): one predicate, four entry points, this is the web one.
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        crate::flasher::Flasher::new(session.session_id, state.db.clone())
+            .error("Verify your email address before creating snakes.")
+            .await?;
+        return Ok(Redirect::to("/battlesnakes/new").into_response());
+    }
+
     let form = parse_battlesnake_form(&form_bytes).with_status(StatusCode::BAD_REQUEST)?;
 
     let name = match battlesnake::validate_name(&form.name) {

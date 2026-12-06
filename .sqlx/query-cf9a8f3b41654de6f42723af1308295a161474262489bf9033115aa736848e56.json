@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH pending AS (\n            SELECT pending_github_signup\n            FROM sessions\n            WHERE session_id = $1\n            FOR UPDATE\n        )\n        UPDATE sessions s\n        SET pending_github_signup = NULL\n        FROM pending\n        WHERE s.session_id = $1\n        RETURNING pending.pending_github_signup AS \"pending?\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pending?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "pending_github_signup"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "cf9a8f3b41654de6f42723af1308295a161474262489bf9033115aa736848e56"
+}

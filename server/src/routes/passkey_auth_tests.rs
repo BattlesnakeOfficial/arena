@@ -150,10 +150,10 @@ impl Fx {
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(response.headers()[header::LOCATION], "/settings/security");
         let expected_id = URL_SAFE_NO_PAD.encode(credential.raw_id.as_ref());
-        let stored: String = sqlx::query_scalar(
+        let stored: String = sqlx::query_scalar!(
             "SELECT credential_id FROM passkey_credentials WHERE credential_id = $1",
+            expected_id,
         )
-        .bind(&expected_id)
         .fetch_one(self.db())
         .await
         .expect("registered credential stored");
@@ -181,12 +181,14 @@ impl Fx {
             serde_json::from_str(&body_string(response).await).unwrap();
 
         // The stored state is production's discoverable login state.
-        let (state, kind): (String, String) =
-            sqlx::query_as("SELECT state, kind FROM webauthn_challenges WHERE session_id = $1")
-                .bind(session_id)
-                .fetch_one(self.db())
-                .await
-                .unwrap();
+        let row = sqlx::query!(
+            "SELECT state, kind FROM webauthn_challenges WHERE session_id = $1",
+            session_id,
+        )
+        .fetch_one(self.db())
+        .await
+        .unwrap();
+        let (state, kind) = (row.state, row.kind);
         assert_eq!(kind, "authentication");
         serde_json::from_str::<DiscoverableAuthentication>(&state)
             .expect("stored state is a DiscoverableAuthentication");
@@ -208,40 +210,46 @@ impl Fx {
     }
 
     pub async fn flash(&self, session_id: Uuid) -> Option<String> {
-        sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_optional(self.db())
-            .await
-            .unwrap()
-            .flatten()
+        sqlx::query_scalar!(
+            r#"SELECT flash_message AS "flash?" FROM sessions WHERE session_id = $1"#,
+            session_id,
+        )
+        .fetch_optional(self.db())
+        .await
+        .unwrap()
+        .flatten()
     }
 
     pub async fn session_exists(&self, session_id: Uuid) -> bool {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_one(self.db())
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE session_id = $1"#,
+            session_id
+        )
+        .fetch_one(self.db())
+        .await
+        .unwrap()
             == 1
     }
 
     /// Newest session logged in as `user_id`.
     pub async fn newest_session_of(&self, user_id: Uuid) -> Option<Uuid> {
-        sqlx::query_scalar(
+        sqlx::query_scalar!(
             "SELECT session_id FROM sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+            user_id,
         )
-        .bind(user_id)
         .fetch_optional(self.db())
         .await
         .unwrap()
     }
 
     pub async fn session_count_of(&self, user_id: Uuid) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_one(self.db())
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM sessions WHERE user_id = $1"#,
+            user_id
+        )
+        .fetch_one(self.db())
+        .await
+        .unwrap()
     }
 }
 
@@ -293,15 +301,17 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     assert_eq!(rcr["mediation"], "conditional");
     assert_eq!(rcr["publicKey"]["rpId"], "localhost");
 
-    let (user_id, kind, is_cli, ttl_secs): (Option<Uuid>, String, bool, f64) = sqlx::query_as(
-        "SELECT user_id, kind, is_cli_auth,
-                EXTRACT(EPOCH FROM (expires_at - NOW()))::float8
-         FROM webauthn_challenges WHERE session_id = $1",
+    let row = sqlx::query!(
+        r#"SELECT user_id, kind, is_cli_auth,
+                EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS "ttl_secs!"
+         FROM webauthn_challenges WHERE session_id = $1"#,
+        session_id,
     )
-    .bind(session_id)
     .fetch_one(fx.db())
     .await
     .unwrap();
+    let (user_id, kind, is_cli, ttl_secs): (Option<Uuid>, String, bool, f64) =
+        (row.user_id, row.kind, row.is_cli_auth, row.ttl_secs);
     assert_eq!(user_id, None);
     assert_eq!(kind, "authentication");
     assert!(!is_cli);
@@ -314,12 +324,13 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
         serde_json::json!({"cli": true}),
     )
     .await;
-    let is_cli: bool =
-        sqlx::query_scalar("SELECT is_cli_auth FROM webauthn_challenges WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let is_cli: bool = sqlx::query_scalar!(
+        "SELECT is_cli_auth FROM webauthn_challenges WHERE session_id = $1",
+        session_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert!(is_cli);
 }
 
@@ -330,10 +341,10 @@ async fn options_clears_saved_redirect_unless_resume(pool: PgPool) {
     let saved = |fx: &Fx| {
         let db = fx.db().clone();
         async move {
-            sqlx::query_scalar::<_, Option<String>>(
-                "SELECT post_login_redirect FROM sessions WHERE session_id = $1",
+            sqlx::query_scalar!(
+                r#"SELECT post_login_redirect AS "redirect?" FROM sessions WHERE session_id = $1"#,
+                session_id,
             )
-            .bind(session_id)
             .fetch_one(&db)
             .await
             .unwrap()
@@ -390,12 +401,14 @@ async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     let credential_id = fx
         .register(owner_session, &mut authenticator, "YubiKey")
         .await;
-    let (owner, name): (Uuid, String) =
-        sqlx::query_as("SELECT user_id, name FROM passkey_credentials WHERE credential_id = $1")
-            .bind(&credential_id)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let row = sqlx::query!(
+        "SELECT user_id, name FROM passkey_credentials WHERE credential_id = $1",
+        credential_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    let (owner, name): (Uuid, String) = (row.user_id, row.name);
     assert_eq!(owner, user_id);
     assert_eq!(name, "YubiKey");
 
@@ -441,10 +454,11 @@ async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
         Some("Successfully logged in with a passkey!")
     );
     // The challenge was consumed (it died with the rotated session).
-    let challenges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webauthn_challenges")
-        .fetch_one(fx.db())
-        .await
-        .unwrap();
+    let challenges: i64 =
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM webauthn_challenges"#)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
     assert_eq!(challenges, 0);
 
     let events = capture.events("user_authenticated", user_id);
@@ -470,14 +484,15 @@ async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
         let db = fx.db().clone();
         let credential_id = credential_id.clone();
         async move {
-            sqlx::query_as::<_, (i64, Option<chrono::DateTime<chrono::Utc>>)>(
-                "SELECT (passkey->'cred'->>'counter')::bigint, last_used_at
-                 FROM passkey_credentials WHERE credential_id = $1",
+            let row = sqlx::query!(
+                r#"SELECT (passkey->'cred'->>'counter')::bigint AS "counter!", last_used_at
+                 FROM passkey_credentials WHERE credential_id = $1"#,
+                credential_id,
             )
-            .bind(&credential_id)
             .fetch_one(&db)
             .await
-            .unwrap()
+            .unwrap();
+            (row.counter, row.last_used_at)
         }
     };
     let (before, last_used) = counter(&fx).await;
@@ -553,11 +568,13 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
     let mut authenticator = authenticator();
     let (_user_id, credential_id) = user_with_passkey(&fx, 2_851_108, &mut authenticator).await;
     // The credential is revoked out from under the authenticator.
-    sqlx::query("DELETE FROM passkey_credentials WHERE credential_id = $1")
-        .bind(&credential_id)
-        .execute(fx.db())
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM passkey_credentials WHERE credential_id = $1",
+        credential_id
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
 
     let session_id = fx.anonymous_session().await;
     let credential = fx
@@ -602,19 +619,22 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
             &mut authenticator,
         )
         .await;
-    let passkey_id: Uuid =
-        sqlx::query_scalar("SELECT passkey_id FROM passkey_credentials WHERE credential_id = $1")
-            .bind(&credential_id)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let passkey_id: Uuid = sqlx::query_scalar!(
+        "SELECT passkey_id FROM passkey_credentials WHERE credential_id = $1",
+        credential_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
 
     let mut holder = pool.begin().await.unwrap();
-    sqlx::query("SELECT passkey_id FROM passkey_credentials WHERE passkey_id = $1 FOR UPDATE")
-        .bind(passkey_id)
-        .fetch_one(&mut *holder)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "SELECT passkey_id FROM passkey_credentials WHERE passkey_id = $1 FOR UPDATE",
+        passkey_id,
+    )
+    .fetch_one(&mut *holder)
+    .await
+    .unwrap();
 
     let app = fx.app.clone();
     let cookie = fx.cookie(session_id);
@@ -636,8 +656,8 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     // flakes under parallel siblings).
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let waiting: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM pg_stat_activity
+            let waiting: i64 = sqlx::query_scalar!(
+                r#"SELECT COUNT(*) AS "count!" FROM pg_stat_activity
                    WHERE datname = current_database() AND wait_event_type = 'Lock'
                      AND query LIKE '%UPDATE passkey_credentials SET passkey = $3%'"#,
             )
@@ -655,11 +675,13 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
 
     // The concurrent revoke: delete the row while the finish's update is
     // blocked, then release the lock.
-    sqlx::query("DELETE FROM passkey_credentials WHERE passkey_id = $1")
-        .bind(passkey_id)
-        .execute(&mut *holder)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM passkey_credentials WHERE passkey_id = $1",
+        passkey_id
+    )
+    .execute(&mut *holder)
+    .await
+    .unwrap();
     holder.commit().await.unwrap();
 
     let response = finish.await.unwrap();
@@ -676,12 +698,13 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
         "no rotation on refusal"
     );
     assert_eq!(fx.session_count_of(user_id).await, sessions_before);
-    let remaining: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials WHERE credential_id = $1")
-            .bind(&credential_id)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let remaining: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM passkey_credentials WHERE credential_id = $1"#,
+        credential_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert_eq!(remaining, 0, "the revoke deleted the credential");
 }
 
@@ -779,11 +802,12 @@ async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
         .await;
     let response = fx.finish_login(session_id, &credential).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let tokens: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM api_tokens WHERE name = 'arena-cli'")
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let tokens: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM api_tokens WHERE name = 'arena-cli'"#
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert_eq!(tokens, 0);
 }
 
@@ -914,8 +938,13 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     assert!(!body.contains("login-username"), "{body}");
     assert!(!body.contains("webauthn\""), "{body}");
     assert!(body.contains(r#"id="passkey-login-btn""#), "{body}");
-    assert!(body.contains("passkeys"), "{body}");
-    assert!(body.contains(".js"), "{body}");
+    assert_eq!(
+        body.matches(r#"<script src="/assets/passkeys."#).count(),
+        1,
+        "{body}"
+    );
+    assert!(body.contains(r#" defer></script>"#), "{body}");
+    assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
     assert!(body.contains(r#"data-cli="false""#), "{body}");
 

@@ -6,23 +6,17 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::passkey_auth_tests::{Fx, authenticator, body_string, user_of_session};
-use crate::{models::passkey, routes::test_support::create_user_session};
+use crate::{
+    models::passkey,
+    routes::test_support::{create_native_user_session, create_user_session, session_user_id},
+};
 
 /// A user with no `github_identities` row, signed in on a fresh session.
-/// Returns (user_id, session_id).
+/// Returns (user_id, session_id). (DEV-2852: the shared test-support
+/// helper now creates this shape.)
 async fn identityless_user_session(pool: &PgPool, username: &str) -> (Uuid, Uuid) {
-    let user_id: Uuid =
-        sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
-            .bind(username)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let session_id: Uuid =
-        sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let session_id = create_native_user_session(pool, username).await;
+    let user_id = session_user_id(pool, session_id).await;
     (user_id, session_id)
 }
 
@@ -38,19 +32,23 @@ async fn seed_passkey(pool: &PgPool, user_id: Uuid, credential_id: &str, name: &
 }
 
 async fn passkey_name(pool: &PgPool, passkey_id: Uuid) -> Option<String> {
-    sqlx::query_scalar("SELECT name FROM passkey_credentials WHERE passkey_id = $1")
-        .bind(passkey_id)
-        .fetch_optional(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar!(
+        "SELECT name FROM passkey_credentials WHERE passkey_id = $1",
+        passkey_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
 }
 
 async fn passkey_count(pool: &PgPool, user_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM passkey_credentials WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM passkey_credentials WHERE user_id = $1"#,
+        user_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn start_json(fx: &Fx, session_id: Uuid) -> serde_json::Value {
@@ -89,11 +87,13 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     let user_id = user_of_session(fx.db(), session_id).await;
     let laptop = seed_passkey(fx.db(), user_id, "cred-page-a", "Laptop").await;
     let phone = seed_passkey(fx.db(), user_id, "cred-page-b", "Phone").await;
-    sqlx::query("UPDATE passkey_credentials SET last_used_at = NOW() - INTERVAL '2 hours' WHERE passkey_id = $1")
-        .bind(phone)
-        .execute(fx.db())
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE passkey_credentials SET last_used_at = NOW() - INTERVAL '2 hours' WHERE passkey_id = $1",
+        phone,
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
 
     let response = fx.get("/settings/security", session_id).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -119,7 +119,12 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     assert!(body.contains("last used never"), "{body}");
     assert!(body.contains("2 hours ago"), "{body}");
     assert!(body.contains(r#"id="passkey-add-btn""#), "{body}");
-    assert!(body.contains("passkeys"), "{body}");
+    assert_eq!(
+        body.matches(r#"<script src="/assets/passkeys."#).count(),
+        1,
+        "{body}"
+    );
+    assert!(body.contains(r#" defer></script>"#), "{body}");
 
     // Identity-less user: the note, plus their passkey still renders.
     let (other, other_session) = identityless_user_session(fx.db(), "no-github-page").await;
@@ -164,14 +169,15 @@ async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverab
     assert_eq!(selection["residentKey"], "preferred", "{ccr}");
     assert_eq!(selection["requireResidentKey"], false, "{ccr}");
     // The challenge row is a registration bound to this user.
-    let (kind, bound): (String, Option<Uuid>) =
-        sqlx::query_as("SELECT kind, user_id FROM webauthn_challenges WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
-    assert_eq!(kind, "registration");
-    assert_eq!(bound, Some(user_id));
+    let bound_row = sqlx::query!(
+        r#"SELECT kind, user_id FROM webauthn_challenges WHERE session_id = $1"#,
+        session_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(bound_row.kind, "registration");
+    assert_eq!(bound_row.user_id, Some(user_id));
 
     // 21 passkeys: the exclude list is capped at exactly 20 (the newest).
     for n in 0..20 {
@@ -181,10 +187,12 @@ async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverab
         );
         seed_passkey(fx.db(), user_id, &id, "More").await;
     }
-    sqlx::query("UPDATE passkey_credentials SET created_at = NOW() - INTERVAL '1 day' WHERE credential_id = 'AQID'")
-        .execute(fx.db())
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE passkey_credentials SET created_at = NOW() - INTERVAL '1 day' WHERE credential_id = 'AQID'"
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
     let ccr = start_json(&fx, session_id).await;
     let exclude = ccr["publicKey"]["excludeCredentials"].as_array().unwrap();
     assert_eq!(exclude.len(), passkey::EXCLUDE_CREDENTIALS_LIMIT as usize);
@@ -225,12 +233,13 @@ async fn register_finish_applies_the_name_rule(pool: PgPool) {
     let mut authenticator = authenticator();
 
     let blank = fx.register(session_id, &mut authenticator, "   ").await;
-    let name: String =
-        sqlx::query_scalar("SELECT name FROM passkey_credentials WHERE credential_id = $1")
-            .bind(&blank)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let name: String = sqlx::query_scalar!(
+        "SELECT name FROM passkey_credentials WHERE credential_id = $1",
+        blank,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert_eq!(name, "Passkey");
     assert_eq!(
         fx.flash(session_id).await.as_deref(),
@@ -307,12 +316,13 @@ async fn register_finish_survives_user_switch(pool: PgPool) {
     assert_eq!(passkey_count(fx.db(), bob).await, 0);
     assert_eq!(passkey_count(fx.db(), alice).await, 0);
     // The refused consume left alice's ceremony in place (bound, unburnt).
-    let remaining: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM webauthn_challenges WHERE session_id = $1")
-            .bind(bob_session)
-            .fetch_one(fx.db())
-            .await
-            .unwrap();
+    let remaining: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM webauthn_challenges WHERE session_id = $1"#,
+        bob_session,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
     assert_eq!(remaining, 1);
 }
 

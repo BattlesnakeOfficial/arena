@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::github::auth::GitHubUser;
 use crate::models::github_identity::{self, GithubIdentity};
+use crate::models::username;
 use crate::tournament_match::is_unique_violation;
 
 // User model for our application
@@ -250,6 +251,35 @@ pub async fn get_players_paginated(
     Ok(players)
 }
 
+/// The native-account gate predicate (DEV-2852): a user needs email
+/// verification when they have NO confirmed notification email AND no
+/// GitHub identity (whose sign-in is the trust anchor). The verified
+/// email IS `users.notification_email` — one email serves notifications
+/// AND recovery. Generic executor so routes pass `&state.db` and the
+/// email job passes `&mut *tx` (never a pool connection while a tx holds
+/// the users-row lock — it would block).
+///
+/// `false` for a missing user.
+pub async fn needs_email_verification<'e, E>(executor: E, user_id: Uuid) -> cja::Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query!(
+        r#"
+        SELECT (u.notification_email IS NULL)
+               AND NOT EXISTS (
+                   SELECT 1 FROM github_identities gi WHERE gi.user_id = u.user_id
+               ) AS "needs!"
+        FROM users u WHERE u.user_id = $1
+        "#,
+        user_id,
+    )
+    .fetch_optional(executor)
+    .await
+    .wrap_err("Failed to check email-verification gate")?;
+    Ok(row.map(|row| row.needs).unwrap_or(false))
+}
+
 /// Outcome of a GitHub OAuth login.
 #[derive(Debug)]
 pub enum GithubLoginOutcome {
@@ -263,8 +293,11 @@ pub enum GithubLoginOutcome {
         user: User,
         identity: GithubIdentity,
     },
-    /// The GitHub login collides with an existing arena username.
-    UsernameTaken { login: String },
+    /// The GitHub login can't become this user's username: it collides
+    /// with an existing arena username, or it's a reserved name
+    /// (`RESERVED_USERNAMES`, case-insensitive). Anonymous sessions get
+    /// the pick-a-username prompt; signed-in ones keep the refusal.
+    UsernameUnavailable { login: String },
 }
 
 /// Unique constraints a concurrent first login can trip; the losing attempt
@@ -284,6 +317,12 @@ fn is_login_race(err: &color_eyre::eyre::Report) -> bool {
 /// Log a user in via GitHub: find (or create) the arena user linked to the
 /// GitHub account and refresh the identity's GitHub-owned profile data.
 ///
+/// `username`: `None` means a new user takes `github_user.login` (the only
+/// behavior pre-DEV-2852); `Some(name)` means the username-prompt chose
+/// the name (a new GitHub signup whose login collides with an existing
+/// arena username or is reserved). An existing user's username never
+/// moves either way.
+///
 /// Each attempt is its own transaction. A unique violation aborts the
 /// transaction, so the loser of a concurrent first login rolls back and
 /// retries once from the top (where the identity lookup now finds the
@@ -292,14 +331,16 @@ fn is_login_race(err: &color_eyre::eyre::Report) -> bool {
 pub async fn login_with_github(
     pool: &PgPool,
     github_user: GitHubUser,
+    username: Option<&str>,
 ) -> cja::Result<GithubLoginOutcome> {
-    match login_with_github_attempt(pool, &github_user).await {
+    let username = username.unwrap_or(&github_user.login);
+    match login_with_github_attempt(pool, &github_user, username).await {
         Ok(outcome) => return Ok(outcome),
         Err(err) if is_login_race(&err) => {}
         Err(err) => return Err(err),
     }
 
-    match login_with_github_attempt(pool, &github_user).await {
+    match login_with_github_attempt(pool, &github_user, username).await {
         Ok(outcome) => Ok(outcome),
         Err(err) if is_login_race(&err) => {
             if let Some(identity) = github_identity::get_by_github_id(pool, github_user.id).await? {
@@ -309,8 +350,8 @@ pub async fn login_with_github(
                 return Ok(GithubLoginOutcome::Existing { user, identity });
             }
             if is_unique_violation(&err, USERNAME_UNIQUE_INDEX) {
-                return Ok(GithubLoginOutcome::UsernameTaken {
-                    login: github_user.login,
+                return Ok(GithubLoginOutcome::UsernameUnavailable {
+                    login: username.to_string(),
                 });
             }
             Err(err)
@@ -328,6 +369,7 @@ enum AttemptKind {
 async fn login_with_github_attempt(
     pool: &PgPool,
     github_user: &GitHubUser,
+    username: &str,
 ) -> cja::Result<GithubLoginOutcome> {
     let mut tx = pool.begin().await.wrap_err("Failed to begin login")?;
 
@@ -360,11 +402,23 @@ async fn login_with_github_attempt(
         .wrap_err("Failed to refresh GitHub identity")?;
         (user_id, AttemptKind::Existing)
     } else {
+        // A brand-new GitHub signup may not take a reserved name (DEV-2852
+        // round-1 follow-up): GitHub logins arrive unvalidated, so without
+        // this check a GitHub user named `support` or `staff` would become
+        // the arena user of that name. Existing users are unaffected —
+        // the identity lookup above already returned `Existing` — and the
+        // `Some(chosen)` prompt path is pre-validated by
+        // `validate_username`.
+        if username::is_reserved(username) {
+            return Ok(GithubLoginOutcome::UsernameUnavailable {
+                login: username.to_string(),
+            });
+        }
         // New users carry only the arena handle; GitHub data lives on the
         // identity row (`users` has no GitHub columns).
         let user_id = sqlx::query_scalar!(
             "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
-            github_user.login
+            username
         )
         .fetch_one(&mut *tx)
         .await
@@ -975,7 +1029,7 @@ mod tests {
         pool: PgPool,
     ) -> cja::Result<()> {
         let GithubLoginOutcome::Created { user, identity } =
-            login_with_github(&pool, github_user(8201, "octo")).await?
+            login_with_github(&pool, github_user(8201, "octo"), None).await?
         else {
             panic!("first login must create");
         };
@@ -990,7 +1044,7 @@ mod tests {
         let GithubLoginOutcome::Existing {
             user: again,
             identity,
-        } = login_with_github(&pool, github_user(8201, "octo-renamed")).await?
+        } = login_with_github(&pool, github_user(8201, "octo-renamed"), None).await?
         else {
             panic!("second login must be Existing");
         };
@@ -1100,7 +1154,7 @@ mod tests {
 
         // The catch-up user now logs in as Existing, with no new user row.
         let GithubLoginOutcome::Existing { user, .. } =
-            login_with_github(&pool, github_user(8301, "orphan")).await?
+            login_with_github(&pool, github_user(8301, "orphan"), None).await?
         else {
             panic!("caught-up user must log in as Existing");
         };
@@ -1132,7 +1186,7 @@ mod tests {
         .await?;
 
         let GithubLoginOutcome::Existing { user, identity } =
-            login_with_github(&pool, github_user(8351, "after")).await?
+            login_with_github(&pool, github_user(8351, "after"), None).await?
         else {
             panic!("linked user must log in as Existing");
         };
@@ -1152,9 +1206,9 @@ mod tests {
     async fn login_whose_username_is_taken_is_refused(pool: PgPool) -> cja::Result<()> {
         create_named_user(&pool, 8401, "Taken", None).await?;
 
-        let outcome = login_with_github(&pool, github_user(8402, "taken")).await?;
-        let GithubLoginOutcome::UsernameTaken { login } = outcome else {
-            panic!("expected UsernameTaken, got {outcome:?}");
+        let outcome = login_with_github(&pool, github_user(8402, "taken"), None).await?;
+        let GithubLoginOutcome::UsernameUnavailable { login } = outcome else {
+            panic!("expected UsernameUnavailable, got {outcome:?}");
         };
         assert_eq!(login, "taken");
 
@@ -1171,11 +1225,142 @@ mod tests {
         Ok(())
     }
 
+    /// A brand-new GitHub signup whose login is a RESERVED name is sent
+    /// the same `UsernameUnavailable` way as a collision (DEV-2852
+    /// round-1 follow-up): nothing is inserted. A pre-existing identity
+    /// is unaffected — the identity lookup wins first.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn login_whose_username_is_reserved_is_refused(pool: PgPool) -> cja::Result<()> {
+        // Mixed case: the reserved check is case-insensitive.
+        let outcome = login_with_github(&pool, github_user(8411, "Admin"), None).await?;
+        let GithubLoginOutcome::UsernameUnavailable { login } = outcome else {
+            panic!("expected UsernameUnavailable, got {outcome:?}");
+        };
+        assert_eq!(login, "Admin");
+        let identities: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM github_identities WHERE github_id = 8411")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(identities, 0);
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 0);
+
+        // A returning identity whose arena user happens to hold a reserved
+        // name still logs in (the CREATE branch never runs).
+        let legacy: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ('staff') RETURNING user_id")
+                .fetch_one(&pool)
+                .await?;
+        sqlx::query(
+            "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, 8411, 'Admin')",
+        )
+        .bind(legacy)
+        .execute(&pool)
+        .await?;
+        let GithubLoginOutcome::Existing { user, .. } =
+            login_with_github(&pool, github_user(8411, "Admin"), None).await?
+        else {
+            panic!("existing reserved-named user must log in");
+        };
+        assert_eq!(user.username, "staff");
+        Ok(())
+    }
+
+    /// DEV-2852: `Some(username)` creates the user under the chosen name
+    /// (identity still linked to `github_user.id`); a colliding `Some`
+    /// resolves to `UsernameUnavailable { login }` naming the TRIED
+    /// username.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chosen_username_creates_and_collides(pool: PgPool) -> cja::Result<()> {
+        let GithubLoginOutcome::Created { user, identity } =
+            login_with_github(&pool, github_user(8601, "gh-login"), Some("chosen-name")).await?
+        else {
+            panic!("first login with a chosen name must create");
+        };
+        assert_eq!(user.username, "chosen-name");
+        assert_eq!(identity.github_id, 8601);
+        assert_eq!(identity.github_login, "gh-login");
+        assert_eq!(identity.user_id, user.user_id);
+
+        // A `Some` colliding with a seeded username: refused, nothing created.
+        create_named_user(&pool, 8602, "Seeded-Name", None).await?;
+        let outcome =
+            login_with_github(&pool, github_user(8603, "anything"), Some("seeded-name")).await?;
+        let GithubLoginOutcome::UsernameUnavailable { login } = outcome else {
+            panic!("expected UsernameUnavailable, got {outcome:?}");
+        };
+        assert_eq!(login, "seeded-name");
+        let identities: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM github_identities WHERE github_id = 8603")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(identities, 0);
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(users, 2, "only chosen-name and Seeded-Name exist");
+        Ok(())
+    }
+
+    /// Truth table over (notification_email NULL?) × (github identity?)
+    /// plus the missing-user case → false.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn needs_email_verification_truth_table(pool: PgPool) -> cja::Result<()> {
+        // Native user, no email: needs verification.
+        let native: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username) VALUES ('gate-native') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(needs_email_verification(&pool, native).await?);
+
+        // Native user, confirmed email: no.
+        sqlx::query!(
+            "UPDATE users SET notification_email = 'native@example.com' WHERE user_id = $1",
+            native,
+        )
+        .execute(&pool)
+        .await?;
+        assert!(!needs_email_verification(&pool, native).await?);
+
+        // A pending (unconfirmed) request alone doesn't count.
+        sqlx::query!(
+            "UPDATE users SET notification_email = NULL WHERE user_id = $1",
+            native
+        )
+        .execute(&pool)
+        .await?;
+        let request: Uuid = sqlx::query_scalar(
+            "INSERT INTO notification_email_requests (user_id, email) VALUES ($1, 'pending@example.com') RETURNING request_id",
+        )
+        .bind(native)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query!(
+            "UPDATE users SET pending_notification_email_request_id = $2 WHERE user_id = $1",
+            native,
+            request,
+        )
+        .execute(&pool)
+        .await?;
+        assert!(needs_email_verification(&pool, native).await?);
+
+        // GitHub user, no email: no (their sign-in is the trust anchor).
+        let github_id = create_user(&pool, 8604).await?;
+        assert!(!needs_email_verification(&pool, github_id).await?);
+
+        // Missing user: false.
+        assert!(!needs_email_verification(&pool, Uuid::new_v4()).await?);
+        Ok(())
+    }
+
     #[sqlx::test(migrations = "../migrations")]
     async fn concurrent_first_logins_create_exactly_one_user(pool: PgPool) -> cja::Result<()> {
         let (a, b) = tokio::join!(
-            login_with_github(&pool, github_user(8501, "racer")),
-            login_with_github(&pool, github_user(8501, "racer")),
+            login_with_github(&pool, github_user(8501, "racer"), None),
+            login_with_github(&pool, github_user(8501, "racer"), None),
         );
         let outcomes = [a?, b?];
         let created = outcomes

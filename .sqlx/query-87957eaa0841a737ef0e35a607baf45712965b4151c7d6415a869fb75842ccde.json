@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM webauthn_challenges\n        WHERE session_id = $1 AND kind = 'registration' AND user_id IS NULL AND expires_at > NOW()\n        RETURNING state\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webauthn_challenges",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "87957eaa0841a737ef0e35a607baf45712965b4151c7d6415a869fb75842ccde"
+}

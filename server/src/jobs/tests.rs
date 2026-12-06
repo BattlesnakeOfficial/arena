@@ -2731,7 +2731,7 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
         Some("confirmed@example.com")
     );
     let mut tx = pool.begin().await?;
-    notification_email::clear(&mut tx, user_id).await?;
+    assert!(notification_email::clear_unless_sole_verified_email(&mut tx, user_id).await?);
     tx.commit().await?;
     SendNotificationEmailJob {
         notification_id: replacement_id,
@@ -2775,6 +2775,142 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
         .into_owned()
         .collect();
     assert_eq!(form.get("to").map(String::as_str), Some("play@example.com"));
+    Ok(())
+}
+
+/// DEV-2852: a NATIVE signup's verification email (no GitHub identity, no
+/// confirmed email) uses the activation copy — the address gates snake
+/// creation and ladders — while the same request flow for a GitHub-linked
+/// user keeps the old "optional emails" copy.
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Result<()> {
+    use crate::email::{Mailer, MailgunConfig};
+    use crate::models::notification_email::{self, ConfirmationRequestResult};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let user_id = sqlx::query_scalar!(
+        "INSERT INTO users (username) VALUES ('signup-copy-test') RETURNING user_id"
+    )
+    .fetch_one(&pool)
+    .await?;
+    let mut state = AppState::test_from_pool(pool.clone());
+    state.mailer = Mailer::new(
+        Some(MailgunConfig {
+            api_key: "test".into(),
+            domain: "mg.example.com".into(),
+            from: "Arena <reply@example.com>".into(),
+            base_url: server.uri(),
+        }),
+        reqwest::Client::new(),
+    );
+
+    let mut tx = pool.begin().await?;
+    let confirmation_id =
+        match notification_email::request_confirmation(&mut tx, user_id, "signup@example.com")
+            .await?
+        {
+            ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
+            _ => panic!("native signup request must enqueue"),
+        };
+    tx.commit().await?;
+    SendNotificationEmailJob {
+        notification_id: confirmation_id,
+    }
+    .run(state.clone())
+    .await?;
+    let requests = server.received_requests().await.expect("wiremock requests");
+    let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&requests[0].body)
+        .into_owned()
+        .collect();
+    assert_eq!(
+        form.get("subject").map(String::as_str),
+        Some("Verify your email to finish setting up Battlesnake")
+    );
+    assert_eq!(
+        form.get("to").map(String::as_str),
+        Some("signup@example.com")
+    );
+    let text = form.get("text").expect("signup text");
+    let html = form.get("html").expect("signup html");
+    for body in [text.as_str(), html.as_str()] {
+        assert!(body.contains("Verify this address"), "{body}");
+        assert!(body.contains("create snakes"), "{body}");
+        assert!(body.contains("join ladders"), "{body}");
+        assert!(
+            body.contains("/settings/notification-email/confirm?token="),
+            "{body}"
+        );
+        assert!(!body.contains("optional Battlesnake emails"), "{body}");
+    }
+    let outcome = sqlx::query_scalar!(
+        "SELECT outcome FROM notification_emails WHERE notification_id = $1",
+        confirmation_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(outcome.as_deref(), Some("sent"));
+
+    // The in-app notification row carries the signup-verification copy
+    // too (same predicate as the email body, chosen inside the request
+    // tx): "optional email updates" would mislead a gated native user.
+    let in_app = sqlx::query!(
+        "SELECT title, body FROM notifications WHERE notification_id = $1",
+        confirmation_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(in_app.title, "Verify your email");
+    assert_eq!(
+        in_app.body,
+        "Verify your email address to create snakes and join ladders."
+    );
+
+    // Control: a GitHub-linked user's notification-email request keeps the
+    // old "optional" copy.
+    let github_user = crate::routes::test_support::create_user(&pool, 2_852_201, false).await;
+    let mut tx = pool.begin().await?;
+    let control_id =
+        match notification_email::request_confirmation(&mut tx, github_user, "github@example.com")
+            .await?
+        {
+            ConfirmationRequestResult::Requested { receipt, .. } => receipt.notification_id,
+            _ => panic!("control request must enqueue"),
+        };
+    tx.commit().await?;
+    SendNotificationEmailJob {
+        notification_id: control_id,
+    }
+    .run(state)
+    .await?;
+    let requests = server.received_requests().await.expect("wiremock requests");
+    assert_eq!(requests.len(), 2);
+    let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&requests[1].body)
+        .into_owned()
+        .collect();
+    let text = form.get("text").expect("control text");
+    let html = form.get("html").expect("control html");
+    for body in [text.as_str(), html.as_str()] {
+        assert!(body.contains("optional Battlesnake emails"), "{body}");
+        assert!(!body.contains("create snakes"), "{body}");
+    }
+    // Control: the in-app notification keeps the old optional-updates copy.
+    let control_in_app = sqlx::query!(
+        "SELECT title, body FROM notifications WHERE notification_id = $1",
+        control_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(control_in_app.title, "Confirm notification email");
+    assert_eq!(
+        control_in_app.body,
+        "Confirm your notification email address to receive optional email updates."
+    );
     Ok(())
 }
 

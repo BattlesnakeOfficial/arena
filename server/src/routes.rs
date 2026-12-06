@@ -91,6 +91,9 @@ pub mod security;
 #[cfg(test)]
 mod security_tests;
 pub mod settings;
+pub mod signup;
+#[cfg(test)]
+mod signup_tests;
 pub mod stats;
 pub mod studio;
 #[cfg(test)]
@@ -267,6 +270,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/auth/github/callback",
             get(github_auth::github_auth_callback),
         )
+        .route(
+            "/auth/github/username",
+            get(github_auth::username_prompt_page).post(github_auth::username_prompt_submit),
+        )
         .route("/auth/logout", get(github_auth::logout))
         // OAuth provider (main router, NOT the /api nest)
         .route("/oauth/authorize", get(oauth::authorize))
@@ -289,6 +296,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/login", get(login::login_page))
         .route("/auth/passkey/options", post(passkey_auth::options))
         .route("/auth/passkey/finish", post(passkey_auth::finish))
+        // Battlesnake-native signup (DEV-2852)
+        .route("/signup", get(signup::signup_page))
+        .route("/signup/passkey/start", post(signup::passkey_start))
+        .route("/signup/passkey/finish", post(signup::passkey_finish))
         .route("/settings/security", get(security::security_page))
         .route(
             "/settings/security/passkeys/start",
@@ -335,6 +346,9 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/claim/email/verify",
             get(claim::email_claim_verify_page).post(claim::complete_email_claim),
         )
+        // Verified-email claim offer (DEV-2852 decision 7)
+        .route("/claim/verified", get(claim::verified_claim_page))
+        .route("/claim/verified/{id}", post(claim::claim_verified_account))
         // Public snake directory (browse + challenge)
         .route("/snakes", get(battlesnake::list_public_battlesnakes))
         .route(
@@ -1183,6 +1197,8 @@ async fn profile_page(
         crate::models::notification_email::resolved_recipient(&mut email_connection, user.user_id)
             .await?;
     let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id).await?;
+    let needs_verification =
+        crate::models::user::needs_email_verification(&state.db, user.user_id).await?;
 
     Ok(page_factory.create_page_with_flash(
         "My Profile".to_string(),
@@ -1190,6 +1206,14 @@ async fn profile_page(
             div class="page-head" {
                 h1 { "My Profile" }
                 div class="sub" { "How you appear across Battlesnake — and the account behind it." }
+            }
+
+            @if needs_verification {
+                div class="alert alert-warning" style="margin: 1rem 0; font-size: 16px;" {
+                    "Verify your email address"
+                    @if let Some(pending) = &email_settings.pending_email { " (" (pending) ")" }
+                    " to create snakes and join ladders — check your inbox, or resend the link from the Notifications section below."
+                }
             }
 
             @if show_claim_prompt {

@@ -963,6 +963,14 @@ mod run_game_tests {
             // here.
             (("standard", Some("hz_islands_bridges")), 2, 25, 11),
             (("standard", Some("hz_islands_bridges_lg")), 2, 25, 19),
+            // The castle_wall map games (DEV-2148) at their own sizes —
+            // 2 snakes, 25 turns, per-row size; the medium/lg games may
+            // end early by hazard death (self-consistency is what is
+            // asserted); food coverage lives in §3b and
+            // `castle_wall_wire_frames_match_the_map`.
+            (("standard", Some("hz_castle_wall")), 2, 25, 11),
+            (("standard", Some("hz_castle_wall_lg")), 2, 25, 19),
+            (("standard", Some("hz_castle_wall_xl")), 2, 25, 25),
         ] {
             let server = always_up_server().await;
             let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
@@ -2324,6 +2332,40 @@ mod run_game_tests {
             }
         }
 
+        // The castle_wall maps (DEV-2148) at their own sizes through the
+        // real `run_game` path: the map's own post hook is the only food
+        // source (nothing before turn 11, one per turn, the cap), so the
+        // frames match the independently driven hook loop only if the
+        // CLI never routes map games through the engine's `spawn_food`
+        // (whose food would land from turn 1 and ignore the cap).
+        for (map_id, size) in [
+            ("hz_castle_wall", 11),
+            ("hz_castle_wall_lg", 19),
+            ("hz_castle_wall_xl", 25),
+        ] {
+            let server = square_walk_server().await;
+            let urls = vec![server.uri(), server.uri()];
+            let mut cfg = config_for_mode(("standard", Some(map_id)), &urls, &["A", "B"]);
+            cfg.width = size;
+            cfg.height = size;
+            cfg.max_turns = Some(25);
+            let (out, log, outcome) = run_with_output(&cfg).await;
+
+            let map = rules::maps::get_map(map_id).unwrap();
+            let (mut game, map_settings) = reconstruct_map_game(cfg.seed, map, &cfg, &["A", "B"])
+                .expect("reconstruction builds");
+            let snake_ids: Vec<String> = game.board.snakes.iter().map(|s| s.id.clone()).collect();
+            let driven = drive_hook_loop_independently(
+                &mut game,
+                map,
+                &map_settings,
+                &snake_ids,
+                cfg.max_turns,
+            )
+            .expect("independent loop runs");
+            assert_frames_match_driven_loop(map_id, &out, &log, &outcome, &driven);
+        }
+
         // The probe row through the private seam (an unregistered map).
         let server = square_walk_server().await;
         let urls = vec![server.uri(), server.uri()];
@@ -2890,6 +2932,91 @@ mod run_game_tests {
                 "turn {turn}: pool count (removals at post 3, 6, 9, 12)"
             );
         }
+    }
+
+    /// DEV-2148: a castle_wall map game's wire — `game.map` is the map
+    /// id, the ruleset pair is standard/cli, the first frame's hazards
+    /// are exactly Go's 28-entry list in Go's order (duplicates
+    /// included) and never change (the static wall end-to-end), no
+    /// frame with `turn <= 10` carries food, and at least one frame
+    /// with `turn >= 11` does. `minimum_food` is pinned at 5 — a dead
+    /// flag for map games (neither the engine's `spawn_food` nor any
+    /// minimum top-up runs; castle_wall has no food before turn 11
+    /// whatever the flags) — and hazard damage 0 keeps the game live
+    /// through turn 25 under any drawn seed.
+    #[tokio::test]
+    async fn castle_wall_wire_frames_match_the_map() {
+        let server = square_walk_server().await;
+        let urls = vec![server.uri(), server.uri()];
+        let mut cfg = config_for_mode(("standard", Some("hz_castle_wall")), &urls, &["A", "B"]);
+        cfg.settings.minimum_food = 5;
+        cfg.settings.hazard_damage_per_turn = 0;
+        cfg.max_turns = Some(25);
+        let (out, log, outcome) = run_with_output(&cfg).await;
+
+        // Zero client warnings — the mock served every request.
+        assert_no_client_warnings(&log, "castle_wall wire");
+        let log_text = String::from_utf8(log.to_vec()).expect("log is utf-8");
+        assert!(
+            !log_text.contains("Failed to decode JSON from"),
+            "castle_wall wire: a decode failure: {log_text}"
+        );
+
+        let frames = parse_play_frames(&out);
+        assert!(!frames.is_empty(), "no board frames written");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["game"]["map"], "hz_castle_wall", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["name"], "standard", "frame {i}");
+            assert_eq!(frame["game"]["ruleset"]["version"], "cli", "frame {i}");
+        }
+
+        let hazards = |frame: &serde_json::Value| -> Vec<(i64, i64)> {
+            frame["board"]["hazards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap()))
+                .collect()
+        };
+        let first = hazards(&frames[0]);
+        let expected: Vec<(i64, i64)> = rules::maps::castle_wall::hazards("hz_castle_wall")
+            .unwrap()
+            .iter()
+            .map(|p| (p.x as i64, p.y as i64))
+            .collect();
+        assert_eq!(first.len(), 28, "frame 0: Go's 28-entry hazard list");
+        assert_eq!(
+            first, expected,
+            "frame 0: Go's exact order, duplicates included"
+        );
+        for (i, frame) in frames.iter().enumerate().skip(1) {
+            assert_eq!(hazards(frame), first, "frame {i}: static hazards mutated");
+        }
+
+        // Food timing: nothing through turn 10 (the engine's spawn_food
+        // would break this on turn 1), food from the turn-10 post hook
+        // (frame 11) — and the game must be live there for the
+        // assertion to see it.
+        assert!(
+            outcome.final_turn >= 12,
+            "the game must run past frame 12 for the food assertions: {outcome:?}"
+        );
+        for frame in &frames {
+            let turn = frame["turn"].as_i64().unwrap();
+            if turn <= 10 {
+                assert!(
+                    frame["board"]["food"].as_array().unwrap().is_empty(),
+                    "frame {turn}: no food before turn 11 (minimum_food 5 is a dead flag)"
+                );
+            }
+        }
+        assert!(
+            frames.iter().any(|f| {
+                f["turn"].as_i64().unwrap() >= 11
+                    && !f["board"]["food"].as_array().unwrap().is_empty()
+            }),
+            "some frame at turn >= 11 must carry food (the map's own hook)"
+        );
     }
 
     /// The sinkholes cadence follows `--shrinkEveryNTurns`, and 0 falls

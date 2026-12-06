@@ -63,10 +63,10 @@ fn signed_out() -> Markup {
                     a class="btn solid" href="/login?resume=true" {
                         "Sign in to move your account"
                     }
+                    a class="btn" href="/signup" { "Create an account" }
                 }
                 p class="fine" {
-                    "Signed in to play with an email and password? Sign in here with any GitHub "
-                    "account, and this page shows you how to bring your account over."
+                    "Signed in to play with an email and password? Create an account here with the same email. Once you verify it, we'll offer to bring your play account over."
                 }
             }
         }
@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn signed_out_offers_github_sign_in_that_returns_here(pool: PgPool) {
+    async fn signed_out_offers_sign_in_and_signup_that_return_here(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let session = session::create_session(&pool).await.unwrap();
 
@@ -171,6 +171,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("Battlesnake has a new home"));
         assert!(page.contains(r#"href="/login?resume=true""#));
+        assert!(page.contains(r#"href="/signup""#), "{page}");
+        assert!(
+            page.contains(
+                "Signed in to play with an email and password? Create an account here with the same email. Once you verify it, we'll offer to bring your play account over."
+            ),
+            "{page}"
+        );
+        assert!(!page.contains("any GitHub"), "{page}");
         assert_eq!(
             post_login_redirect(&pool, session.session_id)
                 .await

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.email FROM notification_email_requests r\n         JOIN users u ON u.pending_notification_email_request_id = r.request_id\n         WHERE u.user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_email_requests",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dc021d1c9ca7a18deb0eeec3c15e48da723ec38c42bf6f8dac3a9880e4eba0d6"
+}

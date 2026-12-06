@@ -136,7 +136,19 @@ impl Job<AppState> for SendNotificationEmailJob {
                     "{}/settings/notification-email/confirm?token={secret}",
                     state.config.base_url.trim_end_matches('/')
                 );
-                Some(messages::notification_email_confirmation(&url))
+                // Native signup verification (DEV-2852): when the user has
+                // no confirmed email and no GitHub identity, this address
+                // gates snake creation and ladders — send the signup copy,
+                // not the "optional emails" one. Must run on the tx (it
+                // holds the users-row FOR NO KEY UPDATE lock; a pool query
+                // on the same row would block).
+                let needs_signup_copy =
+                    crate::models::user::needs_email_verification(&mut *tx, event.user_id).await?;
+                Some(if needs_signup_copy {
+                    messages::signup_email_verification(&url)
+                } else {
+                    messages::notification_email_confirmation(&url)
+                })
             } else if let Some(imported_account_id) = email.claim_imported_account_id {
                 let account = sqlx::query!("SELECT username FROM imported_accounts WHERE imported_account_id = $1 AND claimed_by_user_id IS NULL", imported_account_id).fetch_optional(&mut *tx).await?;
                 if let Some(account) = account {
