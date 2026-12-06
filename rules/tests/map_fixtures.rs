@@ -298,6 +298,10 @@ fn hazard_check(fixture: &FixtureJson) -> HazardCheck {
         // with no Go map iteration anywhere on the output path —
         // exact order on every frame.
         "solo_maze" => HazardCheck::Ordered,
+        // DEV-2799: arcade_maze's hazards are a static list in Go's
+        // order (y descending, then x ascending) with no Go map
+        // iteration anywhere — exact order on every frame.
+        "arcade_maze" => HazardCheck::Ordered,
         "healing_pools" => {
             // 7x7 lays one pool, so Go's `Intn(1)` is 0 on both sides —
             // exact on every frame. The multi-pool sizes are exact
@@ -961,6 +965,15 @@ fn go_fixture_files_match_the_driver() {
     assert_eq!(
         files.as_slice(),
         [
+            // DEV-2799: the arcade_maze fixtures (byte order).
+            "arcade_maze_19x21_6snakes_deadly_min.json",
+            "arcade_maze_19x21_chance0_min.json",
+            "arcade_maze_19x21_max.json",
+            "arcade_maze_19x21_max_chance100.json",
+            "arcade_maze_19x21_min.json",
+            "arcade_maze_19x21_setup_max.json",
+            "arcade_maze_19x21_setup_min.json",
+            "arcade_maze_19x21_setup_nofood_min.json",
             "empty_11x11_min.json",
             "healing_pools_11x11_12snakes_setup_min.json",
             "healing_pools_11x11_max.json",
@@ -3644,6 +3657,185 @@ fn fixtures_cover_their_event_classes() {
     );
 }
 
+/// DEV-2799 event classes — the arcade_maze fixtures (checked
+/// against the loaded fixture JSON, Go's output being the truth;
+/// split into per-fixture helpers). Every frame of every fixture
+/// carries Go's hazard list in Go's exact order — the static layout
+/// scan, 187 points from (0,20) to (18,0).
+#[test]
+fn arcade_maze_fixtures_hold_go_order_and_events() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/maps");
+    let expected_hazards = rules::maps::arcade_maze::arcade_maze_hazards();
+
+    for file in [
+        "arcade_maze_19x21_6snakes_deadly_min.json",
+        "arcade_maze_19x21_chance0_min.json",
+        "arcade_maze_19x21_max.json",
+        "arcade_maze_19x21_max_chance100.json",
+        "arcade_maze_19x21_min.json",
+        "arcade_maze_19x21_setup_max.json",
+        "arcade_maze_19x21_setup_min.json",
+        "arcade_maze_19x21_setup_nofood_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        for frame in &fixture.frames {
+            let hazards: Vec<Point> =
+                frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
+            assert_eq!(
+                hazards, expected_hazards,
+                "{file} frame {}: hazards must be Go's list in exact order",
+                frame.turn
+            );
+        }
+    }
+
+    arcade_maze_setup_min_events(&dir);
+    arcade_maze_setup_max_events(&dir);
+    arcade_maze_setup_nofood_events(&dir);
+    arcade_maze_min_game_events(&dir);
+    arcade_maze_max_game_events(&dir);
+    arcade_maze_max_chance100_events(&dir);
+    arcade_maze_chance0_events(&dir);
+    arcade_maze_deadly_events(&dir);
+}
+
+/// `setup_min`: one frame at turn 0, stopped at the turn limit, six
+/// snakes at the un-shuffled starts (bodies of three stacked head
+/// copies, health 100) and exactly the centre food.
+fn arcade_maze_setup_min_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_min.json"));
+    assert_eq!(fixture.stopped, "turn_limit");
+    assert_eq!(fixture.frames.len(), 1);
+    assert_eq!(fixture.frames[0].turn, 0);
+    let frame = &fixture.frames[0];
+    assert_eq!(frame.snakes.len(), 6);
+    for (snake, head) in frame.snakes.iter().zip(
+        [(4, 7), (14, 7), (4, 17), (14, 17), (9, 9), (9, 13)],
+    ) {
+        assert_eq!((snake.body[0].x, snake.body[0].y), head, "{}", snake.id);
+        assert_eq!(
+            snake.body,
+            vec![PointJson { x: head.0, y: head.1 }; 3],
+            "{}: three stacked head copies",
+            snake.id
+        );
+        assert_eq!(snake.health, 100, "{}", snake.id);
+    }
+    assert_eq!(frame.food, vec![PointJson { x: 9, y: 11 }]);
+}
+
+/// `setup_max`: MaxRand's rotate-by-one of the first four starts; the
+/// 5th/6th never move. Go's frame is the truth — if it disagrees with
+/// the derivation, fix the derivation, never the fixture.
+fn arcade_maze_setup_max_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_max.json"));
+    let frame = &fixture.frames[0];
+    let heads: Vec<(i32, i32)> =
+        frame.snakes.iter().map(|s| (s.body[0].x, s.body[0].y)).collect();
+    assert_eq!(heads, [(14, 7), (4, 17), (14, 17), (4, 7), (9, 9), (9, 13)]);
+}
+
+/// `setup_nofood_min`: `minimum_food` 0 places no food.
+fn arcade_maze_setup_nofood_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_setup_nofood_min.json"));
+    assert!(fixture.frames[0].food.is_empty());
+}
+
+/// `min` (chance 15): MinRand passes the roll every turn, so food is
+/// added at most one per turn — at least five frames add one, and
+/// every added point is a candidate from Go's fixed list.
+fn arcade_maze_min_game_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_min.json"));
+    let candidates = rules::maps::arcade_maze::arcade_maze_food_positions();
+    let mut adds = 0;
+    for pair in fixture.frames.windows(2) {
+        let added: Vec<&PointJson> = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .collect();
+        assert!(
+            added.len() <= 1,
+            "turn {}: {} new food in one turn",
+            pair[1].turn,
+            added.len()
+        );
+        adds += added.len();
+        for p in added {
+            assert!(
+                candidates.contains(&Point::new(p.x, p.y)),
+                "turn {}: added food ({}, {}) is not a candidate",
+                pair[1].turn,
+                p.x,
+                p.y
+            );
+        }
+    }
+    assert!(adds >= 5, "only {adds} frames added food (expected 11)");
+}
+
+/// `max` (chance 15): MaxRand's roll is 99 > 15 every turn — no frame
+/// ever adds a food.
+fn arcade_maze_max_game_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_max.json"));
+    for pair in fixture.frames.windows(2) {
+        let added = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .count();
+        assert_eq!(added, 0, "turn {}: food added under MaxRand at chance 15", pair[1].turn);
+    }
+}
+
+/// `max_chance100`: chance 100 passes even MaxRand's roll — at least
+/// one frame adds a food.
+fn arcade_maze_max_chance100_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_max_chance100.json"));
+    let adds: usize = fixture
+        .frames
+        .windows(2)
+        .map(|pair| {
+            pair[1]
+                .food
+                .iter()
+                .filter(|p| !pair[0].food.contains(p))
+                .count()
+        })
+        .sum();
+    assert!(adds >= 1, "no frame added food at chance 100 under MaxRand");
+}
+
+/// `chance0_min`: a zero chance never spawns — no frame adds a food.
+fn arcade_maze_chance0_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_chance0_min.json"));
+    for pair in fixture.frames.windows(2) {
+        let added = pair[1]
+            .food
+            .iter()
+            .filter(|p| !pair[0].food.contains(p))
+            .count();
+        assert_eq!(added, 0, "turn {}: food added at chance 0", pair[1].turn);
+    }
+}
+
+/// `6snakes_deadly_min`: hazard damage 100 kills — the game ends with
+/// at least one snake eliminated by `hazard`.
+fn arcade_maze_deadly_events(dir: &Path) {
+    let fixture = load_fixture(&dir.join("arcade_maze_19x21_6snakes_deadly_min.json"));
+    assert_eq!(fixture.stopped, "game_over");
+    assert!(
+        fixture
+            .frames
+            .last()
+            .unwrap()
+            .snakes
+            .iter()
+            .any(|s| s.eliminated_cause == "hazard"),
+        "the deadly fixture must record a hazard death"
+    );
+}
+
 /// §C (DEV-2796): sinkholes hazards are RNG-free, so a seeded game
 /// carries exactly the MinRand game's hazards turn by turn (order
 /// included), even though its snakes and food differ — the hazard list
@@ -4281,6 +4473,9 @@ fn assert_hook_loop_matches_driver(
 /// `MapRand::Min` (the crowded-quadrant arms, the latter at the player
 /// ceiling), and the castle xl map with 12 snakes (the third start
 /// group).
+/// `arcade_maze` (DEV-2799) runs the table at its own 19x21 (the
+/// map's one fixed size — the first non-square map in the table)
+/// plus a 6-snake arm at the map's own player ceiling.
 /// `healing_pools` (DEV-2795) runs at all three of its sizes with
 /// healing settings (damage −10, shrink 10 — the removals at post-turns
 /// 10/20/30 are crossed by the 40-turn runs), plus a 16-snake healing
@@ -4455,6 +4650,24 @@ fn cli_hook_loop_matches_run_map_driver() {
         acc * 2 + i64::from(final_board.hazards.contains(&Point::new(x, 0)))
     });
     assert_eq!(level, 3, "the final frame's bit row decodes to level 3");
+
+    // The arcade_maze rows (DEV-2799): 19x21 (the map's one fixed
+    // size — the first non-square map in the table) over the five
+    // rand values with two snakes, plus the 6-snake arm at the map's
+    // own player ceiling under Min and Seeded(42).
+    let arcade = rules::maps::get_map("arcade_maze").unwrap();
+    for rand in [
+        MapRand::Seeded(7),
+        MapRand::Seeded(42),
+        MapRand::Seeded(1234),
+        MapRand::Min,
+        MapRand::Max,
+    ] {
+        assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(rand), &two);
+    }
+    let six: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+    assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(MapRand::Min), &six);
+    assert_hook_loop_matches_driver(arcade, 19, 21, &table_settings(MapRand::Seeded(42)), &six);
 }
 
 /// The probe really did per-turn work in the Seeded(42) run: hazards

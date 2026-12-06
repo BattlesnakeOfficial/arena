@@ -635,3 +635,38 @@ every frame, hazards constant; the traces level up every frame (frame
 `i` decodes to level `i`), Max placing the corner food except where it
 sits under the previous level's ring (the 11x11 trace's frame 2 and
 the 25x25 trace's frame 16 place none).
+
+## DEV-2799: the arcade_maze map
+
+Arcade maze: a fixed 19x21 board (the only supported size), up to 6
+snakes, its own food rule in the post hook (`Intn(100) > chance`, one
+food per turn from a fixed twelve-point list). The setup Min/Max pair
+pins the four-corner shuffle; the game fixtures pin the post-hook
+formula (Min spawns every turn, Max at chance 15 never, Max at chance
+100 in rotated order, chance 0 never); the deadly fixture pins
+eliminated snakes' bodies blocking food cells.
+
+```
+go run . -map arcade_maze -width 19 -height 21 -snakes 6 -turns 0  -rand min -out ../maps/arcade_maze_19x21_setup_min.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 6 -turns 0  -rand max -out ../maps/arcade_maze_19x21_setup_max.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 2 -turns 0  -rand min -minimumFood 0 -out ../maps/arcade_maze_19x21_setup_nofood_min.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 2 -turns 60 -rand min -out ../maps/arcade_maze_19x21_min.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 2 -turns 60 -rand max -out ../maps/arcade_maze_19x21_max.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 2 -turns 40 -rand max -foodSpawnChance 100 -out ../maps/arcade_maze_19x21_max_chance100.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 2 -turns 30 -rand min -foodSpawnChance 0 -out ../maps/arcade_maze_19x21_chance0_min.json
+go run . -map arcade_maze -width 19 -height 21 -snakes 6 -turns 60 -rand min -hazardDamagePerTurn 100 -out ../maps/arcade_maze_19x21_6snakes_deadly_min.json
+```
+
+What Go produced (all 16 double-runs exit 0, byte-identical, 1.3 MB
+total): the setup Min heads are the four corners in list order plus
+(9,9),(9,13); the setup Max heads rotate the first four by one; the
+no-food setup has no food; the Min game ends `game_over` at turn 26
+(s0, hazard) with food added one per turn at turns 1-11; the Max game
+at chance 15 ends at turn 22 (both hazard) with no food added; the Max
+game at chance 100 ends at 26 with food in rotated order at turns
+1-11; the chance-0 Min game ends at 22 with no food added; the deadly
+6-snake game ends at turn 2 (s4 by hazard at turn 1, s0-s3 at turn 2)
+with food (1,1) at turn 1 and (3,11) at turn 2 — and at turn 2 all
+four corner candidates (4,7),(14,7),(4,17),(14,17) sit under the
+eliminated snakes' bodies (behind (3,11) in the list, so the add
+itself doesn't discriminate; the §A unit test pins the filter).
