@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COUNT(*) AS \"count!\" FROM recovery_attempts WHERE ip_hash IS NOT NULL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM recovery_attempts WHERE kind = 'request'",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       null
     ]
   },
-  "hash": "e7540a258f8458b8b451431a46f945ba63f02bb476b83e4a499ec43f791f517d"
+  "hash": "0df636ef8dafd821bc711386664893943b0e018e10fe5d6323961ed53cf90c75"
 }

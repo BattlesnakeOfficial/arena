@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_attempts SET attempted_at = NOW() - make_interval(mins => $1)\n         WHERE kind = 'sent'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ee5a86d7e638e6ed5dbf03763ed60eba8ed529de58fcc774c7de484f770c5db0"
+}

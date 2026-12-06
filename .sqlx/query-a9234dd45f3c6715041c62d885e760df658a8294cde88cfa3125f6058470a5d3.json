@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours'\n             WHERE kind = 'request' AND ip_hash = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9234dd45f3c6715041c62d885e760df658a8294cde88cfa3125f6058470a5d3"
+}

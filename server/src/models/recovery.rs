@@ -18,7 +18,6 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
-use std::collections::HashMap;
 use uuid::Uuid;
 
 /// How long a recovery link stays valid. Short on purpose: the owner is
@@ -29,10 +28,20 @@ pub const RECOVERY_TOKEN_TTL_MINUTES: i64 = 15;
 pub const RECOVERY_SESSION_MINUTES: i64 = 30;
 /// Recovery link requests per IP per hour.
 pub const MAX_RECOVERY_PER_IP_PER_HOUR: i64 = 10;
-/// Recovery link requests per account per hour. The key-independent bound:
-/// on the attacker-controlled XFF path this is the limit that actually
-/// holds.
-pub const MAX_RECOVERY_PER_ACCOUNT_PER_HOUR: i64 = 5;
+/// At most one recovery email per account per this many minutes. Bounded
+/// by `RECOVERY_TOKEN_TTL_MINUTES` by design: tokens are minted at
+/// delivery (after the `sent` row) and live the TTL, so a spacing refusal
+/// always means a still-live link is already in the owner's inbox — an
+/// anonymous caller can't block the owner's recovery, only trigger links
+/// that go to the owner. It also caps recovery mail at 4/hour/account,
+/// under the mailer's per-recipient hourly limit.
+pub const RECOVERY_RESEND_SPACING_MINUTES: i64 = 15;
+// The lockout fix depends on this bound: a spacing refusal must always mean
+// a still-live link is in the owner's inbox.
+const _: () = assert!(
+    RECOVERY_RESEND_SPACING_MINUTES <= RECOVERY_TOKEN_TTL_MINUTES,
+    "recovery resend spacing must not exceed the recovery token TTL"
+);
 /// Salt for the persisted recovery-IP digest. Not a secret — a
 /// discriminator that keeps the stored value from being a plain raw-IP
 /// hash (matching arena's no-persisted-IPs policy: the row is a counting
@@ -141,7 +150,10 @@ pub struct RecoveryTarget {
 /// are a live prod shape, and each account gets its own email naming its
 /// own username. A confirmed notification email must not become a takeover
 /// credential for a GitHub-only account — those recover via GitHub —
-/// hence the passkey predicate.
+/// hence the passkey predicate. Results are ordered by `user_id` so every
+/// caller (the request handler locks each account's users row in sequence)
+/// takes its locks in one deterministic order — no lock-order deadlock
+/// between two concurrent fan-out requests.
 pub async fn find_recovery_targets(
     pool: &sqlx::PgPool,
     identifier: &str,
@@ -155,6 +167,7 @@ pub async fn find_recovery_targets(
               SELECT 1 FROM passkey_credentials pc WHERE pc.user_id = users.user_id
           )
           AND (LOWER(username) = LOWER($1) OR LOWER(notification_email) = LOWER($1))
+        ORDER BY user_id
         "#,
         identifier,
     )
@@ -172,85 +185,75 @@ pub async fn find_recovery_targets(
         .collect())
 }
 
-/// Counts of recovery requests in the trailing hour: the per-IP bucket and
-/// the per-account buckets for the accounts THIS request resolved to
-/// (absent = zero), each including the just-recorded rows.
-#[derive(Debug, Default)]
-pub struct RecoveryAttemptCounts {
-    pub by_ip: i64,
-    /// Per-account counts for the accounts THIS request resolved to
-    /// (absent = zero). Keyed by user_id.
-    pub by_user: HashMap<Uuid, i64>,
-}
-
-/// Record one recovery request, then count both windows — including the
-/// just-recorded rows, so callers reject when a count is strictly greater
-/// than the limit. Record-before-check (rejected requests still count)
-/// makes the limits race-safe; a hammering request never earns extra
-/// links.
-///
-/// Charging shape: ONE row carrying the ip_hash (NULL `user_id`) per
-/// REQUEST — the request is charged once against the per-IP cap however
-/// many accounts it resolved to — plus ONE row (NULL `ip_hash`,
-/// `user_id`) per resolved account. A NULL ip (no XFF) records no ip row
-/// and never matches `by_ip`; an identifier that resolves to nothing
-/// records only the ip row. The typed identifier is never persisted.
-pub async fn record_and_count_recovery_attempts(
-    pool: &sqlx::PgPool,
-    ip: Option<&str>,
-    targets: &[RecoveryTarget],
-) -> cja::Result<RecoveryAttemptCounts> {
+/// Record ONE `request` row for this validated POST — the per-IP charge;
+/// `ip_hash` is the salted digest when a client IP is known and NULL
+/// otherwise — then count `request` rows for that IP in the trailing hour,
+/// including this one, so callers reject when the count is strictly
+/// greater than [`MAX_RECOVERY_PER_IP_PER_HOUR`]. Record-before-check
+/// keeps the per-IP cap race-safe: a hammering IP never earns extra
+/// requests, and refused requests still spend budget. A NULL ip records
+/// the row (exactly one per validated POST) but never matches the count —
+/// a NULL bind never equals a stored hash. There is deliberately NO
+/// per-account request budget: refused requests carry no per-account
+/// state (that was the lockout bug), so per-account abuse control is the
+/// [`sent_recently`] spacing rule on emails actually enqueued.
+pub async fn record_and_count_requests(pool: &sqlx::PgPool, ip: Option<&str>) -> cja::Result<i64> {
     let ip_hash = ip.map(hash_ip);
-    if ip_hash.is_some() {
-        sqlx::query!(
-            "INSERT INTO recovery_attempts (ip_hash, user_id) VALUES ($1, NULL)",
-            ip_hash,
-        )
-        .execute(pool)
-        .await
-        .wrap_err("Failed to record recovery attempt")?;
-    }
-    for target in targets {
-        sqlx::query!(
-            "INSERT INTO recovery_attempts (ip_hash, user_id) VALUES (NULL, $1)",
-            target.user_id,
-        )
-        .execute(pool)
-        .await
-        .wrap_err("Failed to record recovery attempt")?;
-    }
+    sqlx::query!(
+        "INSERT INTO recovery_attempts (kind, ip_hash, user_id) VALUES ('request', $1, NULL)",
+        ip_hash,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to record recovery request")?;
 
-    // NULL ip_hash never equals a non-null bind, so the by-IP count is 0
-    // for NULL-ip requests without a special case.
+    // NULL ip_hash never equals a non-null bind, so a NULL-ip request
+    // counts 0 without a special case.
     let by_ip = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "by_ip!" FROM recovery_attempts
-           WHERE ip_hash = $1 AND attempted_at > NOW() - INTERVAL '1 hour'"#,
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts
+           WHERE kind = 'request' AND ip_hash = $1
+             AND attempted_at > NOW() - INTERVAL '1 hour'"#,
         ip_hash,
     )
     .fetch_one(pool)
     .await
-    .wrap_err("Failed to count recovery attempts by IP")?;
+    .wrap_err("Failed to count recovery requests by IP")?;
 
-    let mut by_user = HashMap::new();
-    if !targets.is_empty() {
-        let ids: Vec<Uuid> = targets.iter().map(|t| t.user_id).collect();
-        let rows = sqlx::query!(
-            r#"SELECT user_id, COUNT(*) AS "count!" FROM recovery_attempts
-               WHERE user_id = ANY($1) AND attempted_at > NOW() - INTERVAL '1 hour'
-               GROUP BY user_id"#,
-            &ids,
-        )
-        .fetch_all(pool)
-        .await
-        .wrap_err("Failed to count recovery attempts by account")?;
-        for row in rows {
-            if let Some(user_id) = row.user_id {
-                by_user.insert(user_id, row.count);
-            }
-        }
-    }
+    Ok(by_ip)
+}
 
-    Ok(RecoveryAttemptCounts { by_ip, by_user })
+/// Whether a recovery email was enqueued for `user_id` within the resend
+/// spacing window ([`RECOVERY_RESEND_SPACING_MINUTES`]). Runs on the
+/// caller's transaction, under the users-row lock, together with
+/// [`record_sent`] and the enqueue — a rollback charges nothing, and a
+/// spacing refusal writes nothing against the account.
+pub async fn sent_recently(connection: &mut PgConnection, user_id: Uuid) -> cja::Result<bool> {
+    let recent = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM recovery_attempts
+               WHERE kind = 'sent' AND user_id = $1
+                 AND attempted_at > NOW() - make_interval(mins => $2)
+           ) AS "recent!""#,
+        user_id,
+        RECOVERY_RESEND_SPACING_MINUTES as i32,
+    )
+    .fetch_one(connection)
+    .await
+    .wrap_err("Failed to check recovery resend spacing")?;
+    Ok(recent)
+}
+
+/// Record the `sent` row for `user_id` — the spacing clock's tick. Same
+/// transaction as the [`sent_recently`] check and the enqueue it gates.
+pub async fn record_sent(connection: &mut PgConnection, user_id: Uuid) -> cja::Result<()> {
+    sqlx::query!(
+        "INSERT INTO recovery_attempts (kind, ip_hash, user_id) VALUES ('sent', NULL, $1)",
+        user_id,
+    )
+    .execute(connection)
+    .await
+    .wrap_err("Failed to record recovery send")?;
+    Ok(())
 }
 
 /// The restricted recovery session state (DEV-2853): stashed on the
@@ -581,9 +584,15 @@ mod tests {
         passkey_row(&pool, b, "cred-shared-b").await?;
 
         let targets = find_recovery_targets(&pool, "shared@example.com").await?;
-        let mut ids: Vec<Uuid> = targets.iter().map(|t| t.user_id).collect();
-        ids.sort_unstable();
-        assert_eq!(ids, vec![a, b], "fan-out, not None");
+        // The result order is deterministic (ORDER BY user_id — the
+        // lock-order discipline the request handler relies on), so the
+        // EXPECTED side is the one to sort: comparing a sorted actual
+        // side against a creation-order literal fails ~half the time on
+        // random v4 UUIDs.
+        let mut expected = vec![a, b];
+        expected.sort_unstable();
+        let ids: Vec<Uuid> = targets.iter().map(|t| t.user_id).collect();
+        assert_eq!(ids, expected, "fan-out, not None");
         // Each target carries its own username + the shared address.
         let usernames: Vec<&str> = targets.iter().map(|t| t.username.as_str()).collect();
         assert!(usernames.contains(&"shared-a"));
@@ -611,124 +620,105 @@ mod tests {
         Ok(())
     }
 
-    async fn attempt_row_counts(pool: &PgPool) -> cja::Result<(i64, i64)> {
-        let ip_rows: i64 = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts WHERE ip_hash IS NOT NULL"#
+    async fn request_row_count(pool: &PgPool) -> cja::Result<i64> {
+        let rows: i64 = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts WHERE kind = 'request'"#,
         )
         .fetch_one(pool)
         .await?;
-        let user_rows: i64 = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts WHERE user_id IS NOT NULL"#
-        )
-        .fetch_one(pool)
-        .await?;
-        Ok((ip_rows, user_rows))
+        Ok(rows)
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn attempts_charge_the_ip_once_per_request(pool: PgPool) -> cja::Result<()> {
-        let a = recoverable_user(&pool, "charge-a", "charge-a@example.com").await?;
-        let b = recoverable_user(&pool, "charge-b", "charge-b@example.com").await?;
+    async fn requests_record_one_row_per_post_and_count_by_ip(pool: PgPool) -> cja::Result<()> {
+        // One row per request, counted by IP — the request is the charge,
+        // not the accounts it resolves to (there is no per-account request
+        // budget: that was the lockout bug).
+        assert_eq!(
+            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            1
+        );
+        assert_eq!(
+            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            2
+        );
+        // By-IP isolation.
+        assert_eq!(
+            record_and_count_requests(&pool, Some("198.51.100.1")).await?,
+            1
+        );
+        // NULL ip: the row is still recorded (exactly one per validated
+        // POST) but never matches the count — a NULL bind never equals a
+        // stored hash.
+        assert_eq!(record_and_count_requests(&pool, None).await?, 0);
+        assert_eq!(request_row_count(&pool).await?, 4);
 
-        // One request, one target + ip.
-        let targets = find_recovery_targets(&pool, "charge-a").await?;
-        let counts =
-            record_and_count_recovery_attempts(&pool, Some("203.0.113.10"), &targets).await?;
-        assert_eq!(counts.by_ip, 1);
-        assert_eq!(counts.by_user.get(&a).copied(), Some(1));
-        assert_eq!(counts.by_user.len(), 1);
+        // 'sent' rows never count as requests.
+        let a = recoverable_user(&pool, "sent-row-a", "sent-row-a@example.com").await?;
+        let mut connection = pool.acquire().await?;
+        record_sent(&mut connection, a).await?;
+        drop(connection);
+        assert_eq!(
+            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            3
+        );
 
-        // One request resolving to TWO accounts: by_ip charged ONCE.
-        let shared_targets = vec![
-            RecoveryTarget {
-                user_id: a,
-                username: "charge-a".into(),
-                verified_email: "charge-a@example.com".into(),
-            },
-            RecoveryTarget {
-                user_id: b,
-                username: "charge-b".into(),
-                verified_email: "charge-b@example.com".into(),
-            },
-        ];
-        let counts =
-            record_and_count_recovery_attempts(&pool, Some("203.0.113.10"), &shared_targets)
-                .await?;
-        assert_eq!(counts.by_ip, 2, "request count climbs, not 2x per request");
-        assert_eq!(counts.by_user.get(&a).copied(), Some(2));
-        assert_eq!(counts.by_user.get(&b).copied(), Some(1));
-        // Exactly TWO rows carry ip_hash (one per request) and TWO+1 rows
-        // carry user_id (one per resolved account).
-        assert_eq!(attempt_row_counts(&pool).await?, (2, 3));
-
-        // NULL ip: no ip row, by_ip stays 0, by_user still counts.
-        let targets = find_recovery_targets(&pool, "charge-a").await?;
-        let counts = record_and_count_recovery_attempts(&pool, None, &targets).await?;
-        assert_eq!(counts.by_ip, 0);
-        assert_eq!(counts.by_user.get(&a).copied(), Some(3));
-        assert_eq!(attempt_row_counts(&pool).await?, (2, 4));
-
-        // An identifier that resolves to nothing: only the ip row.
-        let counts = record_and_count_recovery_attempts(&pool, Some("203.0.113.10"), &[]).await?;
-        assert_eq!(counts.by_ip, 3);
-        assert!(counts.by_user.is_empty());
-        assert_eq!(attempt_row_counts(&pool).await?, (3, 4));
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn attempts_isolate_by_ip_and_slide_the_window(pool: PgPool) -> cja::Result<()> {
-        let a = recoverable_user(&pool, "slide-a", "slide-a@example.com").await?;
-
-        // Distinct ips, same resolved user: by_user accumulates, by_ip
-        // stays isolated.
-        let targets = find_recovery_targets(&pool, "slide-a").await?;
-        for (round, ip) in ["198.51.100.1", "198.51.100.2", "198.51.100.3"]
-            .into_iter()
-            .enumerate()
-        {
-            let counts = record_and_count_recovery_attempts(&pool, Some(ip), &targets).await?;
-            assert_eq!(counts.by_ip, 1, "per-IP bucket isolated");
-            assert_eq!(counts.by_user.get(&a).copied(), Some(round as i64 + 1));
-        }
-
-        // Backdated rows slide out: the first two rounds' by-user rows
-        // (2 hours old) stop counting while the newest still counts
-        // (drive expiry with data, never sleeps).
+        // Backdated request rows slide out of the window (drive expiry
+        // with data, never sleeps).
         sqlx::query!(
             "UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours'
-             WHERE recovery_attempt_id IN (
-                 SELECT recovery_attempt_id FROM recovery_attempts
-                 WHERE user_id = $1 AND ip_hash IS NULL
-                 ORDER BY attempted_at
-                 LIMIT 2
-             )",
-            a,
+             WHERE kind = 'request' AND ip_hash = $1",
+            hash_ip("203.0.113.10"),
         )
         .execute(&pool)
         .await?;
-        let counts = record_and_count_recovery_attempts(&pool, None, &targets).await?;
-        assert_eq!(counts.by_user.get(&a).copied(), Some(2));
-
-        // A NULL-user row never matches the by-user bucket; a NULL-ip row
-        // never matches the by-IP bucket (bound NULL never equals).
-        sqlx::query!("INSERT INTO recovery_attempts (ip_hash, user_id) VALUES (NULL, NULL)")
-            .execute(&pool)
-            .await?;
-        // A backdated ip row slides out of the by-IP window (seeded with
-        // the module's own digest so the salt policy is pinned).
-        sqlx::query!(
-            "INSERT INTO recovery_attempts (ip_hash, attempted_at)
-             VALUES ($1, NOW() - INTERVAL '2 hours')",
-            hash_ip("198.51.100.9"),
-        )
-        .execute(&pool)
-        .await?;
-        let counts =
-            record_and_count_recovery_attempts(&pool, Some("198.51.100.9"), &targets).await?;
-        assert_eq!(counts.by_ip, 1, "the backdated ip row slid out");
-        assert_eq!(counts.by_user.get(&a).copied(), Some(3));
+        assert_eq!(
+            record_and_count_requests(&pool, Some("203.0.113.10")).await?,
+            1
+        );
+        // A NULL-ip request row (2 hours old) still never matches.
+        assert_eq!(record_and_count_requests(&pool, None).await?, 0);
         Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn sent_spacing_window_checks_and_slides_per_account(pool: PgPool) -> cja::Result<()> {
+        let a = recoverable_user(&pool, "spacing-a", "spacing-a@example.com").await?;
+        let b = recoverable_user(&pool, "spacing-b", "spacing-b@example.com").await?;
+        let mut connection = pool.acquire().await?;
+
+        // Empty clock: nothing sent recently.
+        assert!(!sent_recently(&mut connection, a).await?);
+        record_sent(&mut connection, a).await?;
+        assert!(sent_recently(&mut connection, a).await?);
+        // Per-account isolation: B's clock is untouched.
+        assert!(!sent_recently(&mut connection, b).await?);
+
+        // Backdate A's sent row past the spacing window: the clock slides
+        // (drive expiry with data, never sleeps).
+        sqlx::query!(
+            "UPDATE recovery_attempts SET attempted_at = NOW() - make_interval(mins => $2)
+             WHERE kind = 'sent' AND user_id = $1",
+            a,
+            (RECOVERY_RESEND_SPACING_MINUTES + 1) as i32,
+        )
+        .execute(&pool)
+        .await?;
+        assert!(!sent_recently(&mut connection, a).await?);
+
+        // 'request' rows never tick the spacing clock.
+        drop(connection);
+        record_and_count_requests(&pool, Some("203.0.113.10")).await?;
+        let mut connection = pool.acquire().await?;
+        assert!(!sent_recently(&mut connection, a).await?);
+        Ok(())
+    }
+
+    /// The lockout-safety invariant: a spacing refusal always means a
+    /// still-live link is already in the owner's inbox.
+    #[test]
+    fn resend_spacing_stays_within_the_token_ttl() {
+        assert!(RECOVERY_RESEND_SPACING_MINUTES <= RECOVERY_TOKEN_TTL_MINUTES);
     }
 
     #[sqlx::test(migrations = "../migrations")]

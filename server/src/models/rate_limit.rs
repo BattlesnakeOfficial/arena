@@ -505,8 +505,9 @@ mod tests {
         .execute(&pool)
         .await?;
         sqlx::query!(
-            "INSERT INTO recovery_attempts (ip_hash, attempted_at)
-             VALUES ($1, NOW() - INTERVAL '25 hours'), ($1, NOW())",
+            "INSERT INTO recovery_attempts (kind, ip_hash, attempted_at)
+             VALUES ('request', $1, NOW() - INTERVAL '25 hours'),
+                    ('request', $1, NOW())",
             hash_ip("203.0.113.99"),
         )
         .execute(&pool)

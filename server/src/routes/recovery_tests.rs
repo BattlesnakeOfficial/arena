@@ -103,6 +103,17 @@ async fn notification_count(fx: &Fx, kind: &str) -> i64 {
     .unwrap()
 }
 
+/// Recovery-link emails enqueued for one account.
+async fn user_recovery_count(fx: &Fx, user_id: Uuid) -> i64 {
+    sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap()
+}
+
 /// The notice page's discriminating copy (presence AND absence — the
 /// enumeration-safety contract is about what the page doesn't say).
 fn assert_notice_page(body: &str) {
@@ -221,7 +232,7 @@ async fn request_link_enqueues_recovery_email(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../migrations")]
-async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
+async fn request_link_rate_limits_and_spacing(pool: PgPool) {
     let fx = Fx::new(pool);
 
     // --- Per-IP: eleven distinct users, one IP. The 10th ENQUEUES (the
@@ -261,92 +272,153 @@ async fn request_link_rate_limited_per_ip_and_per_account(pool: PgPool) {
     );
 
     // --- Per-IP is charged ONCE per request, not per resolved account: a
-    // shared-email request resolving to two accounts leaves exactly ONE
-    // ip_hash row (and two user rows).
+    // shared-email request resolving to two accounts records ONE
+    // 'request' row (the ip charge) and two 'sent' rows (the per-account
+    // spacing clocks) — one per email actually enqueued.
     let shared = "shared-charge@example.com";
     let charge_a = seed_recoverable(fx.db(), "charge-a", shared).await;
     let charge_b = seed_recoverable(fx.db(), "charge-b", shared).await;
     let charge_session = fx.anonymous_session().await;
     request_link_from_ip(&fx, charge_session, shared, "198.51.100.1").await;
-    let (ip_rows, user_rows): (i64, i64) = sqlx::query!(
+    let (request_rows, sent_rows): (i64, i64) = sqlx::query!(
         r#"SELECT
-            (SELECT COUNT(*) FROM recovery_attempts WHERE ip_hash IS NOT NULL
-             AND user_id IS NULL) AS "ip_rows!",
-            (SELECT COUNT(*) FROM recovery_attempts WHERE user_id IS NOT NULL
-             AND ip_hash IS NULL) AS "user_rows!""#,
+            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'request' AND ip_hash IS NOT NULL) AS "request_rows!",
+            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'sent' AND user_id IS NOT NULL) AS "sent_rows!""#,
     )
     .fetch_one(fx.db())
     .await
-    .map(|row| (row.ip_rows, row.user_rows))
+    .map(|row| (row.request_rows, row.sent_rows))
     .unwrap();
-    // 10 accepted + 1 refused-but-recorded (record-before-check) + this
-    // fan-out request = 12 ip rows; 10 + 1 + 2 = 13 user rows.
-    assert_eq!((ip_rows, user_rows), (12, 13));
+    // 11 'request' rows from the per-IP section (10 accepted + 1
+    // refused-but-recorded) + this fan-out request; the 10 accepted
+    // per-IP requests + the fan-out's two accounts wrote 'sent' rows.
+    assert_eq!((request_rows, sent_rows), (12, 12));
     assert_ne!(charge_a, charge_b);
 
-    // --- Per-account: five distinct IPs naming A. The 5th ENQUEUES (the
-    // exactly-max boundary), the 6th from a 6th IP is skipped.
-    let fanout_shared = "fanout@example.com";
-    let a = seed_recoverable(fx.db(), "fanout-a", fanout_shared).await;
-    let b = seed_recoverable(fx.db(), "fanout-b", fanout_shared).await;
-    let account_session = fx.anonymous_session().await;
-    for n in 1..=5 {
-        let response =
-            request_link_from_ip(&fx, account_session, "fanout-a", &format!("198.51.100.{n}"))
-                .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_notice_page(&body_string(response).await);
+    // --- Per-account spacing (replaces the old hourly per-account cap):
+    // at most one email per account per RECOVERY_RESEND_SPACING_MINUTES,
+    // and a spacing refusal writes NOTHING against the account — so
+    // repeated requests can never block the owner's recovery (usernames
+    // are public; the lockout regression).
+    let a = seed_recoverable(fx.db(), "spacing-a", "spacing-a@example.com").await;
+    let spacing_session = fx.anonymous_session().await;
+    // 50 requests inside the hour, mixed fresh IPs and no XFF (so the
+    // per-IP cap never fires): exactly ONE email enqueued.
+    for n in 0..50 {
+        if n % 2 == 0 {
+            request_link(&fx, spacing_session, "spacing-a").await;
+        } else {
+            request_link_from_ip(
+                &fx,
+                spacing_session,
+                "spacing-a",
+                &format!("192.0.2.{}", n % 5 + 1),
+            )
+            .await;
+        }
     }
-    let a_before: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
-        a,
-    )
-    .fetch_one(fx.db())
-    .await
-    .unwrap();
-    assert_eq!(a_before, 5, "the exactly-max request still enqueues");
-    request_link_from_ip(&fx, account_session, "fanout-a", "198.51.100.50").await;
-    let a_after: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
-        a,
-    )
-    .fetch_one(fx.db())
-    .await
-    .unwrap();
-    assert_eq!(a_after, 5, "the 6th by-account request enqueues nothing");
+    assert_eq!(
+        user_recovery_count(&fx, a).await,
+        1,
+        "50 requests in the hour enqueue exactly one email"
+    );
 
-    // A different user from a fresh IP still enqueues.
-    let c = seed_recoverable(fx.db(), "fanout-c", "fanout-c@example.com").await;
-    request_link_from_ip(&fx, account_session, "fanout-c", "198.51.100.60").await;
-    let c_rows: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
-        c,
+    // Backdate the account's 'sent' row past the spacing window: the next
+    // request enqueues a second one (drive expiry with data, never
+    // sleeps).
+    sqlx::query!(
+        "UPDATE recovery_attempts SET attempted_at = NOW() - make_interval(mins => $2)
+         WHERE kind = 'sent' AND user_id = $1",
+        a,
+        (recovery::RECOVERY_RESEND_SPACING_MINUTES + 1) as i32,
     )
-    .fetch_one(fx.db())
+    .execute(fx.db())
     .await
     .unwrap();
-    assert_eq!(c_rows, 1);
+    request_link_from_ip(&fx, spacing_session, "spacing-a", "192.0.2.90").await;
+    assert_eq!(
+        user_recovery_count(&fx, a).await,
+        2,
+        "a fresh spacing window sends again"
+    );
 
-    // --- Independent per-account caps under fan-out: A is at its cap, so
-    // a shared-email request from a fresh IP enqueues ONLY B's row.
-    let fanout_session = fx.anonymous_session().await;
-    request_link_from_ip(&fx, fanout_session, fanout_shared, "198.51.100.70").await;
-    let b_rows: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
+    // --- A request refused by the per-IP cap writes zero 'sent' rows and
+    // enqueues nothing; the victim's next request from a fresh IP still
+    // sends.
+    let b = seed_recoverable(fx.db(), "spacing-b", "spacing-b@example.com").await;
+    request_link_from_ip(&fx, spacing_session, "spacing-b", "203.0.113.10").await;
+    let b_sent: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_attempts WHERE kind = 'sent' AND user_id = $1"#,
         b,
     )
     .fetch_one(fx.db())
     .await
     .unwrap();
-    assert_eq!(b_rows, 1);
-    let a_final: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE kind = 'passkey_recovery' AND user_id = $1"#,
-        a,
+    assert_eq!(b_sent, 0, "the IP-capped request writes no 'sent' row");
+    assert_eq!(
+        user_recovery_count(&fx, b).await,
+        0,
+        "the IP-capped request enqueues nothing"
+    );
+    request_link_from_ip(&fx, spacing_session, "spacing-b", "192.0.2.91").await;
+    assert_eq!(
+        user_recovery_count(&fx, b).await,
+        1,
+        "the victim's next request from a fresh IP still sends"
+    );
+
+    // --- Two concurrent requests for the same account: the users-row lock
+    // serializes the spacing check + 'sent' row + enqueue in one tx, so
+    // exactly one email lands.
+    let c = seed_recoverable(fx.db(), "spacing-c", "spacing-c@example.com").await;
+    let s1 = fx.anonymous_session().await;
+    let s2 = fx.anonymous_session().await;
+    let (r1, r2) = tokio::join!(
+        request_link_from_ip(&fx, s1, "spacing-c", "192.0.2.101"),
+        request_link_from_ip(&fx, s2, "spacing-c", "192.0.2.102"),
+    );
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(
+        user_recovery_count(&fx, c).await,
+        1,
+        "concurrent requests land exactly one email"
+    );
+
+    // --- Independent per-account spacing under fan-out: backdate only
+    // B's spacing clock, then a shared-email request enqueues ONLY B's
+    // row — A is still inside its window, and its refusal writes nothing.
+    let fanout_shared = "fanout@example.com";
+    let fa = seed_recoverable(fx.db(), "fanout-a", fanout_shared).await;
+    let fb = seed_recoverable(fx.db(), "fanout-b", fanout_shared).await;
+    let fanout_session = fx.anonymous_session().await;
+    request_link_from_ip(&fx, fanout_session, fanout_shared, "192.0.2.110").await;
+    assert_eq!(
+        user_recovery_count(&fx, fa).await,
+        1,
+        "fan-out sends to every eligible account"
+    );
+    assert_eq!(user_recovery_count(&fx, fb).await, 1);
+    sqlx::query!(
+        "UPDATE recovery_attempts SET attempted_at = NOW() - make_interval(mins => $2)
+         WHERE kind = 'sent' AND user_id = $1",
+        fb,
+        (recovery::RECOVERY_RESEND_SPACING_MINUTES + 1) as i32,
     )
-    .fetch_one(fx.db())
+    .execute(fx.db())
     .await
     .unwrap();
-    assert_eq!(a_final, 5, "A stays skipped at its cap under fan-out");
+    request_link_from_ip(&fx, fanout_session, fanout_shared, "192.0.2.111").await;
+    assert_eq!(
+        user_recovery_count(&fx, fb).await,
+        2,
+        "B's fresh window sends again"
+    );
+    assert_eq!(
+        user_recovery_count(&fx, fa).await,
+        1,
+        "A stays skipped inside its spacing window under fan-out"
+    );
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -542,6 +614,18 @@ fn secret_of(form: &std::collections::HashMap<String, String>) -> String {
         .next()
         .expect("token then whitespace")
         .to_string()
+}
+
+/// The recovery secret from the delivered email naming `username` —
+/// delivery order is not account order, and the tokens are random per
+/// account, so they must be paired with their account through the email
+/// body (sorting them would assign tokens to accounts by chance).
+fn secret_naming(forms: &[std::collections::HashMap<String, String>], username: &str) -> String {
+    let form = forms
+        .iter()
+        .find(|form| form.get("text").is_some_and(|text| text.contains(username)))
+        .unwrap_or_else(|| panic!("delivered email naming {username}"));
+    secret_of(form)
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -787,6 +871,135 @@ async fn passkey_removed_between_mint_and_redeem_refuses(pool: PgPool) {
     assert!(pending.is_none());
 }
 
+/// Round 2 (BLOCKER): a delivered link dies when its verified-email anchor
+/// is REMOVED — the clear path retires outstanding tokens in the same tx
+/// under the users-row lock, and redemption re-requires the anchor. A
+/// GitHub+passkey hybrid that clears its address from settings leaves no
+/// live link behind for the old inbox.
+#[sqlx::test(migrations = "../migrations")]
+async fn redeem_refused_after_verified_email_removed(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let known = seed_recoverable(fx.db(), "email-clearer", "old@example.com").await;
+    // GitHub-linked, so the clear is allowed (passkey-only is refused).
+    crate::routes::test_support::set_github_email(fx.db(), known, None).await;
+
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
+        .await
+        .unwrap();
+
+    // The production clear path (same tx, under the users-row lock).
+    let mut tx = fx.db().begin().await.unwrap();
+    let outcome =
+        crate::models::notification_email::clear_unless_sole_verified_email(&mut tx, known)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(matches!(
+        outcome,
+        crate::models::notification_email::ClearOutcome::ClearedNotified { .. }
+    ));
+
+    // The clear retired the outstanding tokens.
+    let live: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens
+           WHERE user_id = $1 AND used_at IS NULL"#,
+        known,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(live, 0, "the clear retires outstanding tokens");
+
+    // And even a hand-revived token would hit the missing anchor: the
+    // refusal is the uniform failure page, not a session.
+    let session_id = fx.anonymous_session().await;
+    let response = fx
+        .post_form("/recover/verify", session_id, &[("token", &secret)])
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_invalid_link_page(&body_string(response).await);
+    let pending: Option<serde_json::Value> = sqlx::query_scalar!(
+        r#"SELECT pending_recovery AS "pending?" FROM sessions WHERE session_id = $1"#,
+        session_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert!(pending.is_none());
+}
+
+/// Round 2 (BLOCKER): a delivered link dies when the verified email is
+/// REPLACED — the swap path (notification_email::consume) retires
+/// outstanding tokens in the same tx under the users-row lock. The anchor
+/// check alone would NOT catch this case (the account still HAS a verified
+/// email — a different one), so this test pins the retirement itself.
+#[sqlx::test(migrations = "../migrations")]
+async fn redeem_refused_after_verified_email_replaced(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let known = seed_recoverable(fx.db(), "email-swapper", "old@example.com").await;
+
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), known)
+        .await
+        .unwrap();
+
+    // The production swap path: request confirmation for the new address,
+    // hand-set its pending token, consume. The old inbox keeps its link.
+    let mut tx = fx.db().begin().await.unwrap();
+    crate::models::notification_email::request_confirmation(&mut tx, known, "new@example.com")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let swap_secret = crate::models::notification_email::new_secret();
+    sqlx::query!(
+        "UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours'
+         WHERE request_id = (SELECT pending_notification_email_request_id FROM users WHERE user_id = $1)",
+        known,
+        crate::models::recovery::hash_secret(&swap_secret),
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    assert!(
+        crate::models::notification_email::consume(fx.db(), known, &swap_secret)
+            .await
+            .unwrap()
+    );
+    let confirmed: Option<String> = sqlx::query_scalar!(
+        "SELECT notification_email FROM users WHERE user_id = $1",
+        known,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(confirmed.as_deref(), Some("new@example.com"));
+
+    // The old link is dead even though a (new) verified email exists.
+    let live: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens
+           WHERE user_id = $1 AND used_at IS NULL"#,
+        known,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(live, 0, "the swap retires outstanding tokens");
+
+    let session_id = fx.anonymous_session().await;
+    let response = fx
+        .post_form("/recover/verify", session_id, &[("token", &secret)])
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_invalid_link_page(&body_string(response).await);
+    let pending: Option<serde_json::Value> = sqlx::query_scalar!(
+        r#"SELECT pending_recovery AS "pending?" FROM sessions WHERE session_id = $1"#,
+        session_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert!(pending.is_none());
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn redeem_failure_rolls_back_token_so_link_survives(pool: PgPool) {
     let fx = Fx::new(pool);
@@ -934,6 +1147,18 @@ async fn shared_email_fans_out_per_account_and_redeems_independently(pool: PgPoo
     assert!(rows.iter().any(|row| row.user_id == a));
     assert!(rows.iter().any(|row| row.user_id == b));
 
+    // Reset both spacing clocks (16 minutes back — past the window) so
+    // the username request below can actually enqueue (drive expiry with
+    // data, never sleeps).
+    sqlx::query!(
+        "UPDATE recovery_attempts SET attempted_at = NOW() - make_interval(mins => $1)
+         WHERE kind = 'sent'",
+        (recovery::RECOVERY_RESEND_SPACING_MINUTES + 1) as i32,
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+
     // A request by A's USERNAME enqueues only A's row.
     let username_session = fx.anonymous_session().await;
     request_link(&fx, username_session, "twin-a").await;
@@ -975,9 +1200,13 @@ async fn shared_email_fans_out_per_account_and_redeems_independently(pool: PgPoo
     for form in &forms {
         assert_eq!(form["to"], shared);
     }
-    let mut secrets: Vec<String> = forms.iter().map(secret_of).collect();
-    secrets.sort();
-    assert_ne!(secrets[0], secrets[1], "each account mints its own token");
+    // Pair each secret with the account it belongs to via the username in
+    // ITS email body — delivery order is not account order, and the
+    // tokens are random per account, so pairing them by anything else
+    // (sorting) would assign tokens to accounts by chance.
+    let a_secret = secret_naming(&forms, "twin-a");
+    let b_secret = secret_naming(&forms, "twin-b");
+    assert_ne!(a_secret, b_secret, "each account mints its own token");
     let texts: Vec<&String> = forms.iter().map(|f| f.get("text").unwrap()).collect();
     assert!(
         texts
@@ -995,7 +1224,7 @@ async fn shared_email_fans_out_per_account_and_redeems_independently(pool: PgPoo
     // Redeem A's token: A enters recovery, B's token stays live.
     let a_session = fx.anonymous_session().await;
     let response = fx
-        .post_form("/recover/verify", a_session, &[("token", &secrets[0])])
+        .post_form("/recover/verify", a_session, &[("token", &a_secret)])
         .await;
     assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
     let a_pending = sqlx::query_scalar!(
@@ -1006,13 +1235,30 @@ async fn shared_email_fans_out_per_account_and_redeems_independently(pool: PgPoo
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(pending_user_id(a_pending), a, "secrets[0] is A's token");
+    assert_eq!(
+        pending_user_id(a_pending),
+        a,
+        "the secret from A's email opens A's account"
+    );
 
     let b_session = fx.anonymous_session().await;
     let response = fx
-        .post_form("/recover/verify", b_session, &[("token", &secrets[1])])
+        .post_form("/recover/verify", b_session, &[("token", &b_secret)])
         .await;
     assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
+    let b_pending = sqlx::query_scalar!(
+        r#"SELECT pending_recovery AS "pending?" FROM sessions WHERE session_id = $1"#,
+        b_session,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        pending_user_id(b_pending),
+        b,
+        "B's token is STILL live — sibling retirement is per-account"
+    );
 }
 
 /// A pending-recovery JSON's user_id.

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'request' AND ip_hash IS NOT NULL) AS \"request_rows!\",\n            (SELECT COUNT(*) FROM recovery_attempts WHERE kind = 'sent' AND user_id IS NOT NULL) AS \"sent_rows!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request_rows!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "sent_rows!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b33a86f7e1d4b9ccc9f4bd8c3eb842046c507452cffc70bc4096a43e0300db1e"
+}

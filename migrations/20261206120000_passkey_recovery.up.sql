@@ -12,14 +12,18 @@ CREATE INDEX recovery_tokens_user_id_idx ON recovery_tokens (user_id, created_at
 
 CREATE TABLE recovery_attempts (
     recovery_attempt_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- 'request': exactly one row per validated POST /recover — the
+    -- per-IP charge (ip_hash is the salted digest, or NULL with no client
+    -- IP; user_id is NULL). Refused requests still spend budget, but they
+    -- carry no per-account state, so they can never lock a victim out.
+    -- 'sent': one row per recovery email actually enqueued (user_id set,
+    -- ip_hash NULL) — the per-account resend-spacing clock. DEV-2910's
+    -- global cap counts kind = 'request' rows.
+    kind TEXT NOT NULL CHECK (kind IN ('request', 'sent')),
     -- hex(sha256(salt || ip)), same no-persisted-IP policy as signup_attempts.
-    -- NULL on the per-account rows: only ONE row per request (the one with
-    -- NULL user_id) carries the ip hash, so a request is charged once
-    -- against the per-IP cap however many accounts it resolved to.
     ip_hash TEXT,
-    -- The account the identifier resolved to (NULL on the per-IP row and
-    -- when the identifier didn't resolve). The typed identifier is never
-    -- persisted.
+    -- The account a recovery email was enqueued for (NULL on 'request'
+    -- rows). The typed identifier is never persisted.
     user_id UUID REFERENCES users (user_id) ON DELETE SET NULL,
     attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

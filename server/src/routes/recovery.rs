@@ -142,8 +142,11 @@ pub async fn recovery_page(
 }
 
 /// POST /recover — request the magic link(s). Enumeration-safe: one uniform
-/// response page no matter what happened. Charging: the request counts once
-/// against the per-IP cap, each resolved account once against its own.
+/// response page no matter what happened. Charging: ONE `request` row per
+/// validated POST counts against the per-IP cap; per account, only emails
+/// actually enqueued are controlled — by the resend-spacing rule, checked
+/// and written in the same transaction as the enqueue — so a refused
+/// request can never burn a victim's budget (the lockout bug).
 pub async fn request_recovery_link(
     State(state): State<AppState>,
     CurrentSession { user, .. }: CurrentSession,
@@ -172,44 +175,60 @@ pub async fn request_recovery_link(
         ));
     }
 
-    // Every eligible account matching the identifier. Empty covers an
-    // unknown identifier, no verified email, and no passkey alike.
-    let targets = recovery::find_recovery_targets(&state.db, identifier).await?;
+    // Per-IP FIRST: one 'request' row per validated POST, counted before
+    // any target resolution. Record-before-check keeps the cap race-safe;
+    // an over-cap request writes NO per-account state and enqueues
+    // nothing (the lockout fix: there is no per-account request budget to
+    // burn — per-account control is the spacing rule below).
+    let request_count =
+        recovery::record_and_count_requests(&state.db, client_ip(&headers).as_deref()).await?;
 
-    // Record-before-check (rejected requests still count): the request is
-    // charged ONCE against the per-IP cap (one ip_hash row), each resolved
-    // account once against its own.
-    let counts = recovery::record_and_count_recovery_attempts(
-        &state.db,
-        client_ip(&headers).as_deref(),
-        &targets,
-    )
-    .await?;
-
-    if counts.by_ip > recovery::MAX_RECOVERY_PER_IP_PER_HOUR {
+    if request_count > recovery::MAX_RECOVERY_PER_IP_PER_HOUR {
         // Counts and outcomes only — never the typed identifier.
         tracing::warn!(
             event_type = "recovery_rate_limited",
-            by_ip = counts.by_ip,
+            by_ip = request_count,
             "Recovery request refused by per-IP rate limit"
         );
         return Ok(check_your_email_page(page_factory));
     }
 
+    // Every eligible account matching the identifier. Empty covers an
+    // unknown identifier, no verified email, and no passkey alike.
+    let targets = recovery::find_recovery_targets(&state.db, identifier).await?;
+
+    // ONE transaction: per account (under its users-row lock), the spacing
+    // check, the 'sent' row, and the enqueue commit together — a rollback
+    // charges nothing, and two concurrent requests for the same account
+    // serialize on the lock so at most one email lands per spacing window.
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin recovery request tx")?;
     let mut receipts = Vec::new();
+    let mut skipped_spacing = 0_usize;
     for target in &targets {
-        let over_cap = counts.by_user.get(&target.user_id).copied().unwrap_or(0)
-            > recovery::MAX_RECOVERY_PER_ACCOUNT_PER_HOUR;
-        if over_cap {
-            // The attempt rows were already recorded (record-before-check);
-            // the other accounts still send.
+        let locked = sqlx::query_scalar!(
+            "SELECT user_id FROM users WHERE user_id = $1 FOR UPDATE",
+            target.user_id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if locked.is_none() {
+            // The account vanished between resolution and the lock —
+            // nothing to enqueue (refused requests write nothing).
             continue;
         }
+        if recovery::sent_recently(&mut tx, target.user_id).await? {
+            // A link sent within the spacing window is still in the
+            // owner's inbox (spacing is bounded by the token TTL), so the
+            // refusal writes nothing against the account and the other
+            // targets still send.
+            skipped_spacing += 1;
+            continue;
+        }
+        recovery::record_sent(&mut tx, target.user_id).await?;
         let receipt = notifications::record_in_tx(
             &mut tx,
             NewNotification {
@@ -238,10 +257,12 @@ pub async fn request_recovery_link(
     for receipt in &receipts {
         receipt.log_enqueued();
     }
+    // Counts and outcomes only — never the typed identifier.
     tracing::info!(
         event_type = "recovery_link_requested",
         resolved = targets.len(),
         enqueued = receipts.len(),
+        skipped_spacing,
         "Recovery link request accepted"
     );
 
@@ -351,18 +372,59 @@ pub async fn start_recovery(
         ));
     }
 
-    // One transaction, redeem-to-stash: consume (CAS), retire this
-    // account's sibling links (at most one link per account from any email
-    // wave can start a session; a shared-email sibling account's tokens
-    // are untouched), re-check eligibility, and stash the restricted-
-    // session state all commit together — a transient failure rolls the
-    // redemption back so the link survives (the claim-link rollback
-    // rule). Only the deliberate refusal branches commit the burn.
+    // Same input guard as `consume_token`: truncated ~7-char scanner
+    // probes are the measured COMMON junk input, not a corner case.
+    if form.token.len() != 64 || !form.token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(invalid_link_page(page_factory));
+    }
+
+    // One transaction, redeem-to-stash. The users row is locked FIRST —
+    // through the token join, BEFORE the token is consumed — so a
+    // verified-email change (notification_email::consume swap /
+    // clear_unless_sole_verified_email removal) and a redemption
+    // serialize on the same users-row lock both sides take: whichever
+    // commits first wins, and a link minted for the old address can
+    // never survive the change (the change retires outstanding tokens
+    // under its lock; the redemption re-requires the anchor). Then:
+    // consume (CAS), retire this account's sibling links (at most one
+    // link per account from any email wave can start a session; a
+    // shared-email sibling account's tokens are untouched), re-check
+    // eligibility, and stash the restricted-session state — all commit
+    // together, so a transient failure rolls the redemption back and the
+    // link survives (the claim-link rollback rule). Only the deliberate
+    // refusal branches commit the burn.
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin recovery redeem tx")?;
+    let row = sqlx::query!(
+        r#"SELECT u.user_id, u.username, u.notification_email,
+                  EXISTS(SELECT 1 FROM passkey_credentials pc
+                         WHERE pc.user_id = u.user_id) AS "has_passkey!"
+           FROM recovery_tokens rt
+           JOIN users u ON u.user_id = rt.user_id
+           WHERE rt.token_hash = $1
+             AND rt.used_at IS NULL
+             AND rt.expires_at > NOW()
+           FOR NO KEY UPDATE OF u"#,
+        recovery::hash_secret(&form.token),
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        // Unknown, already-used, expired, or the account is gone (its
+        // tokens cascade with it): nothing left to redeem — the uniform
+        // failure page.
+        tx.commit()
+            .await
+            .wrap_err("Failed to commit recovery redeem tx")?;
+        return Ok(invalid_link_page(page_factory));
+    };
+
+    // The CAS under the users-row lock. It cannot fail for a row the
+    // locked SELECT just validated (all retirement paths hold this lock
+    // first; NOW() is fixed inside one tx), but the refusal stays honest.
     let redeemed = recovery::consume_token(&mut tx, &form.token).await?;
     let Some(user_id) = redeemed else {
         tx.commit()
@@ -372,27 +434,19 @@ pub async fn start_recovery(
     };
     recovery::invalidate_outstanding_tokens(&mut tx, user_id).await?;
 
-    // The user lookup and the eligibility re-check (the third enforcement
-    // point) run on the same tx: the account must still exist and still
+    // Eligibility under the lock (the third enforcement point): the
+    // verified-email anchor must still exist AND the account must still
     // have a passkey — an account that dropped its last passkey since
-    // mint (e.g. revoked in favor of GitHub) recovers via GitHub instead.
-    // Same predicate shape as the delivery arm in SendNotificationEmailJob.
-    let row = sqlx::query!(
-        r#"SELECT u.username,
-                  EXISTS(SELECT 1 FROM passkey_credentials pc
-                         WHERE pc.user_id = u.user_id) AS "has_passkey!"
-           FROM users u WHERE u.user_id = $1"#,
-        user_id,
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    let username = match row {
-        // Deliberate refusals (user deleted mid-flight, no passkey left):
-        // the burn stands — the token is already retired, which is
-        // correct — and the page is the uniform failure page.
-        None => None,
-        Some(row) if !row.has_passkey => None,
-        Some(row) => Some(row.username),
+    // mint (e.g. revoked in favor of GitHub) recovers via GitHub instead,
+    // and an account whose verified email was removed or replaced has no
+    // recovery channel left for THIS link. Same predicate as the delivery
+    // arm in SendNotificationEmailJob.
+    let username = match row.notification_email.is_some() && row.has_passkey {
+        // Deliberate refusal (anchor gone or no passkey left): the burn
+        // stands — the token is already retired, which is correct — and
+        // the page is the uniform failure page.
+        false => None,
+        true => Some(row.username),
     };
     let Some(username) = username else {
         tx.commit()

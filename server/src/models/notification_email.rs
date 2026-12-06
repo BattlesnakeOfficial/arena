@@ -219,8 +219,9 @@ pub enum ClearOutcome {
 ///
 /// Runs entirely under the users-row lock (never check-then-act outside
 /// it). When the clear happens, the old confirmed address gets a
-/// `SecurityEmailChanged` notice (the removal copy) in the same
-/// transaction (DEV-2853).
+/// `SecurityEmailChanged` notice (the removal copy) and every outstanding
+/// recovery token for the account is retired (links minted for the removed
+/// address die with it) — both in the same transaction (DEV-2853).
 pub async fn clear_unless_sole_verified_email(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,
@@ -245,6 +246,10 @@ pub async fn clear_unless_sole_verified_email(
     sqlx::query!("UPDATE users SET notification_email = NULL, pending_notification_email_request_id = NULL WHERE user_id = $1", user_id).execute(&mut **tx).await?;
     match old_email {
         Some(old) => {
+            // Same retirement rule as the swap: links minted for the
+            // removed address die with it, in this tx, under the
+            // users-row lock `start_recovery` also takes before consuming.
+            crate::models::recovery::invalidate_outstanding_tokens(&mut **tx, user_id).await?;
             let receipt = notifications::record_security_notice_in_tx(
                 tx,
                 user_id,
@@ -293,6 +298,12 @@ pub async fn consume(pool: &PgPool, user_id: Uuid, secret: &str) -> cja::Result<
     // no-op) record nothing.
     let receipt = match old_email {
         Some(old) if !old.eq_ignore_ascii_case(&email) => {
+            // A delivered recovery link is bound to the address it was
+            // minted for: retire outstanding tokens in the SAME tx as the
+            // swap (under the users-row lock), so a link sent to the old
+            // inbox can never be redeemed after the address changes —
+            // `start_recovery` takes this same lock before consuming.
+            crate::models::recovery::invalidate_outstanding_tokens(&mut tx, user_id).await?;
             let receipt = notifications::record_security_notice_in_tx(
                 &mut tx,
                 user_id,
