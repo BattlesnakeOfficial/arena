@@ -19,7 +19,8 @@
 //! The [`GameMap`] hooks model exactly those three seams. For
 //! `battlesnake play` games whose map comes from the layer
 //! (`ResolvedGame.map == Some`, currently the hz maps plus
-//! `healing_pools`, `sinkholes` and `solo_maze`), all three hooks
+//! `healing_pools`, `sinkholes`, `solo_maze` and `arcade_maze`), all
+//! three hooks
 //! are live, in Go's `createNextBoardState` order, via
 //! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
 //! The four legacy maps (standard, royale, empty, snail_mode) still run
@@ -70,6 +71,7 @@
 //! test `rules/tests/map_fixtures.rs` drives this layer in Go's order
 //! against those fixtures.
 
+pub mod arcade_maze;
 pub mod castle_wall;
 pub mod empty;
 pub mod hazard_pits;
