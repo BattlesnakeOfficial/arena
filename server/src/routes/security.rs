@@ -21,12 +21,14 @@ use webauthn_rs_proto::ResidentKeyRequirement;
 
 use crate::{
     components::page_factory::PageFactory,
-    errors::ServerResult,
+    email::messages,
+    errors::{ServerError, ServerResult},
     flasher::Flasher,
     models::{
         github_identity,
-        passkey::{self, InsertOutcome, RevokeOutcome},
+        passkey::{self, RevokeOutcome},
     },
+    notifications::{self, NotificationKind},
     routes::auth::{CurrentUser, CurrentUserWithSession},
     state::AppState,
 };
@@ -231,29 +233,79 @@ pub async fn register_finish(
 
     let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
     let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
-    match passkey::insert_credential(&state.db, user.user_id, &credential_id, &pk_json, &name)
-        .await?
-    {
-        InsertOutcome::AlreadyRegistered => {
-            flasher
-                .error("That passkey is already registered on Battlesnake.")
-                .await?;
-        }
-        InsertOutcome::Inserted { .. } => {
-            // credProps.rk is an unsigned browser hint — advisory only.
-            let maybe_not_discoverable =
-                credential.extensions.cred_props.and_then(|cp| cp.rk) == Some(false);
-            if maybe_not_discoverable {
-                flasher
-                    .warning(
-                        "Passkey added — but this key may not appear in the passkey sign-in list. \
-                         If it doesn't, sign in with your other method.",
+    // One transaction: the credential + the SecurityPasskeyAdded notice,
+    // or nothing (DEV-2853) — a passkey must never land without its
+    // security email.
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .wrap_err("Failed to begin add-passkey tx")?;
+    let inserted =
+        passkey::insert_credential_tx(&mut tx, user.user_id, &credential_id, &pk_json, &name).await;
+    let recorded = match inserted {
+        Ok(()) => {
+            let verified: Option<String> = sqlx::query_scalar!(
+                "SELECT notification_email FROM users WHERE user_id = $1",
+                user.user_id,
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            match verified {
+                Some(verified) => {
+                    let security_url = format!(
+                        "{}/settings/security",
+                        state.config.base_url.trim_end_matches('/')
+                    );
+                    let receipt = notifications::record_security_notice_in_tx(
+                        &mut tx,
+                        user.user_id,
+                        NotificationKind::SecurityPasskeyAdded,
+                        format!("A passkey \"{name}\" was added to your account."),
+                        messages::security_passkey_added(&name, &security_url),
+                        &verified,
                     )
                     .await?;
-            } else {
-                flasher.success("Passkey added.").await?;
+                    Ok(Some(receipt))
+                }
+                None => Ok(None),
             }
         }
+        Err(err) => Err(err),
+    };
+    let receipt = match recorded {
+        Ok(receipt) => receipt,
+        Err(err) => {
+            if crate::tournament_match::is_unique_violation(
+                &err,
+                "passkey_credentials_credential_id_key",
+            ) {
+                flasher
+                    .error("That passkey is already registered on Battlesnake.")
+                    .await?;
+                return Ok(back);
+            }
+            return Err(ServerError(err, StatusCode::INTERNAL_SERVER_ERROR));
+        }
+    };
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit add-passkey tx")?;
+    if let Some(receipt) = receipt {
+        receipt.log_enqueued();
+    }
+    // credProps.rk is an unsigned browser hint — advisory only.
+    let maybe_not_discoverable =
+        credential.extensions.cred_props.and_then(|cp| cp.rk) == Some(false);
+    if maybe_not_discoverable {
+        flasher
+            .warning(
+                "Passkey added — but this key may not appear in the passkey sign-in list. \
+                 If it doesn't, sign in with your other method.",
+            )
+            .await?;
+    } else {
+        flasher.success("Passkey added.").await?;
     }
     Ok(back)
 }
@@ -294,8 +346,58 @@ pub async fn revoke_passkey(
     flasher: Flasher,
     Path(passkey_id): Path<Uuid>,
 ) -> ServerResult<Redirect, StatusCode> {
+    // The passkey's name is needed for the removal notice; fetch it before
+    // the revoke deletes the row.
+    let name: Option<String> = sqlx::query_scalar!(
+        "SELECT name FROM passkey_credentials WHERE passkey_id = $1 AND user_id = $2",
+        passkey_id,
+        user.user_id,
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    let name = name.unwrap_or_else(|| passkey::DEFAULT_PASSKEY_NAME.to_string());
     match passkey::revoke(&state.db, user.user_id, passkey_id).await? {
         RevokeOutcome::Revoked => {
+            // Best-effort notice; the revoke already committed, so a failure
+            // is logged and the success flash still renders (claim.rs
+            // precedent).
+            let notice: cja::Result<()> = async {
+                let mut tx = state.db.begin().await?;
+                let verified: Option<String> = sqlx::query_scalar!(
+                    "SELECT notification_email FROM users WHERE user_id = $1",
+                    user.user_id,
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                let security_url = format!(
+                    "{}/settings/security",
+                    state.config.base_url.trim_end_matches('/')
+                );
+                match verified {
+                    Some(verified) => {
+                        let receipt = notifications::record_security_notice_in_tx(
+                            &mut tx,
+                            user.user_id,
+                            NotificationKind::SecurityPasskeyRemoved,
+                            format!("The passkey \"{name}\" was removed from your account."),
+                            messages::security_passkey_removed(&name, &security_url),
+                            &verified,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        receipt.log_enqueued();
+                    }
+                    None => {
+                        drop(tx);
+                    }
+                }
+                cja::Result::Ok(())
+            }
+            .await;
+            if let Err(error) = notice {
+                tracing::error!(user_id = %user.user_id, error = %format!("{error:#}"),
+                    "Failed to record passkey-removed security notice");
+            }
             flasher
                 .success("Passkey removed. You can no longer sign in with it.")
                 .await?;

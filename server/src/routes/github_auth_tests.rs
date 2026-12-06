@@ -275,18 +275,22 @@ async fn web_login_rotates_session_and_reissues_cookie(pool: PgPool) {
         .expect("rotated session exists");
     assert!(rotated.user_id.is_some());
     assert!(rotated.expires_at > chrono::Utc::now() + chrono::Duration::days(29));
-    let (redirect, draft): (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
+    let rotated_row = sqlx::query!(
         "SELECT post_login_redirect::text, pending_form_data::jsonb FROM sessions WHERE session_id = $1",
+        new_session_id,
     )
-    .bind(new_session_id)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert!(
-        redirect.is_none(),
-        "redirect consumed by the callback: {redirect:?}"
+        rotated_row.post_login_redirect.is_none(),
+        "redirect consumed by the callback: {:?}",
+        rotated_row.post_login_redirect
     );
-    assert!(draft.is_none(), "form draft must NOT carry across rotation");
+    assert!(
+        rotated_row.pending_form_data.is_none(),
+        "form draft must NOT carry across rotation"
+    );
 
     // The old row is gone.
     let old: i64 = sqlx::query_scalar!(
@@ -352,18 +356,18 @@ async fn logout_failure_logs_and_shows_no_success_flash(pool: PgPool) {
     let session_id = create_user_session(&pool, 424243, false).await;
     let cookie = signed_session_cookie(&state, session_id);
 
-    sqlx::query(
-        "CREATE FUNCTION sessions_signout_boom() RETURNS trigger AS $$
-         BEGIN RAISE EXCEPTION 'boom'; END $$ LANGUAGE plpgsql",
+    sqlx::query!(
+        "CREATE FUNCTION sessions_signout_boom() RETURNS trigger
+         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'"
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
+    sqlx::query!(
         "CREATE TRIGGER fail_sessions_signout BEFORE UPDATE ON sessions
          FOR EACH ROW
          WHEN (OLD.user_id IS NOT NULL AND NEW.user_id IS NULL)
-         EXECUTE FUNCTION sessions_signout_boom()",
+         EXECUTE FUNCTION sessions_signout_boom()"
     )
     .execute(&pool)
     .await
@@ -383,18 +387,19 @@ async fn logout_failure_logs_and_shows_no_success_flash(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/");
 
     // Sign-out really failed, and no success flash was written.
-    let (user_id, flash): (Option<Uuid>, Option<String>) =
-        sqlx::query_as("SELECT user_id::uuid, flash_message FROM sessions WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let failed = sqlx::query!(
+        "SELECT user_id::uuid, flash_message FROM sessions WHERE session_id = $1",
+        session_id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(
-        user_id.is_some(),
+        failed.user_id.is_some(),
         "sign-out failed, user must still be attached"
     );
     assert_eq!(
-        flash, None,
+        failed.flash_message, None,
         "no 'You have been logged out' flash on failure"
     );
 }
@@ -423,17 +428,19 @@ async fn logout_success_writes_flash(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/");
 
-    let (user_id, flash, draft): (Option<Uuid>, Option<String>, Option<serde_json::Value>) =
-        sqlx::query_as(
-            "SELECT user_id::uuid, flash_message, pending_form_data::jsonb FROM sessions WHERE session_id = $1",
-        )
-        .bind(session_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(user_id.is_none());
-    assert_eq!(flash.as_deref(), Some("You have been logged out"));
-    assert!(draft.is_none());
+    let logged_out = sqlx::query!(
+        "SELECT user_id::uuid, flash_message, pending_form_data::jsonb FROM sessions WHERE session_id = $1",
+        session_id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(logged_out.user_id.is_none());
+    assert_eq!(
+        logged_out.flash_message.as_deref(),
+        Some("You have been logged out")
+    );
+    assert!(logged_out.pending_form_data.is_none());
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -514,44 +521,45 @@ async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
 
-    let imported_account_id: Uuid = sqlx::query_scalar(
+    let imported_account_id: Uuid = sqlx::query_scalar!(
         "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, github_uid)
          VALUES ('github-auto-claim', 'github-auto-claim', 'play-auto@example.com', 'play-auto', $1)
          RETURNING imported_account_id",
+        MOCK_GITHUB_ID,
     )
-    .bind(MOCK_GITHUB_ID)
     .fetch_one(&pool)
     .await
     .unwrap();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO imported_snakes (imported_account_id, play_snake_id, name, url)
          VALUES ($1, 'github-auto-snake', 'Auto Snake', 'https://example.com/snake')",
+        imported_account_id,
     )
-    .bind(imported_account_id)
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO imported_grants (imported_account_id, customization_type, slug)
          VALUES ($1, 'head', 'alligator')",
+        imported_account_id,
     )
-    .bind(imported_account_id)
     .execute(&pool)
     .await
     .unwrap();
 
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let user_id: Uuid =
-        sqlx::query_scalar("SELECT user_id FROM github_identities WHERE github_id = $1")
-            .bind(MOCK_GITHUB_ID)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let claimed_by: Option<Uuid> = sqlx::query_scalar(
-        "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+    let user_id: Uuid = sqlx::query_scalar!(
+        "SELECT user_id FROM github_identities WHERE github_id = $1",
+        MOCK_GITHUB_ID,
     )
-    .bind(imported_account_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let claimed_by: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT claimed_by_user_id FROM imported_accounts WHERE imported_account_id = $1",
+        imported_account_id,
+    )
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -566,26 +574,47 @@ async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
 
 /// A user already holding `username` (no GitHub identity linked).
 async fn seed_user_with_username(pool: &PgPool, username: &str) -> Uuid {
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "INSERT INTO users (username) VALUES ($1)
          RETURNING user_id",
+        username,
     )
-    .bind(username)
     .fetch_one(pool)
     .await
     .unwrap()
 }
 
 async fn flash_of(pool: &PgPool, session_id: Uuid) -> Option<String> {
-    sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
-        .bind(session_id)
+    sqlx::query_scalar!(
+        "SELECT flash_message FROM sessions WHERE session_id = $1",
+        session_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn count_users(pool: &PgPool) -> i64 {
+    sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM users"#)
         .fetch_one(pool)
         .await
         .unwrap()
 }
 
-async fn count(pool: &PgPool, sql: &'static str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+async fn count_api_tokens(pool: &PgPool) -> i64 {
+    sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM api_tokens"#)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn count_cli_tokens(pool: &PgPool) -> i64 {
+    sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!: i64" FROM api_tokens WHERE name = 'arena-cli'"#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -596,19 +625,22 @@ async fn first_login_creates_user_and_identity_named_after_the_login(pool: PgPoo
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    let (username, identity_login, avatar): (String, String, Option<String>) = sqlx::query_as(
+    let identity = sqlx::query!(
         "SELECT u.username, gi.github_login, gi.github_avatar_url
          FROM github_identities gi JOIN users u ON u.user_id = gi.user_id
          WHERE gi.github_id = $1",
+        MOCK_GITHUB_ID,
     )
-    .bind(MOCK_GITHUB_ID)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(username, "cli-login");
-    assert_eq!(identity_login, "cli-login");
-    assert_eq!(avatar.as_deref(), Some("https://example.com/a.png"));
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(identity.username, "cli-login");
+    assert_eq!(identity.github_login, "cli-login");
+    assert_eq!(
+        identity.github_avatar_url.as_deref(),
+        Some("https://example.com/a.png")
+    );
+    assert_eq!(count_users(&pool).await, 1);
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -617,11 +649,11 @@ async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgP
     // The arena user already exists under a different handle, linked to the
     // mock GitHub account whose login has since changed to `cli-login`.
     let user_id = seed_user_with_username(&pool, "old-handle").await;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, 'old-handle')",
+        user_id,
+        MOCK_GITHUB_ID,
     )
-    .bind(user_id)
-    .bind(MOCK_GITHUB_ID)
     .execute(&pool)
     .await
     .unwrap();
@@ -630,23 +662,24 @@ async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgP
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE user_id = $1")
-        .bind(user_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let username: String =
+        sqlx::query_scalar!("SELECT username FROM users WHERE user_id = $1", user_id,)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         username, "old-handle",
         "decision 5: GitHub renames never rename"
     );
-    let identity_login: String =
-        sqlx::query_scalar("SELECT github_login FROM github_identities WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let identity_login: String = sqlx::query_scalar!(
+        "SELECT github_login FROM github_identities WHERE user_id = $1",
+        user_id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(identity_login, "cli-login");
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(&pool).await, 1);
 }
 
 /// Shared assertions for an anonymous login whose GitHub login collides
@@ -669,12 +702,14 @@ async fn assert_username_taken_stash(pool: &PgPool, is_cli: bool) {
     // No flash on the stash-redirect (the prompt page carries the context).
     assert_eq!(flash_of(pool, fx.session_id).await, None);
 
-    let pending: serde_json::Value =
-        sqlx::query_scalar("SELECT pending_github_signup FROM sessions WHERE session_id = $1")
-            .bind(fx.session_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let pending: serde_json::Value = sqlx::query_scalar!(
+        "SELECT pending_github_signup FROM sessions WHERE session_id = $1",
+        fx.session_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    .unwrap_or(serde_json::Value::Null);
     assert_eq!(
         pending["github_id"].as_i64(),
         Some(MOCK_GITHUB_ID),
@@ -691,25 +726,27 @@ async fn assert_username_taken_stash(pool: &PgPool, is_cli: bool) {
         "the CLI bit must ride the stash: {pending}"
     );
     // ...even though the session row's own flag was reset by the callback.
-    let session_cli: bool =
-        sqlx::query_scalar("SELECT is_cli_auth FROM sessions WHERE session_id = $1")
-            .bind(fx.session_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let session_cli: bool = sqlx::query_scalar!(
+        "SELECT is_cli_auth FROM sessions WHERE session_id = $1",
+        fx.session_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert!(!session_cli);
 
-    let identities =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_identities WHERE github_id = $1")
-            .bind(MOCK_GITHUB_ID)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let identities = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!: i64" FROM github_identities WHERE github_id = $1"#,
+        MOCK_GITHUB_ID,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(identities, 0);
     // Only the seeded `CLI-Login` holder exists: no user was created.
-    assert_eq!(count(pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(pool).await, 1);
     // No token minted: the collision itself mints nothing (pre-prompt).
-    assert_eq!(count(pool, "SELECT COUNT(*) FROM api_tokens").await, 0);
+    assert_eq!(count_api_tokens(pool).await, 0);
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -792,31 +829,35 @@ async fn github_username_prompt_completes_signup(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let (identity_login, identity_user): (String, Uuid) =
-        sqlx::query_as("SELECT github_login, user_id FROM github_identities WHERE github_id = $1")
-            .bind(MOCK_GITHUB_ID)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(identity_login, "cli-login");
-    assert_eq!(identity_user, user_id);
+    let identity = sqlx::query!(
+        "SELECT github_login, user_id FROM github_identities WHERE github_id = $1",
+        MOCK_GITHUB_ID,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(identity.github_login, "cli-login");
+    assert_eq!(identity.user_id, user_id);
 
     // The session rotated and is signed in as the new user.
     assert!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE session_id = $1")
-            .bind(fx.session_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!: i64" FROM sessions WHERE session_id = $1"#,
+            fx.session_id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
             == 0,
         "the prompt POST must rotate the session"
     );
-    let new_session: Uuid =
-        sqlx::query_scalar("SELECT session_id FROM sessions WHERE user_id = $1 LIMIT 1")
-            .bind(user_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let new_session: Uuid = sqlx::query_scalar!(
+        "SELECT session_id FROM sessions WHERE user_id = $1 LIMIT 1",
+        user_id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let events = capture.events("user_authenticated", user_id);
     assert_eq!(events.len(), 1, "{events:?}");
@@ -825,14 +866,7 @@ async fn github_username_prompt_completes_signup(pool: PgPool) {
     assert_eq!(events[0].get("auth_type").map(String::as_str), Some("web"));
 
     // Web ceremony: no CLI token.
-    assert_eq!(
-        count(
-            &pool,
-            "SELECT COUNT(*) FROM api_tokens WHERE name = 'arena-cli'"
-        )
-        .await,
-        0
-    );
+    assert_eq!(count_cli_tokens(&pool).await, 0);
     // The rotated session renders the user's /me.
     let cookie = signed_session_cookie(&fx.state, new_session);
     let response = fx
@@ -887,32 +921,32 @@ async fn github_username_prompt_completes_cli_login_and_mints_the_token(pool: Pg
         .expect("minted token authenticates");
     assert_eq!(auth.user_id, user_id);
 
-    let tokens: i64 = count(
-        &pool,
-        "SELECT COUNT(*) FROM api_tokens WHERE name = 'arena-cli'",
-    )
-    .await;
+    let tokens: i64 = count_cli_tokens(&pool).await;
     assert_eq!(tokens, 1);
 
     // The old session row is gone (rotated away) and the new one is signed
     // in as the new user.
     assert!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sessions WHERE session_id = $1")
-            .bind(fx.session_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!: i64" FROM sessions WHERE session_id = $1"#,
+            fx.session_id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
             == 0
     );
-    let (new_session, pending): (Uuid, Option<serde_json::Value>) = sqlx::query_as(
+    let rotated = sqlx::query!(
         "SELECT session_id, pending_github_signup FROM sessions WHERE user_id = $1 LIMIT 1",
+        user_id,
     )
-    .bind(user_id)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(pending, None, "the rotated session carries no pending");
-    let _ = new_session;
+    assert!(
+        rotated.pending_github_signup.is_none(),
+        "the rotated session carries no pending"
+    );
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -932,7 +966,7 @@ async fn github_username_prompt_rejects_taken_and_invalid(pool: PgPool) {
     assert_eq!(post.headers()[header::LOCATION], "/auth/github/username");
     let flash = flash_of(&pool, fx.session_id).await.unwrap();
     assert_eq!(flash, "That username is taken — pick another.");
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(&pool).await, 1);
     assert_eq!(
         pending_of(&pool, fx.session_id).await["github_id"].as_i64(),
         Some(MOCK_GITHUB_ID)
@@ -956,7 +990,7 @@ async fn github_username_prompt_rejects_taken_and_invalid(pool: PgPool) {
         Some(MOCK_GITHUB_ID),
         "validation failures re-store the pending"
     );
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(&pool).await, 1);
 
     // A fresh session with no pending: expired flash + /login.
     let fresh = session::create_session(&pool).await.unwrap();
@@ -985,7 +1019,7 @@ async fn github_username_prompt_rejects_taken_and_invalid(pool: PgPool) {
         flash_of(&pool, fresh.session_id).await.as_deref(),
         Some("Your GitHub signup expired — start again from the sign-in page.")
     );
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(&pool).await, 1);
 }
 
 /// The account-switch guard: a pending stashed for an anonymous visitor
@@ -998,12 +1032,14 @@ async fn github_username_prompt_refuses_signed_in_sessions(pool: PgPool) {
     let fx = colliding_fixture(&pool, &github, false).await;
 
     let other = seed_user_with_username(&pool, "Other-User").await;
-    sqlx::query("UPDATE sessions SET user_id = $1 WHERE session_id = $2")
-        .bind(other)
-        .bind(fx.session_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE sessions SET user_id = $1 WHERE session_id = $2",
+        other,
+        fx.session_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let post = fx
         .app
@@ -1014,7 +1050,7 @@ async fn github_username_prompt_refuses_signed_in_sessions(pool: PgPool) {
     assert_eq!(post.status(), StatusCode::SEE_OTHER);
     assert_eq!(post.headers()[header::LOCATION], "/");
     // Nothing was created: the seeded CLI-Login holder and Other-User only.
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 2);
+    assert_eq!(count_users(&pool).await, 2);
     assert_eq!(github_identities_of(&pool, MOCK_GITHUB_ID).await, 0);
 }
 
@@ -1027,12 +1063,14 @@ async fn signed_in_user_colliding_with_own_username_keeps_the_flash_refusal(pool
     // Sign the fixture's session in as a user whose username collides with
     // the mock GitHub login ("cli-login").
     let colliding = seed_user_with_username(&pool, "Cli-Login").await;
-    sqlx::query("UPDATE sessions SET user_id = $1 WHERE session_id = $2")
-        .bind(colliding)
-        .bind(fx.session_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE sessions SET user_id = $1 WHERE session_id = $2",
+        colliding,
+        fx.session_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -1047,14 +1085,14 @@ async fn signed_in_user_colliding_with_own_username_keeps_the_flash_refusal(pool
         serde_json::Value::Null
     );
     assert_eq!(github_identities_of(&pool, MOCK_GITHUB_ID).await, 0);
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    assert_eq!(count_users(&pool).await, 1);
 }
 
 async fn pending_of(pool: &PgPool, session_id: Uuid) -> serde_json::Value {
-    sqlx::query_scalar::<_, Option<serde_json::Value>>(
+    sqlx::query_scalar!(
         "SELECT pending_github_signup FROM sessions WHERE session_id = $1",
+        session_id,
     )
-    .bind(session_id)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -1062,11 +1100,13 @@ async fn pending_of(pool: &PgPool, session_id: Uuid) -> serde_json::Value {
 }
 
 async fn github_identities_of(pool: &PgPool, github_id: i64) -> i64 {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM github_identities WHERE github_id = $1")
-        .bind(github_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!: i64" FROM github_identities WHERE github_id = $1"#,
+        github_id,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// Reserved names (DEV-2852 round-1 follow-up): a brand-new GitHub signup
@@ -1088,7 +1128,7 @@ async fn github_login_that_is_reserved_redirects_to_the_prompt(pool: PgPool) {
     );
 
     // No user row was created, and the pending is stashed.
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 0);
+    assert_eq!(count_users(&pool).await, 0);
     assert_eq!(github_identities_of(&pool, MOCK_GITHUB_ID).await, 0);
     let pending = pending_of(&pool, fx.session_id).await;
     assert_eq!(
@@ -1143,15 +1183,16 @@ async fn reserved_login_prompt_completes_with_a_normal_name(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let (identity_login, identity_user): (String, Uuid) =
-        sqlx::query_as("SELECT github_login, user_id FROM github_identities WHERE github_id = $1")
-            .bind(MOCK_GITHUB_ID)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(identity_login, "Support");
-    assert_eq!(identity_user, user_id);
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
+    let identity = sqlx::query!(
+        "SELECT github_login, user_id FROM github_identities WHERE github_id = $1",
+        MOCK_GITHUB_ID,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(identity.github_login, "Support");
+    assert_eq!(identity.user_id, user_id);
+    assert_eq!(count_users(&pool).await, 1);
 }
 
 /// A pre-list account whose arena user already holds a reserved name
@@ -1164,11 +1205,11 @@ async fn existing_reserved_named_user_still_logs_in(pool: PgPool) {
     let fx = Fixture::new(pool.clone(), &github, false).await;
 
     let legacy = seed_user_with_username(&pool, "staff").await;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, 'cli-login')",
+        legacy,
+        MOCK_GITHUB_ID,
     )
-    .bind(legacy)
-    .bind(MOCK_GITHUB_ID)
     .execute(&pool)
     .await
     .unwrap();
@@ -1176,11 +1217,11 @@ async fn existing_reserved_named_user_still_logs_in(pool: PgPool) {
     let response = fx.app.clone().oneshot(fx.callback_request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/");
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM users").await, 1);
-    let username: String = sqlx::query_scalar("SELECT username FROM users WHERE user_id = $1")
-        .bind(legacy)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    assert_eq!(count_users(&pool).await, 1);
+    let username: String =
+        sqlx::query_scalar!("SELECT username FROM users WHERE user_id = $1", legacy,)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(username, "staff");
 }

@@ -231,6 +231,15 @@ fn item_markup(item: &NotificationRecord) -> Markup {
         Some(NotificationKind::ClaimVerification) => "✓",
         Some(NotificationKind::NotificationEmailConfirmation) => "✉",
         Some(NotificationKind::AchievementEarned) => "★",
+        Some(
+            NotificationKind::PasskeyRecovery
+            | NotificationKind::SecurityPasskeyAdded
+            | NotificationKind::SecurityPasskeyRemoved
+            | NotificationKind::SecurityGithubLinked
+            | NotificationKind::SecurityGithubUnlinked
+            | NotificationKind::SecurityRecoveryUsed
+            | NotificationKind::SecurityEmailChanged,
+        ) => "🔒",
         None => "●",
     };
     let body: String = item.body.chars().take(160).collect();

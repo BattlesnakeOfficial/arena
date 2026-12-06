@@ -1702,6 +1702,7 @@ async fn score_game_in_tx(
                         recipient: EmailRecipient::User,
                         claim_imported_account_id: None,
                         notification_email_request_id: None,
+                        recovery_user_id: None,
                     }),
                 },
             )

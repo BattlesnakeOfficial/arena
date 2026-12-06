@@ -661,6 +661,7 @@ pub async fn disassociate_user_from_session(
             github_oauth_state = NULL,
             pending_form_data = NULL,
             pending_github_signup = NULL,
+            pending_recovery = NULL,
             post_login_redirect = NULL,
             is_cli_auth = FALSE,
             expires_at = NOW() + INTERVAL '1 hour'

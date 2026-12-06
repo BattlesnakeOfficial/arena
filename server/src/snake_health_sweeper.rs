@@ -516,6 +516,7 @@ async fn notify_owner(
                         recipient: EmailRecipient::Snake(snake.battlesnake_id),
                         claim_imported_account_id: None,
                         notification_email_request_id: None,
+                        recovery_user_id: None,
                     }),
                 },
             )
@@ -548,6 +549,7 @@ async fn notify_owner(
                         recipient: EmailRecipient::Snake(snake.battlesnake_id),
                         claim_imported_account_id: None,
                         notification_email_request_id: None,
+                        recovery_user_id: None,
                     }),
                 },
             )

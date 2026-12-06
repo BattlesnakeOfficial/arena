@@ -51,7 +51,7 @@ impl Job<AppState> for SendNotificationEmailJob {
         let _permit = state.mailer.acquire_delivery_permit().await?;
         let mut tx = state.db.begin().await?;
         let Some(email) = sqlx::query!(
-            "SELECT subject, text, html_body, recipient_override, battlesnake_id, recipient_user, claim_imported_account_id, notification_email_request_id, outcome FROM notification_emails WHERE notification_id = $1 FOR UPDATE",
+            "SELECT subject, text, html_body, recipient_override, battlesnake_id, recipient_user, claim_imported_account_id, notification_email_request_id, recovery_user_id, outcome FROM notification_emails WHERE notification_id = $1 FOR UPDATE",
             self.notification_id
         ).fetch_optional(&mut *tx).await? else { return Ok(()); };
         if email.outcome.is_some() {
@@ -160,6 +160,66 @@ impl Job<AppState> for SendNotificationEmailJob {
                 } else {
                     terminal = Some("no_recipient");
                     None
+                }
+            } else if let Some(recovery_user_id) = email.recovery_user_id {
+                // DEV-2853: re-validate eligibility under the outbox-row AND
+                // users-row locks BEFORE minting — retries can deliver long
+                // after the request. The verified address must still match
+                // the request-time snapshot (the confirmation arm's
+                // recipient guard, applied to recovery; the non-toggleable
+                // arm already copied `recipient` from
+                // `email.recipient_override`) and the account must still
+                // have a passkey (GitHub-only accounts recover via GitHub).
+                // FOR NO KEY UPDATE is the confirmation arm's exact lock
+                // shape ("Hold the user lock through Mailgun"): consume /
+                // clear / revoke all take the users row FOR NO KEY UPDATE,
+                // so the re-check + mint + send are atomic against a
+                // mid-flight email change or last-passkey revoke. The
+                // Mailgun send running inside the job tx does NOT hit the
+                // "external I/O inside a tx rolls back its own audit row"
+                // trap: the recovery rate caps are enforced at REQUEST time
+                // in the request handler's committed rows — never move
+                // rate-limit counting into the delivery job, or a
+                // transport failure would roll back the very rows the cap
+                // counts on. (Lock ordering: outbox FOR UPDATE then users
+                // FOR NO KEY UPDATE here; consume/clear/revoke take users
+                // first and never lock outbox rows — no cycle.)
+                let row = sqlx::query!(
+                    r#"SELECT u.username, u.notification_email,
+                              EXISTS(SELECT 1 FROM passkey_credentials pc
+                                     WHERE pc.user_id = u.user_id) AS "has_passkey!"
+                       FROM users u WHERE u.user_id = $1 FOR NO KEY UPDATE"#,
+                    recovery_user_id,
+                )
+                .fetch_optional(&mut *tx)
+                .await?;
+                match row {
+                    Some(row)
+                        if row.has_passkey
+                            && row.notification_email.as_deref().is_some_and(|current| {
+                                recipient
+                                    .as_deref()
+                                    .is_some_and(|snapshot| current.eq_ignore_ascii_case(snapshot))
+                            }) =>
+                    {
+                        // Mint at delivery so the 15-minute window starts
+                        // when the email is sent; the tx rolls the mint back
+                        // on any retryable failure (same semantics as the
+                        // claim arm). The raw secret never lands in the DB —
+                        // and never in a log.
+                        let secret =
+                            crate::models::recovery::create_token(&mut tx, recovery_user_id)
+                                .await?;
+                        let url = format!(
+                            "{}/recover/verify?token={secret}",
+                            state.config.base_url.trim_end_matches('/')
+                        );
+                        Some(messages::passkey_recovery(&row.username, &url))
+                    }
+                    _ => {
+                        terminal = Some("no_recipient");
+                        None
+                    }
                 }
             } else {
                 Some(match email.html_body {

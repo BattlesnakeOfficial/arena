@@ -83,6 +83,9 @@ pub mod policy;
 mod private_leaderboard_tests;
 #[cfg(test)]
 mod public_name_tests;
+pub mod recovery;
+#[cfg(test)]
+mod recovery_tests;
 pub mod redirects;
 #[cfg(test)]
 mod release_leak_tests;
@@ -300,6 +303,25 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/signup", get(signup::signup_page))
         .route("/signup/passkey/start", post(signup::passkey_start))
         .route("/signup/passkey/finish", post(signup::passkey_finish))
+        // Passkey account recovery (DEV-2853)
+        .route(
+            "/recover",
+            get(recovery::recovery_page).post(recovery::request_recovery_link),
+        )
+        .route(
+            "/recover/verify",
+            get(recovery::recovery_verify_page).post(recovery::start_recovery),
+        )
+        .route("/recover/passkey", get(recovery::recovery_passkey_page))
+        .route(
+            "/recover/passkey/start",
+            post(recovery::recovery_passkey_start),
+        )
+        .route(
+            "/recover/passkey/finish",
+            post(recovery::recovery_passkey_finish),
+        )
+        .route("/recover/cancel", post(recovery::recovery_cancel))
         .route("/settings/security", get(security::security_page))
         .route(
             "/settings/security/passkeys/start",
@@ -788,6 +810,7 @@ async fn robots_txt() -> impl IntoResponse {
             "Disallow: /me\n",
             "Disallow: /settings/\n",
             "Disallow: /claim\n",
+            "Disallow: /recover\n",
             "Disallow: /battlesnakes\n",
             "Disallow: /games/flow/\n",
             "Disallow: /games/new\n",

@@ -742,6 +742,7 @@ async fn claim_account_tx(
                 recipient: crate::notifications::EmailRecipient::Override(summary.email.clone()),
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )

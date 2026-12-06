@@ -467,3 +467,181 @@ async fn revoke_last_method_is_refused_on_the_page(pool: PgPool) {
         Some("You can't remove your last login method — add another passkey first.")
     );
 }
+
+/// DEV-2853: a successful add enqueues the SecurityPasskeyAdded notice
+/// atomically with the insert; a user with no verified email gets the
+/// action but no notification (nothing to send to).
+#[sqlx::test(migrations = "../migrations")]
+async fn register_finish_notifies_added_passkey(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let mut authenticator = authenticator();
+    let session_id = create_user_session(fx.db(), 2_851_220, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "notified@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+
+    fx.register(session_id, &mut authenticator, "Laptop Key")
+        .await;
+
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_passkey_added'",
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.recipient_override.as_deref(),
+        Some("notified@example.com")
+    );
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("Laptop Key")),
+        "{:?}",
+        row.text
+    );
+
+    // No verified email: the add still succeeds, no notification row.
+    let bare_session = create_native_user_session(fx.db(), "no-notice").await;
+    let bare_user = user_of_session(fx.db(), bare_session).await;
+    fx.register(bare_session, &mut authenticator, "Bare Key")
+        .await;
+    let bare_rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_passkey_added'"#,
+        bare_user,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(bare_rows, 0);
+    assert_eq!(
+        passkey_count(fx.db(), bare_user).await,
+        1,
+        "the add itself succeeded"
+    );
+}
+
+/// DEV-2853: revoking one of several passkeys enqueues the
+/// SecurityPasskeyRemoved notice; a refused last-method revoke changes
+/// nothing and notifies nothing.
+#[sqlx::test(migrations = "../migrations")]
+async fn revoke_notifies_removed_passkey(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice").await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "revoke-notify@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    let first = seed_passkey(fx.db(), user_id, "cred-notice-a", "First").await;
+    let second = seed_passkey(fx.db(), user_id, "cred-notice-b", "Second").await;
+
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{second}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_back_to_security(&response);
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_passkey_removed'",
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.recipient_override.as_deref(),
+        Some("revoke-notify@example.com")
+    );
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("Second")),
+        "{:?}",
+        row.text
+    );
+
+    // The refused last-method revoke (nothing changed) notifies nothing.
+    sqlx::query!("DELETE FROM notifications WHERE user_id = $1", user_id)
+        .execute(fx.db())
+        .await
+        .unwrap();
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{first}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert!(passkey_name(fx.db(), first).await.is_some());
+    let rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_passkey_removed'"#,
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// DEV-2853: the removed-passkey notice is best-effort — a failure to
+/// record it (here: the jobs table refuses the enqueue) must not turn the
+/// revoke into a 500; the row is gone and the success flash renders.
+#[sqlx::test(migrations = "../migrations")]
+async fn revoke_notice_failure_does_not_block_the_revoke(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice-fail").await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "revoke-fail@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    let first = seed_passkey(fx.db(), user_id, "cred-fail-a", "First").await;
+    let second = seed_passkey(fx.db(), user_id, "cred-fail-b", "Second").await;
+    sqlx::query!("ALTER TABLE jobs ADD CONSTRAINT reject_notification_job CHECK (name <> 'SendNotificationEmailJob')")
+        .execute(fx.db())
+        .await
+        .unwrap();
+
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{second}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/settings/security");
+    // The revoke itself succeeded.
+    assert!(passkey_name(fx.db(), second).await.is_none());
+    assert!(passkey_name(fx.db(), first).await.is_some());
+    // The notice is absent (and no notification row leaked).
+    let rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1"#,
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}

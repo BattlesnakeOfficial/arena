@@ -54,6 +54,13 @@ notification_kinds!(
     ClaimVerification,
     NotificationEmailConfirmation,
     AchievementEarned,
+    PasskeyRecovery,
+    SecurityPasskeyAdded,
+    SecurityPasskeyRemoved,
+    SecurityGithubLinked,
+    SecurityGithubUnlinked,
+    SecurityRecoveryUsed,
+    SecurityEmailChanged,
 );
 
 impl NotificationKind {
@@ -65,6 +72,13 @@ impl NotificationKind {
             Self::ClaimVerification => "claim_verification",
             Self::NotificationEmailConfirmation => "notification_email_confirmation",
             Self::AchievementEarned => "achievement_earned",
+            Self::PasskeyRecovery => "passkey_recovery",
+            Self::SecurityPasskeyAdded => "security_passkey_added",
+            Self::SecurityPasskeyRemoved => "security_passkey_removed",
+            Self::SecurityGithubLinked => "security_github_linked",
+            Self::SecurityGithubUnlinked => "security_github_unlinked",
+            Self::SecurityRecoveryUsed => "security_recovery_used",
+            Self::SecurityEmailChanged => "security_email_changed",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -78,6 +92,13 @@ impl NotificationKind {
             Self::ClaimVerification => "Claim verification",
             Self::NotificationEmailConfirmation => "Notification email confirmation",
             Self::AchievementEarned => "Achievement earned",
+            Self::PasskeyRecovery => "Passkey recovery",
+            Self::SecurityPasskeyAdded => "Passkey added",
+            Self::SecurityPasskeyRemoved => "Passkey removed",
+            Self::SecurityGithubLinked => "GitHub linked",
+            Self::SecurityGithubUnlinked => "GitHub unlinked",
+            Self::SecurityRecoveryUsed => "Recovery link used",
+            Self::SecurityEmailChanged => "Email changed",
         }
     }
     pub fn description(self) -> &'static str {
@@ -92,6 +113,21 @@ impl NotificationKind {
                 "A link to confirm an address for optional notification emails."
             }
             Self::AchievementEarned => "Cosmetics unlocked by finishing a game.",
+            Self::PasskeyRecovery => "A single-use link to recover your account.",
+            Self::SecurityPasskeyAdded => {
+                "Security notice when a passkey is added to your account."
+            }
+            Self::SecurityPasskeyRemoved => {
+                "Security notice when a passkey is removed from your account."
+            }
+            Self::SecurityGithubLinked => "Security notice when GitHub is linked to your account.",
+            Self::SecurityGithubUnlinked => {
+                "Security notice when GitHub is unlinked from your account."
+            }
+            Self::SecurityRecoveryUsed => {
+                "Security notice when a recovery link is used on your account."
+            }
+            Self::SecurityEmailChanged => "Security notice when your notification email changes.",
         }
     }
     pub fn email_reason(self) -> &'static str {
@@ -107,6 +143,19 @@ impl NotificationKind {
                 "Someone entered this address for Battlesnake notification emails."
             }
             Self::AchievementEarned => "You earned a new achievement in Battlesnake.",
+            Self::PasskeyRecovery => {
+                "Someone asked to recover a Battlesnake account using this address."
+            }
+            Self::SecurityPasskeyAdded => "A new passkey was added to your Battlesnake account.",
+            Self::SecurityPasskeyRemoved => "A passkey was removed from your Battlesnake account.",
+            Self::SecurityGithubLinked => "GitHub was linked to your Battlesnake account.",
+            Self::SecurityGithubUnlinked => "GitHub was unlinked from your Battlesnake account.",
+            Self::SecurityRecoveryUsed => {
+                "A recovery link was used to add a new passkey to your Battlesnake account."
+            }
+            Self::SecurityEmailChanged => {
+                "Your Battlesnake notification email was changed or removed."
+            }
         }
     }
     pub fn toggleable(self) -> bool {
@@ -135,6 +184,10 @@ pub struct NewEmail {
     pub recipient: EmailRecipient,
     pub claim_imported_account_id: Option<Uuid>,
     pub notification_email_request_id: Option<Uuid>,
+    /// The `users` row a `PasskeyRecovery` email mints its link for. Pins
+    /// the outbox reference (set on PasskeyRecovery only, and it must
+    /// equal the notification's own `user_id`).
+    pub recovery_user_id: Option<Uuid>,
 }
 pub struct NewNotification {
     pub user_id: Uuid,
@@ -190,6 +243,8 @@ pub async fn record_in_tx(
             != email.claim_imported_account_id.is_some()
             || (event.kind == NotificationKind::NotificationEmailConfirmation)
                 != email.notification_email_request_id.is_some()
+            || (event.kind == NotificationKind::PasskeyRecovery) != email.recovery_user_id.is_some()
+            || email.recovery_user_id.is_some_and(|id| id != event.user_id)
         {
             return Err(eyre!("Email payload does not match notification kind"));
         }
@@ -200,7 +255,8 @@ pub async fn record_in_tx(
                 "Email subject, text, and HTML must be all present or all absent"
             ));
         }
-        if event.kind == NotificationKind::NotificationEmailConfirmation
+        if (event.kind == NotificationKind::NotificationEmailConfirmation
+            || event.kind == NotificationKind::PasskeyRecovery)
             && (email.subject.is_some() || email.text.is_some())
         {
             return Err(eyre!("Confirmation content must be rendered at delivery"));
@@ -224,7 +280,7 @@ pub async fn record_in_tx(
             EmailRecipient::Snake(id) => (None, Some(id), false),
             EmailRecipient::User => (None, None, true),
         };
-        sqlx::query!("INSERT INTO notification_emails (notification_id, subject, text, html_body, recipient_override, battlesnake_id, recipient_user, claim_imported_account_id, notification_email_request_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", notification_id, email.subject, email.text, email.html_body, recipient_override, battlesnake_id, recipient_user, email.claim_imported_account_id, email.notification_email_request_id).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO notification_emails (notification_id, subject, text, html_body, recipient_override, battlesnake_id, recipient_user, claim_imported_account_id, notification_email_request_id, recovery_user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", notification_id, email.subject, email.text, email.html_body, recipient_override, battlesnake_id, recipient_user, email.claim_imported_account_id, email.notification_email_request_id, email.recovery_user_id).execute(&mut **tx).await?;
         let id = Uuid::new_v4();
         let payload = serde_json::to_value(SendNotificationEmailJob { notification_id })?;
         sqlx::query!("INSERT INTO jobs (job_id, name, payload, priority, run_at, created_at, context) VALUES ($1, $2, $3, 0, NOW(), NOW(), $4)", id, SendNotificationEmailJob::NAME, payload, format!("notification:{}", event.kind.key())).execute(&mut **tx).await?;
@@ -243,6 +299,39 @@ pub async fn record(pool: &PgPool, event: NewNotification) -> cja::Result<Record
     tx.commit().await?;
     receipt.log_enqueued();
     Ok(receipt)
+}
+
+/// Record a security notice email: full content + recipient snapshot at
+/// record time (the `PlayAccountClaimed` shape). Non-toggleable kinds only.
+/// Callers that own the tx call `receipt.log_enqueued()` after their commit.
+pub async fn record_security_notice_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    kind: NotificationKind,
+    body: String,
+    content: crate::email::messages::EmailContent,
+    verified_email: &str,
+) -> cja::Result<RecordResult> {
+    record_in_tx(
+        tx,
+        NewNotification {
+            user_id,
+            kind,
+            title: content.subject.clone(),
+            body,
+            link: None,
+            email: Some(NewEmail {
+                subject: Some(content.subject),
+                text: Some(content.text),
+                html_body: Some(content.html_body),
+                recipient: EmailRecipient::Override(verified_email.to_string()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: None,
+            }),
+        },
+    )
+    .await
 }
 
 fn unsubscribe_key(cookie_key: &cja::server::cookies::CookieKey) -> hmac::Key {
@@ -388,6 +477,7 @@ mod tests {
                     recipient: EmailRecipient::User,
                     claim_imported_account_id: None,
                     notification_email_request_id: None,
+                    recovery_user_id: None,
                 }),
             },
         )
@@ -451,6 +541,7 @@ mod tests {
                 recipient: EmailRecipient::Override("unconfirmed@example.com".into()),
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         };
         assert!(record(&pool, toggleable_override).await.is_err());
@@ -467,14 +558,95 @@ mod tests {
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         };
         assert!(record(&pool, partial).await.is_err());
+        // DEV-2853: a PasskeyRecovery must render its content at delivery —
+        // content at record time is rejected.
+        let recovery_with_content = NewNotification {
+            user_id,
+            kind: NotificationKind::PasskeyRecovery,
+            title: "Recovery".into(),
+            body: "Body".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: Some("Recovery".into()),
+                text: Some("Body".into()),
+                html_body: Some("<p>body</p>".into()),
+                recipient: EmailRecipient::Override("owner@example.com".into()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: Some(user_id),
+            }),
+        };
+        assert!(record(&pool, recovery_with_content).await.is_err());
+        // The reference on a NON-recovery kind is rejected.
+        let reference_on_other_kind = NewNotification {
+            user_id,
+            kind: NotificationKind::SecurityPasskeyAdded,
+            title: "Added".into(),
+            body: "Body".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: Some("Added".into()),
+                text: Some("Body".into()),
+                html_body: Some("<p>body</p>".into()),
+                recipient: EmailRecipient::Override("owner@example.com".into()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: Some(user_id),
+            }),
+        };
+        assert!(record(&pool, reference_on_other_kind).await.is_err());
+        // A mismatched user_id pin is rejected (the column is a
+        // discriminator, and a mismatched value is unrepresentable).
+        let other_user = user(&pool).await?;
+        let mismatched_pin = NewNotification {
+            user_id,
+            kind: NotificationKind::PasskeyRecovery,
+            title: "Recovery".into(),
+            body: "Body".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: None,
+                text: None,
+                html_body: None,
+                recipient: EmailRecipient::Override("owner@example.com".into()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: Some(other_user),
+            }),
+        };
+        assert!(record(&pool, mismatched_pin).await.is_err());
+        // The happy recovery shape is accepted (the negative cases above
+        // mean something).
+        let good = record(
+            &pool,
+            NewNotification {
+                user_id,
+                kind: NotificationKind::PasskeyRecovery,
+                title: "Recovery".into(),
+                body: "Body".into(),
+                link: None,
+                email: Some(NewEmail {
+                    subject: None,
+                    text: None,
+                    html_body: None,
+                    recipient: EmailRecipient::Override("owner@example.com".into()),
+                    claim_imported_account_id: None,
+                    notification_email_request_id: None,
+                    recovery_user_id: Some(user_id),
+                }),
+            },
+        )
+        .await?;
+        assert_eq!(good.kind, NotificationKind::PasskeyRecovery);
         assert_eq!(
             sqlx::query_scalar!("SELECT COUNT(*) AS \"count!\" FROM notifications")
                 .fetch_one(&pool)
                 .await?,
-            0
+            1
         );
         Ok(())
     }
@@ -499,6 +671,7 @@ mod tests {
                     recipient: EmailRecipient::User,
                     claim_imported_account_id: None,
                     notification_email_request_id: None,
+                    recovery_user_id: None,
                 }),
             },
         )
