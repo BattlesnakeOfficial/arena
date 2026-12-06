@@ -946,3 +946,149 @@ async fn signed_in_visitor_is_refused(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/");
 }
+
+fn global_cap_state(pool: PgPool, limit: i64) -> crate::state::AppState {
+    let mut state = crate::state::AppState::test_from_pool(pool);
+    let mut config = (*state.config).clone();
+    config.signup_global_max_per_hour = limit;
+    state.config = std::sync::Arc::new(config);
+    state
+}
+
+async fn global_cap_start(fx: &Fx, session_id: Uuid, n: u8) -> axum::response::Response {
+    post_json_with_header(
+        fx,
+        "/signup/passkey/start",
+        session_id,
+        serde_json::json!({
+            "username": format!("global-cap-{n}"),
+            "email": format!("leak-check-{n}@example.com"),
+        }),
+        "x-forwarded-for",
+        &format!("10.0.0.{n}, 10.1.0.{n}"),
+    )
+    .await
+}
+
+async fn assert_global_refusal(response: axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        error_of(response).await,
+        "Signups are temporarily paused — please try again later."
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_start_global_cap_ignores_xff_and_email(pool: PgPool) {
+    let fx = Fx::with_state(global_cap_state(pool, 5));
+    let session_id = fx.anonymous_session().await;
+    for n in 1..=5 {
+        let response = global_cap_start(&fx, session_id, n).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let challenge: CreationChallengeResponse =
+            serde_json::from_str(&body_string(response).await).unwrap();
+        assert!(!challenge.public_key.challenge.is_empty());
+    }
+    assert_global_refusal(global_cap_start(&fx, session_id, 6).await).await;
+    assert_global_refusal(start(&fx, session_id, "global-no-xff", "no-xff@example.com").await)
+        .await;
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_global_cap_counts_rejected_attempts(pool: PgPool) {
+    let fx = Fx::with_state(global_cap_state(pool, 5));
+    let session_id = fx.anonymous_session().await;
+    for n in 1..=8 {
+        let response = global_cap_start(&fx, session_id, n).await;
+        if n <= 5 {
+            assert_eq!(response.status(), StatusCode::OK);
+        } else {
+            assert_global_refusal(response).await;
+        }
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM signup_attempts")
+        .fetch_one(fx.db())
+        .await
+        .unwrap();
+    assert_eq!(count, 8);
+}
+
+async fn wait_for_webhooks(mock: &wiremock::MockServer, expected: usize) -> Vec<wiremock::Request> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let requests = mock.received_requests().await.unwrap();
+            if requests.len() >= expected {
+                return requests;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("spawned Discord send completed")
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_global_cap_alerts_once_per_window_without_pii(pool: PgPool) {
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    let mut state = global_cap_state(pool, 1);
+    state.discord = crate::discord::DiscordNotifier::new(
+        Some(crate::discord::test_webhook_url(&mock.uri()).await),
+        reqwest::Client::new(),
+    );
+    let fx = Fx::with_state(state);
+    let session_id = fx.anonymous_session().await;
+    assert_eq!(
+        global_cap_start(&fx, session_id, 1).await.status(),
+        StatusCode::OK
+    );
+    for n in 2..=4 {
+        assert_global_refusal(global_cap_start(&fx, session_id, n).await).await;
+    }
+    wait_for_webhooks(&mock, 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let requests = mock.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let payload: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        payload["content"],
+        "⚠️ Global signup cap tripped: more than 1 in the last hour; new requests are being refused."
+    );
+    let body = String::from_utf8_lossy(&requests[0].body);
+    for secret in ["leak-check", "@example.com", "10.0.0.", "10.1.0."] {
+        assert!(!body.contains(secret), "{body}");
+    }
+    sqlx::query("DELETE FROM global_cap_alerts WHERE kind = 'signup'")
+        .execute(fx.db())
+        .await
+        .unwrap();
+    assert_global_refusal(global_cap_start(&fx, session_id, 5).await).await;
+    assert_eq!(wait_for_webhooks(&mock, 2).await.len(), 2);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_global_cap_response_unchanged_when_webhook_fails(pool: PgPool) {
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let mut state = global_cap_state(pool, 1);
+    state.discord = crate::discord::DiscordNotifier::new(
+        Some(crate::discord::test_webhook_url(&mock.uri()).await),
+        reqwest::Client::new(),
+    );
+    let fx = Fx::with_state(state);
+    let session_id = fx.anonymous_session().await;
+    assert_eq!(
+        global_cap_start(&fx, session_id, 1).await.status(),
+        StatusCode::OK
+    );
+    assert_global_refusal(global_cap_start(&fx, session_id, 2).await).await;
+    assert_eq!(wait_for_webhooks(&mock, 1).await.len(), 1);
+}

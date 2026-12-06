@@ -36,7 +36,7 @@ use crate::{
     email::messages,
     errors::{ServerError, ServerResult},
     flasher::Flasher,
-    models::{passkey, recovery, user::get_user_by_id},
+    models::{passkey, rate_limit, recovery, user::get_user_by_id},
     notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind},
     routes::{
         auth::{CurrentSession, OptionalUser},
@@ -82,9 +82,9 @@ fn message_page(
         .into_response()
 }
 
-/// The enumeration-safe notice rendered for EVERY completed /recover POST —
+/// The enumeration-safe notice for identifier-dependent /recover outcomes —
 /// known account, unknown identifier, no verified email, no passkey, and
-/// rate-limited alike (byte-identical by construction).
+/// per-IP rate-limited alike (byte-identical by construction).
 fn check_your_email_page(page_factory: PageFactory) -> Response {
     message_page(
         page_factory,
@@ -142,9 +142,10 @@ pub async fn recovery_page(
 }
 
 /// POST /recover — request the magic link(s). Enumeration-safe: one uniform
-/// response page no matter what happened. Charging: ONE `request` row per
-/// validated POST counts against the per-IP cap; per account, only emails
-/// actually enqueued are controlled — by the resend-spacing rule, checked
+/// response page for identifier-dependent outcomes. A global cap returns
+/// 429 regardless of identifier. Charging: ONE `request` row per
+/// validated POST counts against the global and per-IP caps; per account,
+/// only emails actually enqueued are controlled — by the resend-spacing rule, checked
 /// and written in the same transaction as the enqueue — so a refused
 /// request can never burn a victim's budget (the lockout bug).
 pub async fn request_recovery_link(
@@ -175,19 +176,35 @@ pub async fn request_recovery_link(
         ));
     }
 
-    // Per-IP FIRST: one 'request' row per validated POST, counted before
+    // Global then per-IP: one 'request' row per validated POST, counted before
     // any target resolution. Record-before-check keeps the cap race-safe;
     // an over-cap request writes NO per-account state and enqueues
     // nothing (the lockout fix: there is no per-account request budget to
     // burn — per-account control is the spacing rule below).
-    let request_count =
+    let counts =
         recovery::record_and_count_requests(&state.db, client_ip(&headers).as_deref()).await?;
 
-    if request_count > recovery::MAX_RECOVERY_PER_IP_PER_HOUR {
+    let limit = state.config.signup_global_max_per_hour;
+    if counts.global > limit {
+        tracing::warn!(
+            event_type = "recovery_global_cap",
+            count = counts.global,
+            limit,
+            "Recovery request refused by global cap"
+        );
+        match rate_limit::claim_global_cap_alert(&state.db, "recovery").await {
+            Ok(true) => state.discord.notify_global_cap_tripped("recovery", limit),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "Failed to claim recovery global-cap alert"),
+        }
+        return Ok(recovery_throttled_page(page_factory));
+    }
+
+    if counts.by_ip > recovery::MAX_RECOVERY_PER_IP_PER_HOUR {
         // Counts and outcomes only — never the typed identifier.
         tracing::warn!(
             event_type = "recovery_rate_limited",
-            by_ip = request_count,
+            by_ip = counts.by_ip,
             "Recovery request refused by per-IP rate limit"
         );
         return Ok(check_your_email_page(page_factory));
@@ -267,6 +284,17 @@ pub async fn request_recovery_link(
     );
 
     Ok(check_your_email_page(page_factory))
+}
+
+/// The global refusal depends on no identifier, so it can return a real
+/// 429 without revealing account existence or claiming an email was sent.
+fn recovery_throttled_page(page_factory: PageFactory) -> Response {
+    let mut response = recovery_form_error(
+        page_factory,
+        "Too many recovery requests right now — try again later.",
+    );
+    *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+    response
 }
 
 /// The re-rendered form for input validation failures — an inline error

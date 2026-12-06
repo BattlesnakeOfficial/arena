@@ -80,19 +80,22 @@ pub async fn record_and_count_game_creation_attempts(
 }
 
 /// Counts of signup attempts in the trailing windows (DEV-2852): the
-/// per-IP 1-hour bucket and the per-email 24-hour bucket, each including
+/// global and per-IP 1-hour buckets and the per-email 24-hour bucket, each including
 /// the just-recorded row.
 #[derive(Debug)]
 pub struct SignupAttemptCounts {
     pub by_ip: i64,
     pub by_email: i64,
+    pub global: i64,
 }
 
 /// Signup starts per IP per hour (the plan's committed constant; not
 /// config — the risk model is fixed).
 pub const MAX_SIGNUPS_PER_IP_PER_HOUR: i64 = 10;
-/// Signup starts per email per 24 hours. The key-independent bound: on
-/// the attacker-controlled XFF path this is the limit that actually holds.
+/// Signup starts per email per 24 hours. The by-IP bucket trusts the LB
+/// only with INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER (infrastructure
+/// gcp/terraform/arena.tf, DEV-2910); the global cap is the backstop if
+/// ingress is widened and XFF becomes attacker-controlled again.
 pub const MAX_SIGNUPS_PER_EMAIL_PER_DAY: i64 = 10;
 
 /// Salt for the persisted signup-IP digest. Not a secret — a
@@ -109,12 +112,11 @@ pub(crate) fn hash_ip(ip: &str) -> String {
     hex::encode(Sha256::digest(&input))
 }
 
-/// Record one signup start `(ip_hash, email)` then count both windows in
-/// one statement — including the just-recorded row, so callers reject when
-/// a count is strictly greater than the limit. Record-before-check makes
+/// Record one signup start `(ip_hash, email)` then count the windows,
+/// including the just-recorded row, so callers reject when a count is strictly greater than the limit. Record-before-check makes
 /// the limit race-safe (same pattern as the other attempt tables);
 /// rejected attempts still count. A NULL ip (no XFF, tests/dev) never
-/// matches the by-IP bucket, so those requests still count by email.
+/// matches the by-IP bucket, so those requests still count globally and by email.
 pub async fn record_and_count_signup_attempts(
     pool: &PgPool,
     ip: Option<&str>,
@@ -145,10 +147,33 @@ pub async fn record_and_count_signup_attempts(
     .await
     .wrap_err("Failed to count signup attempts")?;
 
+    let global = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "global!" FROM signup_attempts
+           WHERE attempted_at > NOW() - INTERVAL '1 hour'"#,
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count global signup attempts")?;
+
     Ok(SignupAttemptCounts {
         by_ip: row.by_ip,
         by_email: row.by_email,
+        global,
     })
+}
+
+/// Atomically claim this kind's alert for the current clock hour across
+/// instances. Claim before sending: a failed send still consumes the window.
+pub async fn claim_global_cap_alert(pool: &PgPool, kind: &str) -> cja::Result<bool> {
+    let result = sqlx::query!(
+        "INSERT INTO global_cap_alerts (kind, window_start)
+         VALUES ($1, date_trunc('hour', NOW())) ON CONFLICT DO NOTHING",
+        kind,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to claim global cap alert")?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// Seconds until the user's game-creation budget frees up enough for the
@@ -245,7 +270,16 @@ pub async fn prune_old_attempts(pool: &PgPool) -> cja::Result<()> {
     .await
     .wrap_err("Failed to prune recovery attempts")?;
 
+    let alerts = sqlx::query!(
+        "DELETE FROM global_cap_alerts WHERE window_start < NOW() - make_interval(hours => $1)",
+        PRUNE_RETENTION_HOURS,
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to prune global cap alerts")?;
+
     tracing::info!(
+        global_cap_alerts = alerts.rows_affected(),
         customization_code_failed_attempts = codes.rows_affected(),
         game_creation_attempts = games.rows_affected(),
         claim_attempts = claims.rows_affected(),
@@ -460,6 +494,37 @@ mod tests {
         Ok(())
     }
 
+    #[sqlx::test(migrations = "../migrations")]
+    async fn signup_global_count_includes_every_caller_and_slides(pool: PgPool) -> cja::Result<()> {
+        let first =
+            record_and_count_signup_attempts(&pool, Some("203.0.113.1"), "one@example.com").await?;
+        assert_eq!(first.global, 1);
+        let second =
+            record_and_count_signup_attempts(&pool, Some("198.51.100.2"), "two@example.com")
+                .await?;
+        assert_eq!((second.global, second.by_ip, second.by_email), (2, 1, 1));
+        sqlx::query("UPDATE signup_attempts SET attempted_at = NOW() - INTERVAL '2 hours' WHERE email = 'one@example.com'")
+            .execute(&pool).await?;
+        let third = record_and_count_signup_attempts(&pool, None, "three@example.com").await?;
+        assert_eq!((third.global, third.by_ip, third.by_email), (2, 0, 1));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn global_cap_alert_claim_is_per_kind_and_clock_hour(pool: PgPool) -> cja::Result<()> {
+        sqlx::query("INSERT INTO global_cap_alerts (kind, window_start) VALUES ('signup', '2000-01-01T00:00:00Z')")
+            .execute(&pool).await?;
+        assert!(claim_global_cap_alert(&pool, "signup").await?);
+        assert!(!claim_global_cap_alert(&pool, "signup").await?);
+        assert!(claim_global_cap_alert(&pool, "recovery").await?);
+        assert!(!claim_global_cap_alert(&pool, "recovery").await?);
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM global_cap_alerts")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(rows, 3);
+        Ok(())
+    }
+
     #[test]
     fn hash_ip_is_stable_and_discriminating() {
         assert_eq!(hash_ip("203.0.113.10"), hash_ip("203.0.113.10"));
@@ -513,6 +578,13 @@ mod tests {
         .execute(&pool)
         .await?;
 
+        sqlx::query(
+            "INSERT INTO global_cap_alerts (kind, window_start)
+             VALUES ('signup', NOW() - INTERVAL '25 hours'), ('signup', NOW())",
+        )
+        .execute(&pool)
+        .await?;
+
         prune_old_attempts(&pool).await?;
 
         let codes: i64 = sqlx::query_scalar!(
@@ -534,7 +606,19 @@ mod tests {
             sqlx::query_scalar!(r#"SELECT COUNT(*) AS "c!" FROM recovery_attempts"#)
                 .fetch_one(&pool)
                 .await?;
-        assert_eq!((games, claims, codes, signups, recoveries), (1, 1, 1, 1, 1));
+        let alerts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM global_cap_alerts")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            (games, claims, codes, signups, recoveries, alerts),
+            (1, 1, 1, 1, 1, 1)
+        );
+        let fresh_alert: bool = sqlx::query_scalar(
+            "SELECT window_start > NOW() - INTERVAL '1 hour' FROM global_cap_alerts",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(fresh_alert);
 
         Ok(())
     }
