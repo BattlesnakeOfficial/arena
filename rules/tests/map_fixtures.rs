@@ -274,6 +274,10 @@ enum HazardCheck {
 
 fn hazard_check(fixture: &FixtureJson) -> HazardCheck {
     match fixture.map.as_str() {
+        // DEV-2148: castle_wall's hazard list is static and laid in
+        // Go's listed order (the wire order of board.hazards),
+        // duplicates included — exact order on every frame.
+        "hz_castle_wall" | "hz_castle_wall_lg" | "hz_castle_wall_xl" => HazardCheck::Ordered,
         "healing_pools" => {
             // 7x7 lays one pool, so Go's `Intn(1)` is 0 on both sides —
             // exact on every frame. The multi-pool sizes are exact
@@ -541,7 +545,43 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     }
     let order = food_order(&fixture.map);
     let check = hazard_check(fixture);
-    for ((turn, actual, moves), expected) in selected.iter().zip(&fixture.frames) {
+
+    // DEV-2148: castle_wall Max GAME fixtures — Go's post hook shuffles
+    // the package-global food slice in place, so the candidate order
+    // carries over across turns in one Go process; arena's stateless
+    // hook shuffles a fresh copy. Frames 0..=11 (the frame index; game
+    // fixtures record every turn, so index == turn, and short games
+    // never reach the boundary) compare exactly — the first shuffling
+    // call is the turn-10 post hook, producing frame 11, and the
+    // divergence can first appear in the frame after the second
+    // shuffling call. Past that, turn and ordered hazards stay exact
+    // while snakes and food defer to the invariants checked below. Min
+    // game fixtures and the single-frame Max setups compare exactly
+    // throughout.
+    let castle_max_game = fixture.map.starts_with("hz_castle_wall")
+        && fixture.rand == "max"
+        && !fixture.hooks_only
+        && fixture.frames.len() > 1;
+
+    for (i, ((turn, actual, moves), expected)) in selected.iter().zip(&fixture.frames).enumerate() {
+        if castle_max_game && i > 11 {
+            if actual.turn != expected.turn {
+                mismatches.push(format!(
+                    "frame {turn}: turn {} != {}",
+                    actual.turn, expected.turn
+                ));
+            }
+            let actual_hazards: Vec<(i32, i32)> =
+                actual.hazards.iter().map(|p| (p.x, p.y)).collect();
+            let expected_hazards: Vec<(i32, i32)> =
+                expected.hazards.iter().map(|p| (p.x, p.y)).collect();
+            if actual_hazards != expected_hazards {
+                mismatches.push(format!(
+                    "frame {turn}: hazards (order) {actual_hazards:?} != {expected_hazards:?}"
+                ));
+            }
+            continue;
+        }
         mismatches.extend(compare_frame(
             *turn as usize,
             actual,
@@ -611,6 +651,80 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
                 .into_iter()
                 .map(|m| format!("driver frames: {m}")),
         );
+    }
+
+    // DEV-2148: the castle_wall pins and invariants. The hazard lists
+    // are static and laid in Go's exact order (duplicates included,
+    // 28/112/160 entries) — checked on BOTH sides against the module's
+    // pub accessor so nothing re-lists the points: the fixture side
+    // proves the transcription, the driver side the setup hook. And
+    // every castle_wall GAME fixture (Min and Max) obeys Go's food law
+    // on both sides (see [`castle_wall_food_invariants`]).
+    if fixture.map.starts_with("hz_castle_wall") {
+        let expected = rules::maps::castle_wall::hazards(&fixture.map)
+            .unwrap_or_else(|| panic!("{}: no castle_wall hazards row", fixture.map));
+        for frame in &fixture.frames {
+            let got: Vec<Point> = frame.hazards.iter().map(|p| Point::new(p.x, p.y)).collect();
+            if got.as_slice() != expected {
+                mismatches.push(format!(
+                    "go frame {}: hazards (castle table) {} entries != Go's exact {}",
+                    frame.turn,
+                    got.len(),
+                    expected.len()
+                ));
+            }
+        }
+        for (turn, actual, _moves) in &selected {
+            if actual.hazards.as_slice() != expected {
+                mismatches.push(format!(
+                    "frame {turn}: hazards (castle table) {} entries != Go's exact {}",
+                    actual.hazards.len(),
+                    expected.len()
+                ));
+            }
+        }
+
+        if !fixture.hooks_only && fixture.frames.len() > 1 {
+            let candidates = rules::maps::castle_wall::food_positions(&fixture.map)
+                .unwrap_or_else(|| panic!("{}: no castle_wall food row", fixture.map));
+            let max_food = castle_max_food(&fixture.map);
+
+            let go_frames: CastleFrames = fixture
+                .frames
+                .iter()
+                .map(|f| {
+                    (
+                        f.turn,
+                        f.food.iter().map(|p| Point::new(p.x, p.y)).collect(),
+                        f.snakes
+                            .iter()
+                            .map(|s| s.body.iter().map(|p| Point::new(p.x, p.y)).collect())
+                            .collect(),
+                    )
+                })
+                .collect();
+            mismatches.extend(
+                castle_wall_food_invariants(&go_frames, candidates, max_food)
+                    .into_iter()
+                    .map(|m| format!("go frames: {m}")),
+            );
+
+            let driver_frames: CastleFrames = selected
+                .iter()
+                .map(|(turn, board, _)| {
+                    (
+                        *turn,
+                        board.food.clone(),
+                        board.snakes.iter().map(|s| s.body.clone()).collect(),
+                    )
+                })
+                .collect();
+            mismatches.extend(
+                castle_wall_food_invariants(&driver_frames, candidates, max_food)
+                    .into_iter()
+                    .map(|m| format!("driver frames: {m}")),
+            );
+        }
     }
 
     // The family maps' (rivers/islands) hazard lists are static and laid
@@ -705,6 +819,100 @@ fn healing_pool_invariants(
     mismatches
 }
 
+/// The castle_wall food cap by map id — Go's `maxFood`: 2 for the
+/// medium and lg maps, 4 for xl.
+fn castle_max_food(map_id: &str) -> usize {
+    match map_id {
+        "hz_castle_wall" | "hz_castle_wall_lg" => 2,
+        "hz_castle_wall_xl" => 4,
+        other => panic!("not a castle_wall map: {other}"),
+    }
+}
+
+/// One frame of the castle_wall food law, in the common shape both
+/// sides convert to: `(turn, food, bodies)` (bodies include the
+/// eliminated snakes', heads first).
+type CastleFrames = Vec<(i32, Vec<Point>, Vec<Vec<Point>>)>;
+
+/// The castle_wall food law (DEV-2148), checked on both the Go
+/// fixture's frames and the driver's for every castle_wall game
+/// fixture (Min and Max): every frame's food is a duplicate-free
+/// subset of the map's candidate list, at most `max_food` entries,
+/// pairwise non-adjacent, and empty through turn 10; and each
+/// consecutive frame pair adds at most one point, which — when one
+/// appears — sits on no snake body cell and manhattan-1 from no
+/// snake head in the frame it appears in (the "not on or next to
+/// existing food" test is covered by the pairwise non-adjacency).
+fn castle_wall_food_invariants(
+    frames: &CastleFrames,
+    candidates: &[Point],
+    max_food: usize,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+
+    for (turn, food, _bodies) in frames {
+        if *turn <= 10 {
+            if !food.is_empty() {
+                mismatches.push(format!("turn {turn}: food before turn 10"));
+            }
+            continue;
+        }
+        for f in food {
+            if !candidates.contains(f) {
+                mismatches.push(format!("turn {turn}: food {f:?} is not a candidate"));
+            }
+        }
+        if food.len() > max_food {
+            mismatches.push(format!(
+                "turn {turn}: {} food > the cap {max_food}",
+                food.len()
+            ));
+        }
+        for (i, a) in food.iter().enumerate() {
+            for b in &food[i + 1..] {
+                if a == b {
+                    mismatches.push(format!("turn {turn}: duplicate food {a:?}"));
+                } else if a.manhattan_distance(*b) == 1 {
+                    mismatches.push(format!("turn {turn}: adjacent food {a:?} and {b:?}"));
+                }
+            }
+        }
+    }
+
+    for pair in frames.windows(2) {
+        let (prev, cur) = (&pair[0], &pair[1]);
+        let added: Vec<Point> = cur
+            .1
+            .iter()
+            .copied()
+            .filter(|f| !prev.1.contains(f))
+            .collect();
+        if added.len() > 1 {
+            mismatches.push(format!(
+                "turn {}: more than one new food ({})",
+                cur.0,
+                added.len()
+            ));
+        }
+        if let Some(&f) = added.first() {
+            if cur.2.iter().any(|body| body.contains(&f)) {
+                mismatches.push(format!("turn {}: new food {f:?} sits on a body", cur.0));
+            }
+            if cur.2.iter().any(|body| {
+                body.first()
+                    .is_some_and(|head| head.manhattan_distance(f) == 1)
+            }) {
+                mismatches.push(format!(
+                    "turn {}: new food {f:?} sits next to a head",
+                    cur.0
+                ));
+            }
+        }
+    }
+
+    mismatches
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -745,6 +953,35 @@ fn go_fixture_files_match_the_driver() {
             "healing_pools_7x7_min.json",
             "healing_pools_7x7_setup_max.json",
             "healing_pools_7x7_setup_min.json",
+            "hz_castle_wall_11x11_2snakes_deadly_min.json",
+            "hz_castle_wall_11x11_2snakes_hazard0_max.json",
+            "hz_castle_wall_11x11_2snakes_hazard0_min.json",
+            "hz_castle_wall_11x11_setup_2snakes_max.json",
+            "hz_castle_wall_11x11_setup_2snakes_min.json",
+            "hz_castle_wall_11x11_setup_5snakes_max.json",
+            "hz_castle_wall_11x11_setup_5snakes_min.json",
+            "hz_castle_wall_11x11_setup_8snakes_max.json",
+            "hz_castle_wall_11x11_setup_8snakes_min.json",
+            "hz_castle_wall_lg_19x19_2snakes_deadly_min.json",
+            "hz_castle_wall_lg_19x19_2snakes_hazard0_max.json",
+            "hz_castle_wall_lg_19x19_2snakes_hazard0_min.json",
+            "hz_castle_wall_lg_19x19_setup_2snakes_max.json",
+            "hz_castle_wall_lg_19x19_setup_2snakes_min.json",
+            "hz_castle_wall_lg_19x19_setup_5snakes_max.json",
+            "hz_castle_wall_lg_19x19_setup_5snakes_min.json",
+            "hz_castle_wall_lg_19x19_setup_8snakes_max.json",
+            "hz_castle_wall_lg_19x19_setup_8snakes_min.json",
+            "hz_castle_wall_xl_25x25_2snakes_deadly_min.json",
+            "hz_castle_wall_xl_25x25_2snakes_hazard0_max.json",
+            "hz_castle_wall_xl_25x25_2snakes_hazard0_min.json",
+            "hz_castle_wall_xl_25x25_setup_12snakes_max.json",
+            "hz_castle_wall_xl_25x25_setup_12snakes_min.json",
+            "hz_castle_wall_xl_25x25_setup_2snakes_max.json",
+            "hz_castle_wall_xl_25x25_setup_2snakes_min.json",
+            "hz_castle_wall_xl_25x25_setup_5snakes_max.json",
+            "hz_castle_wall_xl_25x25_setup_5snakes_min.json",
+            "hz_castle_wall_xl_25x25_setup_9snakes_max.json",
+            "hz_castle_wall_xl_25x25_setup_9snakes_min.json",
             "hz_columns_11x11_max.json",
             "hz_columns_11x11_min.json",
             "hz_columns_11x11_setup_min.json",
@@ -1373,6 +1610,73 @@ fn fixture_comparator_discriminates() {
     // of every guard above).
     let pristine_healing = load_fixture(&dir.join(name));
     assert!(driver_matches_fixture(&pristine_healing).is_empty());
+
+    // DEV-2148 discrimination — the castle_wall ordered-hazard and
+    // exact-food rules: (a) a moved food point at the first food
+    // frame (turn 11) must fail the exact food compare; (b) a swap
+    // of two hazard entries whose points differ (frame 0, the first
+    // wall cell with the first doubled entry) must fail the ordered
+    // hazard check; (c) a dropped hazard entry must fail it too. Each
+    // perturbation lands on a predicate the pristine fixture
+    // exercises (checked, never assumed).
+    let name = "hz_castle_wall_11x11_2snakes_hazard0_min.json";
+
+    // (a) Move one food point at the first food frame (turn 11).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame11 = fixture
+        .frames
+        .iter_mut()
+        .find(|f| f.turn == 11)
+        .expect("the hazard0 game must reach turn 11");
+    assert!(!frame11.food.is_empty(), "turn 11 carries food to move");
+    frame11.food[0] = PointJson {
+        x: frame11.food[0].x + 2,
+        y: frame11.food[0].y + 2,
+    };
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches.iter().any(|m| m.contains("frame 11: food")),
+        "a moved food point must be reported: {mismatches:?}"
+    );
+
+    // (b) Swap two hazard entries whose points differ at frame 0 —
+    // the first wall cell (2,2) with the first doubled entry (2,4).
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame0 = &mut fixture.frames[0];
+    assert_eq!(frame0.hazards.len(), 28);
+    assert_ne!(
+        (frame0.hazards[0].x, frame0.hazards[0].y),
+        (frame0.hazards[20].x, frame0.hazards[20].y),
+        "the swapped entries must differ (a vacuous swap can't fail)"
+    );
+    assert_eq!((frame0.hazards[0].x, frame0.hazards[0].y), (2, 2));
+    assert_eq!((frame0.hazards[20].x, frame0.hazards[20].y), (2, 4));
+    frame0.hazards.swap(0, 20);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches
+            .iter()
+            .any(|m| m.contains("frame 0: hazards (order)")),
+        "a swapped hazard order must be reported: {mismatches:?}"
+    );
+
+    // (c) Drop one hazard entry at frame 0.
+    let mut fixture = load_fixture(&dir.join(name));
+    let frame0 = &mut fixture.frames[0];
+    frame0.hazards.remove(0);
+    assert_eq!(frame0.hazards.len(), 27);
+    let mismatches = driver_matches_fixture(&fixture);
+    assert!(
+        mismatches
+            .iter()
+            .any(|m| m.contains("frame 0: hazards (order)")),
+        "a dropped hazard entry must be reported: {mismatches:?}"
+    );
+
+    // And the unperturbed castle_wall fixture is clean (both sides of
+    // the guards above).
+    let pristine_castle = load_fixture(&dir.join(name));
+    assert!(driver_matches_fixture(&pristine_castle).is_empty());
 
     // And the unperturbed grow hooks fixture is clean too (DEV-2795
     // review carryover — the pristine side of the DEV-2793 guards
@@ -3051,6 +3355,123 @@ fn fixtures_cover_their_event_classes() {
             "sinkholes_7x7_shrink3_max: {id}'s death turn"
         );
     }
+
+    // DEV-2148 event classes — the castle_wall fixtures (checked
+    // against the loaded fixture JSON, so a generator regression
+    // can't silently degrade the set).
+    //
+    // The 20 setup files: one frame, turn 0, turn_limit, empty food,
+    // N 3-cell stacked bodies at full health, and the map's hazard
+    // table (28/112/160 entries, duplicates included).
+    for (map_id, size, hazard_entries, snake_counts) in [
+        ("hz_castle_wall", 11, 28usize, &[2usize, 5, 8][..]),
+        ("hz_castle_wall_lg", 19, 112, &[2, 5, 8][..]),
+        ("hz_castle_wall_xl", 25, 160, &[2, 5, 9, 12][..]),
+    ] {
+        for &n in snake_counts {
+            for r in ["min", "max"] {
+                let file = format!("{map_id}_{size}x{size}_setup_{n}snakes_{r}.json");
+                let fixture = load_fixture(&dir.join(&file));
+                assert_eq!(fixture.frames.len(), 1, "{file}: one frame");
+                let frame = &fixture.frames[0];
+                assert_eq!(frame.turn, 0, "{file}");
+                assert_eq!(fixture.stopped, "turn_limit", "{file}");
+                assert!(frame.food.is_empty(), "{file}: no food at setup");
+                assert_eq!(frame.snakes.len(), n, "{file}");
+                for snake in &frame.snakes {
+                    assert_eq!(snake.body.len(), 3, "{file}: 3-cell bodies");
+                    assert_eq!(snake.health, 100, "{file}: full health");
+                    assert!(
+                        snake.body.windows(2).all(|w| w[0] == w[1]),
+                        "{file}: stacked bodies"
+                    );
+                }
+                assert_eq!(frame.hazards.len(), hazard_entries, "{file}");
+            }
+        }
+    }
+
+    // The 6 long games (hazard damage 0): turn_limit at turn 40 with
+    // both walkers alive, and every frame's food count is Go's
+    // schedule min(max(turn - 10, 0), cap) — the turn-10 start, one
+    // add per turn, then the cap (2 for medium/lg, 4 for xl). Frames
+    // 1..=10 carrying no food is the schedule's left half; the
+    // liveness assert keeps the "final frame 2 alive" claim from
+    // being vacuous.
+    for (file, cap) in [
+        ("hz_castle_wall_11x11_2snakes_hazard0_min.json", 2),
+        ("hz_castle_wall_11x11_2snakes_hazard0_max.json", 2),
+        ("hz_castle_wall_lg_19x19_2snakes_hazard0_min.json", 2),
+        ("hz_castle_wall_lg_19x19_2snakes_hazard0_max.json", 2),
+        ("hz_castle_wall_xl_25x25_2snakes_hazard0_min.json", 4),
+        ("hz_castle_wall_xl_25x25_2snakes_hazard0_max.json", 4),
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(fixture.stopped, "turn_limit", "{file}");
+        let final_frame = fixture.frames.last().unwrap();
+        assert_eq!(final_frame.turn, 40, "{file}");
+        assert_eq!(
+            final_frame
+                .snakes
+                .iter()
+                .filter(|s| s.eliminated_cause.is_empty())
+                .count(),
+            2,
+            "{file}: both walkers survive (damage 0)"
+        );
+        for turn in 0..=40 {
+            let expected = (turn - 10).max(0).min(cap) as usize;
+            assert_eq!(
+                frame_at(file, &fixture, turn).food.len(),
+                expected,
+                "{file} frame {turn}: the food schedule (cap {cap})"
+            );
+        }
+    }
+
+    // The deadly games (default damage 14): the medium/lg walkers
+    // cross the wall and both die of hazard damage on turn 22 (the
+    // game was live at 21); the xl walkers never reach the wall, so
+    // xl's terminal transition is starvation — both out-of-health at
+    // turn 100, live at 99.
+    for file in [
+        "hz_castle_wall_11x11_2snakes_deadly_min.json",
+        "hz_castle_wall_lg_19x19_2snakes_deadly_min.json",
+    ] {
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(fixture.stopped, "game_over", "{file}");
+        let final_frame = fixture.frames.last().unwrap();
+        assert_eq!(final_frame.turn, 22, "{file}: the death turn");
+        for snake in &final_frame.snakes {
+            assert_eq!(snake.eliminated_cause, "hazard", "{file}");
+            assert_eq!(snake.eliminated_on_turn, 22, "{file}");
+        }
+        assert!(
+            frame_at(file, &fixture, 21)
+                .snakes
+                .iter()
+                .all(|s| s.eliminated_cause.is_empty()),
+            "{file}: the game was live at turn 21"
+        );
+    }
+    {
+        let file = "hz_castle_wall_xl_25x25_2snakes_deadly_min.json";
+        let fixture = load_fixture(&dir.join(file));
+        assert_eq!(fixture.stopped, "game_over", "{file}");
+        let final_frame = fixture.frames.last().unwrap();
+        assert_eq!(final_frame.turn, 100, "{file}: the starvation turn");
+        for snake in &final_frame.snakes {
+            assert_eq!(snake.eliminated_cause, "out-of-health", "{file}");
+            assert_eq!(snake.eliminated_on_turn, 100, "{file}");
+        }
+        assert!(
+            frame_at(file, &fixture, 99)
+                .snakes
+                .iter()
+                .all(|s| s.eliminated_cause.is_empty()),
+            "{file}: the game was live at turn 99"
+        );
+    }
 }
 
 /// §C (DEV-2796): sinkholes hazards are RNG-free, so a seeded game
@@ -3681,13 +4102,15 @@ fn assert_hook_loop_matches_driver(
 /// map, across seeded/Min/Max rand sources (Min/Max are operation-level
 /// ports of Go's MinRand/MaxRand, so they catch a loop that uses the
 /// wrong food path), the CLI's per-turn order equals `run_map_driver`.
-/// The family maps (DEV-2797's rivers, DEV-2798's islands) run the same
-/// table at their own sizes — 11x11, 19x19, 25x25 — where a
-/// `spawn_food` leak in the engine path shows up as an
+/// The family maps (DEV-2797's rivers, DEV-2798's islands, DEV-2148's
+/// castle_wall) run the same table at their own sizes — 11x11, 19x19,
+/// 25x25 — where a `spawn_food` leak in the engine path shows up as an
 /// engine-side/driver-side divergence (engine food lands on
-/// rivers/islands; hook food doesn't), plus `hz_rivers_bridges_xl` with
-/// 12 snakes and `hz_islands_bridges_lg` with 16 under `MapRand::Min`
-/// (the crowded-quadrant arms, the latter at the player ceiling).
+/// rivers/islands; hook food doesn't), plus `hz_rivers_bridges_xl`
+/// with 12 snakes and `hz_islands_bridges_lg` with 16 under
+/// `MapRand::Min` (the crowded-quadrant arms, the latter at the player
+/// ceiling), and the castle xl map with 12 snakes (the third start
+/// group).
 /// `healing_pools` (DEV-2795) runs at all three of its sizes with
 /// healing settings (damage −10, shrink 10 — the removals at post-turns
 /// 10/20/30 are crossed by the 40-turn runs), plus a 16-snake healing
@@ -3721,14 +4144,17 @@ fn cli_hook_loop_matches_run_map_driver() {
         }
     }
 
-    // The family maps (rivers + islands) at their own sizes, all five
-    // rand values.
+    // The family maps (rivers + islands, and the castle_wall maps of
+    // DEV-2148) at their own sizes, all five rand values.
     for (map_id, size) in [
         ("hz_rivers_bridges", 11),
         ("hz_rivers_bridges_lg", 19),
         ("hz_rivers_bridges_xl", 25),
         ("hz_islands_bridges", 11),
         ("hz_islands_bridges_lg", 19),
+        ("hz_castle_wall", 11),
+        ("hz_castle_wall_lg", 19),
+        ("hz_castle_wall_xl", 25),
     ] {
         let map = rules::maps::get_map(map_id).unwrap();
         for rand in [
@@ -3741,12 +4167,21 @@ fn cli_hook_loop_matches_run_map_driver() {
             assert_hook_loop_matches_driver(map, size, size, &table_settings(rand), &two);
         }
     }
-    // The crowded-quadrant arms: 12 snakes on the xl map and 16 on the
-    // islands lg map (its player ceiling — the map's own starts) under
-    // MinRand.
+    // The crowded-quadrant arms: 12 snakes on the rivers xl map and
+    // 16 on the islands lg map (its player ceiling — the map's own
+    // starts) under MinRand, plus the castle xl map with 12 snakes
+    // (DEV-2148 — the third start group, 9+ snakes) — the
+    // group-append arms through the real hook loop.
     let twelve: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
     assert_hook_loop_matches_driver(
         rules::maps::get_map("hz_rivers_bridges_xl").unwrap(),
+        25,
+        25,
+        &table_settings(MapRand::Min),
+        &twelve,
+    );
+    assert_hook_loop_matches_driver(
+        rules::maps::get_map("hz_castle_wall_xl").unwrap(),
         25,
         25,
         &table_settings(MapRand::Min),

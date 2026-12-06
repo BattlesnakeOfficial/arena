@@ -909,6 +909,374 @@ fn islands_maps_refuse_what_go_refuses() {
     }
 }
 
+// --- DEV-2148: hz_castle_wall / _lg / _xl ---
+
+/// DEV-2148: the three castle_wall maps run full games at their own
+/// sizes (11x11, 19x19, 25x25) — two runs per map against a threaded
+/// localhost MockSnake. With `-v`: exit 0, a completion line, a clean
+/// transport, and the viewmap's first `Hazards` point line carries
+/// exactly the map's hazard entries (28/112/160 — all on-board,
+/// duplicates included, so the bridge stacks are counted). Without
+/// `-v`: the exact turn-0 state line with the same on-board counts.
+#[test]
+fn castle_wall_maps_complete_at_their_sizes() {
+    for (map_id, size, entries) in [
+        ("hz_castle_wall", 11, 28),
+        ("hz_castle_wall_lg", 19, 112),
+        ("hz_castle_wall_xl", 25, 160),
+    ] {
+        let size_str = size.to_string();
+
+        // With `-v`: the viewmap's Hazards line carries every entry.
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                &size_str,
+                "-H",
+                &size_str,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+                "-v",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        let hazards_line = out
+            .stdout
+            .lines()
+            .find(|l| l.starts_with("Hazards ") && l.contains(": ["))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{map_id}: no Hazards point list in the viewmap:\n{}",
+                    out.stdout
+                )
+            });
+        assert_eq!(
+            hazards_line.matches('{').count(),
+            entries,
+            "{map_id}: the hazard entry count (duplicates included)"
+        );
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Got non-ok status code from"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON from"),
+            "{map_id}: {}",
+            out.stderr
+        );
+
+        // Without `-v`: the exact turn-0 state line (the on-board
+        // count, duplicates included).
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                map_id,
+                "-W",
+                &size_str,
+                "-H",
+                &size_str,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-n",
+                "B",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+            ],
+            &[],
+        );
+        assert_eq!(out.status, 0, "{map_id}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{map_id}: no completion line:\n{}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.lines().any(|l| l
+                == format!("Turn: 0, Snakes Alive: [A, B], Food: 0, Hazards: {entries}")),
+            "{map_id}: the exact turn-0 state line missing:\n{}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Got non-ok status code from"),
+            "{map_id}: {}",
+            out.stderr
+        );
+        assert!(
+            !out.stderr.contains("Failed to decode JSON from"),
+            "{map_id}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// DEV-2148: the xl viewmap renders 25 rows of 25 cells (a vertical
+/// flip or width/height swap shows up here): the turn-0 frame's grid
+/// is 25 consecutive 25-char lines of board glyphs only, the outer
+/// moat rows (y=24, y=23) are clear, and the first hazard row is
+/// y=21.
+#[test]
+fn hz_castle_wall_xl_viewmap_renders_25_rows() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "hz_castle_wall_xl",
+            "-W",
+            "25",
+            "-H",
+            "25",
+            "-u",
+            &snake.url(),
+            "-u",
+            &snake.url(),
+            "--max-turns",
+            "3",
+            "-v",
+            "-r",
+            "42",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+
+    // Locate the turn-0 frame by its exact `Turn: 0` line, then skip
+    // the Turn/Hazards/Food lines plus one line per snake (the
+    // per-snake lines carry ": Health: "), then take the next 25
+    // lines as the grid.
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| *l == "Turn: 0")
+        .expect("a Turn: 0 frame header");
+    let snake_count = lines[start + 3..]
+        .iter()
+        .take_while(|l| l.contains(": Health: "))
+        .count();
+    let grid_start = start + 3 + snake_count;
+    let grid: Vec<&str> = lines[grid_start..grid_start + 25].to_vec();
+    for (i, row) in grid.iter().enumerate() {
+        assert_eq!(
+            row.chars().count(),
+            25,
+            "grid row {i} (y={}): 25 cells",
+            24 - i
+        );
+        for c in row.chars() {
+            assert!(
+                ["◦", "░", "⚕", "■", "⌀", "●", "☻", "◘", "☺", "□", "⍟"]
+                    .contains(&c.to_string().as_str()),
+                "grid row {i}: unexpected glyph {c:?}"
+            );
+        }
+    }
+    assert!(
+        grid[0].chars().all(|c| c == '◦'),
+        "y=24: the outer moat is clear"
+    );
+    assert!(
+        grid[1].chars().all(|c| c == '◦'),
+        "y=23: the outer moat is clear"
+    );
+    assert!(
+        grid[2].chars().all(|c| c == '◦'),
+        "y=22: the outer moat is clear"
+    );
+    assert!(
+        grid[3].contains('░'),
+        "y=21: the first hazard row (grid line 3)"
+    );
+}
+
+/// DEV-2148: the castle_wall maps refuse exactly the board sizes Go
+/// refuses, with Go's own hand-written text (never `Validate`'s list
+/// text, never arena's pre-flight), through `create_map_game`'s
+/// Display path. Unreachable URLs are fine: the board is built before
+/// any HTTP.
+#[test]
+fn castle_wall_refuses_wrong_sizes_with_go_text() {
+    let urls = |count: usize| {
+        let mut args: Vec<&str> = Vec::new();
+        for _ in 0..count {
+            args.extend(["-u", "http://127.0.0.1:1"]);
+        }
+        args
+    };
+
+    for (args, text) in [
+        (
+            [
+                vec!["play", "-m", "hz_castle_wall", "-W", "19", "-H", "19"],
+                urls(2),
+            ]
+            .concat(),
+            "This map can only be played on a 11x11 board",
+        ),
+        (
+            [vec!["play", "-m", "hz_castle_wall_lg"], urls(2)].concat(),
+            "This map can only be played on a 19x19 board",
+        ),
+        (
+            [
+                vec!["play", "-m", "hz_castle_wall_xl", "-W", "19", "-H", "19"],
+                urls(2),
+            ]
+            .concat(),
+            "This map can only be played on a 25x25 board",
+        ),
+    ] {
+        let out = run_play(&args, &[]);
+        assert_eq!(
+            out.status,
+            1,
+            "{}: exit status\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert_eq!(
+            out.stderr.matches(text).count(),
+            1,
+            "{}: Go's refusal text, exactly once:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+        assert!(
+            !out.stderr.contains("isn't available yet"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("too many snakes"), "{}", out.stderr);
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Location:"), "{}", out.stderr);
+    }
+}
+
+/// DEV-2148: `ErrorTooManySnakes` with Go's text above the map's own
+/// `MaxPlayers` (8/8/12) — and the size check fires BEFORE the count
+/// (Go's order), so a wrong size with too many snakes reports the
+/// size.
+#[test]
+fn castle_wall_refuses_too_many_snakes_with_go_text() {
+    let urls = |count: usize| {
+        let mut args: Vec<&str> = Vec::new();
+        for _ in 0..count {
+            args.extend(["-u", "http://127.0.0.1:1"]);
+        }
+        args
+    };
+
+    for (args, text) in [
+        (
+            [
+                vec!["play", "-m", "hz_castle_wall", "-W", "11", "-H", "11"],
+                urls(9),
+            ]
+            .concat(),
+            "too many snakes for fixed start positions",
+        ),
+        (
+            [
+                vec!["play", "-m", "hz_castle_wall_xl", "-W", "25", "-H", "25"],
+                urls(13),
+            ]
+            .concat(),
+            "too many snakes for fixed start positions",
+        ),
+        // Size and count both invalid: the SIZE text (Go's order).
+        (
+            [
+                vec!["play", "-m", "hz_castle_wall", "-W", "19", "-H", "19"],
+                urls(9),
+            ]
+            .concat(),
+            "This map can only be played on a 11x11 board",
+        ),
+    ] {
+        let out = run_play(&args, &[]);
+        assert_eq!(
+            out.status,
+            1,
+            "{}: exit status\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert_eq!(
+            out.stderr.matches(text).count(),
+            1,
+            "{}: Go's refusal text, exactly once:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        // The other refusal's text must not appear (both sides of
+        // each guard: the count rows must not carry the size text,
+        // the both-invalid row must not carry the count text).
+        let forbidden = if text == "too many snakes for fixed start positions" {
+            "This map can only"
+        } else {
+            "too many snakes for fixed start positions"
+        };
+        assert!(
+            !out.stderr.contains(forbidden),
+            "{}: the other refusal's text must not appear:\n{}",
+            args.join(" "),
+            out.stderr
+        );
+        assert!(!out.stderr.contains("TooManySnakes"), "{}", out.stderr);
+        assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+        assert!(!out.stderr.contains("games support"), "{}", out.stderr);
+        assert!(
+            !out.stderr.to_lowercase().contains("request to"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Location:"), "{}", out.stderr);
+    }
+}
+
 // --- DEV-2794: hz_hazard_pits ---
 
 /// A full `-m hz_hazard_pits` game against the localhost MockSnake
