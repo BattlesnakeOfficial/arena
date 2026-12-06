@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.username,\n                  EXISTS(SELECT 1 FROM passkey_credentials pc\n                         WHERE pc.user_id = u.user_id) AS \"has_passkey!\"\n           FROM users u WHERE u.user_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "username",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "has_passkey!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "7aac6772cbe2ad250a591baa993aee5b66da8aa428c7945a133ea6d14656efda"
+}

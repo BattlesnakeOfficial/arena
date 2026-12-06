@@ -1465,8 +1465,7 @@ fn security_email_changed_copy_names_both_addresses_and_discord() {
     assert!(msg.text.contains("get help on Discord right away"));
     assert!(msg.text.contains("https://arena.battlesnake.com/discord"));
     assert!(
-        !msg
-            .text
+        !msg.text
             .contains("was changed from old@example.com to new@example.com and")
     );
     assert_eq!(msg.html_body.matches("class=\"email-cta\"").count(), 1);

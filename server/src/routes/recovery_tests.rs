@@ -1027,8 +1027,8 @@ fn pending_user_id(value: serde_json::Value) -> Uuid {
 /// past 64 descriptors; the server caps at 20).
 #[sqlx::test(migrations = "../migrations")]
 async fn recovery_start_caps_exclude_credentials(pool: PgPool) {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let fx = Fx::new(pool);
     let known = create_native_user(fx.db(), "cap-user").await;

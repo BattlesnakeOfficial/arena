@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours'\n             WHERE recovery_attempt_id IN (\n                 SELECT recovery_attempt_id FROM recovery_attempts\n                 WHERE user_id = $1 AND ip_hash IS NULL\n                 ORDER BY attempted_at\n                 LIMIT 2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3dab8d586cfc9c358706fe1fd63b4c061d067450a39fb122d13acd3ef101a94"
+}

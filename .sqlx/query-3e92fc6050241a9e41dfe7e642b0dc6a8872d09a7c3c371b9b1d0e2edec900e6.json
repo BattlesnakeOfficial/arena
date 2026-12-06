@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP FUNCTION sessions_recover_boom()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "3e92fc6050241a9e41dfe7e642b0dc6a8872d09a7c3c371b9b1d0e2edec900e6"
+}

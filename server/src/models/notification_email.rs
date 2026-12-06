@@ -698,12 +698,13 @@ mod tests {
             row.text
         );
 
-        // A same-address re-confirmation: a no-op, no notice (the plan's
-        // shape — hand-set the confirmed address to the pending one so
-        // old == new at consume time).
+        // A same-address re-confirmation: a no-op, no notice. The
+        // hand-set confirmed address is a CASE variant of the pending
+        // one, so this also proves consume compares case-insensitively
+        // (old == new modulo case sends nothing).
         save(&pool, first_time, "third@example.com").await?;
         sqlx::query!(
-            "UPDATE users SET notification_email = 'third@example.com' WHERE user_id = $1",
+            "UPDATE users SET notification_email = 'THIRD@example.com' WHERE user_id = $1",
             first_time,
         )
         .execute(&pool)

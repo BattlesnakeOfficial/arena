@@ -692,10 +692,17 @@ mod tests {
             assert_eq!(counts.by_user.get(&a).copied(), Some(round as i64 + 1));
         }
 
-        // Backdated rows slide out: a 2-hour-old by-user row stops
-        // counting (drive expiry with data, never sleeps).
+        // Backdated rows slide out: the first two rounds' by-user rows
+        // (2 hours old) stop counting while the newest still counts
+        // (drive expiry with data, never sleeps).
         sqlx::query!(
-            "UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours' WHERE user_id = $1 AND ip_hash IS NULL",
+            "UPDATE recovery_attempts SET attempted_at = NOW() - INTERVAL '2 hours'
+             WHERE recovery_attempt_id IN (
+                 SELECT recovery_attempt_id FROM recovery_attempts
+                 WHERE user_id = $1 AND ip_hash IS NULL
+                 ORDER BY attempted_at
+                 LIMIT 2
+             )",
             a,
         )
         .execute(&pool)
