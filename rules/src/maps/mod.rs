@@ -19,7 +19,7 @@
 //! The [`GameMap`] hooks model exactly those three seams. For
 //! `battlesnake play` games whose map comes from the layer
 //! (`ResolvedGame.map == Some`, currently the hz maps plus
-//! `healing_pools` and `sinkholes`), all three hooks
+//! `healing_pools`, `sinkholes` and `solo_maze`), all three hooks
 //! are live, in Go's `createNextBoardState` order, via
 //! `engine_core::{create_map_game, pre_update_map_turn, advance_map_turn}`.
 //! The four legacy maps (standard, royale, empty, snail_mode) still run
@@ -82,6 +82,7 @@ pub mod rng;
 pub mod royale;
 pub mod sinkholes;
 pub mod snail_mode;
+pub mod solo_maze;
 pub mod standard;
 
 // Re-exports so the layer's public surface is rules::maps::{GameMap,
@@ -197,6 +198,7 @@ static REGISTRY: &[&dyn GameMap] = &[
     &castle_wall::CastleWallMediumHazardsMap as &dyn GameMap,
     &castle_wall::CastleWallLargeHazardsMap as &dyn GameMap,
     &castle_wall::CastleWallExtraLargeHazardsMap as &dyn GameMap,
+    &solo_maze::SoloMazeMap as &dyn GameMap,
 ];
 
 /// Look up a registered map by ID (Go's `maps.GetMap`).
@@ -242,7 +244,8 @@ mod tests {
                 "sinkholes",
                 "hz_castle_wall",
                 "hz_castle_wall_lg",
-                "hz_castle_wall_xl"
+                "hz_castle_wall_xl",
+                "solo_maze"
             ]
         );
         // Unique.
@@ -256,8 +259,9 @@ mod tests {
             let map = get_map(id).unwrap_or_else(|| panic!("'{id}' missing from registry"));
             assert_eq!(map.id(), id);
         }
-        // `solo_maze` is a Go map left unregistered until DEV-2800.
-        assert!(get_map("solo_maze").is_none());
+        // `arcade_maze` is a Go map left unregistered until DEV-2799.
+        assert!(get_map("arcade_maze").is_none());
+        assert!(get_map("solo_maze").is_some());
         assert!(get_map("wrapped").is_none());
         assert!(get_map("").is_none());
     }
@@ -481,6 +485,22 @@ mod tests {
                     meta::TAG_SNAKE_PLACEMENT,
                 ] as &[&str],
             ),
+            (
+                "solo_maze",
+                "Solo Maze",
+                "coreyja",
+                "Solo Maze where you need to find the food",
+                1,
+                1,
+                1,
+                BoardSizes::Fixed(&[(7, 7), (11, 11), (19, 19), (19, 21), (25, 25)]),
+                &[
+                    meta::TAG_EXPERIMENTAL,
+                    meta::TAG_FOOD_PLACEMENT,
+                    meta::TAG_HAZARD_PLACEMENT,
+                    meta::TAG_SNAKE_PLACEMENT,
+                ] as &[&str],
+            ),
         ];
 
         for (id, name, author, description, version, min_players, max_players, sizes, tags) in
@@ -555,7 +575,11 @@ mod tests {
     /// too (Go's order), so at 7x7 they report their own size text —
     /// the probe below keeps 7x7 only for maps whose 1-snake 7x7 setup
     /// is `Ok`, and falls back to the map's own size (asserting the
-    /// 7x7 text is exactly Go's) for maps like castle_wall.
+    /// 7x7 text is exactly Go's) for maps like castle_wall. The
+    /// flag-false solo_maze map checks its one-snake count before
+    /// anything else, so 17 snakes on it report the map's own
+    /// "exactly one snake" text rather than the cap — Go's order, not
+    /// a bug (DEV-2800).
     #[test]
     fn map_layer_caps_sixteen_but_rules_level_does_not() {
         let settings = MapSettings {
@@ -623,12 +647,24 @@ mod tests {
                         })
                 };
                 let err = map.setup_board(probe, probe, &ids, &settings).unwrap_err();
-                assert_eq!(
-                    err,
-                    crate::types::RulesError::TooManySnakes,
-                    "{}: 17 snakes at {probe}x{probe}",
-                    map.id()
-                );
+                if map.id() == "solo_maze" {
+                    // Go's `SetupBoard` checks the one-snake count
+                    // FIRST, so 17 snakes report the map's own text,
+                    // not the cap — Go's order, not a bug.
+                    assert_eq!(
+                        err.to_string(),
+                        "This map requires exactly one snake",
+                        "{}: 17 snakes at {probe}x{probe}",
+                        map.id()
+                    );
+                } else {
+                    assert_eq!(
+                        err,
+                        crate::types::RulesError::TooManySnakes,
+                        "{}: 17 snakes at {probe}x{probe}",
+                        map.id()
+                    );
+                }
             }
         }
 

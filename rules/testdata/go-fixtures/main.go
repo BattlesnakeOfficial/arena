@@ -72,6 +72,7 @@ type fixtureJSON struct {
 	// byte-identical.
 	HooksOnly   bool        `json:"hooksOnly,omitempty"`
 	RecordTurns []int       `json:"recordTurns,omitempty"`
+	ClearFood   bool        `json:"clearFood,omitempty"`
 	Frames      []frameJSON `json:"frames"`
 	Stopped     string      `json:"stopped"`
 }
@@ -130,8 +131,15 @@ func main() {
 	shrinkEveryNTurns := flag.Int("shrinkEveryNTurns", 25, "rules.ParamShrinkEveryNTurns")
 	hooksOnly := flag.Bool("hooksOnly", false, "run only the map hooks each turn (no ruleset, no moves, no game-over check) — the loop of Go's own maps tests")
 	recordTurns := flag.String("recordTurns", "", "comma-separated turns to record besides frame 0 and the final frame (requires -hooksOnly)")
+	clearFood := flag.Bool("clearFood", false, "empty the food before each turn's hooks (requires -hooksOnly)")
 	out := flag.String("out", "-", "output path (\"-\" = stdout)")
 	flag.Parse()
+
+	// -clearFood: only meaningful in hooks-only mode (the game loop's
+	// food is the ruleset's, not the map's to clear).
+	if *clearFood && !*hooksOnly {
+		fatal("-clearFood requires -hooksOnly")
+	}
 
 	// -recordTurns: parse up front so a bad argument fails fast. Each
 	// entry must be an int t with 1 <= t < turns, strictly increasing;
@@ -228,6 +236,7 @@ func main() {
 		},
 		HooksOnly:   *hooksOnly,
 		RecordTurns: recordTurnsList,
+		ClearFood:   *clearFood,
 	}
 
 	// 6. Frame 0 (the setup output), then the turn loop in Go's
@@ -244,6 +253,13 @@ func main() {
 		// (no moves), at turn 0, the -recordTurns entries and the final
 		// turn — with -recordTurns empty, every turn.
 		for board.Turn < *turns {
+			// DEV-2800: -clearFood empties the food before each turn's
+			// hooks — the solo_maze level-up traces force a level-up every
+			// turn this way (no CYCLE-walking snake ever eats under
+			// MaxRand, so a game can never capture the progression).
+			if *clearFood {
+				board.Food = []rules.Point{}
+			}
 			board, err = maps.PreUpdateBoard(gameMap, board, settings)
 			if err != nil {
 				fatal("pre-update: %v", err)

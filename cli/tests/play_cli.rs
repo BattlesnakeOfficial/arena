@@ -2982,3 +2982,214 @@ fn survivor_seed_sweep() {
         eprintln!("seed {seed}: final turn {final_turn}");
     }
 }
+
+// --- DEV-2800: solo_maze ---
+
+/// DEV-2800: a full `-m solo_maze` game (one snake, 11x11) against the
+/// localhost MockSnake, with `-v`: exit 0, a completion line, a clean
+/// transport, and a viewmap `Hazards` point list carrying at least the
+/// outer ring's 61 cells (turn 0, level 0: rows y = 1..=10 outside the
+/// centred 7x7 maze square are 11 * 10 − 49 = 61 cells, plus the maze
+/// walls on top). Later frames may show fewer — a level-up grows the
+/// maze and shrinks the ring. The fallback-warning asserts prove the
+/// mock's `/move` route fired (a game that "completes" on fallback
+/// moves is a false green).
+#[test]
+fn solo_maze_game_completes_and_renders_the_maze() {
+    let snake = MockSnake::spawn();
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "solo_maze",
+            "-n",
+            "A",
+            "-u",
+            &snake.url(),
+            "-r",
+            "42",
+            "--max-turns",
+            "6",
+            "-v",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Game completed after"),
+        "no completion line:\n{}",
+        out.stderr
+    );
+    let hazards_line = out
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("Hazards ") && l.contains(": ["))
+        .unwrap_or_else(|| panic!("no Hazards point list in the viewmap:\n{}", out.stdout));
+    assert!(
+        hazards_line.matches('{').count() >= 61,
+        "the turn-0 hazards carry at least the 61-cell outer ring (got {}):\n{}",
+        hazards_line.matches('{').count(),
+        hazards_line
+    );
+    // The mock's /move route provably fired.
+    assert!(
+        !out.stderr.contains("Failed to decode JSON from"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("Got non-ok status code from"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// DEV-2800: solo_maze refuses two snakes with Go's own text, exactly
+/// once, through `create_map_game`'s Display path — no `Ruleset(`
+/// debug leak, no arena pre-flight text. Unreachable URLs are fine:
+/// the board is built before any HTTP.
+#[test]
+fn solo_maze_refuses_two_snakes_with_go_s_text() {
+    let out = run_play(
+        &[
+            "play",
+            "-m",
+            "solo_maze",
+            "-n",
+            "A",
+            "-u",
+            "http://127.0.0.1:1",
+            "-n",
+            "B",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stderr
+            .matches("This map requires exactly one snake")
+            .count(),
+        1,
+        "Go's refusal text, exactly once:\n{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Ruleset("), "{}", out.stderr);
+    assert!(
+        !out.stderr.to_lowercase().contains("request to"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// DEV-2800: solo_maze refuses boards under 7x7 (either dimension)
+/// with Go's own text — one snake, so arena's snake-count pre-flight
+/// passes and the refusal is the map's own.
+#[test]
+fn solo_maze_refuses_boards_under_7x7_with_go_s_text() {
+    for (w, h) in [("5", "5"), ("7", "6")] {
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                "solo_maze",
+                "-W",
+                w,
+                "-H",
+                h,
+                "-n",
+                "A",
+                "-u",
+                "http://127.0.0.1:1",
+            ],
+            &[],
+        );
+        let label = format!("{w}x{h}");
+        assert_eq!(out.status, 1, "{label}: exit status\n{}", out.stderr);
+        assert_eq!(
+            out.stderr
+                .matches("This map requires a board size of at least 7x7")
+                .count(),
+            1,
+            "{label}: Go's refusal text, exactly once:\n{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("Ruleset("), "{label}: {}", out.stderr);
+    }
+}
+
+/// DEV-2800: solo_maze runs on sizes outside its metadata list (Go's
+/// `SetupBoard` never consults the list — checked live against the Go
+/// CLI: 13x9 ran 9 turns). This is the no-CLI-gate pin at binary
+/// level: no `-W`/`-H` gate may exist between the registry and the
+/// map's own refusals.
+#[test]
+fn solo_maze_runs_on_sizes_outside_its_metadata_list() {
+    for (w, h) in [("13", "9"), ("8", "8")] {
+        let snake = MockSnake::spawn();
+        let out = run_play(
+            &[
+                "play",
+                "-m",
+                "solo_maze",
+                "-W",
+                w,
+                "-H",
+                h,
+                "-n",
+                "A",
+                "-u",
+                &snake.url(),
+                "-r",
+                "42",
+                "--max-turns",
+                "6",
+            ],
+            &[],
+        );
+        let label = format!("{w}x{h}");
+        assert_eq!(out.status, 0, "{label}: exit status\n{}", out.stderr);
+        assert!(
+            out.stderr.contains("Game completed after"),
+            "{label}: no completion line:\n{}",
+            out.stderr
+        );
+    }
+}
+
+/// DEV-2800: `-g solo -m solo_maze` is an invalid pair (DEV-2814 owns
+/// pairing map-layer maps with every game type) — the message names
+/// `solo_maze` in its valid-maps list.
+#[test]
+fn solo_gametype_with_solo_maze_is_an_invalid_pair() {
+    let out = run_play(
+        &[
+            "play",
+            "-g",
+            "solo",
+            "-m",
+            "solo_maze",
+            "-u",
+            "http://127.0.0.1:1",
+        ],
+        &[],
+    );
+    assert_eq!(out.status, 1, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("game type 'solo' with map 'solo_maze' isn't available yet"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("valid maps:") && out.stderr.contains("solo_maze"),
+        "the valid-maps list names solo_maze:\n{}",
+        out.stderr
+    );
+}
