@@ -52,19 +52,20 @@ async fn start(fx: &Fx, session_id: Uuid, username: &str, email: &str) -> axum::
     .await
 }
 
-/// The full happy-path signup; returns (user_id, new_signed_in_session).
+/// The full happy-path signup; returns (user_id, new_signed_in_session, credential_id).
 async fn signup(
     fx: &Fx,
     authenticator: &mut Authenticator,
     username: &str,
     email: &str,
-) -> (Uuid, Uuid) {
+) -> (Uuid, Uuid, String) {
     let session_id = fx.anonymous_session().await;
     let response = start(fx, session_id, username, email).await;
     assert_eq!(response.status(), StatusCode::OK);
     let ccr: CreationChallengeResponse =
         serde_json::from_str(&body_string(response).await).unwrap();
     let credential = authenticator.do_registration(origin(), ccr).unwrap();
+    let credential_id = URL_SAFE_NO_PAD.encode(credential.raw_id.as_ref());
     let credential_json = serde_json::to_string(&credential).unwrap();
     let response = fx
         .post_form(
@@ -85,7 +86,153 @@ async fn signup(
             .await
             .unwrap();
     let new_session = fx.newest_session_of(user_id).await.unwrap();
-    (user_id, new_session)
+    (user_id, new_session, credential_id)
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signed_out_verification_link_returns_after_passkey_login(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let mut authenticator = authenticator();
+    let (user_id, _desktop_session, credential_id) = signup(
+        &fx,
+        &mut authenticator,
+        "confirm-resume",
+        "confirm-resume@example.com",
+    )
+    .await;
+    let secret = crate::models::notification_email::new_secret();
+    sqlx::query!("UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE request_id = (SELECT pending_notification_email_request_id FROM users WHERE user_id = $1)", user_id, crate::models::notification_email::hash_secret(&secret)).execute(fx.db()).await?;
+
+    // The email is opened in a different browser from the signup session.
+    let phone = fx.anonymous_session().await;
+    let confirm_url = format!("/settings/notification-email/confirm?token={secret}");
+    let response = fx.get(&confirm_url, phone).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    assert!(html.contains("href=\"/login?resume=true\""));
+    assert!(!html.contains("name=\"token\""));
+    assert!(!html.contains(&secret));
+    let redirect = sqlx::query_scalar!(
+        r#"SELECT post_login_redirect AS "redirect?" FROM sessions WHERE session_id = $1"#,
+        phone
+    )
+    .fetch_one(fx.db())
+    .await?;
+    assert_eq!(redirect.as_deref(), Some(confirm_url.as_str()));
+
+    let credential = fx
+        .passkey_login_credential(
+            phone,
+            serde_json::json!({"resume": true}),
+            &credential_id,
+            &mut authenticator,
+        )
+        .await;
+    let response = fx.finish_login(phone, &credential).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], confirm_url);
+
+    let signed_in = fx.newest_session_of(user_id).await.unwrap();
+    let response = fx.get(&confirm_url, signed_in).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    assert!(html.contains("name=\"token\""));
+    assert!(html.contains(&format!("value=\"{secret}\"")));
+    assert!(html.contains(">Confirm email</button>"));
+    assert!(!html.contains("to finish confirming this email"));
+
+    let response = fx
+        .post_form(
+            "/settings/notification-email/confirm",
+            signed_in,
+            &[("token", secret.as_str())],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/me");
+    let email = sqlx::query_scalar!(
+        "SELECT notification_email FROM users WHERE user_id = $1",
+        user_id
+    )
+    .fetch_one(fx.db())
+    .await?;
+    assert_eq!(email.as_deref(), Some("confirm-resume@example.com"));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn verification_link_rejects_a_different_signed_in_account(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let mut authenticator_a = authenticator();
+    let (user_a, _session_a, _credential_a) = signup(
+        &fx,
+        &mut authenticator_a,
+        "confirm-owner",
+        "owner@example.com",
+    )
+    .await;
+    let secret_a = crate::models::notification_email::new_secret();
+    sqlx::query!("UPDATE notification_email_requests SET token_hash = $2, expires_at = NOW() + INTERVAL '24 hours' WHERE request_id = (SELECT pending_notification_email_request_id FROM users WHERE user_id = $1)", user_a, crate::models::notification_email::hash_secret(&secret_a)).execute(fx.db()).await?;
+
+    let mut authenticator_b = authenticator();
+    let (user_b, _session_b, credential_b) = signup(
+        &fx,
+        &mut authenticator_b,
+        "confirm-other",
+        "other@example.com",
+    )
+    .await;
+    let phone = fx.anonymous_session().await;
+    let confirm_url = format!("/settings/notification-email/confirm?token={secret_a}");
+    let response = fx.get(&confirm_url, phone).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_string(response).await;
+    assert!(html.contains("to finish confirming this email"));
+    assert!(!html.contains("name=\"token\""));
+    assert!(!html.contains(&secret_a));
+
+    // Signing in as B may resume A's link, but must never verify it.
+    let credential = fx
+        .passkey_login_credential(
+            phone,
+            serde_json::json!({"resume": true}),
+            &credential_b,
+            &mut authenticator_b,
+        )
+        .await;
+    let response = fx.finish_login(phone, &credential).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], confirm_url);
+    let signed_in = fx.newest_session_of(user_b).await.unwrap();
+    let response = fx
+        .post_form(
+            "/settings/notification-email/confirm",
+            signed_in,
+            &[("token", secret_a.as_str())],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_string(response).await,
+        "Invalid or expired confirmation link"
+    );
+    for user_id in [user_a, user_b] {
+        let email = sqlx::query_scalar!(
+            "SELECT notification_email FROM users WHERE user_id = $1",
+            user_id
+        )
+        .fetch_one(fx.db())
+        .await?;
+        assert_eq!(email, None);
+    }
+    let unused: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM notification_email_requests WHERE user_id = $1 AND used_at IS NULL",
+    )
+    .bind(user_a)
+    .fetch_one(fx.db())
+    .await?;
+    assert_eq!(unused, 1, "A's request was not consumed");
+    Ok(())
 }
 
 async fn error_of(response: axum::response::Response) -> String {
@@ -561,7 +708,7 @@ async fn signup_finish_duplicate_passkey_flashes_already_registered(pool: PgPool
     let mut authenticator = authenticator();
 
     // First signup completes: the credential is registered on Battlesnake.
-    let (first_user, _first_session) = signup(
+    let (first_user, _first_session, _first_credential) = signup(
         &fx,
         &mut authenticator,
         "dup-first",
@@ -814,7 +961,7 @@ async fn assert_game_and_tournament_creation(
 async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
-    let (user_id, session_id) =
+    let (user_id, session_id, _credential_id) =
         signup(&fx, &mut authenticator, "gated-user", "gated@example.com").await;
     let board = leaderboard_id(fx.db()).await;
 

@@ -212,7 +212,8 @@ pub(crate) async fn complete_login(
     // Resume a saved page: an OAuth consent flow parked by /oauth/authorize,
     // /welcome-back, an unlisted tournament's sign-in button, or a solo
     // Challenge run page (a guest's sign-in CTA stores the canonical
-    // /challenges/{slug} path). The allowlist is the second half of the
+    // /challenges/{slug} path), or an emailed notification-email confirm
+    // link. The allowlist is the second half of the
     // open-redirect guard. CLI logins never get here (they returned above).
     // Rotation carried the saved path onto the new row; the take consumes
     // it there.
@@ -229,11 +230,20 @@ pub(crate) async fn complete_login(
 }
 
 /// Paths a login may return to from the session's saved post-login redirect.
+/// Includes emailed notification-email confirmation links with their token query.
 pub(crate) fn is_resumable_post_login_path(path: &str) -> bool {
     path.starts_with("/oauth/authorize")
         || path.starts_with("/challenges/")
         || path == crate::routes::welcome_back::PATH
         || is_tournament_page_path(path)
+        || is_notification_email_confirm_path(path)
+}
+
+/// The emailed verification link's exact path, optionally followed by a query.
+/// No extra segments: the handler stores a fixed path plus the original query.
+fn is_notification_email_confirm_path(path: &str) -> bool {
+    path.strip_prefix(crate::routes::settings::NOTIFICATION_EMAIL_CONFIRM_PATH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?'))
 }
 
 /// `/tournaments/{uuid}` exactly — what an unlisted tournament's sign-in

@@ -214,11 +214,13 @@ pub async fn take_pending_form_data(
     Ok(row.flatten())
 }
 
-/// Remember where to send the user after a successful GitHub login.
+/// Remember where to send the user after a successful login.
 /// Only "/oauth/authorize" paths, "/welcome-back", "/challenges/{slug}" paths
 /// (a guest's sign-in CTA on a Challenge run page stores the canonical
-/// registry slug), and unlisted tournament pages may be stored; the
-/// callback checks the same allowlist before redirecting.
+/// registry slug), unlisted tournament pages, and
+/// "/settings/notification-email/confirm?token=…" (the emailed verification
+/// link, DEV-2971) may be stored; login completion checks the same allowlist
+/// before redirecting.
 pub async fn set_post_login_redirect(
     pool: &PgPool,
     session_id: Uuid,
