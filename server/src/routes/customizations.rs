@@ -355,7 +355,7 @@ fn set_reward_unlocked(def: &SetDef, granted: &HashSet<(String, String)>) -> boo
 /// resolution in production, and the `set_card_visible` gate requires
 /// it before any card renders, so the `None` arm is unreachable
 /// belt-and-braces — the caller renders nothing for it, never a slug.
-fn member_def<'a>(
+pub(crate) fn member_def<'a>(
     member: &customizations::sets::SetMember,
     challenges: &'a [customizations::challenges::ChallengeDef],
     moments: &'a [MomentDef],
@@ -390,9 +390,10 @@ fn member_cleared(
 }
 
 /// One member row: member name + Unlocked/Locked badge. Plain text, no
-/// links (sets never write `achievement_earns`, so no share page
-/// exists; challenges live one nav away).
-fn set_member_row(name: &str, unlocked: bool) -> Markup {
+/// links (set completions have their own share page since DEV-2868; this
+/// row is reused there, always Unlocked — a completed set cleared every
+/// member).
+pub(crate) fn set_member_row(name: &str, unlocked: bool) -> Markup {
     html! {
         div class="cz-set-member" {
             span class="cz-set-member-name" { (name) }

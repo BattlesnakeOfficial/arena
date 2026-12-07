@@ -46,6 +46,7 @@ mod branding_tests;
 mod challenge_leak_tests;
 pub mod challenges;
 pub mod claim;
+pub mod clear_share;
 pub mod customizations;
 pub mod engine_host;
 #[cfg(test)]
@@ -189,6 +190,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/og/leaderboards/{id}/entries/{file}", get(og::entry_card))
         .route("/og/tournaments/{file}", get(og::tournament_card))
         .route("/og/achievements/{slug}/{file}", get(og::achievement_card))
+        .route(
+            "/og/challenges/{slug}/{tier}/{file}",
+            get(og::challenge_clear_card),
+        )
+        .route(
+            "/og/moments/{slug}/{tier}/{file}",
+            get(og::moment_clear_card),
+        )
+        .route("/og/sets/{slug}/{file}", get(og::set_completion_card))
         // The permanent wordmark PNGs embedded in outgoing email headers
         .route(crate::brand::WORDMARK_PNG_PATH, get(brand_wordmark_png))
         .route(
@@ -231,6 +241,54 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/achievements/{slug}/{user_id}/cta-click",
             post(achievements::share_cta_click),
+        )
+        // Public share pages for challenge clears (DEV-2868)
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}",
+            get(clear_share::challenge_clear_page),
+        )
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/clip.gif",
+            get(clear_share::challenge_clear_clip),
+        )
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/share-action",
+            post(clear_share::challenge_clear_share_action),
+        )
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/cta-click",
+            post(clear_share::challenge_clear_cta_click),
+        )
+        // Public share pages for moment clears (DEV-2868)
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}",
+            get(clear_share::moment_clear_page),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/clip.gif",
+            get(clear_share::moment_clear_clip),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/share-action",
+            post(clear_share::moment_clear_share_action),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/cta-click",
+            post(clear_share::moment_clear_cta_click),
+        )
+        // Public share page for set completions (DEV-2868; a set has no
+        // single game, so no clip route)
+        .route(
+            "/sets/{slug}/completed/{user_id}",
+            get(clear_share::set_completion_page),
+        )
+        .route(
+            "/sets/{slug}/completed/{user_id}/share-action",
+            post(clear_share::set_share_action),
+        )
+        .route(
+            "/sets/{slug}/completed/{user_id}/cta-click",
+            post(clear_share::set_cta_click),
         )
         // Profile page - requires authentication
         .route("/me", get(profile_page).post(update_profile))
