@@ -45,7 +45,11 @@ const VALID_GAMETYPES: &str =
 /// Go's six `-g` names (DEV-2814) — the game types the map layer runs.
 /// `snail_mode` is deliberately absent: it is an arena alias for a map,
 /// not a Go game type, and stays refused with any map other than
-/// itself.
+/// itself. Test-only (DEV-2909): production code reaches these names
+/// through `go_game_type_mode`'s match arms; the const exists to pin
+/// that match — every entry must resolve (see
+/// `every_go_game_type_resolves`).
+#[cfg(test)]
 const GO_GAME_TYPES: [&str; 6] = [
     "standard",
     "solo",
@@ -55,13 +59,13 @@ const GO_GAME_TYPES: [&str; 6] = [
     "wrapped_constrictor",
 ];
 
-/// The engine mode a Go game type name maps to — exhaustive over
-/// [`GO_GAME_TYPES`]' six strings (a future name is a compile-time
-/// miss here, not a silent `None`), anything else `None`.
+/// The engine mode a Go game type name maps to: a `&str` match over
+/// the six names in `GO_GAME_TYPES`. Not compiler-exhaustive — a name
+/// added to the list without a match arm resolves to `None` here —
+/// so `every_go_game_type_resolves` pins the list and the match
+/// together. Anything unrecognized is `None` (the registry arm's
+/// guard then routes the pair to the unknown-gametype error).
 fn go_game_type_mode(gametype: &str) -> Option<engine_core::GameMode> {
-    if !GO_GAME_TYPES.contains(&gametype) {
-        return None;
-    }
     match gametype {
         "standard" => Some(engine_core::GameMode::Standard),
         "solo" => Some(engine_core::GameMode::Solo),
@@ -106,6 +110,12 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     let unknown_gametype = |g: &str| {
         eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
     };
+    let unknown_map = |m: &str| {
+        eyre!(
+            "map '{m}' isn't available yet (valid maps: {})",
+            valid_maps()
+        )
+    };
     let invalid_pair = |m: &str| {
         eyre!(
             "game type '{gametype}' with map '{m}' isn't available yet \
@@ -121,10 +131,7 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
     if let Some(m) = map
         && rules::maps::get_map(m).is_none()
     {
-        return Err(eyre!(
-            "map '{m}' isn't available yet (valid maps: {})",
-            valid_maps()
-        ));
+        return Err(unknown_map(m));
     }
 
     let resolved = match (gametype, map) {
@@ -209,15 +216,8 @@ pub fn resolve_mode(gametype: &str, map: Option<&str>) -> Result<ResolvedGame> {
         // maps, so both `ok_or_else` calls are unreachable (no
         // `unwrap`, per CLAUDE.md).
         (g, Some(m)) if go_game_type_mode(g).is_some() && rules::maps::get_map(m).is_some() => {
-            let mode = go_game_type_mode(g).ok_or_else(|| {
-                eyre!("game type '{g}' isn't available yet (valid game types: {VALID_GAMETYPES})")
-            })?;
-            let map = rules::maps::get_map(m).ok_or_else(|| {
-                eyre!(
-                    "map '{m}' isn't available yet (valid maps: {})",
-                    valid_maps()
-                )
-            })?;
+            let mode = go_game_type_mode(g).ok_or_else(|| unknown_gametype(g))?;
+            let map = rules::maps::get_map(m).ok_or_else(|| unknown_map(m))?;
             ResolvedGame {
                 mode,
                 wire_ruleset: g.into(),
@@ -593,6 +593,21 @@ mod tests {
             assert!(
                 VALID_GAMETYPES.contains(g),
                 "{g} is missing from VALID_GAMETYPES"
+            );
+        }
+    }
+
+    /// Every `GO_GAME_TYPES` name has a `go_game_type_mode` match arm: a
+    /// name added to the list without an arm would silently resolve to
+    /// `None` (the registry arm's guard then refuses the pair), so this
+    /// pins the list and the match together — the doc's honest
+    /// replacement for the compile-time-exhaustiveness claim (DEV-2909).
+    #[test]
+    fn every_go_game_type_resolves() {
+        for g in GO_GAME_TYPES {
+            assert!(
+                go_game_type_mode(g).is_some(),
+                "{g} is in GO_GAME_TYPES but has no go_game_type_mode match arm"
             );
         }
     }

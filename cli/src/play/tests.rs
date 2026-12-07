@@ -886,6 +886,24 @@ mod run_game_tests {
             .collect()
     }
 
+    /// The matrix test's first-frame assertions: the exported turn-0
+    /// frame must announce the game type as its ruleset name and the
+    /// map id as its map (the wire pair `resolve_mode` chose).
+    fn assert_first_frame_announces(out: &[u8], gametype: &str, id: &str) {
+        let frames = parse_play_frames(out);
+        let first = frames
+            .first()
+            .unwrap_or_else(|| panic!("{gametype} + {id}: no exported frames"));
+        assert_eq!(
+            first["game"]["ruleset"]["name"], gametype,
+            "{gametype} + {id}: first frame's ruleset name"
+        );
+        assert_eq!(
+            first["game"]["map"], id,
+            "{gametype} + {id}: first frame's map"
+        );
+    }
+
     /// An exported frame's board hazard count, looked up by the frame's
     /// turn field (never by array index).
     fn hazard_count_at(out: &[u8], turn: i64) -> usize {
@@ -1516,11 +1534,16 @@ mod run_game_tests {
     ];
 
     /// §5's completion matrix (DEV-2814): every registered map runs a
-    /// 10-turn game under every Go game type — `run_game` returns
-    /// `Ok` (the exit-status analogue at the library level). The shape
-    /// is sampled from the map's metadata (see `sample_shape`), with
-    /// explicit overrides where a map's own `setup_board` is stricter
-    /// than its metadata.
+    /// 10-turn game under every Go game type, built through `validate`
+    /// with the sampled shape on the `PlayArgs` — the same path a real
+    /// `-W/-H` invocation takes, so the snake-count pre-flight sees
+    /// the sampled size. The run is asserted on its output, not just
+    /// `Ok`: the first exported frame announces the game type as its
+    /// ruleset name and the map id as its map, and at least one turn
+    /// elapses. The shape is sampled from the map's metadata (see
+    /// `sample_shape`); a map whose `setup_board` refuses the sample
+    /// fails here loudly — fix the metadata or the map, never paper
+    /// over it in the test.
     #[tokio::test]
     async fn every_map_completes_under_every_go_game_type() {
         /// Sample a board shape and snake count from the map's
@@ -1530,15 +1553,6 @@ mod run_game_tests {
         /// range (0 = "no limit" → 8, Go's standard ceiling for
         /// sampled shapes).
         fn sample_shape(map: &dyn GameMap, gametype: &str) -> (i32, i32, usize) {
-            // Maps whose `setup_board` refuses the metadata-derived
-            // sample (metadata isn't authoritative for every map):
-            // sinkholes' metadata claims Any/16 but its setup
-            // delegates to StandardMap's placement, which is fine at
-            // 11x11/2 — kept here as the documented override point.
-            let override_shape: &[(&str, i32, i32, usize)] = &[];
-            if let Some((_, w, h, n)) = override_shape.iter().find(|(id, ..)| *id == map.id()) {
-                return (*w, *h, *n);
-            }
             let meta = map.meta();
             let size: (i32, i32) = match meta.board_sizes {
                 BoardSizes::Fixed(list) => list[0],
@@ -1579,23 +1593,50 @@ mod run_game_tests {
                 let (width, height, snake_count) = sample_shape(map, gametype);
                 let server = always_up_server().await;
                 let urls: Vec<String> = (0..snake_count).map(|_| server.uri()).collect();
-                let names: Vec<&str> = (0..snake_count)
-                    .map(|i| if i == 0 { "A" } else { "B" })
+                let names: Vec<String> = (0..snake_count)
+                    .map(|i| {
+                        if i == 0 {
+                            "A".to_string()
+                        } else {
+                            "B".to_string()
+                        }
+                    })
                     .collect();
-                let mut cfg = config_for_mode((gametype, Some(id)), &urls, &names);
-                cfg.width = width;
-                cfg.height = height;
-                cfg.max_turns = Some(10);
+                let args = PlayArgs {
+                    urls,
+                    names,
+                    gametype: gametype.into(),
+                    map: Some(id.into()),
+                    width,
+                    height,
+                    max_turns: Some(10),
+                    ..base_args()
+                };
+                let cfg = validate(&args, false).unwrap_or_else(|e| {
+                    panic!(
+                        "{gametype} + {id} at {width}x{height} x{snake_count}: \
+                         validate: {e:#}"
+                    )
+                });
 
                 let client = SnakeHttpClient::new(cfg.timeout_ms, false);
                 let mut out = Vec::new();
                 let mut log = Vec::new();
                 let mut board = Vec::new();
-                let result = run_game(&cfg, &client, Some(&mut out), &mut log, &mut board).await;
+                let outcome = run_game(&cfg, &client, Some(&mut out), &mut log, &mut board)
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("{gametype} + {id} at {width}x{height} x{snake_count}: {e:#}")
+                    });
+
+                // Assert on the output, not just success: the wire pair
+                // the game really ran, and that at least one turn
+                // elapsed (a turn-0 "completion" means nothing ran).
+                assert_first_frame_announces(&out, gametype, id);
                 assert!(
-                    result.is_ok(),
-                    "{gametype} + {id} at {width}x{height} x{snake_count}: {:#?}",
-                    result.err()
+                    outcome.final_turn >= 1,
+                    "{gametype} + {id} at {width}x{height} x{snake_count}: \
+                     ended at turn 0"
                 );
             }
         }
