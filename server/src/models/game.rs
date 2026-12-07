@@ -12,6 +12,10 @@ use super::game_battlesnake::AddBattlesnakeToGame;
 #[error("one or more battlesnakes are unavailable")]
 pub struct InaccessibleBattlesnake;
 
+#[derive(Debug, thiserror::Error)]
+#[error("email verification required")]
+pub struct EmailVerificationRequired;
+
 #[derive(Debug, Clone)]
 pub struct GameRematchMetadata {
     pub created_by_user_id: Option<Uuid>,
@@ -876,8 +880,9 @@ pub async fn create_game_with_snakes(
     Ok(game)
 }
 
-/// Create a user-owned custom game. Eligibility is enforced while shared row
-/// locks are held through commit; route-level checks are only UX hints.
+/// Create a user-owned game, including solo challenges. Email verification is
+/// required before checking snake eligibility under shared row locks held through
+/// commit; route-level checks are only UX and budget-saving conveniences.
 pub async fn create_game_with_snakes_for_user(
     pool: &PgPool,
     data: CreateGameWithSnakes,
@@ -888,6 +893,9 @@ pub async fn create_game_with_snakes_for_user(
         .await
         .wrap_err("Failed to start database transaction")?;
     validate_battlesnake_count(&data.game_type, data.battlesnake_ids.len())?;
+    if crate::models::user::needs_email_verification(&mut *tx, user_id).await? {
+        return Err(EmailVerificationRequired.into());
+    }
 
     let original_ids = data.battlesnake_ids.clone();
     let mut lock_ids = original_ids.clone();
@@ -1411,8 +1419,8 @@ mod tests {
 
     async fn rematch_user(pool: &PgPool, id: i64) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar(
-            "INSERT INTO users (username)
-             VALUES ($1) RETURNING user_id",
+            "INSERT INTO users (username, notification_email)
+             VALUES ($1, $1 || '@example.com') RETURNING user_id",
         )
         .bind(format!("rematch-user-{id}"))
         .fetch_one(pool)
@@ -1434,6 +1442,60 @@ mod tests {
         .bind(visibility)
         .fetch_one(pool)
         .await?)
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn owned_creation_requires_verified_email_or_github(pool: PgPool) -> cja::Result<()> {
+        let unverified =
+            crate::routes::test_support::create_native_user(&pool, "unverified-game-user").await;
+        let verified = rematch_user(&pool, 81290).await?;
+        let github = crate::routes::test_support::create_user(&pool, 81291, false).await;
+        let snake = rematch_snake(&pool, verified, "Public opponent", "public").await?;
+        let spec = || CreateGameWithSnakes {
+            board_size: GameBoardSize::Medium,
+            game_type: GameType::Standard,
+            battlesnake_ids: vec![snake],
+        };
+        // A real existing game makes the unchanged-count assertion non-vacuous.
+        let existing = create_game_with_snakes_for_user(&pool, spec(), verified).await?;
+        let before = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(before, 1);
+        let error = create_game_with_snakes_for_user(&pool, spec(), unverified)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<EmailVerificationRequired>().is_some());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+                .fetch_one(&pool)
+                .await?,
+            before
+        );
+        assert!(get_game_by_id(&pool, existing.game_id).await?.is_some());
+        // Verification precedes eligibility, so unavailable snake ids cannot be probed.
+        let mut unavailable = spec();
+        unavailable.battlesnake_ids = vec![Uuid::new_v4()];
+        let error = create_game_with_snakes_for_user(&pool, unavailable, unverified)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<EmailVerificationRequired>().is_some());
+        // The same authority also gates solo challenge games.
+        let mut solo = spec();
+        solo.game_type = GameType::Solo;
+        let error = create_game_with_snakes_for_user(&pool, solo, unverified)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<EmailVerificationRequired>().is_some());
+        let game = create_game_with_snakes_for_user(&pool, spec(), github).await?;
+        assert!(get_game_by_id(&pool, game.game_id).await?.is_some());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+                .fetch_one(&pool)
+                .await?,
+            before + 1
+        );
+        Ok(())
     }
 
     #[sqlx::test(migrations = "../migrations")]
@@ -2242,8 +2304,8 @@ mod tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn concurrent_second_finish_loses_cleanly(pool: sqlx::PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (username)
-             VALUES ($1) RETURNING user_id",
+            "INSERT INTO users (username, notification_email)
+             VALUES ($1, $1 || '@example.com') RETURNING user_id",
         )
         .bind("finish-race-user")
         .bind("test-token")

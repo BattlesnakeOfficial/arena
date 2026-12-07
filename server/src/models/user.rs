@@ -259,6 +259,26 @@ pub async fn get_players_paginated(
 /// email job passes `&mut *tx` (never a pool connection while a tx holds
 /// the users-row lock — it would block).
 ///
+/// Write-route audit (DEV-2911):
+/// - Gated: snake creation and ladder joins (web/API); user-owned game creation
+///   via `game::create_game_with_snakes_for_user` (web builder, POST /api/games,
+///   and solo challenge starts); tournament create/start/run_round/register_snake.
+/// - Intentionally open: signup/login/recovery and security credential management;
+///   notification preferences, inbox read/open actions, email verification and
+///   unsubscribe; token management and OAuth; Play-account claim flows; profile
+///   display-name/backstory edits (follow-up DEV-2913), appearance and customization
+///   unlock/redemption; achievement/clear share actions and click telemetry;
+///   saved games and game-builder/rematch/challenge flow setup (no game until the
+///   shared model gate); owner-only snake updates/deletion/retirement/hosting,
+///   health tests and reactivation, ladder leave, and tournament settings/status/
+///   seeding/reset/unregister maintenance. Existing ownership/permission checks
+///   still apply. Admin writes require admin authority separately.
+/// - Read-only routes (including POST batch game status) remain open. The separate
+///   play-host and engine-host routers have no authenticated writes; the studio
+///   process POST is an anonymous, bounded image-processing tool.
+///
+/// Every new `CurrentUser`/`ApiUser` write handler must call this gate (directly
+/// or through its shared model) or be added to the intentionally-open list.
 /// `false` for a missing user.
 pub async fn needs_email_verification<'e, E>(executor: E, user_id: Uuid) -> cja::Result<bool>
 where

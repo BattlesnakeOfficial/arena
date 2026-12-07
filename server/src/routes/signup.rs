@@ -82,7 +82,7 @@ pub async fn signup_page(
                         label for="signup-email" { "Email" }
                         input type="email" id="signup-email" name="email" autocomplete="email"
                             style="min-height: 44px; font-size: 16px;";
-                        p class="help" { "We'll send a verification link — verifying lets you create snakes and join ladders." }
+                        p class="help" { "We'll send a verification link — verifying lets you create snakes, start games, and join ladders and tournaments." }
                     }
                     p id="passkey-error" class="help" role="alert" {}
                     button type="button" id="passkey-signup-btn" class="btn solid"
@@ -381,7 +381,7 @@ pub async fn passkey_finish(
             is_cli_auth: false,
             is_new_user: true,
             flash: format!(
-                "Welcome to Battlesnake! We sent a verification link to {} — verify your email to create snakes and join ladders.",
+                "Welcome to Battlesnake! We sent a verification link to {} — verify your email to create snakes, start games, and join ladders and tournaments.",
                 envelope.email
             ),
         },

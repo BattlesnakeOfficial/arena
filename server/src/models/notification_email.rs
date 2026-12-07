@@ -112,7 +112,7 @@ async fn enqueue(
     let (title, body) = if needs_signup_copy {
         (
             "Verify your email".to_string(),
-            "Verify your email address to create snakes and join ladders.".to_string(),
+            "Verify your email address to create snakes, start games, and join ladders and tournaments.".to_string(),
         )
     } else {
         (

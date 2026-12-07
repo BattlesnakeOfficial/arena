@@ -175,6 +175,7 @@ pub(crate) enum StartOutcome {
     /// The snake isn't usable for a challenge run: not owned by this
     /// account, or missing/deleted/retired (via the eligibility lock).
     SnakeUnavailable,
+    EmailVerificationRequired,
     /// Created and queued — land on the live game.
     Created {
         game: Game,
@@ -186,7 +187,8 @@ pub(crate) enum StartOutcome {
 /// recorded before the check, before slug resolution), then slug+release
 /// (NotFound), then tier (InvalidTier), then snake ownership
 /// (SnakeUnavailable), then creation (SnakeUnavailable via
-/// `InaccessibleBattlesnake` on the lock race, or Created). Creation is
+/// `InaccessibleBattlesnake` on the lock race, EmailVerificationRequired for
+/// unverified native accounts, or Created). Creation is
 /// `game::create_game_with_snakes_for_user` with the TIER'S setup and
 /// `GameType::Solo`. `source` is the rate-limit label: "web" (form) or
 /// "api".
@@ -312,6 +314,12 @@ pub(crate) async fn start_challenge_run(
     {
         Ok(game) => game,
         Err(error) => {
+            if error
+                .downcast_ref::<game::EmailVerificationRequired>()
+                .is_some()
+            {
+                return Ok(StartOutcome::EmailVerificationRequired);
+            }
             if error
                 .downcast_ref::<game::InaccessibleBattlesnake>()
                 .is_some()
@@ -583,6 +591,17 @@ pub(crate) async fn start_response(
             // rate-limit message must be identical for a rate-limited
             // probe of an unreleased slug and a real challenge, so no
             // information leaks through the flash.
+            Ok(Redirect::to(&back).into_response())
+        }
+        StartOutcome::EmailVerificationRequired => {
+            session::set_flash_message(
+                &state.db,
+                session.session_id,
+                "Verify your email address before creating games.".to_string(),
+                session::FLASH_TYPE_ERROR,
+            )
+            .await
+            .wrap_err("Failed to set flash message")?;
             Ok(Redirect::to(&back).into_response())
         }
         StartOutcome::SnakeUnavailable => {
@@ -2291,6 +2310,155 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(redirect.as_deref(), Some("/challenges/starter_avoid_walls"));
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn challenge_start_surfaces_require_email_verification(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let session_id =
+            crate::routes::test_support::create_native_user_session(&db, "challenge-unverified")
+                .await;
+        let (session, user) = crate::models::session::get_session_with_user(&db, session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let user = user.unwrap();
+        let snake = owned_snake(&db, user.user_id, "claimed-challenge-snake").await;
+        let registry = [survive_box(Release::LIVE)];
+        let now = Utc::now();
+        let auth = crate::routes::auth::ApiAuth::session(user.clone());
+        let request =
+            || crate::routes::api::challenges::ChallengeStartRequest { snake, tier: None };
+        // A successful GitHub control leaves real game/job rows to protect.
+        let github_id = create_user(&db, 2911002, false).await;
+        let github_snake = owned_snake(&db, github_id, "github-challenge-snake").await;
+        let outcome = start_challenge_run(
+            &state,
+            github_id,
+            &registry,
+            now,
+            "survive_box",
+            None,
+            github_snake,
+            "api",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, StartOutcome::Created { .. }));
+        let before_games = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let before_jobs = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!((before_games, before_jobs), (1, 1));
+        let response = start_response(
+            &state,
+            &user,
+            &session,
+            &registry,
+            now,
+            "survive_box",
+            StartChallengeForm { snake, tier: None },
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/challenges/survive_box"
+        );
+        let flash: String =
+            sqlx::query_scalar("SELECT flash_message FROM sessions WHERE session_id = $1")
+                .bind(session_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(flash, "Verify your email address before creating games.");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_games
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_jobs
+        );
+        let error = crate::routes::api::challenges::start_challenge_response(
+            &state,
+            &auth,
+            &registry,
+            now,
+            "survive_box",
+            request(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            (
+                StatusCode::FORBIDDEN,
+                "Verify your email address before creating games.".to_string()
+            )
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_games
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_jobs
+        );
+        sqlx::query(
+            "UPDATE users SET notification_email = 'challenge@example.com' WHERE user_id = $1",
+        )
+        .bind(user.user_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let response = crate::routes::api::challenges::start_challenge_response(
+            &state,
+            &auth,
+            &registry,
+            now,
+            "survive_box",
+            request(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body: serde_json::Value = serde_json::from_str(&response_body(response).await).unwrap();
+        assert_eq!(body["challenge"], "survive_box");
+        let game_id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+        assert!(game::get_game_by_id(&db, game_id).await.unwrap().is_some());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_games + 1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            before_jobs + 1
+        );
     }
 
     #[sqlx::test(migrations = "../migrations")]

@@ -251,7 +251,7 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     assert_eq!(
         fx.flash(new_session).await.as_deref(),
         Some(
-            "Welcome to Battlesnake! We sent a verification link to native@example.com — verify your email to create snakes and join ladders."
+            "Welcome to Battlesnake! We sent a verification link to native@example.com — verify your email to create snakes, start games, and join ladders and tournaments."
         )
     );
 
@@ -638,6 +638,178 @@ async fn signup_finish_duplicate_passkey_flashes_already_registered(pool: PgPool
     assert_eq!(requests, 1, "only the first signup's request");
 }
 
+fn tournament_form() -> [(&'static str, &'static str); 9] {
+    [
+        ("name", "Verified Tournament"),
+        ("description", "Email gate test"),
+        ("game_type", "standard"),
+        ("board_size", "11x11"),
+        ("match_style", "single_game"),
+        ("registration_status", "open"),
+        ("visibility", "public"),
+        ("max_snakes_per_user", "2"),
+        ("required_participants", "2"),
+    ]
+}
+
+async fn creation_counts(fx: &Fx) -> (i64, i64, i64, i64) {
+    (
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM games")
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs")
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tournaments")
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM game_creation_attempts")
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+    )
+}
+
+/// Positive controls use the exact same requests as the refusals, and check
+/// the returned game id / tournament Location against persisted rows.
+async fn assert_game_and_tournament_creation(
+    fx: &Fx,
+    user_id: Uuid,
+    session_id: Uuid,
+    secret: &str,
+    snake: Uuid,
+) {
+    let before = creation_counts(fx).await;
+    let (status, body) = post_api_bearer(
+        fx,
+        "/api/games",
+        secret,
+        serde_json::json!({"snakes": [snake], "board": "11x11", "game_type": "standard"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let game_id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    assert_eq!(body["status"], "waiting");
+    let creator: Uuid =
+        sqlx::query_scalar("SELECT created_by_user_id FROM games WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(creator, user_id);
+    let response = fx
+        .post_form("/tournaments", session_id, &tournament_form())
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let tournament_id: Uuid = sqlx::query_scalar(
+        "SELECT tournament_id FROM tournaments WHERE user_id = $1 AND name = 'Verified Tournament'",
+    )
+    .bind(user_id)
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("/tournaments/{tournament_id}")
+    );
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Tournament created successfully!")
+    );
+    let after = creation_counts(fx).await;
+    assert_eq!(
+        after,
+        (before.0 + 1, before.1 + 1, before.2 + 1, before.3 + 1)
+    );
+    // Exercise the success side of all three tournament action gates.
+    let detail_url = format!("/tournaments/{tournament_id}");
+    let response = fx
+        .post_form(
+            &format!("{detail_url}/status"),
+            session_id,
+            &[("action", "open_registration")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], detail_url);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Registration is now open!")
+    );
+    // Each account already has an owned snake; add another to make a real bracket.
+    let first: Uuid = sqlx::query_scalar("SELECT battlesnake_id FROM battlesnakes WHERE user_id = $1 ORDER BY battlesnake_id LIMIT 1")
+        .bind(user_id).fetch_one(fx.db()).await.unwrap();
+    let second: Uuid = sqlx::query_scalar("INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'Second entrant', 'https://example.com/second') RETURNING battlesnake_id")
+        .bind(user_id).fetch_one(fx.db()).await.unwrap();
+    for (seed, snake_id) in [(1, first), (2, second)] {
+        let response = fx
+            .post_form(
+                &format!("{detail_url}/register"),
+                session_id,
+                &[("battlesnake_id", &snake_id.to_string())],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], detail_url);
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM battlesnakes WHERE battlesnake_id = $1")
+                .bind(snake_id)
+                .fetch_one(fx.db())
+                .await
+                .unwrap();
+        assert_eq!(
+            fx.flash(session_id).await,
+            Some(format!("Registered {name} (seed {seed})"))
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM tournament_registrations WHERE tournament_id = $1"
+            )
+            .bind(tournament_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+            i64::from(seed)
+        );
+    }
+    let response = fx
+        .post_form(&format!("{detail_url}/start"), session_id, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], detail_url);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Tournament started with 2 snakes! Use \"Run Round\" to play each round.")
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM tournaments WHERE tournament_id = $1")
+            .bind(tournament_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(status, "in_progress");
+    let response = fx
+        .post_form(&format!("{detail_url}/run-round"), session_id, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("{detail_url}?watch_round=1")
+    );
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Round 1 started")
+    );
+    assert_eq!(
+        creation_counts(fx).await,
+        (after.0, after.1 + 1, after.2, after.3)
+    );
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPool) {
     let fx = Fx::new(pool);
@@ -678,7 +850,11 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
         fx.db(),
         user_id,
         "test-token",
-        &[Permission::SnakesCreate, Permission::SnakeCompete],
+        &[
+            Permission::SnakesCreate,
+            Permission::SnakeCompete,
+            Permission::GamesCreate,
+        ],
         SnakeAccess::All,
         &[],
     )
@@ -756,6 +932,160 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
     let me = fx.get("/me", session_id).await;
     let body = body_string(me).await;
     assert!(body.contains("Verify your email address"), "{body}");
+
+    // Another player's public snake: no ownership is needed to select it.
+    let victim = crate::routes::test_support::create_user(fx.db(), 2_911_001, false).await;
+    let victim_snake: Uuid = sqlx::query_scalar(
+        "INSERT INTO battlesnakes (user_id, name, url, visibility) VALUES ($1, 'Victim', 'https://example.com/victim', 'public') RETURNING battlesnake_id",
+    ).bind(victim).fetch_one(fx.db()).await.unwrap();
+    // Seed nonzero games/jobs/attempts through the actual API, so accidental
+    // deletion and insertion both change the snapshot.
+    let victim_token = crate::models::api_token::create_api_token(
+        fx.db(),
+        victim,
+        "victim-token",
+        &[Permission::GamesCreate],
+        SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap();
+    let game_body =
+        serde_json::json!({"snakes": [victim_snake], "board": "11x11", "game_type": "standard"});
+    let (status, body) =
+        post_api_bearer(&fx, "/api/games", &victim_token.secret, game_body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let tournament_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tournaments (user_id, name, status) VALUES ($1, 'Legacy tournament', 'registration') RETURNING tournament_id",
+    ).bind(user_id).fetch_one(fx.db()).await.unwrap();
+    sqlx::query("INSERT INTO tournament_registrations (tournament_id, battlesnake_id, user_id, seed) VALUES ($1, $2, $3, 2)")
+        .bind(tournament_id).bind(victim_snake).bind(victim).execute(fx.db()).await.unwrap();
+    let before = creation_counts(&fx).await;
+    assert!(before.0 > 0 && before.1 > 0 && before.2 > 0 && before.3 > 0);
+
+    let (status, body) =
+        post_api_bearer(&fx, "/api/games", &new_token.secret, game_body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body, "Verify your email address before creating games.");
+    assert_eq!(creation_counts(&fx).await, before);
+
+    // Fx signs the session cookie; a raw UUID would give a meaningless 401.
+    let response = fx
+        .post_json("/api/games", Some(session_id), game_body)
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_string(response).await,
+        "Verify your email address before creating games."
+    );
+    assert_eq!(creation_counts(&fx).await, before);
+
+    let flow = crate::models::flow::game_creation::GameCreationFlow::create_for_challenge(
+        fx.db(),
+        user_id,
+        victim_snake,
+    )
+    .await
+    .unwrap();
+    // Bypass the convenience pre-check to pin the wrapped model error too.
+    let error = flow
+        .create_game_and_enqueue(fx.state.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<crate::models::game::EmailVerificationRequired>()
+            .is_some()
+    );
+    assert_eq!(creation_counts(&fx).await, before);
+    let response = fx
+        .post_form(
+            &format!("/games/flow/{}/create", flow.flow_id),
+            session_id,
+            &[("board_size", "11x11"), ("game_type", "standard")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        format!("/games/flow/{}", flow.flow_id)
+    );
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Verify your email address before creating games.")
+    );
+    assert_eq!(creation_counts(&fx).await, before);
+
+    let response = fx
+        .post_form("/tournaments", session_id, &tournament_form())
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/tournaments/new");
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Verify your email address before creating tournaments.")
+    );
+    assert_eq!(creation_counts(&fx).await, before);
+
+    // Old/claimed materialized tournaments and snakes must not bypass the gates.
+    let detail_url = format!("/tournaments/{tournament_id}");
+    let response = fx
+        .post_form(
+            &format!("{detail_url}/register"),
+            session_id,
+            &[("battlesnake_id", &seeded_snake.to_string())],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], detail_url);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Verify your email address before registering snakes in tournaments.")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tournament_registrations")
+            .fetch_one(fx.db())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(creation_counts(&fx).await, before);
+    // A valid two-snake bracket setup ensures start isn't refused just for
+    // insufficient registrations if its gate regresses.
+    sqlx::query("INSERT INTO tournament_registrations (tournament_id, battlesnake_id, user_id, seed) VALUES ($1, $2, $3, 1)")
+        .bind(tournament_id).bind(seeded_snake).bind(user_id).execute(fx.db()).await.unwrap();
+    let response = fx
+        .post_form(&format!("{detail_url}/start"), session_id, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], detail_url);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Verify your email address before starting tournaments.")
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM tournaments WHERE tournament_id = $1")
+            .bind(tournament_id)
+            .fetch_one(fx.db())
+            .await
+            .unwrap();
+    assert_eq!(status, "registration");
+    assert_eq!(creation_counts(&fx).await, before);
+    sqlx::query("UPDATE tournaments SET status = 'in_progress' WHERE tournament_id = $1")
+        .bind(tournament_id)
+        .execute(fx.db())
+        .await
+        .unwrap();
+    let response = fx
+        .post_form(&format!("{detail_url}/run-round"), session_id, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], detail_url);
+    assert_eq!(
+        fx.flash(session_id).await.as_deref(),
+        Some("Verify your email address before running rounds of tournaments.")
+    );
+    assert_eq!(creation_counts(&fx).await, before);
 
     // Verify: seed the pending request's token, confirm, and everything
     // unblocks.
@@ -856,6 +1186,8 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
     let me = fx.get("/me", session_id).await;
     let body = body_string(me).await;
     assert!(!body.contains("Verify your email address"), "{body}");
+    assert_game_and_tournament_creation(&fx, user_id, session_id, &new_token.secret, victim_snake)
+        .await;
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -894,7 +1226,11 @@ async fn github_user_is_not_gated(pool: PgPool) {
         fx.db(),
         user_id,
         "test-token",
-        &[Permission::SnakesCreate, Permission::SnakeCompete],
+        &[
+            Permission::SnakesCreate,
+            Permission::SnakeCompete,
+            Permission::GamesCreate,
+        ],
         SnakeAccess::All,
         &[],
     )
@@ -915,6 +1251,8 @@ async fn github_user_is_not_gated(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    assert_game_and_tournament_creation(&fx, user_id, session_id, &new_token.secret, snake).await;
 
     // And the /me banner doesn't render for GitHub users.
     let me = fx.get("/me", session_id).await;

@@ -675,6 +675,18 @@ pub async fn create_game(
     Path(flow_id): Path<Uuid>,
     Form(data): Form<ConfigureGameForm>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        session::set_flash_message(
+            &state.db,
+            session.session_id,
+            "Verify your email address before creating games.".to_string(),
+            session::FLASH_TYPE_ERROR,
+        )
+        .await
+        .wrap_err("Failed to set flash message")?;
+        return Ok(Redirect::to(&format!("/games/flow/{flow_id}")).into_response());
+    }
+
     // Rate limit game creation per account (shared with the API). The
     // attempt is recorded before the check so concurrent requests see each
     // other, and the returned count includes this attempt — reject when it
@@ -757,6 +769,21 @@ pub async fn create_game(
             // Create the game and enqueue a job to run it
             let game_id = match flow.create_game_and_enqueue(state.clone()).await {
                 Ok(game_id) => game_id,
+                Err(error)
+                    if error
+                        .downcast_ref::<game::EmailVerificationRequired>()
+                        .is_some() =>
+                {
+                    session::set_flash_message(
+                        &state.db,
+                        session.session_id,
+                        "Verify your email address before creating games.".to_string(),
+                        session::FLASH_TYPE_ERROR,
+                    )
+                    .await
+                    .wrap_err("Failed to set flash message")?;
+                    return Ok(Redirect::to(&format!("/games/flow/{flow_id}")).into_response());
+                }
                 Err(error)
                     if error
                         .downcast_ref::<game::InaccessibleBattlesnake>()
