@@ -165,10 +165,10 @@ pub fn signup_email_verification(url: &str) -> EmailContent {
     EmailContent {
         subject: "Verify your email to finish setting up Battlesnake".to_string(),
         text: format!(
-            "Verify this address within 24 hours to create snakes and join ladders on your new Battlesnake account:\n\n{url}\n\nSign in to the account you just created to finish. If your email app opens a signed-out browser, sign in and reopen this link. If you didn't create a Battlesnake account, you can ignore this email.\n"
+            "Verify this address within 24 hours to create snakes, start games, and join ladders and tournaments on your new Battlesnake account:\n\n{url}\n\nSign in to the account you just created to finish. If your email app opens a signed-out browser, sign in and reopen this link. If you didn't create a Battlesnake account, you can ignore this email.\n"
         ),
         html_body: html! {
-            p { "Verify this address within 24 hours to create snakes and join ladders on your new Battlesnake account:" }
+            p { "Verify this address within 24 hours to create snakes, start games, and join ladders and tournaments on your new Battlesnake account:" }
             (action_button("Verify this address", url))
             p { "Sign in to the account you just created to finish. If your email app opens a signed-out browser, sign in and reopen this link. If you didn't create a Battlesnake account, you can ignore this email." }
         }.into_string(),

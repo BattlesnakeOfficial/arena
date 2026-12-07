@@ -1301,7 +1301,7 @@ async fn profile_page(
                 div class="alert alert-warning" style="margin: 1rem 0; font-size: 16px;" {
                     "Verify your email address"
                     @if let Some(pending) = &email_settings.pending_email { " (" (pending) ")" }
-                    " to create snakes and join ladders — check your inbox, or resend the link from the Notifications section below."
+                    " to create snakes, start games, and join ladders and tournaments — check your inbox, or resend the link from the Notifications section below."
                 }
             }
 

@@ -2884,7 +2884,7 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
     assert_eq!(in_app.title, "Verify your email");
     assert_eq!(
         in_app.body,
-        "Verify your email address to create snakes and join ladders."
+        "Verify your email address to create snakes, start games, and join ladders and tournaments."
     );
 
     // Control: a GitHub-linked user's notification-email request keeps the

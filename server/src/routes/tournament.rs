@@ -865,6 +865,17 @@ pub async fn create_tournament(
     CurrentUserWithSession { user, session }: CurrentUserWithSession,
     Form(form): Form<TournamentSettingsForm>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        return flash_redirect(
+            &state,
+            session.session_id,
+            "Verify your email address before creating tournaments.".into(),
+            session::FLASH_TYPE_ERROR,
+            "/tournaments/new",
+        )
+        .await;
+    }
+
     let parsed = validate_tournament_params(
         &form.name,
         &form.description,
@@ -1694,6 +1705,17 @@ pub async fn register_snake(
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     let detail_url = format!("/tournaments/{tournament_id}");
 
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        return flash_redirect(
+            &state,
+            session.session_id,
+            "Verify your email address before registering snakes in tournaments.".into(),
+            session::FLASH_TYPE_ERROR,
+            &detail_url,
+        )
+        .await;
+    }
+
     // One transaction for the whole handler: lock the tournament row, then
     // run every check (visibility, registration matrix, dupe, per-user and
     // total caps) against the locked row before inserting.
@@ -2162,6 +2184,17 @@ pub async fn start_tournament(
 
     let detail_url = format!("/tournaments/{tournament_id}");
 
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        return flash_redirect(
+            &state,
+            session.session_id,
+            "Verify your email address before starting tournaments.".into(),
+            session::FLASH_TYPE_ERROR,
+            &detail_url,
+        )
+        .await;
+    }
+
     match start_tournament_in_tx(&mut tx, &t).await? {
         Err(message) => {
             // Dropping the transaction rolls it back.
@@ -2214,6 +2247,17 @@ pub async fn run_round(
     }
 
     let detail_url = format!("/tournaments/{tournament_id}");
+
+    if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
+        return flash_redirect(
+            &state,
+            session.session_id,
+            "Verify your email address before running rounds of tournaments.".into(),
+            session::FLASH_TYPE_ERROR,
+            &detail_url,
+        )
+        .await;
+    }
 
     if t.status != TournamentStatus::InProgress {
         return flash_redirect(

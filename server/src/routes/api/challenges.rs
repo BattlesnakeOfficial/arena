@@ -121,6 +121,10 @@ pub(crate) async fn start_challenge_response(
             StatusCode::BAD_REQUEST,
             "Invalid tier for this challenge".to_string(),
         )),
+        StartOutcome::EmailVerificationRequired => Err((
+            StatusCode::FORBIDDEN,
+            "Verify your email address before creating games.".to_string(),
+        )),
         StartOutcome::SnakeUnavailable => Err((
             StatusCode::BAD_REQUEST,
             "Snake not found or not accessible".to_string(),

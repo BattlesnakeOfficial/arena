@@ -158,6 +158,21 @@ pub async fn create_game(
     // account's game-creation budget. Snake selection is account-wide —
     // any of the user's snakes, whatever the token's access.
     auth.require(Permission::GamesCreate)?;
+    if crate::models::user::needs_email_verification(&state.db, auth.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to check email-verification gate: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create game".to_string(),
+            )
+        })?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Verify your email address before creating games.".to_string(),
+        ));
+    }
 
     // Rate limit game creation per account (shared with the web flow).
     // The attempt is recorded before the check so concurrent requests see
@@ -223,6 +238,14 @@ pub async fn create_game(
     let game = game::create_game_with_snakes_for_user(&state.db, create_request, auth.user_id)
         .await
         .map_err(|e| {
+            if e.downcast_ref::<game::EmailVerificationRequired>()
+                .is_some()
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Verify your email address before creating games.".to_string(),
+                );
+            }
             if e.downcast_ref::<game::InaccessibleBattlesnake>().is_some() {
                 return (
                     StatusCode::BAD_REQUEST,
