@@ -11,8 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::scoring::weng_lin::{DYNAMICS_FACTOR, rating_config};
+
 use super::types::{
-    BETA, ComputedDigest, DiscordPicks, Ladder, Pick, SECTION_DISPLAY_ORDER, Section, SectionItem,
+    ComputedDigest, DiscordPicks, Ladder, Pick, SECTION_DISPLAY_ORDER, Section, SectionItem,
     SectionKind, SectionScope, ThroneChange, WindowData, WindowGame, WindowSnake,
 };
 
@@ -1256,10 +1258,12 @@ fn ops_footnote_section(ladder: &Ladder, games: &[&WindowGame]) -> Section {
 // ---------------------------------------------------------------- calibration
 
 fn calibration_section(duel_k: f64, four_snake_k: f64) -> Section {
+    let beta = rating_config().beta;
     let mut section = Section::empty(SectionKind::Calibration, None);
     section.summary = format!(
         "Upset odds are P(first place) from each snake's pre-game rating \
-         (Weng-Lin mu/sigma, beta {BETA:.3}, Plackett-Luce), sharpened by a \
+         (Weng-Lin mu/sigma, sigma widened by the per-game tau \
+         {DYNAMICS_FACTOR:.2}, beta {beta:.3}, Plackett-Luce), sharpened by a \
          factor k fit to this week's results: k = {duel_k:.2} for duels, \
          {four_snake_k:.2} for 4-snake games."
     );
@@ -1613,6 +1617,56 @@ mod tests {
         let b = snake(2, "B", 2, 20.0);
         let g = game(0, 0, vec![a, b]);
         assert!(g.win_probs(2.0)[1] < g.win_probs(1.0)[1]);
+    }
+
+    /// Hand-computed Plackett-Luce P(first) with the given per-game τ, using
+    /// literal model numbers (β = 25/6) independent of the production
+    /// constants, so a drift in either side fails the pin below.
+    fn reference_win_probs(snakes: &[(f64, f64)], tau: f64, k: f64) -> Vec<f64> {
+        let beta = 25.0_f64 / 6.0;
+        let c = snakes
+            .iter()
+            .map(|(_, sigma)| sigma * sigma + tau * tau + beta * beta)
+            .sum::<f64>()
+            .sqrt()
+            / k;
+        let weights: Vec<f64> = snakes.iter().map(|(mu, _)| (mu / c).exp()).collect();
+        let z: f64 = weights.iter().sum();
+        weights.iter().map(|w| w / z).collect()
+    }
+
+    #[test]
+    fn win_probs_use_the_rating_updates_pre_game_sigma() {
+        // Low stored σ (a σ of 0 is pure τ) makes the dynamics bump a large
+        // share of each snake's uncertainty. A large k shrinks c so the
+        // probabilities are sensitive to it.
+        let inputs = [(30.0, 0.1), (20.0, 0.0), (25.0, 0.3), (22.0, 0.05)];
+        let snakes = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, &(mu, sigma))| {
+                let mut s = snake(i as u8 + 1, "S", i as i32 + 1, mu);
+                s.sigma_before = sigma;
+                s
+            })
+            .collect();
+        let g = game(0, 0, snakes);
+        let k = 4.0;
+
+        let expected = reference_win_probs(&inputs, 0.05, k);
+        let without_tau = reference_win_probs(&inputs, 0.0, k);
+        let actual = g.win_probs(k);
+        for ((a, e), old) in actual.iter().zip(&expected).zip(&without_tau) {
+            assert!((a - e).abs() < 1e-12, "win_probs {a} != model {e}");
+            // The pre-τ formula is distinguishable at this tolerance, so this
+            // test fails if win_probs reads the stored σ uninflated.
+            assert!((a - old).abs() > 1e-8, "{a} indistinguishable from {old}");
+        }
+        // The per-snake σ is exactly the one the rating update feeds the model.
+        for &(_, sigma) in &inputs {
+            let effective = crate::scoring::weng_lin::pre_game_sigma(sigma);
+            assert!((effective - (sigma * sigma + 0.05 * 0.05_f64).sqrt()).abs() < 1e-15);
+        }
     }
 
     // ------------------------------------------------------------ upsets

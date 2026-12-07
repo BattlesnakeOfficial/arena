@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use uuid::Uuid;
 
-/// skillratings-style beta used by the arena rating system.
-pub const BETA: f64 = 25.0 / 6.0;
+use crate::scoring::weng_lin::{pre_game_sigma, rating_config};
 
 /// Canonical display order for the public ladders (prototype `LADDER_ORDER`).
 /// Display ordering only — the Duels ladder is identified by
@@ -196,12 +195,15 @@ impl WindowGame {
 
     /// Pre-game P(first place) per snake: Plackett-Luce over `mu_before`
     /// with `c = sqrt(Σ(σ² + β²)) / k`, softmax max-shifted. Aligned with
-    /// `self.snakes`.
+    /// `self.snakes`. σ is the effective pre-game uncertainty the rating
+    /// update feeds the model ([`pre_game_sigma`]: stored `sigma_before`
+    /// inflated by the dynamics factor τ), and β is the rating config's.
     pub fn win_probs(&self, k: f64) -> Vec<f64> {
+        let beta = rating_config().beta;
         let c = (self
             .snakes
             .iter()
-            .map(|s| s.sigma_before * s.sigma_before + BETA * BETA)
+            .map(|s| pre_game_sigma(s.sigma_before).powi(2) + beta.powi(2))
             .sum::<f64>())
         .sqrt()
             / k;
