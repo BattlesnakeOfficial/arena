@@ -421,8 +421,10 @@ fn fixture_mode(game_type: &str) -> engine_core::GameMode {
 /// board — Go's CLI order), then `advance_map_turn` (the game type's
 /// engine stages, the map's post hook, the increment). One snake gets
 /// the CLI's `AllSnakesDead` override so `stop_reason` matches the
-/// generator's `GameOverSolo` check. Returns the frames (the boards
-/// after every turn, frame 0 the setup output) and the stop reason
+/// generator's `GameOverSolo` check. Returns the frames (each the
+/// board after a turn plus the moves issued to produce it — frame 0
+/// is the setup output with no moves, the same `DriverFrame` shape
+/// `run_map_driver` records) and the stop reason
 /// (`"game_over"` | `"turn_limit"`).
 fn run_engine_map_game(
     map: &'static dyn GameMap,
@@ -432,7 +434,7 @@ fn run_engine_map_game(
     snake_ids: &[String],
     settings: &MapSettings,
     turns: i32,
-) -> Result<(Vec<BoardState>, &'static str), String> {
+) -> Result<(Vec<DriverFrame>, &'static str), String> {
     let snakes: Vec<engine_core::InitialSnake> = snake_ids
         .iter()
         .map(|id| engine_core::InitialSnake {
@@ -454,7 +456,10 @@ fn run_engine_map_game(
         game.meta.game_over_rule = engine_core::GameOverRule::AllSnakesDead;
     }
 
-    let mut frames = vec![game.board.clone()];
+    let mut frames = vec![DriverFrame {
+        board: game.board.clone(),
+        moves: vec![],
+    }];
     // The generator's stop order: the turn cap first (its `for` condition
     // runs before the game-over check), then the game over — a board
     // that becomes over exactly at the cap records `"turn_limit"`
@@ -469,13 +474,17 @@ fn run_engine_map_game(
         }
         engine_core::pre_update_map_turn(&mut game, map, settings)
             .map_err(|e| format!("pre_update_map_turn: {e:#}"))?;
-        let moves: Vec<(String, Direction)> = scripted_moves(&game.board, mode)
-            .into_iter()
-            .map(|m| (m.id, m.direction))
+        let scripted = scripted_moves(&game.board, mode);
+        let moves: Vec<(String, Direction)> = scripted
+            .iter()
+            .map(|m| (m.id.clone(), m.direction))
             .collect();
         engine_core::advance_map_turn(&mut game, &moves, map, settings)
             .map_err(|e| format!("advance_map_turn: {e:#}"))?;
-        frames.push(game.board.clone());
+        frames.push(DriverFrame {
+            board: game.board.clone(),
+            moves: scripted,
+        });
     }
     Ok((frames, stopped))
 }
@@ -765,14 +774,14 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
     // loop never runs a move round). Game fixtures route by game type
     // (DEV-2814): standard keeps the map-level driver; every other
     // Go game type runs `run_engine_map_game` (create_map_game +
-    // advance_map_turn, the CLI's path) with the mode-aware script, and
-    // the frame's moves are recomputed from the PREVIOUS frame's board
-    // — no registered map's pre hook touches snakes, so the walk's
-    // inputs are the pre-hook board and the recorded frame alike —
-    // which is mismatch detector (b): the recomputed moves must equal
-    // the fixture's recorded moves (the Go generator's walk), so a
-    // Go/Rust walk drift fails on the frame and snake that diverged,
-    // before the boards are compared.
+    // advance_map_turn, the CLI's path) with the mode-aware script.
+    // Both drivers record the moves they actually issued — on the
+    // engine path those are computed from the post-pre-hook board
+    // (Go's CLI order), so a future snake-touching pre hook can never
+    // fork the two sides. That is mismatch detector (b): the issued
+    // moves must equal the fixture's recorded moves (the Go
+    // generator's walk), so a Go/Rust walk drift fails on the frame
+    // and snake that diverged, before the boards are compared.
     let (frames, stopped): (Vec<DriverFrame>, &str) = if fixture.hooks_only {
         let (boards, s) = run_map_hooks_only(
             map,
@@ -805,27 +814,16 @@ fn driver_matches_fixture(fixture: &FixtureJson) -> Vec<String> {
         )
         .unwrap_or_else(|e| panic!("driver failed: {e}"))
     } else {
-        let mode = fixture_mode(&fixture.game_type);
-        let (boards, s) = run_engine_map_game(
+        run_engine_map_game(
             map,
-            mode,
+            fixture_mode(&fixture.game_type),
             fixture.width,
             fixture.height,
             &fixture.snakes,
             &settings,
             fixture.turns,
         )
-        .unwrap_or_else(|e| panic!("game-type driver failed: {e}"));
-        let mut engine_frames: Vec<DriverFrame> = Vec::with_capacity(boards.len());
-        for (i, board) in boards.into_iter().enumerate() {
-            let moves = if i == 0 {
-                vec![]
-            } else {
-                scripted_moves(&engine_frames[i - 1].board, mode)
-            };
-            engine_frames.push(DriverFrame { board, moves });
-        }
-        (engine_frames, s)
+        .unwrap_or_else(|e| panic!("game-type driver failed: {e}"))
     };
     let selected: Vec<(i32, &BoardState, &[SnakeMove])> = frames
         .iter()
@@ -5033,7 +5031,7 @@ fn run_engine_map_loop(
         settings,
         turns,
     )
-    .map(|(frames, _)| frames)
+    .map(|(frames, _)| frames.into_iter().map(|f| f.board).collect())
 }
 
 /// A test-only map with real per-turn hooks (never registered): the pre
