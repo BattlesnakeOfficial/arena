@@ -14,7 +14,20 @@ use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 /// The 2026-10-11 production replay selected 0.05: Standard pairwise log-loss
 /// improved from 0.5606 to 0.5520, with improvements on Duels and Royale too.
 /// Recurring four-snake play approaches an equilibrium σ of about 0.96.
-const DYNAMICS_FACTOR: f64 = 0.05;
+pub const DYNAMICS_FACTOR: f64 = 0.05;
+
+/// The Weng-Lin configuration (including β) every rating update uses.
+pub fn rating_config() -> WengLinConfig {
+    WengLinConfig::new()
+}
+
+/// The uncertainty a rating update actually feeds the model for a snake whose
+/// stored (pre-game) σ is `sigma`: σ inflated by [`DYNAMICS_FACTOR`]. Stored
+/// `sigma_before` values are the un-inflated σ, so anything that models a
+/// pre-game prediction must go through this.
+pub fn pre_game_sigma(sigma: f64) -> f64 {
+    (sigma.powi(2) + DYNAMICS_FACTOR.powi(2)).sqrt()
+}
 
 /// Computed rating update for a single snake in a game.
 /// Separated from DB logic for testability.
@@ -37,14 +50,14 @@ pub struct RatingUpdate {
 pub fn calculate_rating_updates(
     entries_with_placements: &[(LeaderboardEntry, i32)],
 ) -> Vec<RatingUpdate> {
-    let config = WengLinConfig::new();
+    let config = rating_config();
 
     let ratings: Vec<Vec<WengLinRating>> = entries_with_placements
         .iter()
         .map(|(entry, _)| {
             vec![WengLinRating {
                 rating: entry.mu,
-                uncertainty: (entry.sigma.powi(2) + DYNAMICS_FACTOR.powi(2)).sqrt(),
+                uncertainty: pre_game_sigma(entry.sigma),
             }]
         })
         .collect();
