@@ -4,6 +4,27 @@
 use super::login::is_resumable_post_login_path;
 
 #[test]
+fn notification_email_confirm_is_resumable_only_exactly() {
+    assert!(is_resumable_post_login_path(
+        "/settings/notification-email/confirm"
+    ));
+    assert!(is_resumable_post_login_path(
+        "/settings/notification-email/confirm?token=abc"
+    ));
+
+    for path in [
+        "/settings/notification-email",
+        "/settings/notification-email/confirmx",
+        "/settings/notification-email/confirm/extra",
+        "/settings/notification-email/confirm/../admin",
+        "//evil.com/settings/notification-email/confirm?token=x",
+        "https://evil.com/settings/notification-email/confirm?token=x",
+    ] {
+        assert!(!is_resumable_post_login_path(path), "{path}");
+    }
+}
+
+#[test]
 fn tournament_pages_are_resumable_but_nothing_else_under_tournaments() {
     let id = uuid::Uuid::new_v4();
     assert!(is_resumable_post_login_path(&format!("/tournaments/{id}")));

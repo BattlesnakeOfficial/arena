@@ -1,6 +1,6 @@
 use axum::{
     Form,
-    extract::{Path, Query, RawForm, State},
+    extract::{Path, Query, RawForm, RawQuery, State},
     http::{StatusCode, header},
     response::{IntoResponse, Redirect},
 };
@@ -16,9 +16,10 @@ use crate::{
     models::imported_account,
     models::notification_email::{self, ConfirmationRequestResult, valid_mailbox},
     models::oauth,
+    models::session,
     models::user::{SITE_THEMES, THEATER_THEMES, update_theme_preferences},
     notifications::{self, NotificationChannel, NotificationKind},
-    routes::auth::{CurrentUser, OptionalUser},
+    routes::auth::{CurrentSession, CurrentUser},
     state::AppState,
 };
 
@@ -145,11 +146,27 @@ pub struct ConfirmationToken {
     token: String,
 }
 
+pub(crate) const NOTIFICATION_EMAIL_CONFIRM_PATH: &str = "/settings/notification-email/confirm";
+
 pub async fn confirm_notification_email_page(
-    OptionalUser(user): OptionalUser,
+    State(state): State<AppState>,
+    CurrentSession { session, user }: CurrentSession,
     page_factory: PageFactory,
+    RawQuery(raw_query): RawQuery,
     Query(query): Query<ConfirmationToken>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
+    // Remember the emailed link for sign-in on another browser (DEV-2971).
+    // The POST still binds the token to the requesting user.
+    if user.is_none() {
+        let path_and_query = match raw_query.as_deref() {
+            Some(query) => format!("{NOTIFICATION_EMAIL_CONFIRM_PATH}?{query}"),
+            None => NOTIFICATION_EMAIL_CONFIRM_PATH.to_string(),
+        };
+        session::set_post_login_redirect(&state.db, session.session_id, path_and_query)
+            .await
+            .wrap_err("Failed to store post-login redirect")?;
+    }
+
     Ok(page_factory.create_page("Confirm notification email".into(), Box::new(html! {
         div class="form-page" style="font-size: 16px; max-width: 375px; overflow-wrap: anywhere" {
             h1 { "Confirm notification email" }
@@ -160,8 +177,8 @@ pub async fn confirm_notification_email_page(
                     button type="submit" class="btn solid" style="min-height: 44px; font-size: 16px" { "Confirm email" }
                 }
             } @else {
-                p { "Sign in to the same Battlesnake account that requested this change, then reopen the link from your email." }
-                a href="/login" class="btn" style="min-height: 44px; font-size: 16px" { "Sign in" }
+                p { "Sign in to the same Battlesnake account that requested this change to finish confirming this email." }
+                a href="/login?resume=true" class="btn" style="min-height: 44px; font-size: 16px" { "Sign in" }
             }
         }
     })))
@@ -787,6 +804,75 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
+    async fn confirm_page_stores_post_login_redirect_only_when_signed_out(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        use crate::routes::test_support::{create_user_session, signed_session_cookie};
+
+        let state = AppState::test_from_pool(pool.clone());
+        let session_id = create_user_session(&pool, 1674094, false).await;
+        let cookie = format!(
+            "{}={}",
+            session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session_id)
+        );
+        session::set_post_login_redirect(&pool, session_id, "/welcome-back".to_string()).await?;
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+        let confirm_url = "/settings/notification-email/confirm?token=secret";
+        let response = request(&app, Some(&cookie), Method::GET, confirm_url, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(html.contains("name=\"token\""));
+        assert!(!html.contains("to finish confirming this email"));
+        let redirect = sqlx::query_scalar!(
+            r#"SELECT post_login_redirect AS "redirect?" FROM sessions WHERE session_id = $1"#,
+            session_id
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(redirect.as_deref(), Some("/welcome-back"));
+
+        let session_id = session::create_session(&pool).await?.session_id;
+        let cookie = format!(
+            "{}={}",
+            session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session_id)
+        );
+        let response = request(&app, Some(&cookie), Method::GET, confirm_url, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(html.contains("to finish confirming this email"));
+        assert!(html.contains("href=\"/login?resume=true\""));
+        assert!(!html.contains("name=\"token\""));
+        assert!(!html.contains("secret"));
+        let redirect = sqlx::query_scalar!(
+            r#"SELECT post_login_redirect AS "redirect?" FROM sessions WHERE session_id = $1"#,
+            session_id
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(redirect.as_deref(), Some(confirm_url));
+
+        // Preserve the raw query, including encoding and additional parameters.
+        let confirm_url = "/settings/notification-email/confirm?token=%73ecret&source=email";
+        let response = request(&app, Some(&cookie), Method::GET, confirm_url, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(html.contains("href=\"/login?resume=true\""));
+        assert!(!html.contains("secret"));
+        let redirect = sqlx::query_scalar!(
+            r#"SELECT post_login_redirect AS "redirect?" FROM sessions WHERE session_id = $1"#,
+            session_id
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(redirect.as_deref(), Some(confirm_url));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
     async fn notification_email_routes_require_auth_and_expose_pending_state(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -823,7 +909,7 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
-        assert!(html.contains("reopen the link"));
+        assert!(html.contains("to finish confirming this email"));
         assert!(!html.contains("secret"));
         let response = request(
             &app,
