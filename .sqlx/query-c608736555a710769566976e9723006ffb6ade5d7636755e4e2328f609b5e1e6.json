@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP FUNCTION battlesnakes_insert_boom()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c608736555a710769566976e9723006ffb6ade5d7636755e4e2328f609b5e1e6"
+}

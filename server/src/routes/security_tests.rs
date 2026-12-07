@@ -467,3 +467,382 @@ async fn revoke_last_method_is_refused_on_the_page(pool: PgPool) {
         Some("You can't remove your last login method — add another passkey first.")
     );
 }
+
+/// DEV-2853: a successful add enqueues the SecurityPasskeyAdded notice
+/// atomically with the insert; a user with no verified email gets the
+/// action but no notification (nothing to send to).
+#[sqlx::test(migrations = "../migrations")]
+async fn register_finish_notifies_added_passkey(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let mut authenticator = authenticator();
+    let session_id = create_user_session(fx.db(), 2_851_220, false).await;
+    let user_id = user_of_session(fx.db(), session_id).await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "notified@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+
+    fx.register(session_id, &mut authenticator, "Laptop Key")
+        .await;
+
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_passkey_added'",
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.recipient_override.as_deref(),
+        Some("notified@example.com")
+    );
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("Laptop Key")),
+        "{:?}",
+        row.text
+    );
+
+    // No verified email: the add still succeeds, no notification row.
+    let bare_session = create_native_user_session(fx.db(), "no-notice").await;
+    let bare_user = user_of_session(fx.db(), bare_session).await;
+    fx.register(bare_session, &mut authenticator, "Bare Key")
+        .await;
+    let bare_rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_passkey_added'"#,
+        bare_user,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(bare_rows, 0);
+    assert_eq!(
+        passkey_count(fx.db(), bare_user).await,
+        1,
+        "the add itself succeeded"
+    );
+}
+
+/// DEV-2853: revoking one of several passkeys enqueues the
+/// SecurityPasskeyRemoved notice; a refused last-method revoke changes
+/// nothing and notifies nothing.
+#[sqlx::test(migrations = "../migrations")]
+async fn revoke_notifies_removed_passkey(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice").await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "revoke-notify@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    let first = seed_passkey(fx.db(), user_id, "cred-notice-a", "First").await;
+    let second = seed_passkey(fx.db(), user_id, "cred-notice-b", "Second").await;
+
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{second}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_back_to_security(&response);
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_passkey_removed'",
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.recipient_override.as_deref(),
+        Some("revoke-notify@example.com")
+    );
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("Second")),
+        "{:?}",
+        row.text
+    );
+
+    // The refused last-method revoke (nothing changed) notifies nothing.
+    sqlx::query!("DELETE FROM notifications WHERE user_id = $1", user_id)
+        .execute(fx.db())
+        .await
+        .unwrap();
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{first}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_back_to_security(&response);
+    assert!(passkey_name(fx.db(), first).await.is_some());
+    let rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_passkey_removed'"#,
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// DEV-2853: the removed-passkey notice is best-effort — a failure to
+/// record it (here: the jobs table refuses the enqueue) must not turn the
+/// revoke into a 500; the row is gone and the success flash renders.
+#[sqlx::test(migrations = "../migrations")]
+async fn revoke_notice_failure_does_not_block_the_revoke(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice-fail").await;
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "revoke-fail@example.com",
+    )
+    .execute(fx.db())
+    .await
+    .unwrap();
+    let first = seed_passkey(fx.db(), user_id, "cred-fail-a", "First").await;
+    let second = seed_passkey(fx.db(), user_id, "cred-fail-b", "Second").await;
+    sqlx::query!("ALTER TABLE jobs ADD CONSTRAINT reject_notification_job CHECK (name <> 'SendNotificationEmailJob')")
+        .execute(fx.db())
+        .await
+        .unwrap();
+
+    let response = fx
+        .post_form(
+            &format!("/settings/security/passkeys/{second}/revoke"),
+            session_id,
+            &[],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/settings/security");
+    // The revoke itself succeeded.
+    assert!(passkey_name(fx.db(), second).await.is_none());
+    assert!(passkey_name(fx.db(), first).await.is_some());
+    // The notice is absent (and no notification row leaked).
+    let rows: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1"#,
+        user_id,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
+
+async fn identity_row(pool: &PgPool, user_id: Uuid, github_id: i64) {
+    sqlx::query!(
+        "INSERT INTO github_identities (user_id, github_id, github_login) VALUES ($1, $2, $3)",
+        user_id,
+        github_id,
+        format!("gh-{github_id}"),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn unlink_email(pool: &PgPool, user_id: Uuid) {
+    sqlx::query!(
+        "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+        user_id,
+        "unlink@example.com"
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn unlink_notice_count(pool: &PgPool, user_id: Uuid) -> i64 {
+    sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1 AND kind = 'security_github_unlinked'"#, user_id)
+        .fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn security_page_shows_link_github_when_no_identity(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (_, sid) = identityless_user_session(fx.db(), "link-page").await;
+    let response = fx.get("/settings/security", sid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_string(response).await;
+    assert!(
+        body.contains(r#"action="/settings/security/github/link""#),
+        "{body}"
+    );
+    assert!(body.contains("Link GitHub"), "{body}");
+    assert!(!body.contains("Unlink GitHub"), "{body}");
+    assert!(body.contains(r#"<form method="post" style="margin-top: 12px;" action="/settings/security/github/link""#), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn security_page_shows_unlink_when_identity_linked(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let sid = create_user_session(fx.db(), 285421, false).await;
+    let response = fx.get("/settings/security", sid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_string(response).await;
+    assert!(
+        body.contains(r#"action="/settings/security/github/unlink""#),
+        "{body}"
+    );
+    assert!(body.contains("Unlink GitHub"), "{body}");
+    assert!(
+        !body.contains(r#"action="/settings/security/github/link""#),
+        "{body}"
+    );
+    assert!(body.contains("separate account"), "{body}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_unlink_route_round_trip(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (uid, sid) = identityless_user_session(fx.db(), "unlink").await;
+    identity_row(fx.db(), uid, 285422).await;
+    seed_passkey(fx.db(), uid, "unlink-key", "Key").await;
+    unlink_email(fx.db(), uid).await;
+    let response = fx
+        .post_form("/settings/security/github/unlink", sid, &[])
+        .await;
+    assert_back_to_security(&response);
+    assert!(
+        crate::models::github_identity::get_by_user_id(fx.db(), uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(passkey_count(fx.db(), uid).await, 1);
+    let flash = fx.flash(sid).await.unwrap();
+    assert!(flash.contains("GitHub unlinked"), "{flash}");
+    assert!(!flash.contains("last login method"), "{flash}");
+    let row = sqlx::query!(
+        "SELECT e.text, e.recipient_override
+         FROM notifications n JOIN notification_emails e USING (notification_id)
+         WHERE n.user_id = $1 AND n.kind = 'security_github_unlinked'",
+        uid,
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.recipient_override.as_deref(),
+        Some("unlink@example.com")
+    );
+    assert!(
+        row.text
+            .as_deref()
+            .is_some_and(|text| text.contains("@gh-285422")),
+        "{:?}",
+        row.text
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_unlink_route_refuses_the_last_method(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (uid, sid) = identityless_user_session(fx.db(), "unlink-last").await;
+    identity_row(fx.db(), uid, 285423).await;
+    unlink_email(fx.db(), uid).await;
+    let response = fx
+        .post_form("/settings/security/github/unlink", sid, &[])
+        .await;
+    assert_back_to_security(&response);
+    assert!(
+        crate::models::github_identity::get_by_user_id(fx.db(), uid)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let flash = fx.flash(sid).await.unwrap();
+    assert!(flash.contains("last login method"), "{flash}");
+    assert!(!flash.contains("GitHub unlinked"), "{flash}");
+    assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_unlink_route_refuses_without_a_verified_email(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (uid, sid) = identityless_user_session(fx.db(), "unlink-email").await;
+    identity_row(fx.db(), uid, 285424).await;
+    seed_passkey(fx.db(), uid, "email-key", "Key").await;
+    let response = fx
+        .post_form("/settings/security/github/unlink", sid, &[])
+        .await;
+    assert_back_to_security(&response);
+    assert!(
+        crate::models::github_identity::get_by_user_id(fx.db(), uid)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let flash = fx.flash(sid).await.unwrap();
+    assert!(flash.contains("verified email"), "{flash}");
+    assert!(!flash.contains("last login method"), "{flash}");
+    assert!(!flash.contains("GitHub unlinked"), "{flash}");
+    assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_unlink_route_not_found_when_not_linked(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (uid, sid) = identityless_user_session(fx.db(), "unlink-missing").await;
+    seed_passkey(fx.db(), uid, "missing-key", "Key").await;
+    unlink_email(fx.db(), uid).await;
+    let response = fx
+        .post_form("/settings/security/github/unlink", sid, &[])
+        .await;
+    assert_back_to_security(&response);
+    let flash = fx.flash(sid).await.unwrap();
+    assert!(flash.contains("isn't linked"), "{flash}");
+    assert!(!flash.contains("GitHub unlinked"), "{flash}");
+    assert_eq!(passkey_count(fx.db(), uid).await, 1);
+    assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn github_unlink_notice_failure_does_not_block_the_unlink(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let (uid, sid) = identityless_user_session(fx.db(), "unlink-notice-failure").await;
+    identity_row(fx.db(), uid, 285426).await;
+    seed_passkey(fx.db(), uid, "failure-key", "Key").await;
+    unlink_email(fx.db(), uid).await;
+    sqlx::query!("ALTER TABLE jobs ADD CONSTRAINT reject_notification_job CHECK (name <> 'SendNotificationEmailJob')")
+        .execute(fx.db()).await.unwrap();
+    let response = fx
+        .post_form("/settings/security/github/unlink", sid, &[])
+        .await;
+    assert_back_to_security(&response);
+    assert!(
+        crate::models::github_identity::get_by_user_id(fx.db(), uid)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(passkey_count(fx.db(), uid).await, 1);
+    let flash = fx.flash(sid).await.unwrap();
+    assert!(flash.contains("GitHub unlinked"), "{flash}");
+    assert!(!flash.contains("last login method"), "{flash}");
+    let notices = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM notifications WHERE user_id = $1"#,
+        uid
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(notices, 0);
+}

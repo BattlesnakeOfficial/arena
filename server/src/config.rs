@@ -289,6 +289,9 @@ pub struct AppConfig {
     /// across all purposes (BS-7e38). Play's safety net against logic bugs
     /// and user-triggerable email abuse.
     pub email_per_recipient_hourly_limit: i64,
+    /// Global hourly budget for each of signup and recovery starts. Postgres
+    /// enforces this across instances even if XFF cannot be trusted.
+    pub signup_global_max_per_hour: i64,
 
     // Runtime / telemetry
     pub tokio_worker_multiplier: usize,
@@ -505,6 +508,7 @@ impl AppConfig {
             ladder_start_deadline_secs: ladder_start_deadline(
                 std::env::var("LADDER_START_DEADLINE_SECS").ok().as_deref(),
             ),
+            signup_global_max_per_hour: parse_env("SIGNUP_GLOBAL_MAX_PER_HOUR", 600).max(1),
             email_per_recipient_hourly_limit: parse_env("EMAIL_PER_RECIPIENT_HOURLY_LIMIT", 5)
                 .max(1),
 
@@ -569,6 +573,7 @@ impl AppConfig {
             turn_retention_days: 30,
             ladder_start_deadline_secs: 480,
             email_per_recipient_hourly_limit: 5,
+            signup_global_max_per_hour: 600,
             home_feed_cache_secs: 0,
             stats_cache_secs: 0,
             archive_cache_max_bytes: crate::archive::DEFAULT_ARCHIVE_CACHE_MAX_BYTES,

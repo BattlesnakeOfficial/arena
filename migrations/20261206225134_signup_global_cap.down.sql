@@ -1,0 +1,3 @@
+DROP TABLE global_cap_alerts;
+DROP INDEX recovery_attempts_attempted_at_idx;
+DROP INDEX signup_attempts_attempted_at_idx;

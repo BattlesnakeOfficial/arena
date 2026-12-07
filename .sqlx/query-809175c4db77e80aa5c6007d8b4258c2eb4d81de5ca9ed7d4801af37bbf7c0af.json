@@ -1,0 +1,148 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            s.session_id,\n            s.user_id,\n            s.github_oauth_state,\n            s.flash_message,\n            s.flash_type,\n            s.is_cli_auth,\n            s.github_link_intent,\n            s.created_at,\n            s.updated_at,\n            s.expires_at,\n            u.user_id as \"user_user_id?\",\n            u.username as \"username?\",\n            gi.github_avatar_url as \"avatar_url?\",\n            u.display_name as \"display_name?\",\n            u.pronouns as \"pronouns?\",\n            u.country as \"country?\",\n            u.backstory as \"backstory?\",\n            u.is_admin as \"is_admin?\",\n            u.site_theme as \"site_theme?\",\n            u.theater_theme as \"theater_theme?\",\n            u.created_at as \"user_created_at?\",\n            u.updated_at as \"user_updated_at?\"\n        FROM sessions s\n        LEFT JOIN users u ON s.user_id = u.user_id\n        LEFT JOIN github_identities gi ON gi.user_id = u.user_id\n        WHERE\n            s.session_id = $1\n            AND s.expires_at > NOW()\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "github_oauth_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "flash_message",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "flash_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_cli_auth",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "github_link_intent",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "user_user_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 11,
+        "name": "username?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "avatar_url?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "display_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "pronouns?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "country?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "backstory?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "is_admin?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 18,
+        "name": "site_theme?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 19,
+        "name": "theater_theme?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "user_created_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 21,
+        "name": "user_updated_at?",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "809175c4db77e80aa5c6007d8b4258c2eb4d81de5ca9ed7d4801af37bbf7c0af"
+}

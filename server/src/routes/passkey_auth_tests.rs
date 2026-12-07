@@ -40,7 +40,10 @@ pub(super) struct Fx {
 
 impl Fx {
     pub fn new(pool: PgPool) -> Self {
-        let state = AppState::test_from_pool(pool);
+        Self::with_state(AppState::test_from_pool(pool))
+    }
+
+    pub fn with_state(state: AppState) -> Self {
         let app = crate::routes::routes(state.clone())
             .expect("asset router")
             .into_router();
@@ -946,6 +949,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     assert!(body.contains(r#" defer></script>"#), "{body}");
     assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
+    assert!(body.contains(r#"href="/recover""#), "{body}");
     assert!(body.contains(r#"data-cli="false""#), "{body}");
 
     let response = fx.get_anonymous("/login?cli=true&resume=true").await;

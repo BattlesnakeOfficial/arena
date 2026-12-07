@@ -1,9 +1,14 @@
 //! Per-recipient email send bookkeeping (BS-7e38).
 //!
 //! Play's safety net, ported: production sends share a per-recipient hourly
-//! budget. Admin test sends have a separate budget. This is the backstop
+//! budget, split into lanes — admin test sends, security notices (every
+//! `security_*` purpose), and everything else. This is the backstop
 //! against both logic bugs (a looping job) and abuse (a user-triggerable
-//! flow pointed at someone else's inbox).
+//! flow pointed at someone else's inbox) without letting that abuse
+//! silence security notices: security emails only fire after an
+//! authenticated change or a redeemed token, so anonymous-triggerable
+//! volume (recovery links, game notifications) can never fill the
+//! security lane.
 
 use color_eyre::eyre::Context as _;
 use sqlx::PgConnection;
@@ -12,6 +17,11 @@ pub const ADMIN_TEST_PURPOSE: &str = "admin_test";
 
 /// Record an attempted send and return how many attempts have targeted this
 /// recipient (case-insensitive) in this lane's trailing hour, including this one.
+///
+/// Lanes: `admin_test` (ADMIN_TEST_PURPOSE), security notices (every
+/// `security_*` purpose), and everything else. Same limit value applies to
+/// every lane; a full default lane can never suppress a security notice and
+/// vice versa.
 ///
 /// Record-before-check, like `claim_attempts`: concurrent sends each insert
 /// first and therefore see each other, and a suppressed send still spends
@@ -36,12 +46,20 @@ pub async fn record_and_count_recent_sends(
     .await
     .wrap_err("Failed to record email send")?;
 
+    // The lane of a row is: admin_test, security (`security_*` purposes),
+    // or default. A row counts toward this send only when its lane equals
+    // this send's lane.
     let count = sqlx::query_scalar!(
         r#"SELECT COUNT(*) as "count!"
          FROM email_log
          WHERE lower(recipient) = lower($1)
            AND sent_at > NOW() - INTERVAL '1 hour'
-           AND (purpose = 'admin_test') = ($2::text = 'admin_test')"#,
+           AND (CASE WHEN purpose = 'admin_test' THEN 1
+                     WHEN purpose LIKE 'security\_%' THEN 2
+                     ELSE 0 END)
+             = (CASE WHEN $2::text = 'admin_test' THEN 1
+                     WHEN $2::text LIKE 'security\_%' THEN 2
+                     ELSE 0 END)"#,
         recipient,
         purpose,
     )
@@ -134,6 +152,64 @@ mod tests {
         assert_eq!(
             record_and_count_recent_sends(&mut tx, "a@example.com", "account_claimed").await?,
             5
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn security_notices_have_their_own_lane(pool: PgPool) -> cja::Result<()> {
+        let mut tx = pool.begin().await?;
+        // Default-lane purposes (including anonymous-triggerable recovery
+        // links) share one budget.
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "passkey_recovery").await?,
+            1
+        );
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "A@example.com", "account_claimed").await?,
+            2
+        );
+        // Every security_* purpose shares its OWN lane.
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "security_recovery_used")
+                .await?,
+            1
+        );
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "A@example.com", "security_passkey_added")
+                .await?,
+            2
+        );
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "security_email_changed")
+                .await?,
+            3
+        );
+        // ...and they don't feed the default lane or admin_test's.
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "matchmaking_deactivated")
+                .await?,
+            3
+        );
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", ADMIN_TEST_PURPOSE).await?,
+            1
+        );
+        // The lane's window slides like every other.
+        sqlx::query!(
+            "UPDATE email_log SET sent_at = NOW() - INTERVAL '2 hours' WHERE purpose LIKE 'security\\_%'",
+        )
+        .execute(&mut *tx)
+        .await?;
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "security_recovery_used")
+                .await?,
+            1
+        );
+        assert_eq!(
+            record_and_count_recent_sends(&mut tx, "a@example.com", "matchmaking_deactivated")
+                .await?,
+            4
         );
         Ok(())
     }

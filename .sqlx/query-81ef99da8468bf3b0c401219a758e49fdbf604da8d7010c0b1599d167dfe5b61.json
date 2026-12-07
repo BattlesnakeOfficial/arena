@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, password_hash, is_email_verified)\n             VALUES ($1, $2, $3, $4, $5, true) RETURNING imported_account_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "imported_account_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "imported_accounts",
+            "name": "imported_account_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "81ef99da8468bf3b0c401219a758e49fdbf604da8d7010c0b1599d167dfe5b61"
+}

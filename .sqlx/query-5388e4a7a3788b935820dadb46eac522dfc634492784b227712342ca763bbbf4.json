@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.notification_id, e.recipient_override, e.recovery_user_id,\n                  (e.subject IS NULL AND e.text IS NULL AND e.html_body IS NULL) AS \"contentless!\",\n                  j.name\n         FROM notifications n\n         JOIN notification_emails e USING (notification_id)\n         JOIN jobs j ON j.payload->>'notification_id' = n.notification_id::text\n         WHERE n.kind = 'passkey_recovery'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "notification_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notifications",
+            "name": "notification_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "recipient_override",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recipient_override"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "recovery_user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notification_emails",
+            "name": "recovery_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "contentless!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "5388e4a7a3788b935820dadb46eac522dfc634492784b227712342ca763bbbf4"
+}

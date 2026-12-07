@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO global_cap_alerts (kind, window_start)\n         VALUES ($1, date_trunc('hour', NOW())) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5ec46899729d1fba829067d97aff4257eba63a243d18969caa3d0c26181dfc42"
+}

@@ -74,6 +74,8 @@ so this is a Corey step.
 
 ## Verification pre-cutover
 
+Once DEV-2910's ingress change is applied, the run.app URL is refused; debug through the LB host instead.
+
 The run.app frontend routes on Host itself, so `curl -H 'Host:
 engine.battlesnake.com' https://<run.app>` does **not** reach arena. Pin the
 load balancer address instead (136.110.251.85 is what arena.battlesnake.com

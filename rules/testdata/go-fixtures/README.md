@@ -17,10 +17,103 @@ cd rules/testdata/go-fixtures
 go run . -map <id> -width 11 -height 11 -snakes 2 -turns 30 -rand min -out ../maps/<map>_11x11_min.json
 ```
 
-Flags (all with the arena/CLI defaults): `-map` (standard), `-width`
-(11), `-height` (11), `-snakes` (2), `-turns` (30), `-rand` ("min"),
-`-foodSpawnChance` (15), `-minimumFood` (1), `-hazardDamagePerTurn`
-(14), `-shrinkEveryNTurns` (25), `-out` ("-" = stdout).
+Flags (all with the arena/CLI defaults): `-map` (standard), `-gametype`
+(standard), `-width` (11), `-height` (11), `-snakes` (2), `-turns` (30),
+`-rand` ("min"), `-foodSpawnChance` (15), `-minimumFood` (1),
+`-hazardDamagePerTurn` (14), `-shrinkEveryNTurns` (25), `-out` ("-" =
+stdout).
+
+`-gametype` (DEV-2814) is one of `standard`, `solo`, `royale`,
+`constrictor`, `wrapped`, `wrapped_constrictor` — anything else exits 1
+(the generator must never silently fall back the way Go's own
+`NamedRuleset` does), and a non-standard gametype with `-hooksOnly`
+exits 1 too (hooks-only runs no ruleset, so the flag would be ignored).
+The ruleset is built the way Go's CLI does it:
+`WithSettings(...).WithSolo(snakes < 2).NamedRuleset(-gametype)` — `-g
+solo` always uses the solo game-over stage, and a one-snake game of any
+type does too. The turn loop runs Go's `createNextBoardState` order:
+game-over check, map pre-update, moves (from the pre-updated board),
+ruleset, map post-update, `turn += 1`. The move script is mode-aware:
+standard/solo/royale keep the CYCLE tail-chase; the constrictor/wrapped
+family uses a greedy self-avoiding walk (each alive snake keeps its last
+direction — `right` from a stacked start — and takes the first
+clockwise unoccupied candidate, wrapping at the edges under the wrapped
+family, skipping off-board candidates under constrictor; `occupied` is
+every body cell of every alive snake, tails included, dead snakes
+excluded). CYCLE is turn-keyed, so regenerating a standard fixture with
+the new loop order is byte-identical; the walk is mirrored
+byte-identically in `rules/tests/map_fixtures.rs::scripted_moves`, and
+the fixture comparison cross-checks the recorded moves against the Rust
+recompute. Game-type fixtures are named
+`<gametype>-<map>_<W>x<H>_<N>snakes_<rand>.json`, and the JSON records
+`gameType` (omitted for `standard`, so every older fixture parses
+unchanged).
+
+## DEV-2814: the game-type fixtures
+
+32 fixtures, `<gametype>-<map>_…`, total 4,793,864 bytes. The task
+minimum:
+
+```sh
+go run . -map hz_islands_bridges -gametype wrapped -snakes 4 -turns 60 -rand min -out ../maps/wrapped-hz_islands_bridges_11x11_4snakes_min.json
+go run . -map hz_islands_bridges -gametype wrapped -snakes 4 -turns 60 -rand max -out ../maps/wrapped-hz_islands_bridges_11x11_4snakes_max.json
+go run . -map arcade_maze -gametype wrapped -width 19 -height 21 -turns 60 -rand min -out ../maps/wrapped-arcade_maze_19x21_2snakes_min.json
+go run . -map arcade_maze -gametype wrapped -width 19 -height 21 -turns 60 -rand max -out ../maps/wrapped-arcade_maze_19x21_2snakes_max.json
+go run . -map hz_inner_wall -gametype wrapped_constrictor -turns 60 -rand min -out ../maps/wrapped_constrictor-hz_inner_wall_11x11_2snakes_min.json
+go run . -map hz_inner_wall -gametype wrapped_constrictor -turns 60 -rand max -out ../maps/wrapped_constrictor-hz_inner_wall_11x11_2snakes_max.json
+go run . -map hz_spiral -gametype constrictor -shrinkEveryNTurns 3 -turns 60 -rand min -out ../maps/constrictor-hz_spiral_11x11_2snakes_min.json
+go run . -map hz_spiral -gametype constrictor -shrinkEveryNTurns 3 -turns 60 -rand max -out ../maps/constrictor-hz_spiral_11x11_2snakes_max.json
+go run . -map hz_castle_wall -gametype royale -shrinkEveryNTurns 2 -turns 60 -rand min -out ../maps/royale-hz_castle_wall_11x11_2snakes_min.json
+go run . -map hz_castle_wall -gametype royale -shrinkEveryNTurns 2 -turns 60 -rand max -out ../maps/royale-hz_castle_wall_11x11_2snakes_max.json
+go run . -map hz_hazard_pits -gametype royale -shrinkEveryNTurns 3 -turns 60 -rand min -out ../maps/royale-hz_hazard_pits_11x11_2snakes_min.json
+go run . -map hz_hazard_pits -gametype royale -shrinkEveryNTurns 3 -turns 60 -rand max -out ../maps/royale-hz_hazard_pits_11x11_2snakes_max.json
+go run . -map hz_castle_wall -gametype constrictor -turns 80 -rand min -out ../maps/constrictor-hz_castle_wall_11x11_2snakes_min.json
+go run . -map hz_castle_wall -gametype constrictor -turns 80 -rand max -out ../maps/constrictor-hz_castle_wall_11x11_2snakes_max.json
+# 8x8 sinkholes at cadence 1 so the growth reaches an off-board layer
+# (y == 8) inside ten turns; the default cadence 25 would need turn 101.
+go run . -map sinkholes -gametype wrapped -width 8 -height 8 -shrinkEveryNTurns 1 -turns 10 -rand min -out ../maps/wrapped-sinkholes_8x8_2snakes_min.json
+go run . -map solo_maze -gametype solo -snakes 1 -turns 60 -rand min -out ../maps/solo-solo_maze_11x11_1snakes_min.json
+go run . -map solo_maze -gametype solo -snakes 1 -turns 60 -rand max -out ../maps/solo-solo_maze_11x11_1snakes_max.json
+```
+
+No fallback was needed for any of these — every event §6 asserts on
+them occurs (the coordinator's reference run agrees: royale castle
+counts 28/0/11 and ends at turns 12/11, royale pits frames 0–7 hold
+0,0,0,11,21,11,22,42, the constrictor castle food is ≤1 per frame from
+frame 11, the sinkholes off-board point lands at frame 6, the solo_maze
+min game ends `game_over` at turn 3 with 0 alive and max runs to
+`turn_limit` with 1 alive).
+
+The 15 legacy-pair fixtures (Min-only, 60 turns, `-shrinkEveryNTurns 5`
+where royale — game type or map — is involved):
+
+```sh
+go run . -map standard -gametype royale -shrinkEveryNTurns 5 -rand min -out ../maps/royale-standard_11x11_2snakes_min.json
+go run . -map standard -gametype constrictor -rand min -out ../maps/constrictor-standard_11x11_2snakes_min.json
+go run . -map standard -gametype wrapped_constrictor -rand min -out ../maps/wrapped_constrictor-standard_11x11_2snakes_min.json
+go run . -map empty -gametype solo -snakes 1 -rand min -out ../maps/solo-empty_11x11_1snakes_min.json
+go run . -map empty -gametype royale -shrinkEveryNTurns 5 -rand min -out ../maps/royale-empty_11x11_2snakes_min.json
+go run . -map empty -gametype wrapped -rand min -out ../maps/wrapped-empty_11x11_2snakes_min.json
+go run . -map royale -gametype solo -snakes 1 -shrinkEveryNTurns 5 -rand min -out ../maps/solo-royale_11x11_1snakes_min.json
+go run . -map royale -gametype constrictor -shrinkEveryNTurns 5 -rand min -out ../maps/constrictor-royale_11x11_2snakes_min.json
+go run . -map royale -gametype wrapped -shrinkEveryNTurns 5 -rand min -out ../maps/wrapped-royale_11x11_2snakes_min.json
+go run . -map royale -gametype wrapped_constrictor -shrinkEveryNTurns 5 -rand min -out ../maps/wrapped_constrictor-royale_11x11_2snakes_min.json
+go run . -map snail_mode -gametype solo -snakes 1 -rand min -out ../maps/solo-snail_mode_11x11_1snakes_min.json
+go run . -map snail_mode -gametype royale -shrinkEveryNTurns 5 -rand min -out ../maps/royale-snail_mode_11x11_2snakes_min.json
+go run . -map snail_mode -gametype constrictor -rand min -out ../maps/constrictor-snail_mode_11x11_2snakes_min.json
+go run . -map snail_mode -gametype wrapped -rand min -out ../maps/wrapped-snail_mode_11x11_2snakes_min.json
+go run . -map snail_mode -gametype wrapped_constrictor -rand min -out ../maps/wrapped_constrictor-snail_mode_11x11_2snakes_min.json
+```
+
+`standard` × `empty` is deliberately NOT generated: DEV-2147.3's
+`empty_*` fixtures already pin that pair through the standard route,
+DEV-2806's `advance_map_turn_never_spawns_engine_food` proves the empty
+map on the map path at the engine level, and the CLI completion matrix
+covers the pair. No `healing_pools` × `royale` fixture either — Go's
+removal uses the unseeded global `rand` (DEV-2795's divergence). The
+islands and snail fixtures' initial food/hazard order is nondeterministic
+per Go run (Go map iteration) — compare them as multisets (the Rust
+comparator's `FoodOrder::Multiset` / `HazardCheck::Multiset`).
 
 The first run needs network (one-time module download); `go.sum` is
 checked in and CI never builds this program — the fixtures are data. If

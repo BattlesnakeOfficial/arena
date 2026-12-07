@@ -499,6 +499,19 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    use crate::models::github_identity::{self, UnlinkOutcome};
+
+    async fn set_email(pool: &PgPool, user_id: Uuid, email: Option<&str>) -> cja::Result<()> {
+        sqlx::query!(
+            "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+            user_id,
+            email
+        )
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     async fn user(pool: &PgPool, name: &str) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar!(
             "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
@@ -894,6 +907,74 @@ mod tests {
             "{outcomes:?}"
         );
         assert_eq!(passkey_count(&pool, uid).await?, 1);
+        Ok(())
+    }
+
+    /// Both removal paths must wait on the same lock before counting methods.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn concurrent_unlink_and_revoke_keep_one_method(pool: PgPool) -> cja::Result<()> {
+        let uid = user(&pool, "unlink-race").await?;
+        link_github(&pool, uid, 285400).await?;
+        let pk = passkey_row(&pool, uid, "cred-unlink-race").await?;
+        // Load-bearing: without email, unlink never reaches its delete.
+        set_email(&pool, uid, Some("race@example.com")).await?;
+        let mut holder = pool.begin().await?;
+        sqlx::query!(
+            "SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE",
+            uid
+        )
+        .fetch_one(&mut *holder)
+        .await?;
+        let unlink_pool = pool.clone();
+        let a = tokio::spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                github_identity::unlink(&unlink_pool, uid),
+            )
+            .await
+        });
+        wait_for_revoke_lock_waiters(&pool, 1).await?;
+        let revoke_pool = pool.clone();
+        let b = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(30), revoke(&revoke_pool, uid, pk)).await
+        });
+        wait_for_revoke_lock_waiters(&pool, 2).await?;
+        holder.commit().await?;
+        let unlink_outcome = a.await???;
+        let revoke_outcome = b.await???;
+        let unlinked = matches!(unlink_outcome, UnlinkOutcome::Unlinked { .. });
+        assert!(
+            unlinked ^ (revoke_outcome == RevokeOutcome::Revoked),
+            "{unlink_outcome:?}, {revoke_outcome:?}"
+        );
+        if unlinked {
+            assert_eq!(revoke_outcome, RevokeOutcome::RefusedLastLoginMethod);
+            assert_eq!(passkey_count(&pool, uid).await?, 1);
+            assert!(github_identity::get_by_user_id(&pool, uid).await?.is_none());
+        } else {
+            assert_eq!(unlink_outcome, UnlinkOutcome::RefusedLastLoginMethod);
+            assert_eq!(passkey_count(&pool, uid).await?, 0);
+            assert!(github_identity::get_by_user_id(&pool, uid).await?.is_some());
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn revoke_refuses_after_unlink_commits(pool: PgPool) -> cja::Result<()> {
+        let uid = user(&pool, "unlink-first").await?;
+        link_github(&pool, uid, 285401).await?;
+        let pk = passkey_row(&pool, uid, "cred-unlink-first").await?;
+        set_email(&pool, uid, Some("first@example.com")).await?;
+        assert!(matches!(
+            github_identity::unlink(&pool, uid).await?,
+            UnlinkOutcome::Unlinked { .. }
+        ));
+        assert_eq!(
+            revoke(&pool, uid, pk).await?,
+            RevokeOutcome::RefusedLastLoginMethod
+        );
+        assert_eq!(passkey_count(&pool, uid).await?, 1);
+        assert!(github_identity::get_by_user_id(&pool, uid).await?.is_none());
         Ok(())
     }
 

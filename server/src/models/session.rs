@@ -15,6 +15,7 @@ pub struct Session {
     pub flash_message: Option<String>,
     pub flash_type: Option<String>,
     pub is_cli_auth: bool,
+    pub github_link_intent: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -69,6 +70,7 @@ pub async fn create_session(pool: &PgPool) -> cja::Result<Session> {
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -97,6 +99,7 @@ pub async fn get_active_session_by_id(
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -136,6 +139,7 @@ pub async fn set_flash_message(
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -413,6 +417,7 @@ pub async fn clear_flash_message(pool: &PgPool, session_id: Uuid) -> cja::Result
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -440,6 +445,7 @@ pub async fn get_session_with_user(
             s.flash_message,
             s.flash_type,
             s.is_cli_auth,
+            s.github_link_intent,
             s.created_at,
             s.updated_at,
             s.expires_at,
@@ -477,6 +483,7 @@ pub async fn get_session_with_user(
                 flash_message: row.flash_message,
                 flash_type: row.flash_type,
                 is_cli_auth: row.is_cli_auth,
+                github_link_intent: row.github_link_intent,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
                 expires_at: row.expires_at,
@@ -518,7 +525,8 @@ pub async fn get_session_with_user(
     }
 }
 
-/// Set GitHub OAuth state and CLI auth flag for a session
+/// Set GitHub OAuth state and CLI auth flag for a session.
+/// A login ceremony always resets any link intent.
 pub async fn set_github_oauth_state_with_cli(
     pool: &PgPool,
     session_id: Uuid,
@@ -531,7 +539,8 @@ pub async fn set_github_oauth_state_with_cli(
         UPDATE sessions
         SET
             github_oauth_state = $2,
-            is_cli_auth = $3
+            is_cli_auth = $3,
+            github_link_intent = FALSE
         WHERE session_id = $1
         RETURNING
             session_id,
@@ -540,6 +549,7 @@ pub async fn set_github_oauth_state_with_cli(
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -555,7 +565,46 @@ pub async fn set_github_oauth_state_with_cli(
     Ok(session)
 }
 
-/// Clear GitHub OAuth state for a session (also resets is_cli_auth)
+/// Set OAuth state for a link ceremony: attach to the signed-in user.
+/// Forces CLI auth off; login and clear always reset the link bit so it
+/// cannot outlive its OAuth state.
+pub async fn set_github_oauth_state_for_link(
+    pool: &PgPool,
+    session_id: Uuid,
+    oauth_state: String,
+) -> cja::Result<Session> {
+    let session = sqlx::query_as!(
+        Session,
+        r#"
+        UPDATE sessions
+        SET
+            github_oauth_state = $2,
+            is_cli_auth = FALSE,
+            github_link_intent = TRUE
+        WHERE session_id = $1
+        RETURNING
+            session_id,
+            user_id,
+            github_oauth_state,
+            flash_message,
+            flash_type,
+            is_cli_auth,
+            github_link_intent,
+            created_at,
+            updated_at,
+            expires_at
+        "#,
+        session_id,
+        oauth_state
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to set GitHub OAuth state for session")?;
+
+    Ok(session)
+}
+
+/// Clear GitHub OAuth state and both ceremony flags for a session.
 pub async fn clear_github_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::Result<Session> {
     let session = sqlx::query_as!(
         Session,
@@ -563,6 +612,7 @@ pub async fn clear_github_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::R
         UPDATE sessions
         SET
             github_oauth_state = NULL,
+            github_link_intent = FALSE,
             is_cli_auth = FALSE
         WHERE session_id = $1
         RETURNING
@@ -572,6 +622,7 @@ pub async fn clear_github_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::R
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -626,7 +677,7 @@ pub async fn rotate_session(
         VALUES ($1, $2, NOW() + make_interval(secs => $3))
         RETURNING
             session_id, user_id, github_oauth_state, flash_message, flash_type,
-            is_cli_auth, created_at, updated_at, expires_at
+            is_cli_auth, github_link_intent, created_at, updated_at, expires_at
         "#,
         user_id,
         carried.post_login_redirect,
@@ -661,7 +712,9 @@ pub async fn disassociate_user_from_session(
             github_oauth_state = NULL,
             pending_form_data = NULL,
             pending_github_signup = NULL,
+            pending_recovery = NULL,
             post_login_redirect = NULL,
+            github_link_intent = FALSE,
             is_cli_auth = FALSE,
             expires_at = NOW() + INTERVAL '1 hour'
         WHERE session_id = $1
@@ -672,6 +725,7 @@ pub async fn disassociate_user_from_session(
             flash_message,
             flash_type,
             is_cli_auth,
+            github_link_intent,
             created_at,
             updated_at,
             expires_at
@@ -730,10 +784,38 @@ mod pending_form_data_tests {
     use super::{
         clean_expired_sessions, create_session, disassociate_user_from_session,
         get_active_session_by_id, rotate_session, set_error_flash_with_form_data,
-        take_pending_form_data,
+        set_github_oauth_state_for_link, take_pending_form_data,
     };
     use sqlx::PgPool;
     use uuid::Uuid;
+
+    /// Logout must destroy the state that binds a link to its starting user.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn logout_clears_github_ceremony_state(pool: PgPool) -> cja::Result<()> {
+        let uid = seed_user(&pool, "logout-link").await?;
+        let anonymous = create_session(&pool).await?;
+        set_github_oauth_state_for_link(&pool, anonymous.session_id, "old-link-state".into())
+            .await?;
+        let signed_in = rotate_session(&pool, anonymous.session_id, uid).await?;
+        assert!(signed_in.github_oauth_state.is_none());
+        assert!(!signed_in.github_link_intent);
+        assert!(!signed_in.is_cli_auth);
+        set_github_oauth_state_for_link(&pool, signed_in.session_id, "link-state".into()).await?;
+        disassociate_user_from_session(&pool, signed_in.session_id).await?;
+        let session = get_active_session_by_id(&pool, signed_in.session_id)
+            .await?
+            .expect("row survives logout");
+        assert!(session.user_id.is_none());
+        assert!(session.github_oauth_state.is_none());
+        assert!(!session.is_cli_auth);
+        assert!(!session.github_link_intent);
+        assert!(
+            get_active_session_by_id(&pool, anonymous.session_id)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
 
     async fn seed_user(pool: &PgPool, login: &str) -> cja::Result<Uuid> {
         let user_id: Uuid =

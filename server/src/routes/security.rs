@@ -1,6 +1,7 @@
 //! Settings > Security (DEV-2851): a user's login methods — their linked
 //! GitHub identity and their passkeys — plus add/rename/revoke for
-//! passkeys. Revoking refuses to remove the last login method.
+//! passkeys and link/unlink for GitHub (DEV-2854). Removing a method
+//! refuses to remove the last login method.
 
 use axum::{
     Form,
@@ -21,17 +22,19 @@ use webauthn_rs_proto::ResidentKeyRequirement;
 
 use crate::{
     components::page_factory::PageFactory,
-    errors::ServerResult,
+    email::messages,
+    errors::{ServerError, ServerResult},
     flasher::Flasher,
     models::{
-        github_identity,
-        passkey::{self, InsertOutcome, RevokeOutcome},
+        github_identity::{self, UnlinkOutcome},
+        passkey::{self, RevokeOutcome},
     },
+    notifications::{self, NotificationKind},
     routes::auth::{CurrentUser, CurrentUserWithSession},
     state::AppState,
 };
 
-const SECURITY_PATH: &str = "/settings/security";
+pub(crate) const SECURITY_PATH: &str = "/settings/security";
 const ADD_FAILED_MESSAGE: &str = "Adding that passkey didn't work. Try again.";
 
 /// GET /settings/security — login-method management.
@@ -60,9 +63,18 @@ pub async fn security_page(
                         h3 style="margin: 0;" { "GitHub — @" (identity.github_login) }
                         span class="badge" { "linked " (identity.created_at.format("%b %d, %Y")) }
                         p class="help" { "Managed by GitHub sign-in." }
+                        form method="post" style="margin-top: 12px;" action="/settings/security/github/unlink" {
+                            button type="submit" class="btn danger" style="min-height: 44px; font-size: 16px;"
+                                data-confirm="Unlink GitHub? You'll no longer be able to sign in with it. Signing in with GitHub afterwards would create a separate account — re-link it here instead." {
+                                "Unlink GitHub"
+                            }
+                        }
                     }
                 } @else {
                     p class="help" { "GitHub isn't linked." }
+                    form method="post" style="margin-top: 12px;" action="/settings/security/github/link" {
+                        button type="submit" class="btn" style="min-height: 44px; font-size: 16px;" { "Link GitHub" }
+                    }
                 }
 
                 @for pk in &passkeys {
@@ -231,29 +243,79 @@ pub async fn register_finish(
 
     let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
     let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
-    match passkey::insert_credential(&state.db, user.user_id, &credential_id, &pk_json, &name)
-        .await?
-    {
-        InsertOutcome::AlreadyRegistered => {
-            flasher
-                .error("That passkey is already registered on Battlesnake.")
-                .await?;
-        }
-        InsertOutcome::Inserted { .. } => {
-            // credProps.rk is an unsigned browser hint — advisory only.
-            let maybe_not_discoverable =
-                credential.extensions.cred_props.and_then(|cp| cp.rk) == Some(false);
-            if maybe_not_discoverable {
-                flasher
-                    .warning(
-                        "Passkey added — but this key may not appear in the passkey sign-in list. \
-                         If it doesn't, sign in with your other method.",
+    // One transaction: the credential + the SecurityPasskeyAdded notice,
+    // or nothing (DEV-2853) — a passkey must never land without its
+    // security email.
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .wrap_err("Failed to begin add-passkey tx")?;
+    let inserted =
+        passkey::insert_credential_tx(&mut tx, user.user_id, &credential_id, &pk_json, &name).await;
+    let recorded = match inserted {
+        Ok(()) => {
+            let verified: Option<String> = sqlx::query_scalar!(
+                "SELECT notification_email FROM users WHERE user_id = $1",
+                user.user_id,
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            match verified {
+                Some(verified) => {
+                    let security_url = format!(
+                        "{}/settings/security",
+                        state.config.base_url.trim_end_matches('/')
+                    );
+                    let receipt = notifications::record_security_notice_in_tx(
+                        &mut tx,
+                        user.user_id,
+                        NotificationKind::SecurityPasskeyAdded,
+                        format!("A passkey \"{name}\" was added to your account."),
+                        messages::security_passkey_added(&name, &security_url),
+                        &verified,
                     )
                     .await?;
-            } else {
-                flasher.success("Passkey added.").await?;
+                    Ok(Some(receipt))
+                }
+                None => Ok(None),
             }
         }
+        Err(err) => Err(err),
+    };
+    let receipt = match recorded {
+        Ok(receipt) => receipt,
+        Err(err) => {
+            if crate::tournament_match::is_unique_violation(
+                &err,
+                "passkey_credentials_credential_id_key",
+            ) {
+                flasher
+                    .error("That passkey is already registered on Battlesnake.")
+                    .await?;
+                return Ok(back);
+            }
+            return Err(ServerError(err, StatusCode::INTERNAL_SERVER_ERROR));
+        }
+    };
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit add-passkey tx")?;
+    if let Some(receipt) = receipt {
+        receipt.log_enqueued();
+    }
+    // credProps.rk is an unsigned browser hint — advisory only.
+    let maybe_not_discoverable =
+        credential.extensions.cred_props.and_then(|cp| cp.rk) == Some(false);
+    if maybe_not_discoverable {
+        flasher
+            .warning(
+                "Passkey added — but this key may not appear in the passkey sign-in list. \
+                 If it doesn't, sign in with your other method.",
+            )
+            .await?;
+    } else {
+        flasher.success("Passkey added.").await?;
     }
     Ok(back)
 }
@@ -294,8 +356,58 @@ pub async fn revoke_passkey(
     flasher: Flasher,
     Path(passkey_id): Path<Uuid>,
 ) -> ServerResult<Redirect, StatusCode> {
+    // The passkey's name is needed for the removal notice; fetch it before
+    // the revoke deletes the row.
+    let name: Option<String> = sqlx::query_scalar!(
+        "SELECT name FROM passkey_credentials WHERE passkey_id = $1 AND user_id = $2",
+        passkey_id,
+        user.user_id,
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    let name = name.unwrap_or_else(|| passkey::DEFAULT_PASSKEY_NAME.to_string());
     match passkey::revoke(&state.db, user.user_id, passkey_id).await? {
         RevokeOutcome::Revoked => {
+            // Best-effort notice; the revoke already committed, so a failure
+            // is logged and the success flash still renders (claim.rs
+            // precedent).
+            let notice: cja::Result<()> = async {
+                let mut tx = state.db.begin().await?;
+                let verified: Option<String> = sqlx::query_scalar!(
+                    "SELECT notification_email FROM users WHERE user_id = $1",
+                    user.user_id,
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                let security_url = format!(
+                    "{}/settings/security",
+                    state.config.base_url.trim_end_matches('/')
+                );
+                match verified {
+                    Some(verified) => {
+                        let receipt = notifications::record_security_notice_in_tx(
+                            &mut tx,
+                            user.user_id,
+                            NotificationKind::SecurityPasskeyRemoved,
+                            format!("The passkey \"{name}\" was removed from your account."),
+                            messages::security_passkey_removed(&name, &security_url),
+                            &verified,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        receipt.log_enqueued();
+                    }
+                    None => {
+                        drop(tx);
+                    }
+                }
+                cja::Result::Ok(())
+            }
+            .await;
+            if let Err(error) = notice {
+                tracing::error!(user_id = %user.user_id, error = %format!("{error:#}"),
+                    "Failed to record passkey-removed security notice");
+            }
             flasher
                 .success("Passkey removed. You can no longer sign in with it.")
                 .await?;
@@ -307,6 +419,74 @@ pub async fn revoke_passkey(
         }
         RevokeOutcome::NotFound => {
             flasher.error("That passkey no longer exists.").await?;
+        }
+    }
+    Ok(Redirect::to(SECURITY_PATH))
+}
+
+/// Remove GitHub only when a passkey and verified email remain. Removal
+/// notices are best-effort after commit, matching revoke_passkey: a notice
+/// failure cannot turn a successful removal into a misleading 500.
+pub async fn github_unlink(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    flasher: Flasher,
+) -> ServerResult<Redirect, StatusCode> {
+    match github_identity::unlink(&state.db, user.user_id).await? {
+        UnlinkOutcome::Unlinked { github_login } => {
+            let notice: cja::Result<()> = async {
+                let mut tx = state.db.begin().await?;
+                let verified: Option<String> = sqlx::query_scalar!(
+                    "SELECT notification_email FROM users WHERE user_id = $1",
+                    user.user_id,
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                if let Some(verified) = verified {
+                    let security_url = format!(
+                        "{}/settings/security",
+                        state.config.base_url.trim_end_matches('/')
+                    );
+                    let receipt = notifications::record_security_notice_in_tx(
+                        &mut tx,
+                        user.user_id,
+                        NotificationKind::SecurityGithubUnlinked,
+                        format!(
+                            "The GitHub account @{github_login} was unlinked from your account."
+                        ),
+                        messages::security_github_unlinked(&github_login, &security_url),
+                        &verified,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    receipt.log_enqueued();
+                } else {
+                    // Defensive: unlink requires a verified email.
+                    drop(tx);
+                }
+                cja::Result::Ok(())
+            }
+            .await;
+            if let Err(error) = notice {
+                tracing::error!(user_id = %user.user_id, error = %format!("{error:#}"), "Failed to record GitHub-unlinked security notice");
+            }
+            flasher.success("GitHub unlinked — you can no longer sign in with it. Signing in with GitHub now would create a separate account; re-link from Security settings if you want it back.").await?;
+        }
+        UnlinkOutcome::RefusedLastLoginMethod => {
+            flasher
+                .error("You can't remove your last login method — add another passkey first.")
+                .await?;
+        }
+        UnlinkOutcome::RefusedNoVerifiedEmail => {
+            // The passkey.rs revoke caveat: the stored Passkey cannot tell
+            // discoverability. Verified email keeps a non-discoverable last
+            // passkey from stranding the user: /recover enrolls a new one.
+            flasher.error("Add a verified email before unlinking GitHub — it's how you'd recover your account. Set one on your profile page (/me) first.").await?;
+        }
+        UnlinkOutcome::NotFound => {
+            flasher
+                .error("GitHub isn't linked to your account.")
+                .await?;
         }
     }
     Ok(Redirect::to(SECURITY_PATH))

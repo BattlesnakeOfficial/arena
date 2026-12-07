@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT post_login_redirect::text, pending_form_data::jsonb FROM sessions WHERE session_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "post_login_redirect",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "post_login_redirect"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "pending_form_data",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "pending_form_data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "661b4b82b615cd7e8e1cf7cd7f3f128cf182e2cf99464bfe8d35e087a2f49491"
+}

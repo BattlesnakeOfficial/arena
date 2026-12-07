@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.username, gi.github_login, gi.github_avatar_url\n         FROM github_identities gi JOIN users u ON u.user_id = gi.user_id\n         WHERE gi.github_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "github_login",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "github_identities",
+            "name": "github_login"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "github_avatar_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "github_identities",
+            "name": "github_avatar_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "46000c4cc99536bb733481c53de00098084914a9bb1bf8baf49a2de62937f6c9"
+}

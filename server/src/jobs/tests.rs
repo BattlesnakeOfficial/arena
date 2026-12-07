@@ -1516,6 +1516,7 @@ async fn notification_email_is_sent_once_even_for_concurrent_runs(pool: PgPool) 
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -1668,6 +1669,7 @@ async fn achievement_email_uses_confirmed_player_address_and_one_layout(
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -1786,6 +1788,7 @@ async fn send_time_opt_out_keeps_in_app_event(pool: PgPool) -> cja::Result<()> {
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -1833,6 +1836,7 @@ async fn send_time_opt_out_keeps_in_app_event(pool: PgPool) -> cja::Result<()> {
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -1878,6 +1882,7 @@ async fn send_time_opt_out_keeps_in_app_event(pool: PgPool) -> cja::Result<()> {
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -1947,6 +1952,7 @@ async fn in_app_opt_out_at_raise_does_not_suppress_email(pool: PgPool) -> cja::R
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -2025,6 +2031,7 @@ async fn verification_ignores_preferences_and_retries_transport_failure(
                 recipient: EmailRecipient::Override("play@example.com".into()),
                 claim_imported_account_id: Some(account_id),
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -2144,6 +2151,7 @@ async fn verification_ignores_preferences_and_retries_transport_failure(
                 recipient: EmailRecipient::Override("play@example.com".into()),
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -2192,6 +2200,7 @@ async fn terminal_delivery_conditions_do_not_retry(pool: PgPool) -> cja::Result<
             recipient,
             claim_imported_account_id: None,
             notification_email_request_id: None,
+            recovery_user_id: None,
         }),
     };
     let disabled = crate::notifications::record(&pool, make(EmailRecipient::User)).await?;
@@ -2305,6 +2314,7 @@ async fn waiting_email_jobs_do_not_hold_pool_connections(pool: PgPool) -> cja::R
                     recipient: EmailRecipient::User,
                     claim_imported_account_id: None,
                     notification_email_request_id: None,
+                    recovery_user_id: None,
                 }),
             },
         )
@@ -2555,6 +2565,7 @@ async fn paused_notification(pool: &sqlx::PgPool, login: &str) -> cja::Result<Uu
                 recipient: EmailRecipient::User,
                 claim_imported_account_id: None,
                 notification_email_request_id: None,
+                recovery_user_id: None,
             }),
         },
     )
@@ -2673,6 +2684,7 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
             recipient: EmailRecipient::User,
             claim_imported_account_id: None,
             notification_email_request_id: None,
+            recovery_user_id: None,
         }),
     };
     let pending = crate::notifications::record(&pool, send_user(user_id)).await?;
@@ -2731,7 +2743,11 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
         Some("confirmed@example.com")
     );
     let mut tx = pool.begin().await?;
-    assert!(notification_email::clear_unless_sole_verified_email(&mut tx, user_id).await?);
+    assert!(matches!(
+        notification_email::clear_unless_sole_verified_email(&mut tx, user_id).await?,
+        notification_email::ClearOutcome::Cleared
+            | notification_email::ClearOutcome::ClearedNotified { .. }
+    ));
     tx.commit().await?;
     SendNotificationEmailJob {
         notification_id: replacement_id,
@@ -3077,5 +3093,429 @@ async fn confirmation_transport_error_rolls_back_secret_and_retry_mints_another(
         row.token_hash.as_deref(),
         Some(notification_email::hash_secret(&tokens[1]).as_str())
     );
+    Ok(())
+}
+
+/// DEV-2853: the recovery link mints its hashed, single-use token at
+/// DELIVERY — the 15-minute window starts when the email is sent, and a
+/// second job run sends nothing.
+#[sqlx::test(migrations = "../migrations")]
+async fn passkey_recovery_link_mints_hashed_single_use_token_at_delivery(
+    pool: PgPool,
+) -> cja::Result<()> {
+    use crate::email::{Mailer, MailgunConfig};
+    use crate::models::recovery;
+    use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let user_id = sqlx::query_scalar!(
+        "INSERT INTO users (username) VALUES ('recovery-mail-test') RETURNING user_id"
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query!(
+        "UPDATE users SET notification_email = 'recover@example.com' WHERE user_id = $1",
+        user_id
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
+         VALUES ($1, 'cred-recovery-mail', $2, 'Key')",
+        user_id,
+        serde_json::json!({}),
+    )
+    .execute(&pool)
+    .await?;
+    let receipt = crate::notifications::record(
+        &pool,
+        NewNotification {
+            user_id,
+            kind: NotificationKind::PasskeyRecovery,
+            title: "Passkey recovery link".into(),
+            body: "A passkey recovery link was requested for your account.".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: None,
+                text: None,
+                html_body: None,
+                recipient: EmailRecipient::Override("recover@example.com".into()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: Some(user_id),
+            }),
+        },
+    )
+    .await?;
+    let mut state = AppState::test_from_pool(pool.clone());
+    state.mailer = Mailer::new(
+        Some(MailgunConfig {
+            api_key: "test".into(),
+            domain: "mg.example.com".into(),
+            from: "Arena <reply@example.com>".into(),
+            base_url: server.uri(),
+        }),
+        reqwest::Client::new(),
+    );
+    let job = SendNotificationEmailJob {
+        notification_id: receipt.notification_id,
+    };
+    job.run(state.clone()).await?;
+    // The outbox guard makes the send exactly-once.
+    job.run(state).await?;
+    let outcome = sqlx::query_scalar!(
+        "SELECT outcome FROM notification_emails WHERE notification_id = $1",
+        receipt.notification_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(outcome.as_deref(), Some("sent"));
+
+    let requests = server.received_requests().await.expect("wiremock requests");
+    assert_eq!(requests.len(), 1);
+    let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&requests[0].body)
+        .into_owned()
+        .collect();
+    assert_eq!(form["to"], "recover@example.com");
+    assert!(form["text"].contains("/recover/verify?token="));
+    let secret = form["text"]
+        .split("token=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    // The minted token is hashed, single-use, and unexpired.
+    let rows = sqlx::query!(
+        r#"SELECT used_at,
+                  EXTRACT(EPOCH FROM (expires_at - NOW()))::float8 AS "ttl!"
+         FROM recovery_tokens WHERE token_hash = $1"#,
+        recovery::hash_secret(&secret),
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].used_at.is_none());
+    assert!(
+        (0.0..=15.0 * 60.0).contains(&rows[0].ttl),
+        "ttl={}",
+        rows[0].ttl
+    );
+    // The raw secret never matches a token_hash row.
+    let leaked: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens WHERE token_hash = $1"#,
+        secret,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(leaked, 0);
+    assert_html_links_in_text(&form);
+    Ok(())
+}
+
+/// DEV-2853: the delivery arm re-validates eligibility under the locks —
+/// an email changed after the request, or a last-passkey revoke, ends in
+/// `no_recipient` with zero wiremock requests and zero minted tokens.
+#[sqlx::test(migrations = "../migrations")]
+async fn passkey_recovery_delivery_rechecks_recipient_and_passkey(pool: PgPool) -> cja::Result<()> {
+    use crate::email::{Mailer, MailgunConfig};
+    use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    async fn state_with_mock(pool: &PgPool, server: &MockServer) -> AppState {
+        let mut state = AppState::test_from_pool(pool.clone());
+        state.mailer = Mailer::new(
+            Some(MailgunConfig {
+                api_key: "test".into(),
+                domain: "mg.example.com".into(),
+                from: "Arena <reply@example.com>".into(),
+                base_url: server.uri(),
+            }),
+            reqwest::Client::new(),
+        );
+        state
+    }
+
+    async fn seed(pool: &PgPool, username: &str, email: &str) -> cja::Result<uuid::Uuid> {
+        let user_id = sqlx::query_scalar!(
+            "INSERT INTO users (username) VALUES ($1) RETURNING user_id",
+            username,
+        )
+        .fetch_one(pool)
+        .await?;
+        sqlx::query!(
+            "UPDATE users SET notification_email = $2 WHERE user_id = $1",
+            user_id,
+            email,
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
+             VALUES ($1, $2, $3, 'Key')",
+            user_id,
+            format!("cred-{username}"),
+            serde_json::json!({}),
+        )
+        .execute(pool)
+        .await?;
+        Ok(user_id)
+    }
+
+    async fn record_recovery(pool: &PgPool, user_id: uuid::Uuid) -> cja::Result<uuid::Uuid> {
+        let receipt = crate::notifications::record(
+            pool,
+            NewNotification {
+                user_id,
+                kind: NotificationKind::PasskeyRecovery,
+                title: "Passkey recovery link".into(),
+                body: "A passkey recovery link was requested for your account.".into(),
+                link: None,
+                email: Some(NewEmail {
+                    subject: None,
+                    text: None,
+                    html_body: None,
+                    recipient: EmailRecipient::Override("recheck@example.com".into()),
+                    claim_imported_account_id: None,
+                    notification_email_request_id: None,
+                    recovery_user_id: Some(user_id),
+                }),
+            },
+        )
+        .await?;
+        Ok(receipt.notification_id)
+    }
+
+    // (a) The verified email changed between request and delivery.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let moved = seed(&pool, "recheck-moved", "recheck@example.com").await?;
+    let moved_id = record_recovery(&pool, moved).await?;
+    sqlx::query!(
+        "UPDATE users SET notification_email = 'moved@example.com' WHERE user_id = $1",
+        moved
+    )
+    .execute(&pool)
+    .await?;
+    SendNotificationEmailJob {
+        notification_id: moved_id,
+    }
+    .run(state_with_mock(&pool, &server).await)
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar!(
+            "SELECT outcome FROM notification_emails WHERE notification_id = $1",
+            moved_id
+        )
+        .fetch_one(&pool)
+        .await?
+        .as_deref(),
+        Some("no_recipient")
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        0,
+        "no send on a moved address"
+    );
+    assert_eq!(
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens"#)
+            .fetch_one(&pool)
+            .await?,
+        0,
+        "no token minted on a moved address"
+    );
+
+    // (b) The account dropped its last passkey between request and delivery.
+    let dekeyed = seed(&pool, "recheck-dekeyed", "recheck@example.com").await?;
+    let dekeyed_id = record_recovery(&pool, dekeyed).await?;
+    sqlx::query!(
+        "DELETE FROM passkey_credentials WHERE user_id = $1",
+        dekeyed
+    )
+    .execute(&pool)
+    .await?;
+    SendNotificationEmailJob {
+        notification_id: dekeyed_id,
+    }
+    .run(state_with_mock(&pool, &server).await)
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar!(
+            "SELECT outcome FROM notification_emails WHERE notification_id = $1",
+            dekeyed_id
+        )
+        .fetch_one(&pool)
+        .await?
+        .as_deref(),
+        Some("no_recipient")
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+    assert_eq!(
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens"#)
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+
+    // (c) No passkey at all (a GitHub-only account with a confirmed email).
+    let github_only = sqlx::query_scalar!(
+        "INSERT INTO users (username) VALUES ('recheck-github-only') RETURNING user_id"
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query!(
+        "UPDATE users SET notification_email = 'recheck@example.com' WHERE user_id = $1",
+        github_only
+    )
+    .execute(&pool)
+    .await?;
+    crate::routes::test_support::set_github_email(&pool, github_only, Some("gh@example.com")).await;
+    let github_id = record_recovery(&pool, github_only).await?;
+    SendNotificationEmailJob {
+        notification_id: github_id,
+    }
+    .run(state_with_mock(&pool, &server).await)
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar!(
+            "SELECT outcome FROM notification_emails WHERE notification_id = $1",
+            github_id
+        )
+        .fetch_one(&pool)
+        .await?
+        .as_deref(),
+        Some("no_recipient")
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+    Ok(())
+}
+
+/// DEV-2853: a transport failure rolls the mint back with the job tx, and
+/// the retry re-runs the re-check and mints a FRESH token (the claim arm's
+/// tested semantics).
+#[sqlx::test(migrations = "../migrations")]
+async fn passkey_recovery_transport_failure_rolls_back_the_mint(pool: PgPool) -> cja::Result<()> {
+    use crate::email::{Mailer, MailgunConfig};
+    use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(500)
+            } else {
+                ResponseTemplate::new(200)
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let user_id = sqlx::query_scalar!(
+        "INSERT INTO users (username) VALUES ('recovery-retry-test') RETURNING user_id"
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query!(
+        "UPDATE users SET notification_email = 'retry-recover@example.com' WHERE user_id = $1",
+        user_id
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
+         VALUES ($1, 'cred-recovery-retry', $2, 'Key')",
+        user_id,
+        serde_json::json!({}),
+    )
+    .execute(&pool)
+    .await?;
+    let receipt = crate::notifications::record(
+        &pool,
+        NewNotification {
+            user_id,
+            kind: NotificationKind::PasskeyRecovery,
+            title: "Passkey recovery link".into(),
+            body: "A passkey recovery link was requested for your account.".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: None,
+                text: None,
+                html_body: None,
+                recipient: EmailRecipient::Override("retry-recover@example.com".into()),
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: Some(user_id),
+            }),
+        },
+    )
+    .await?;
+    let mut state = AppState::test_from_pool(pool.clone());
+    state.mailer = Mailer::new(
+        Some(MailgunConfig {
+            api_key: "test".into(),
+            domain: "mg.example.com".into(),
+            from: "Arena <reply@example.com>".into(),
+            base_url: server.uri(),
+        }),
+        reqwest::Client::new(),
+    );
+    let job = SendNotificationEmailJob {
+        notification_id: receipt.notification_id,
+    };
+    // The failed send rolls the whole tx back — the mint included.
+    assert!(job.run(state.clone()).await.is_err());
+    assert_eq!(
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens"#)
+            .fetch_one(&pool)
+            .await?,
+        0,
+        "the mint rolled back with the failed send"
+    );
+    // The retry re-runs the re-check and mints a fresh token.
+    job.run(state.clone()).await?;
+    job.run(state).await?;
+    assert_eq!(
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!" FROM recovery_tokens"#)
+            .fetch_one(&pool)
+            .await?,
+        1,
+        "exactly one token after the successful retry"
+    );
+    let requests = server.received_requests().await.expect("wiremock requests");
+    assert_eq!(requests.len(), 2);
+    let tokens: Vec<String> = requests
+        .iter()
+        .map(|request| {
+            let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&request.body)
+                .into_owned()
+                .collect();
+            form["text"]
+                .split("token=")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_ne!(tokens[0], tokens[1], "the retry minted a fresh token");
     Ok(())
 }

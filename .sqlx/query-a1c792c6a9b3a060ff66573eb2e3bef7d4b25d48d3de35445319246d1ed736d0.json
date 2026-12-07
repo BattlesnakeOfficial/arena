@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET pending_recovery = '\"not-an-object\"'::jsonb WHERE session_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a1c792c6a9b3a060ff66573eb2e3bef7d4b25d48d3de35445319246d1ed736d0"
+}

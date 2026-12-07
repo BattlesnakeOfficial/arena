@@ -337,6 +337,60 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
+    async fn send_limited_gives_security_notices_their_own_lane(pool: PgPool) -> cja::Result<()> {
+        let server = MockServer::start().await;
+        // With a limit of 1: one default-lane send reaches Mailgun, the
+        // next default send is suppressed — but a security notice to the
+        // SAME recipient still goes out (its own lane), and once that
+        // lane is full the next security send is suppressed too.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"id\":\"ok\"}"))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let mailer = configured_mailer(server.uri(), reqwest::Client::new());
+        let msg = test_message();
+
+        assert_eq!(
+            mailer
+                .send_limited(&pool, 1, "passkey_recovery", &msg)
+                .await?,
+            SendOutcome::Sent
+        );
+        // The default lane is now full...
+        assert_eq!(
+            mailer
+                .send_limited(&pool, 1, "account_claimed", &msg)
+                .await?,
+            SendOutcome::RateLimited
+        );
+        // ...yet a security notice to the same recipient still goes out.
+        assert_eq!(
+            mailer
+                .send_limited(&pool, 1, "security_recovery_used", &msg)
+                .await?,
+            SendOutcome::Sent
+        );
+        // The security lane is full now: the next security send is
+        // rate_limited...
+        assert_eq!(
+            mailer
+                .send_limited(&pool, 1, "security_passkey_added", &msg)
+                .await?,
+            SendOutcome::RateLimited
+        );
+        // ...and the security sends never recharged the default lane.
+        assert_eq!(
+            mailer
+                .send_limited(&pool, 1, "matchmaking_deactivated", &msg)
+                .await?,
+            SendOutcome::RateLimited
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
     async fn send_limited_disabled_is_a_noop_without_log_rows(pool: PgPool) -> cja::Result<()> {
         let mailer = Mailer::disabled();
         assert_eq!(

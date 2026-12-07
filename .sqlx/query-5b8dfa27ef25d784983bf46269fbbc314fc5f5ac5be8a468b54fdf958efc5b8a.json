@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_tokens SET expires_at = NOW() - INTERVAL '1 second' WHERE token_hash = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5b8dfa27ef25d784983bf46269fbbc314fc5f5ac5be8a468b54fdf958efc5b8a"
+}

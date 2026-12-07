@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DROP TRIGGER fail_pending_recovery_stash ON sessions",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1e97f2d0d2f48425763d04b8747498d41d17a1c334097b1e576fdddaec9b3680"
+}

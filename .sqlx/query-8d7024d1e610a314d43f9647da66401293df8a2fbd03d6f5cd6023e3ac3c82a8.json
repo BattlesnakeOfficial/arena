@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE FUNCTION sessions_recover_boom() RETURNS trigger\n         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "8d7024d1e610a314d43f9647da66401293df8a2fbd03d6f5cd6023e3ac3c82a8"
+}
