@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clear_videos\n           SET status = 'failed', updated_at = NOW()\n           WHERE clear_video_id = $1 AND status = 'pending'\n           RETURNING clear_video_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clear_video_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "clear_video_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5d67fa5033e5ca777788dc058ad39471950fdb812d500c610ad4a4f1697e582e"
+}

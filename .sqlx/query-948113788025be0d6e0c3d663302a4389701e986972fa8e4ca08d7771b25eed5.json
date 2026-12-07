@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clear_videos\n           SET status = 'failed', updated_at = NOW()\n           WHERE status = 'pending' AND attempts >= $1\n             AND updated_at < NOW() - make_interval(secs => $2)\n           RETURNING source, challenge_clear_id, moment_clear_id, variant",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "challenge_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "challenge_clear_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "moment_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "moment_clear_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "variant",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "variant"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "948113788025be0d6e0c3d663302a4389701e986972fa8e4ca08d7771b25eed5"
+}

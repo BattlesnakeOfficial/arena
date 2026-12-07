@@ -78,6 +78,11 @@ visioncortex = "0.8.10"
 png = "0.18.1"
 # Achievement earn clips: animated GIF encoding (pure Rust; no ffmpeg).
 gif = "0.14.1"
+# Branded clear-share MP4 videos (DEV-2870): H.264 Constrained Baseline
+# encoded in-process from the vendored Cisco OpenH264 C++ source (cc +
+# nasm-rs; no runtime deps, no Dockerfile change), muxed to faststart MP4.
+openh264 = "0.9"
+mp4 = "0.14"
 # Pinned: design_kit::raster_in mirrors 0.5.15 internals (`first_scan_components` walks
 # markers like its header parser; `buffers_coefficients` and `buffered_max_pixels` copy
 # when and how much it buffers). Re-check those, and the JPEG memory caps, before bumping.

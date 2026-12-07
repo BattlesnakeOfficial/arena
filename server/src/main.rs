@@ -16,6 +16,7 @@ mod archive;
 mod backup;
 mod brand;
 mod cache;
+mod clear_videos;
 mod clips;
 mod config;
 mod countries;
@@ -66,6 +67,7 @@ mod test_capture;
 mod tournament_bracket;
 mod tournament_match;
 mod turn_retention;
+mod video;
 mod watched_games;
 mod wire;
 

@@ -1,0 +1,1391 @@
+//! Branded share videos (DEV-2870): paints an intro card, a replay
+//! window, a clearing-turn beat and an end card at 1080p, encodes H.264
+//! in-process (OpenH264, Constrained Baseline), and muxes a faststart
+//! MP4. Clear-agnostic: callers bring frames and card content (DEV-2886
+//! reuses this for on-demand game clips).
+//!
+//! No DB, no jobs, no routes — everything here is pure paint + encode +
+//! mux over a [`VideoSpec`]. The clear pipeline (crate::clear_videos)
+//! resolves subjects and calls [`encode_video`]; on-demand callers build
+//! their own spec the same way.
+//!
+//! OpenH264 encodes Constrained Baseline profile only (a strict
+//! bitstream subset of Main that every H.264 decoder — including all
+//! five target platforms — decodes; it's the WebRTC profile). The
+//! muxer is the `mp4` crate; its writer emits `ftyp`, `mdat`, `moov`,
+//! and [`faststart`] splices the `moov` in front of the `mdat` at the
+//! byte level, patching every `stco`/`co64` chunk offset by the mdat's
+//! position delta. Sizes never change, so nothing is re-serialized.
+
+use color_eyre::eyre::{Context as _, bail, eyre};
+
+use crate::engine_models::EngineGameFrame;
+use crate::og::canvas::{Canvas, palette};
+use crate::og::text::{Font, TextStyle};
+
+/// Video frame rate — every target platform's happy number.
+pub(crate) const VIDEO_FPS: u32 = 30;
+/// The MP4 movie timescale (3000 = 30 × 100, an exact multiple of the
+/// frame rate so sample durations carry no rounding).
+const MOVIE_TIMESCALE: u32 = 3000;
+/// Target bitrate (flat-color board art compresses far below camera
+/// video; the rate controller will undershoot it happily).
+const VIDEO_BITRATE_BPS: u32 = 3_000_000;
+/// The share URL printed on the end card.
+const END_CARD_URL: &str = "arena.battlesnake.com";
+/// The clear pipeline's encode CPU budget (passed as
+/// [`VideoSpec::cpu_deadline_secs`]). Hard ceiling on the encode's own
+/// CPU time, checked per frame group. CPU time, not wall time: the
+/// render thread runs at nice 19 (see crate::clear_videos), so wall
+/// time starves under load while CPU time only accumulates while
+/// actually encoding — a wedged encoder trips this, a starved one
+/// doesn't.
+pub(crate) const MAX_RENDER_CPU_SECS: u64 = 600;
+
+/// Which of the two branded layouts a video renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoVariant {
+    /// 1080×1080 — feeds, X, Bluesky.
+    Square,
+    /// 1080×1920 (9:16) — TikTok, Reels, Shorts.
+    Vertical,
+}
+
+impl VideoVariant {
+    /// The DB column and object-path value.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Square => "square",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    /// (width, height) in pixels.
+    pub(crate) fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Square => (1080, 1080),
+            Self::Vertical => (1080, 1920),
+        }
+    }
+
+    /// Parse the DB column / object-path value. The clear_videos CHECK
+    /// makes every other string unrepresentable; the Err arm exists for
+    /// unparseable strings only.
+    pub(crate) fn from_key(key: &str) -> cja::Result<Self> {
+        match key {
+            "square" => Ok(Self::Square),
+            "vertical" => Ok(Self::Vertical),
+            other => Err(eyre!("Unknown video variant {other:?}")),
+        }
+    }
+}
+
+/// How many output frames each phase gets. Production: 1.5 s intro,
+/// 200 ms per board frame (the GIF's pacing), 1.0 s cleared hold,
+/// 2.5 s end card. Tests: [`FramePlan::short`] keeps pipeline tests
+/// from paying for a full 300-frame 1080p encode — the machinery is
+/// identical, only the counts differ.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FramePlan {
+    pub(crate) intro_frames: u32,
+    pub(crate) board_frame_repeat: u32,
+    pub(crate) cleared_hold_frames: u32,
+    pub(crate) end_frames: u32,
+}
+
+impl FramePlan {
+    /// The production plan: 300 frames ≈ 10 s for a full 26-frame window.
+    pub(crate) const fn full() -> Self {
+        Self {
+            intro_frames: 45,
+            board_frame_repeat: 6,
+            cleared_hold_frames: 30,
+            end_frames: 75,
+        }
+    }
+
+    /// Structurally complete but tiny: all four phases, a multi-frame
+    /// hold, a repeat > 1.
+    pub(crate) const fn short() -> Self {
+        Self {
+            intro_frames: 3,
+            board_frame_repeat: 2,
+            cleared_hold_frames: 3,
+            end_frames: 5,
+        }
+    }
+
+    /// Total output frames for `board_frames` distinct replay frames.
+    pub(crate) fn total_frames(self, board_frames: usize) -> u32 {
+        self.intro_frames
+            + self.cleared_hold_frames
+            + self.end_frames
+            + u32::try_from(board_frames.saturating_sub(1)).unwrap_or(u32::MAX)
+                * self.board_frame_repeat
+    }
+}
+
+/// The end card's content: the snake's outfit and the lines under it.
+/// Owns its strings so the render closure can move it into
+/// `spawn_blocking` (and the dedicated render thread) without lifetime
+/// gymnastics.
+pub(crate) struct VideoContent {
+    /// Intro kicker, e.g. "CHALLENGE CLEARED" / "MOMENT CLEARED".
+    pub(crate) kicker: String,
+    /// Def name (intro title; "Cleared {name}" on a reward-less end card).
+    pub(crate) title: String,
+    /// Tier display name (intro line under the title).
+    pub(crate) tier_name: String,
+    /// The clearing snake's name ("Cleared by {name}" line); None drops
+    /// the line.
+    pub(crate) snake_name: Option<String>,
+    /// End card line: Some("Unlocked: {reward}") or None for reward-less.
+    pub(crate) reward_line: Option<String>,
+    /// The end-card snake's colour (a strict `snake_color` result —
+    /// never interpolate the raw declared string).
+    pub(crate) snake_color: tiny_skia::Color,
+    /// The end-card snake's outfit slugs ("default" when reward-less).
+    pub(crate) head_slug: String,
+    pub(crate) tail_slug: String,
+}
+
+/// Everything [`encode_video`] needs. Borrows only the frame slice — the
+/// caller owns the frames and the content and constructs this inside the
+/// (possibly `spawn_blocking`-moved) render closure.
+pub(crate) struct VideoSpec<'a> {
+    pub(crate) variant: VideoVariant,
+    pub(crate) content: VideoContent,
+    pub(crate) frame_plan: FramePlan,
+    /// Board cell dimensions (from `routes::og::board_sides`).
+    pub(crate) board_width: i32,
+    pub(crate) board_height: i32,
+    /// The replay window's frames, ascending turn (from
+    /// `clips::load_clip_frames`).
+    pub(crate) frames: &'a [EngineGameFrame],
+    /// Index into `frames` of the clearing turn (the hold frame +
+    /// overlay); clamped to the last frame if stale.
+    pub(crate) clear_index: usize,
+    /// The encode's CPU-time budget (checked per frame group against
+    /// `CLOCK_THREAD_CPUTIME_ID`). `Some(MAX_RENDER_CPU_SECS)` from the
+    /// clear pipeline; `None` (no deadline) or `Some(0)` (immediate
+    /// bail) for tests.
+    pub(crate) cpu_deadline_secs: Option<u64>,
+}
+
+/// This thread's accumulated CPU time in seconds
+/// (`CLOCK_THREAD_CPUTIME_ID` on Linux). Non-Linux builds return 0,
+/// making the CPU deadline inert there (prod, CI and the dev VM are all
+/// Linux; macOS nice is process-wide so the render thread never runs
+/// there anyway).
+pub(crate) fn thread_cpu_secs() -> i64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `clock_gettime` with a supported clock id only writes
+        // into the provided `timespec`; the return code is checked.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        if rc == 0 { ts.tv_sec } else { 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+/// One parsed MP4 box: its four-CC type and byte range in the buffer
+/// (the 8-byte header included).
+struct BoxSpan {
+    kind: [u8; 4],
+    start: usize,
+    len: usize,
+}
+
+/// Walk the top-level boxes of `buf` (`[u32 BE size][u32 BE type]`,
+/// then payload). Bails — never truncates — on a box with size 0
+/// (extends-to-EOF) or 1 (64-bit largesize): the mp4 writer never
+/// emits either at our sizes, and silently mishandling one would
+/// corrupt the file.
+fn walk_boxes(buf: &[u8]) -> cja::Result<Vec<BoxSpan>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        if buf.len() - pos < 8 {
+            bail!("Truncated MP4 box header at byte {pos}");
+        }
+        let size =
+            u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+        let kind: [u8; 4] = buf[pos + 4..pos + 8].try_into().expect("8 bytes checked");
+        if size == 0 {
+            bail!("MP4 box {:?} uses the extends-to-EOF size form", kind);
+        }
+        if size == 1 {
+            bail!("MP4 box {:?} uses the 64-bit largesize form", kind);
+        }
+        if size < 8 || pos.checked_add(size).is_none_or(|end| end > buf.len()) {
+            bail!("MP4 box {:?} overruns its buffer", kind);
+        }
+        out.push(BoxSpan {
+            kind,
+            start: pos,
+            len: size,
+        });
+        pos += size;
+    }
+    Ok(out)
+}
+
+/// Splice a muxed MP4 into faststart order: `ftyp` first, then the
+/// patched `moov`, then every other top-level box in its original order,
+/// verbatim. The `stco`/`co64` chunk offsets inside `moov` shift by the
+/// `mdat`'s new byte position minus its old one (the generic form is
+/// correct even if other boxes precede or follow the `mdat`). No box
+/// size changes, nothing is re-serialized.
+fn faststart(file: Vec<u8>) -> cja::Result<Vec<u8>> {
+    let boxes = walk_boxes(&file)?;
+    let ftyp = boxes
+        .first()
+        .filter(|b| b.kind == *b"ftyp")
+        .ok_or_else(|| eyre!("MP4 output does not start with an ftyp box"))?;
+    let Some(moov) = boxes.iter().find(|b| b.kind == *b"moov") else {
+        bail!("MP4 output has no moov box");
+    };
+    let mdat_count = boxes.iter().filter(|b| b.kind == *b"mdat").count();
+    if mdat_count != 1 {
+        bail!("MP4 output has {mdat_count} mdat boxes, expected exactly one");
+    }
+    let mdat = boxes
+        .iter()
+        .find(|b| b.kind == *b"mdat")
+        .expect("count checked above");
+
+    // Output layout: ftyp, patched moov, every other box in file order.
+    let others: Vec<&BoxSpan> = boxes
+        .iter()
+        .filter(|b| b.start != ftyp.start && b.start != moov.start)
+        .collect();
+    let mut new_mdat_start = ftyp.len + moov.len;
+    for b in &others {
+        if b.start == mdat.start {
+            break;
+        }
+        new_mdat_start += b.len;
+    }
+    let delta = i64::try_from(new_mdat_start).unwrap_or(i64::MAX)
+        - i64::try_from(mdat.start).unwrap_or(i64::MAX);
+
+    let mut moov_bytes = file[moov.start..moov.start + moov.len].to_vec();
+    patch_box_offsets(&mut moov_bytes, delta)?;
+
+    let mut out = Vec::with_capacity(file.len());
+    out.extend_from_slice(&file[ftyp.start..ftyp.start + ftyp.len]);
+    out.extend_from_slice(&moov_bytes);
+    for b in others {
+        out.extend_from_slice(&file[b.start..b.start + b.len]);
+    }
+    Ok(out)
+}
+
+/// Box types the offset patcher recurses into (the `moov` tree the mp4
+/// writer emits; unknown boxes are copied through untouched).
+const OFFSET_CONTAINER_KINDS: [&[u8; 4]; 7] = [
+    b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"mvex",
+];
+
+/// Add `delta` to every chunk offset in one whole box (header
+/// included), recursing only through container types. In place; no box
+/// size changes.
+fn patch_box_offsets(box_bytes: &mut [u8], delta: i64) -> cja::Result<()> {
+    let kind: [u8; 4] = box_bytes[4..8].try_into().expect("walk guarantees 8 bytes");
+    if kind == *b"stco" {
+        patch_fixed_entries(box_bytes, delta, 4)?;
+    } else if kind == *b"co64" {
+        patch_fixed_entries(box_bytes, delta, 8)?;
+    } else if OFFSET_CONTAINER_KINDS.contains(&&kind) {
+        for child in walk_boxes(&box_bytes[8..])? {
+            let start = child.start + 8;
+            patch_box_offsets(&mut box_bytes[start..start + child.len], delta)?;
+        }
+    }
+    Ok(())
+}
+
+/// Patch one `stco` (4-byte) or `co64` (8-byte) box's entries in place:
+/// `[header 8][version+flags 4][entry_count 4][entries BE...]`.
+/// Checked adds; bails rather than wrap on overflow.
+fn patch_fixed_entries(box_bytes: &mut [u8], delta: i64, width: usize) -> cja::Result<()> {
+    if box_bytes.len() < 16 {
+        bail!("MP4 chunk-offset box is too short");
+    }
+    let count = u32::from_be_bytes(box_bytes[12..16].try_into().expect("4 bytes")) as usize;
+    let end = 16
+        + count
+            .checked_mul(width)
+            .ok_or_else(|| eyre!("MP4 chunk-offset entry count overflows"))?;
+    if end > box_bytes.len() {
+        bail!("MP4 chunk-offset entries overrun their box");
+    }
+    for i in 0..count {
+        let at = 16 + i * width;
+        let old = if width == 4 {
+            i64::from(u32::from_be_bytes(
+                box_bytes[at..at + 4].try_into().expect("4 bytes"),
+            ))
+        } else {
+            i64::try_from(u64::from_be_bytes(
+                box_bytes[at..at + 8].try_into().expect("8 bytes"),
+            ))
+            .unwrap_or(i64::MAX)
+        };
+        let max = if width == 4 {
+            i64::from(u32::MAX)
+        } else {
+            i64::MAX
+        };
+        let new = old
+            .checked_add(delta)
+            .filter(|n| (0..=max).contains(n))
+            .ok_or_else(|| eyre!("MP4 chunk offset overflows after the faststart delta"))?;
+        let bytes = if width == 4 {
+            u32::try_from(new)
+                .expect("bounded above")
+                .to_be_bytes()
+                .to_vec()
+        } else {
+            u64::try_from(new)
+                .expect("bounded above")
+                .to_be_bytes()
+                .to_vec()
+        };
+        box_bytes[at..at + width].copy_from_slice(&bytes);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Composition
+// ---------------------------------------------------------------------------
+
+/// One variant's fixed composition geometry. The board is 1000 px in
+/// both variants (square: centered at the top; vertical: stacked below
+/// the title block); the numbers are starting points, eyeballed against
+/// the sample renders.
+struct Layout {
+    intro_kicker_y: f32,
+    intro_title_y: f32,
+    intro_tier_y: f32,
+    intro_snake_y: f32,
+    intro_wordmark_h: f32,
+    intro_wordmark_cy: f32,
+    board_x: f32,
+    board_y: f32,
+    board_side: f32,
+    end_board_x: f32,
+    end_board_y: f32,
+    end_board_side: f32,
+    end_reward_y: f32,
+    end_url_y: f32,
+    end_wordmark_h: f32,
+    end_wordmark_cy: f32,
+}
+
+impl VideoVariant {
+    fn layout(self) -> Layout {
+        match self {
+            Self::Square => Layout {
+                intro_kicker_y: 330.0,
+                intro_title_y: 480.0,
+                intro_tier_y: 560.0,
+                intro_snake_y: 630.0,
+                intro_wordmark_h: 84.0,
+                intro_wordmark_cy: 890.0,
+                board_x: 40.0,
+                board_y: 40.0,
+                board_side: 1000.0,
+                end_board_x: 340.0,
+                end_board_y: 100.0,
+                end_board_side: 400.0,
+                end_reward_y: 660.0,
+                end_url_y: 750.0,
+                end_wordmark_h: 70.0,
+                end_wordmark_cy: 920.0,
+            },
+            Self::Vertical => Layout {
+                intro_kicker_y: 660.0,
+                intro_title_y: 810.0,
+                intro_tier_y: 900.0,
+                intro_snake_y: 980.0,
+                intro_wordmark_h: 96.0,
+                intro_wordmark_cy: 1210.0,
+                board_x: 40.0,
+                board_y: 460.0,
+                board_side: 1000.0,
+                end_board_x: 140.0,
+                end_board_y: 340.0,
+                end_board_side: 800.0,
+                end_reward_y: 1360.0,
+                end_url_y: 1450.0,
+                end_wordmark_h: 80.0,
+                end_wordmark_cy: 1730.0,
+            },
+        }
+    }
+}
+
+/// One distinct visual frame the encode loop paints.
+enum Scene<'a> {
+    Intro,
+    Board {
+        frame: &'a EngineGameFrame,
+        /// The clearing turn: the board frame carries the CLEARED pill.
+        cleared: bool,
+    },
+    EndCard,
+}
+
+/// Draw `line` horizontally centred on a `width`-wide canvas with its
+/// baseline at `baseline`.
+fn draw_centered(canvas: &mut Canvas, line: &crate::og::text::Line, width: f32, baseline: f32) {
+    let x = ((width - line.width) / 2.0).max(0.0);
+    canvas.draw(line, x, baseline);
+}
+
+/// The dark wordmark, horizontally centred (ink height `ink_height`).
+fn draw_wordmark_centered(
+    canvas: &mut Canvas,
+    width: f32,
+    center_y: f32,
+    ink_height: f32,
+) -> cja::Result<()> {
+    let wordmark = crate::brand::Wordmark::get_dark()?;
+    let w = wordmark.ink_width(ink_height);
+    let x = ((width - w) / 2.0).max(0.0);
+    wordmark.draw_on_canvas(
+        canvas,
+        x,
+        center_y,
+        ink_height,
+        wordmark.official_ink,
+        wordmark.official_pink,
+    );
+    Ok(())
+}
+
+fn paint_intro(canvas: &mut Canvas, variant: VideoVariant, content: &VideoContent) {
+    let layout = variant.layout();
+    let width = variant.dimensions().0 as f32;
+    let margin = width - 160.0;
+
+    let kicker = TextStyle::new(Font::Mono, 34.0, palette::pink()).tracking(0.06);
+    let line = canvas.ellipsize(&content.kicker.to_uppercase(), kicker, margin);
+    draw_centered(canvas, &line, width, layout.intro_kicker_y);
+
+    let title = TextStyle::new(Font::Display, 88.0, palette::ink()).tracking(-0.02);
+    let line = canvas.fit_line(&content.title, title, margin, 40.0);
+    draw_centered(canvas, &line, width, layout.intro_title_y);
+
+    let tier = TextStyle::new(Font::Mono, 38.0, palette::muted());
+    let line = canvas.ellipsize(&content.tier_name, tier, margin);
+    draw_centered(canvas, &line, width, layout.intro_tier_y);
+
+    if let Some(name) = &content.snake_name {
+        let style = TextStyle::new(Font::Body, 44.0, palette::muted());
+        let line = canvas.ellipsize(&format!("Cleared by {name}"), style, margin);
+        draw_centered(canvas, &line, width, layout.intro_snake_y);
+    }
+
+    draw_wordmark_centered(
+        canvas,
+        width,
+        layout.intro_wordmark_cy,
+        layout.intro_wordmark_h,
+    )
+    .expect("the dark wordmark artwork is vendored");
+}
+
+/// The "CLEARED" beat: a pink pill centred on the board's top edge.
+fn paint_cleared_pill(canvas: &mut Canvas, variant: VideoVariant) {
+    let layout = variant.layout();
+    let pill_w = 292.0;
+    let pill_h = 80.0;
+    let x = layout.board_x + (layout.board_side - pill_w) / 2.0;
+    canvas.round_rect(
+        x,
+        layout.board_y,
+        pill_w,
+        pill_h,
+        pill_h / 2.0,
+        palette::pink(),
+    );
+    let cap = canvas.cap_height(Font::Display, 44.0);
+    let style = TextStyle::new(Font::Display, 44.0, palette::ink());
+    let line = canvas.shape("CLEARED", style);
+    let text_x = x + (pill_w - line.width) / 2.0;
+    canvas.draw(&line, text_x, layout.board_y + pill_h / 2.0 + cap / 2.0);
+}
+
+fn paint_end_card(canvas: &mut Canvas, variant: VideoVariant, content: &VideoContent) {
+    let layout = variant.layout();
+    let width = variant.dimensions().0 as f32;
+    let margin = width - 160.0;
+
+    // The player's snake wearing the unlocked outfit (the OG portrait
+    // board shape renderer).
+    let art = crate::og::cards::portrait_board(
+        content.snake_color,
+        &content.head_slug,
+        &content.tail_slug,
+    );
+    canvas.board(
+        &art,
+        layout.end_board_x,
+        layout.end_board_y,
+        layout.end_board_side,
+    );
+
+    match &content.reward_line {
+        Some(reward) => {
+            let style = TextStyle::new(Font::Display, 56.0, palette::ink());
+            let line = canvas.fit_line(reward, style, margin, 28.0);
+            draw_centered(canvas, &line, width, layout.end_reward_y);
+        }
+        None => {
+            let style = TextStyle::new(Font::Display, 48.0, palette::muted());
+            let line = canvas.fit_line(&format!("Cleared {}", content.title), style, margin, 24.0);
+            draw_centered(canvas, &line, width, layout.end_reward_y);
+        }
+    }
+
+    let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
+    let line = canvas.ellipsize(END_CARD_URL, url, margin);
+    draw_centered(canvas, &line, width, layout.end_url_y);
+
+    draw_wordmark_centered(canvas, width, layout.end_wordmark_cy, layout.end_wordmark_h)
+        .expect("the dark wordmark artwork is vendored");
+}
+
+/// Paint one scene to straight-alpha RGBA bytes.
+fn paint_scene(
+    variant: VideoVariant,
+    content: &VideoContent,
+    board_width: i32,
+    board_height: i32,
+    scene: Scene<'_>,
+) -> cja::Result<Vec<u8>> {
+    let (w, h) = variant.dimensions();
+    let mut canvas = Canvas::with_dimensions(w, h)?;
+    match scene {
+        Scene::Intro => paint_intro(&mut canvas, variant, content),
+        Scene::Board { frame, cleared } => {
+            let layout = variant.layout();
+            let art = crate::routes::og::board(board_width, board_height, Some(frame), true);
+            canvas.board(&art, layout.board_x, layout.board_y, layout.board_side);
+            if cleared {
+                paint_cleared_pill(&mut canvas, variant);
+            }
+        }
+        Scene::EndCard => paint_end_card(&mut canvas, variant, content),
+    }
+    Ok(canvas.into_rgba())
+}
+
+// ---------------------------------------------------------------------------
+// Encode + mux
+// ---------------------------------------------------------------------------
+
+/// Strip an Annex-B start code (`00 00 00 01` or `00 00 01`) from a
+/// NAL unit the encoder emitted.
+fn strip_start_code(nal: &[u8]) -> &[u8] {
+    if nal.len() >= 4 && nal[..4] == [0, 0, 0, 1] {
+        &nal[4..]
+    } else if nal.len() >= 3 && nal[..3] == [0, 0, 1] {
+        &nal[3..]
+    } else {
+        nal
+    }
+}
+
+/// Paint, encode, and mux one video. Returns the faststart MP4 bytes.
+/// Streams by construction: one canvas / RGBA / YUV buffer is live at a
+/// time; only the compressed samples accumulate (~MBs).
+pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
+    if spec.frames.is_empty() {
+        bail!("Cannot encode a video with no frames");
+    }
+    let clear_index = spec.clear_index.min(spec.frames.len() - 1);
+    let (w, h) = spec.variant.dimensions();
+
+    let mut encoder = openh264::encoder::Encoder::with_api_config(
+        openh264::OpenH264API::from_source(),
+        openh264::encoder::EncoderConfig::new()
+            .max_frame_rate(openh264::encoder::FrameRate::from_hz(f32::from(
+                u16::try_from(VIDEO_FPS).expect("fits u16"),
+            )))
+            .bitrate(openh264::encoder::BitRate::from_bps(VIDEO_BITRATE_BPS))
+            // Never drop frames to hit the rate target: every output
+            // frame must become a sample, or the duration lies.
+            .skip_frames(false),
+    )
+    .wrap_err("Failed to create the H.264 encoder")?;
+
+    // (AVCC sample bytes, is_sync) per output frame that encodes a
+    // picture, plus the first SPS/PPS for the sample entry.
+    let mut samples: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut sps: Option<Vec<u8>> = None;
+    let mut pps: Option<Vec<u8>> = None;
+
+    // The distinct visual frames, in play order, each with its repeat
+    // count: intro, board frames before the clear, the cleared hold
+    // (with the pill), board frames after the clear, end card.
+    let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(spec.frames.len() + 2);
+    scenes.push((Scene::Intro, spec.frame_plan.intro_frames));
+    for (i, frame) in spec.frames.iter().enumerate() {
+        if i == clear_index {
+            continue;
+        }
+        scenes.push((
+            Scene::Board {
+                frame,
+                cleared: false,
+            },
+            spec.frame_plan.board_frame_repeat,
+        ));
+    }
+    scenes.insert(
+        clear_index + 1,
+        (
+            Scene::Board {
+                frame: &spec.frames[clear_index],
+                cleared: true,
+            },
+            spec.frame_plan.cleared_hold_frames,
+        ),
+    );
+    scenes.push((Scene::EndCard, spec.frame_plan.end_frames));
+
+    let cpu_start = thread_cpu_secs();
+    for (scene, repeats) in scenes {
+        if let Some(secs) = spec.cpu_deadline_secs {
+            let elapsed = thread_cpu_secs() - cpu_start;
+            if elapsed >= i64::try_from(secs).unwrap_or(i64::MAX) {
+                bail!(
+                    "Video encode exceeded its CPU deadline ({elapsed}s >= {secs}s) \
+                     before the next frame group"
+                );
+            }
+        }
+        let rgba = paint_scene(
+            spec.variant,
+            &spec.content,
+            spec.board_width,
+            spec.board_height,
+            scene,
+        )?;
+        let yuv = openh264::formats::YUVBuffer::from_rgba8_source(
+            openh264::formats::RgbaSliceU8::new(&rgba, (w as usize, h as usize)),
+        );
+        for _ in 0..repeats {
+            let stream = encoder
+                .encode(&yuv)
+                .wrap_err("Failed to encode a video frame")?;
+            let mut sample: Vec<u8> = Vec::new();
+            let is_sync = matches!(
+                stream.frame_type(),
+                openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I
+            );
+            for layer in 0..stream.num_layers() {
+                let Some(layer) = stream.layer(layer) else {
+                    continue;
+                };
+                for nal in 0..layer.nal_count() {
+                    let Some(nal) = layer.nal_unit(nal) else {
+                        continue;
+                    };
+                    let payload = strip_start_code(nal);
+                    let Some(&kind) = payload.first() else {
+                        continue;
+                    };
+                    match kind & 0x1F {
+                        // Parameter sets: keep the first for the avcC
+                        // sample entry, never in samples (re-emissions
+                        // on later IDRs are dropped the same way).
+                        7 => {
+                            sps.get_or_insert_with(|| payload.to_vec());
+                        }
+                        8 => {
+                            pps.get_or_insert_with(|| payload.to_vec());
+                        }
+                        // Access unit delimiters carry no picture.
+                        9 => {}
+                        _ => {
+                            sample.extend_from_slice(
+                                &(u32::try_from(payload.len()).unwrap_or(u32::MAX)).to_be_bytes(),
+                            );
+                            sample.extend_from_slice(payload);
+                        }
+                    }
+                }
+            }
+            if sample.is_empty() {
+                // Parameter sets only: this encode call emitted no
+                // picture, so it is no sample.
+                continue;
+            }
+            samples.push((sample, is_sync));
+        }
+    }
+
+    // Mux. Timescales are the load-bearing part: movie 3000, track 30
+    // with duration 1 per sample, so 30 fps is exact.
+    let avc = mp4::AvcConfig {
+        width: u16::try_from(w).wrap_err("Video width over u16")?,
+        height: u16::try_from(h).wrap_err("Video height over u16")?,
+        seq_param_set: sps.ok_or_else(|| eyre!("The encoder emitted no sequence parameter set"))?,
+        pic_param_set: pps.ok_or_else(|| eyre!("The encoder emitted no picture parameter set"))?,
+    };
+    let config = mp4::Mp4Config {
+        major_brand: "isom".parse().wrap_err("Bad major brand")?,
+        minor_version: 512,
+        compatible_brands: vec![
+            "isom".parse().wrap_err("Bad brand")?,
+            "iso2".parse().wrap_err("Bad brand")?,
+            "avc1".parse().wrap_err("Bad brand")?,
+            "mp41".parse().wrap_err("Bad brand")?,
+        ],
+        timescale: MOVIE_TIMESCALE,
+    };
+    let mut writer = mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &config)
+        .wrap_err("Failed to start the MP4 mux")?;
+    writer
+        .add_track(&mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: VIDEO_FPS,
+            language: "und".to_string(),
+            media_conf: mp4::MediaConfig::AvcConfig(avc),
+        })
+        .wrap_err("Failed to add the video track")?;
+    for (i, (bytes, is_sync)) in samples.iter().enumerate() {
+        writer
+            .write_sample(
+                1,
+                &mp4::Mp4Sample {
+                    start_time: i as u64,
+                    duration: 1,
+                    rendering_offset: 0,
+                    is_sync: *is_sync,
+                    bytes: mp4::Bytes::from(bytes.clone()),
+                },
+            )
+            .wrap_err("Failed to write an MP4 sample")?;
+    }
+    writer
+        .write_end()
+        .wrap_err("Failed to finish the MP4 file")?;
+    let file = writer.into_writer().into_inner();
+    faststart(file)
+}
+
+// ---------------------------------------------------------------------------
+// Test-side MP4 parser (walks the same box structure the faststart pass
+// patches; no ffprobe in CI)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+pub(crate) struct ParsedTrack {
+    /// The hdlr handler type ("vide" / "soun").
+    pub(crate) hdlr: String,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    /// avcC lengthSizeMinusOne (3 = 4-byte AVCC lengths).
+    pub(crate) length_size_minus_one: u8,
+    pub(crate) sps: Vec<u8>,
+    pub(crate) pps: Vec<u8>,
+    /// (run length, delta) pairs from stts.
+    pub(crate) stts: Vec<(u32, u32)>,
+    pub(crate) sample_count: u32,
+    /// Per-sample sizes from stsz (empty when stsz carries a constant
+    /// sample_size).
+    pub(crate) stsz_sizes: Vec<u32>,
+    /// Chunk offsets from stco (or co64).
+    pub(crate) stco: Vec<u64>,
+    /// (first_chunk, samples_per_chunk, sample_description_index).
+    pub(crate) stsc: Vec<(u32, u32, u32)>,
+}
+
+#[cfg(test)]
+pub(crate) struct ParsedMp4 {
+    /// The ftyp major brand.
+    pub(crate) ftyp_brand: String,
+    /// Top-level box types, in file order.
+    pub(crate) top_level: Vec<String>,
+    pub(crate) mvhd_timescale: u32,
+    pub(crate) mvhd_duration: u64,
+    pub(crate) tracks: Vec<ParsedTrack>,
+}
+
+/// Parse an MP4 by walking its boxes. Test-only; panics on malformed
+/// input (it is an assertion tool, not a robustness boundary).
+#[cfg(test)]
+pub(crate) fn parse_mp4(bytes: &[u8]) -> ParsedMp4 {
+    parse(bytes).expect("well-formed MP4")
+}
+
+#[cfg(test)]
+fn parse(bytes: &[u8]) -> cja::Result<ParsedMp4> {
+    let top = walk_boxes(bytes)?;
+    let ftyp = top
+        .iter()
+        .find(|b| b.kind == *b"ftyp")
+        .ok_or_else(|| eyre!("no ftyp"))?;
+    let ftyp_brand = String::from_utf8_lossy(&bytes[ftyp.start + 8..ftyp.start + 12]).to_string();
+
+    let mut mvhd_timescale = 0;
+    let mut mvhd_duration = 0;
+    let mut tracks = Vec::new();
+    let Some(moov) = top.iter().find(|b| b.kind == *b"moov") else {
+        bail!("no moov");
+    };
+    let moov_bytes = &bytes[moov.start + 8..moov.start + moov.len];
+    for child in walk_boxes(moov_bytes)? {
+        match &child.kind {
+            b"mvhd" => {
+                let p = &moov_bytes[child.start + 8..child.start + child.len];
+                let version = p[0];
+                if version == 1 {
+                    mvhd_timescale = be_u32(&p[20..24]);
+                    mvhd_duration = be_u64(&p[24..32]);
+                } else {
+                    mvhd_timescale = be_u32(&p[12..16]);
+                    mvhd_duration = u64::from(be_u32(&p[16..20]));
+                }
+            }
+            b"trak" => {
+                let trak = &moov_bytes[child.start + 8..child.start + child.len];
+                tracks.push(parse_trak(trak)?);
+            }
+            _ => {}
+        }
+    }
+    Ok(ParsedMp4 {
+        ftyp_brand,
+        top_level: top
+            .iter()
+            .map(|b| String::from_utf8_lossy(&b.kind).to_string())
+            .collect(),
+        mvhd_timescale,
+        mvhd_duration,
+        tracks,
+    })
+}
+
+#[cfg(test)]
+fn parse_trak(trak: &[u8]) -> cja::Result<ParsedTrack> {
+    let mut track = ParsedTrack {
+        hdlr: String::new(),
+        width: 0,
+        height: 0,
+        length_size_minus_one: 0,
+        sps: Vec::new(),
+        pps: Vec::new(),
+        stts: Vec::new(),
+        sample_count: 0,
+        stsz_sizes: Vec::new(),
+        stco: Vec::new(),
+        stsc: Vec::new(),
+    };
+    for child in walk_boxes(trak)? {
+        if child.kind != *b"mdia" {
+            continue;
+        }
+        let mdia = &trak[child.start + 8..child.start + child.len];
+        for mdia_child in walk_boxes(mdia)? {
+            match &mdia_child.kind {
+                b"hdlr" => {
+                    let p = &mdia[mdia_child.start + 8..mdia_child.start + mdia_child.len];
+                    track.hdlr = String::from_utf8_lossy(&p[8..12]).to_string();
+                }
+                b"minf" => {
+                    let minf = &mdia[mdia_child.start + 8..mdia_child.start + mdia_child.len];
+                    for minf_child in walk_boxes(minf)? {
+                        if minf_child.kind == *b"stbl" {
+                            let stbl =
+                                &minf[minf_child.start + 8..minf_child.start + minf_child.len];
+                            parse_stbl(stbl, &mut track)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(track)
+}
+
+/// Parse one track's sample table: the avc1 sample entry (with avcC)
+/// from stsd, and stts/stsz/stco|co64/stsc.
+#[cfg(test)]
+fn parse_stbl(stbl: &[u8], track: &mut ParsedTrack) -> cja::Result<()> {
+    for child in walk_boxes(stbl)? {
+        let p = &stbl[child.start + 8..child.start + child.len];
+        match &child.kind {
+            b"stsd" => {
+                let entry_count = be_u32(&p[4..8]);
+                if entry_count == 0 {
+                    bail!("stsd has no sample entries");
+                }
+                let entry_size = be_u32(&p[8..12]) as usize;
+                if entry_size < 86 || 8 + entry_size > p.len() {
+                    bail!("stsd entry overruns the box");
+                }
+                let entry = &p[8..8 + entry_size];
+                if entry[4..8] != *b"avc1" {
+                    bail!("unexpected sample entry kind");
+                }
+                // avc1 fixed fields: width/height at entry offsets
+                // 32/36 (payload 24/28), avcC sub-box at 86.
+                track.width = be_u16(&entry[32..34]);
+                track.height = be_u16(&entry[34..36]);
+                let avcc = &entry[86..];
+                // [avcC box hdr 8][version 1][profile 1][compat 1][level 1]
+                // [lengthSizeMinusOne 1][spsCount 1][spsLen 2][sps..][ppsCount 1][ppsLen 2][pps..]
+                track.length_size_minus_one = avcc[12] & 0x03;
+                let sps_count = usize::from(avcc[13] & 0x1F);
+                let mut at = 14usize;
+                for _ in 0..sps_count {
+                    let len = usize::from(be_u16(&avcc[at..at + 2]));
+                    at += 2;
+                    track.sps = avcc[at..at + len].to_vec();
+                    at += len;
+                }
+                let pps_count = usize::from(avcc[at]);
+                at += 1;
+                for _ in 0..pps_count {
+                    let len = usize::from(be_u16(&avcc[at..at + 2]));
+                    at += 2;
+                    track.pps = avcc[at..at + len].to_vec();
+                    at += len;
+                }
+            }
+            b"stts" => {
+                let count = be_u32(&p[4..8]) as usize;
+                for i in 0..count {
+                    let at = 8 + i * 8;
+                    track
+                        .stts
+                        .push((be_u32(&p[at..at + 4]), be_u32(&p[at + 4..at + 8])));
+                }
+            }
+            b"stsz" => {
+                let sample_size = be_u32(&p[4..8]);
+                track.sample_count = be_u32(&p[8..12]);
+                if sample_size == 0 {
+                    for i in 0..track.sample_count as usize {
+                        track
+                            .stsz_sizes
+                            .push(be_u32(&p[12 + i * 4..12 + i * 4 + 4]));
+                    }
+                }
+            }
+            b"stco" => {
+                let count = be_u32(&p[4..8]) as usize;
+                for i in 0..count {
+                    track
+                        .stco
+                        .push(u64::from(be_u32(&p[8 + i * 4..8 + i * 4 + 4])));
+                }
+            }
+            b"co64" => {
+                let count = be_u32(&p[4..8]) as usize;
+                for i in 0..count {
+                    track.stco.push(be_u64(&p[8 + i * 8..8 + i * 8 + 8]));
+                }
+            }
+            b"stsc" => {
+                let count = be_u32(&p[4..8]) as usize;
+                for i in 0..count {
+                    let at = 8 + i * 12;
+                    track.stsc.push((
+                        be_u32(&p[at..at + 4]),
+                        be_u32(&p[at + 4..at + 8]),
+                        be_u32(&p[at + 8..at + 12]),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn be_u32(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+#[cfg(test)]
+fn be_u16(b: &[u8]) -> u16 {
+    u16::from_be_bytes([b[0], b[1]])
+}
+
+#[cfg(test)]
+fn be_u64(b: &[u8]) -> u64 {
+    let mut v = [0u8; 8];
+    v.copy_from_slice(b);
+    u64::from_be_bytes(v)
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::HashMap;
+
+    use crate::engine_models::{EngineGameFrame, EngineSnake, Point};
+
+    /// 26 fixture frames with a growing one-snake body (the clips
+    /// `turn_frame` shape, as structs).
+    fn fixture_frames() -> Vec<EngineGameFrame> {
+        (0..26).map(fixture_frame).collect()
+    }
+
+    fn fixture_frame(turn: i32) -> EngineGameFrame {
+        EngineGameFrame {
+            turn,
+            snakes: vec![EngineSnake {
+                id: "video-snake".into(),
+                name: "Video Snake".into(),
+                url: None,
+                body: (0..=(turn.rem_euclid(9)))
+                    .map(|i| Point { x: 5, y: 5 - i })
+                    .collect(),
+                health: 100,
+                death: None,
+                color: Some("#ff3d8a".into()),
+                head_type: Some("dragon".into()),
+                tail_type: Some("bolt".into()),
+                latency: None,
+                shout: None,
+                squad: None,
+                team: None,
+                api_version: None,
+                author: None,
+                status_code: None,
+                error: None,
+                timing_micros: HashMap::new(),
+                is_bot: None,
+                is_environment: None,
+                proxy_url: None,
+            }],
+            food: vec![Point {
+                x: (turn * 3).rem_euclid(11),
+                y: (turn * 7).rem_euclid(11),
+            }],
+            hazards: vec![],
+            game_state: HashMap::new(),
+            point_state: vec![],
+        }
+    }
+
+    fn fixture_content() -> VideoContent {
+        VideoContent {
+            kicker: "CHALLENGE CLEARED".into(),
+            title: "Survive the Box".into(),
+            tier_name: "Survive 500".into(),
+            snake_name: Some("Video Snake".into()),
+            reward_line: Some("Unlocked: Survive the Box head".into()),
+            snake_color: crate::og::canvas::snake_color("#ff3d8a"),
+            head_slug: "survive-box".into(),
+            tail_slug: "default".into(),
+        }
+    }
+
+    fn fixture_content_rewardless() -> VideoContent {
+        VideoContent {
+            kicker: "CHALLENGE CLEARED".into(),
+            title: "Avoid Walls".into(),
+            tier_name: "Avoid every wall".into(),
+            snake_name: None,
+            reward_line: None,
+            snake_color: crate::og::canvas::snake_color("#ff3d8a"),
+            head_slug: "default".into(),
+            tail_slug: "default".into(),
+        }
+    }
+
+    fn fixture_spec<'a>(
+        variant: VideoVariant,
+        content: VideoContent,
+        frames: &'a [EngineGameFrame],
+        plan: FramePlan,
+    ) -> VideoSpec<'a> {
+        VideoSpec {
+            variant,
+            content,
+            frame_plan: plan,
+            board_width: 11,
+            board_height: 11,
+            frames,
+            clear_index: 20,
+            cpu_deadline_secs: None,
+        }
+    }
+
+    #[test]
+    fn encoded_video_is_a_faststart_mp4() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let frames = fixture_frames();
+            let spec = fixture_spec(variant, fixture_content(), &frames, FramePlan::full());
+            let bytes = encode_video(&spec).unwrap();
+            let parsed = parse_mp4(&bytes);
+
+            assert_eq!(parsed.ftyp_brand, "isom", "{variant:?}");
+            assert_eq!(parsed.top_level.first().map(String::as_str), Some("ftyp"));
+            let moov_at = parsed
+                .top_level
+                .iter()
+                .position(|b| b == "moov")
+                .expect("a moov box");
+            let mdat_at = parsed
+                .top_level
+                .iter()
+                .position(|b| b == "mdat")
+                .expect("an mdat box");
+            assert!(moov_at < mdat_at, "moov must precede mdat in {variant:?}");
+            assert!(
+                parsed.top_level.iter().filter(|b| *b == "mdat").count() == 1,
+                "exactly one mdat"
+            );
+
+            assert_eq!(parsed.tracks.len(), 1, "one track only (no audio)");
+            let track = &parsed.tracks[0];
+            assert_eq!(track.hdlr, "vide");
+            assert_eq!(
+                (u32::from(track.width), u32::from(track.height)),
+                variant.dimensions()
+            );
+            assert_eq!(track.length_size_minus_one, 3);
+
+            let expected = FramePlan::full().total_frames(26);
+            assert_eq!(track.sample_count, expected, "{variant:?}");
+            // Exactly 10.0 s at 30 fps: mvhd duration/timescale must be
+            // a whole 30000/3000, not a truncated 33.33 ms rounding.
+            assert_eq!(parsed.mvhd_timescale, 3000);
+            assert_eq!(parsed.mvhd_duration, u64::from(expected) * 100);
+            assert!(!track.stts.is_empty());
+            assert!(!track.stco.is_empty());
+            assert!(!track.stsc.is_empty());
+
+            // An external well-formedness check on the spliced layout.
+            let reader = std::io::Cursor::new(bytes.clone());
+            let size = u64::try_from(bytes.len()).unwrap();
+            let mp4 = mp4::Mp4Reader::read_header(reader, size).unwrap();
+            assert_eq!(mp4.tracks().len(), 1);
+            let t = mp4.tracks().get(&1).unwrap();
+            assert_eq!(
+                (u32::from(t.width()), u32::from(t.height())),
+                variant.dimensions()
+            );
+            assert_eq!(t.sample_count(), expected);
+            assert_eq!(t.track_type().unwrap(), mp4::TrackType::Video);
+        }
+    }
+
+    #[test]
+    fn encoded_video_decodes_frame_by_frame() {
+        use openh264::formats::YUVSource as _;
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let (vw, vh) = variant.dimensions();
+            let frames = fixture_frames();
+            let spec = fixture_spec(variant, fixture_content(), &frames, FramePlan::full());
+            let bytes = encode_video(&spec).unwrap();
+            let parsed = parse_mp4(&bytes);
+            let track = &parsed.tracks[0];
+            assert_eq!(track.hdlr, "vide");
+            assert!(!track.stsz_sizes.is_empty());
+            assert!(!track.sps.is_empty());
+            assert!(!track.pps.is_empty());
+
+            // Rebuild the sample table the way a demuxer does: stsc maps
+            // chunks to sample counts (stsc entries are 1-based), stco
+            // gives absolute chunk offsets, stsz gives per-sample sizes.
+            let mut samples: Vec<Vec<u8>> = Vec::new();
+            for (i, entry) in track.stsc.iter().enumerate() {
+                let first = usize::try_from(entry.0).unwrap().max(1);
+                let per_chunk = usize::try_from(entry.1).unwrap();
+                let last = track
+                    .stsc
+                    .get(i + 1)
+                    .map_or(track.stco.len(), |next| (next.0 as usize).saturating_sub(1));
+                for chunk in first..=last {
+                    let mut at = track.stco[chunk - 1] as usize;
+                    for _ in 0..per_chunk {
+                        let size = track.stsz_sizes[samples.len()] as usize;
+                        samples.push(bytes[at..at + size].to_vec());
+                        at += size;
+                    }
+                }
+            }
+            assert_eq!(samples.len(), track.sample_count as usize);
+
+            // Annex-B rebuild: SPS/PPS before the first sample's NALs,
+            // 4-byte start codes per NAL.
+            let start_code = [0u8, 0, 0, 1];
+            let mut params: Vec<u8> = Vec::new();
+            params.extend_from_slice(&start_code);
+            params.extend_from_slice(&track.sps);
+            params.extend_from_slice(&start_code);
+            params.extend_from_slice(&track.pps);
+            let mut decoded = 0usize;
+            let mut decoder = openh264::decoder::Decoder::new().unwrap();
+            for (i, sample) in samples.iter().enumerate() {
+                let mut packet = Vec::new();
+                if i == 0 {
+                    packet.extend_from_slice(&params);
+                }
+                let mut at = 0usize;
+                while at + 4 <= sample.len() {
+                    let len = be_u32(&sample[at..at + 4]) as usize;
+                    at += 4;
+                    packet.extend_from_slice(&start_code);
+                    packet.extend_from_slice(&sample[at..at + len]);
+                    at += len;
+                }
+                if let Some(yuv) = decoder.decode(&packet).unwrap() {
+                    assert_eq!(yuv.dimensions(), (vw as usize, vh as usize));
+                    decoded += 1;
+                }
+            }
+            assert_eq!(decoded, track.sample_count as usize, "every sample decodes");
+        }
+    }
+
+    #[test]
+    fn empty_frames_fail_to_encode() {
+        let spec = fixture_spec(
+            VideoVariant::Square,
+            fixture_content(),
+            &[],
+            FramePlan::short(),
+        );
+        assert!(encode_video(&spec).is_err());
+    }
+
+    #[test]
+    fn clear_index_clamps_to_last_frame() {
+        let frames = fixture_frames();
+        let mut spec = fixture_spec(
+            VideoVariant::Square,
+            fixture_content(),
+            &frames,
+            FramePlan::short(),
+        );
+        spec.clear_index = 999; // stale: clamps to the last frame
+        let bytes = encode_video(&spec).unwrap();
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(
+            parsed.tracks[0].sample_count,
+            FramePlan::short().total_frames(26)
+        );
+        // Duration stays correct: sample count × 1/30 s.
+        assert_eq!(
+            parsed.mvhd_duration,
+            u64::from(parsed.tracks[0].sample_count) * 100
+        );
+    }
+
+    #[test]
+    fn short_frame_plan_reduces_frame_count() {
+        let frames = fixture_frames();
+        let spec = fixture_spec(
+            VideoVariant::Square,
+            fixture_content(),
+            &frames,
+            FramePlan::short(),
+        );
+        let bytes = encode_video(&spec).unwrap();
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(
+            parsed.tracks[0].sample_count,
+            FramePlan::short().total_frames(26)
+        );
+        assert_eq!(parsed.tracks[0].sample_count, 3 + 3 + 5 + 25 * 2);
+    }
+
+    #[test]
+    fn cpu_deadline_trips() {
+        let frames = fixture_frames();
+        let mut spec = fixture_spec(
+            VideoVariant::Square,
+            fixture_content(),
+            &frames,
+            FramePlan::short(),
+        );
+        spec.cpu_deadline_secs = Some(0);
+        let result = encode_video(&spec);
+        assert!(
+            result.is_err(),
+            "Some(0) must bail at the first frame group"
+        );
+        // None never trips (the other tests in this module run with it).
+        spec.cpu_deadline_secs = None;
+        assert!(encode_video(&spec).is_ok());
+    }
+
+    // ---- sample renders for review (manual, --ignored) ----
+
+    fn write_sample(variant: VideoVariant, content: VideoContent, filename: &str) {
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR")
+            .expect("set ARENA_VIDEO_SAMPLES_DIR to the output directory");
+        let frames = fixture_frames();
+        let spec = fixture_spec(variant, content, &frames, FramePlan::full());
+        let started = std::time::Instant::now();
+        let bytes = encode_video(&spec).unwrap();
+        // It parses as a faststart MP4 before it lands anywhere.
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(parsed.top_level.first().map(String::as_str), Some("ftyp"));
+        let moov_at = parsed.top_level.iter().position(|b| b == "moov").unwrap();
+        let mdat_at = parsed.top_level.iter().position(|b| b == "mdat").unwrap();
+        assert!(moov_at < mdat_at);
+        let path = std::path::Path::new(&dir).join(filename);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        println!(
+            "{filename}: {} bytes, {} frames, {:?}",
+            bytes.len(),
+            parsed.tracks[0].sample_count,
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_video_square() {
+        write_sample(VideoVariant::Square, fixture_content(), "sample-square.mp4");
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_video_vertical() {
+        write_sample(
+            VideoVariant::Vertical,
+            fixture_content(),
+            "sample-vertical.mp4",
+        );
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_video_rewardless() {
+        write_sample(
+            VideoVariant::Square,
+            fixture_content_rewardless(),
+            "sample-square-rewardless.mp4",
+        );
+    }
+}
