@@ -45,6 +45,10 @@ pub fn engine_router(app_state: AppState, cors: CorsLayer) -> Router {
         .fallback(engine_host_not_found)
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
+            crate::rate_limit::enforce,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
             crate::routes::inject_trace_context,
         ))
         .layer(cors)

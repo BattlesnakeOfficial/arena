@@ -268,6 +268,13 @@ pub struct AppConfig {
     pub game_creation_rate_limit: i64,
     /// Length of the game-creation sliding window, in minutes.
     pub game_creation_rate_limit_window_minutes: i32,
+    /// Request rate limits (DEV-2972, `rate_limit.rs`). On by default;
+    /// `RATE_LIMITS_ENABLED=false` is the kill switch.
+    pub rate_limits_enabled: bool,
+    /// Trailing `X-Forwarded-For` entries added by our own proxies (the
+    /// Google load balancer appends its IP after the client's), skipped to
+    /// find the client IP. Bump it if a proxy is added in front of the LB.
+    pub rate_limit_trusted_proxy_hops: usize,
     /// Consecutive failed health probes before the sweeper pulls an entry
     /// from that leaderboard's matchmaking (BS-3534, DEV-1515).
     pub snake_health_failure_threshold: i32,
@@ -501,6 +508,8 @@ impl AppConfig {
                 10,
             )
             .max(1),
+            rate_limits_enabled: parse_env("RATE_LIMITS_ENABLED", true),
+            rate_limit_trusted_proxy_hops: parse_env("RATE_LIMIT_TRUSTED_PROXY_HOPS", 1),
             snake_health_failure_threshold: parse_env("SNAKE_HEALTH_FAILURE_THRESHOLD", 3).max(1),
             snake_health_recovery_threshold: parse_env("SNAKE_HEALTH_RECOVERY_THRESHOLD", 2).max(1),
             stuck_game_max_age_hours: parse_env("STUCK_GAME_MAX_AGE_HOURS", 2).max(1),
@@ -567,6 +576,8 @@ impl AppConfig {
             engine_proxy: EngineProxyConfig::default(),
             game_creation_rate_limit: 40,
             game_creation_rate_limit_window_minutes: 10,
+            rate_limits_enabled: true,
+            rate_limit_trusted_proxy_hops: 1,
             snake_health_failure_threshold: 3,
             snake_health_recovery_threshold: 2,
             stuck_game_max_age_hours: 2,

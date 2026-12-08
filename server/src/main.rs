@@ -50,6 +50,7 @@ mod og;
 mod placement;
 mod play_import;
 mod play_shutdown_notices;
+mod rate_limit;
 mod routes;
 mod scoring;
 mod secrets;

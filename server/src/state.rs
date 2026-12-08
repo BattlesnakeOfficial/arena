@@ -45,6 +45,8 @@ pub struct AppState {
     pub stats_cache: Arc<crate::cache::TtlCell<crate::models::stats::StatsSnapshot>>,
     pub stats_refresh: Arc<tokio::sync::Mutex<()>>,
     pub activity_recorder: Arc<crate::activity::ActivityRecorder>,
+    /// In-memory request rate limits (DEV-2972); shared by clones.
+    pub rate_limiter: crate::rate_limit::RateLimiter,
     /// Head & Tail Studio guards (upload and processing slots, rate limit) and the
     /// upload processor (an `arena studio-worker` child process per upload).
     pub studio: crate::routes::studio::StudioState,
@@ -313,6 +315,7 @@ impl AppState {
             stats_cache,
             stats_refresh: Arc::new(tokio::sync::Mutex::new(())),
             activity_recorder: Arc::new(crate::activity::ActivityRecorder::default()),
+            rate_limiter: crate::rate_limit::RateLimiter::default(),
             studio,
             object_store,
             archive,
@@ -355,6 +358,7 @@ impl AppState {
             stats_cache: Arc::new(crate::cache::TtlCell::new(std::time::Duration::ZERO)),
             stats_refresh: Arc::new(tokio::sync::Mutex::new(())),
             activity_recorder: Arc::new(crate::activity::ActivityRecorder::default()),
+            rate_limiter: crate::rate_limit::RateLimiter::default(),
             // The test binary has no `studio-worker` subcommand: process in-process.
             studio: crate::routes::studio::StudioState::in_process(),
             object_store,
