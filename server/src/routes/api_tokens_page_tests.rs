@@ -361,8 +361,11 @@ async fn revoke_removes_the_token(pool: PgPool) {
             .is_some_and(|flash| flash.contains("old laptop"))
     );
 
+    // The list no longer has the token (the name still appears once, in the
+    // flash rendered on this load).
     let body = body_string(fx.get(PAGE, session_id).await).await;
-    assert!(!body.contains("old laptop"));
+    assert!(!body.contains(r#"data-testid="api-token""#), "{body}");
+    assert!(body.contains("You don't have any API tokens yet."));
 }
 
 #[sqlx::test(migrations = "../migrations")]
