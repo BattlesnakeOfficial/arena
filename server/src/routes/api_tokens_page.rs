@@ -37,21 +37,26 @@ pub(crate) const API_TOKENS_PATH: &str = "/settings/api-tokens";
 
 /// Permissions offered on the form, grouped for display. `admin` is never
 /// offered here (admins can still mint one through the API).
-const READ_PERMISSIONS: [Permission; 5] = [
+const READ_PERMISSIONS: [Permission; 4] = [
     Permission::ProfileRead,
     Permission::SnakesRead,
     Permission::GamesRead,
     Permission::EmailRead,
-    Permission::SnakeUrlRead,
 ];
-const WRITE_PERMISSIONS: [Permission; 7] = [
+const WRITE_PERMISSIONS: [Permission; 3] = [
     Permission::SnakesCreate,
     Permission::GamesCreate,
-    Permission::SnakeEdit,
+    Permission::TokensManage,
+];
+/// The only permissions the token's snake access limits (they go through
+/// `AuthUser::require_snake`). Everything else is account-wide, so the
+/// snake picker sits with these and only shows once one is checked.
+const PER_SNAKE_PERMISSIONS: [Permission; 5] = [
+    Permission::SnakeUrlRead,
     Permission::SnakeUrlWrite,
+    Permission::SnakeEdit,
     Permission::SnakeCompete,
     Permission::SnakeDelete,
-    Permission::TokensManage,
 ];
 
 /// Checked by default: read-only, and nothing a player might consider
@@ -314,6 +319,7 @@ fn permission_checkbox(permission: Permission) -> Markup {
             label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
                 input type="checkbox" name="permissions" value=(permission.as_str())
                     checked[DEFAULT_PERMISSIONS.contains(&permission)]
+                    data-per-snake[PER_SNAKE_PERMISSIONS.contains(&permission)]
                     style="width: 22px; height: 22px; flex: none;";
                 span {
                     (permission_label(permission))
@@ -332,6 +338,8 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
     let list_style =
         "list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px;";
     let row_style = "display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;";
+    let summary_style =
+        "min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 16px;";
     html! {
         form method="post" action=(API_TOKENS_PATH) class="form-stack" style="max-width: 560px;" {
             input type="hidden" name="csrf" value=(csrf);
@@ -348,9 +356,7 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                 }
             }
             details {
-                summary style="min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 16px;" {
-                    "Write permissions (off by default)"
-                }
+                summary style=(summary_style) { "Write permissions (off by default)" }
                 fieldset style="border: 0; padding: 0; margin: 0;" {
                     legend class="visually-hidden" { "Write" }
                     ul style=(list_style) {
@@ -358,40 +364,54 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                     }
                 }
             }
-            fieldset style="border: 0; padding: 0; margin: 0;" {
-                legend style=(LEGEND_STYLE) { "Snake access" }
-                label style=(row_style) {
-                    input type="radio" name="snake_access" value="all" checked
-                        style="width: 22px; height: 22px; flex: none;";
-                    span { "All of my snakes" }
-                }
-                label style=(row_style) {
-                    input type="radio" name="snake_access" value="selected"
-                        style="width: 22px; height: 22px; flex: none;";
-                    span { "Only the snakes I pick" }
-                }
-                @if !snakes.is_empty() {
+            details {
+                summary style=(summary_style) { "Snake permissions (off by default)" }
+                fieldset style="border: 0; padding: 0; margin: 0;" {
+                    legend class="visually-hidden" { "Snake permissions" }
                     ul style=(list_style) {
-                        @for snake in snakes {
-                            li {
-                                label style=(row_style) {
-                                    input type="checkbox" name="snake_ids" value=(snake.battlesnake_id)
-                                        style="width: 22px; height: 22px; flex: none;";
-                                    span { (snake.name) }
+                        @for permission in PER_SNAKE_PERMISSIONS { (permission_checkbox(permission)) }
+                    }
+                }
+                // Shown without JS; snake-access-toggle.js hides (and disables,
+                // so the default "all" applies) until a snake permission is checked.
+                fieldset id="snake-access" data-testid="snake-access"
+                    style="border: 0; padding: 0; margin: 12px 0 0;" {
+                    legend style=(LEGEND_STYLE) { "Which snakes can this token manage?" }
+                    label style=(row_style) {
+                        input type="radio" name="snake_access" value="all" checked
+                            style="width: 22px; height: 22px; flex: none;";
+                        span { "All of my snakes" }
+                    }
+                    label style=(row_style) {
+                        input type="radio" name="snake_access" value="selected"
+                            style="width: 22px; height: 22px; flex: none;";
+                        span { "Only the snakes I pick" }
+                    }
+                    @if !snakes.is_empty() {
+                        ul style=(list_style) {
+                            @for snake in snakes {
+                                li {
+                                    label style=(row_style) {
+                                        input type="checkbox" name="snake_ids" value=(snake.battlesnake_id)
+                                            style="width: 22px; height: 22px; flex: none;";
+                                        span { (snake.name) }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                p class="help" {
-                    "Snake access limits per-snake actions (URLs, edits, leaderboards). "
-                    "Account-wide permissions like reading games aren't affected."
+                    p class="help" {
+                        "Applies to reading/changing snake URLs, editing, deleting, and entering "
+                        "leaderboards. Doesn't limit starting or reading games, which work with "
+                        "any of your snakes."
+                    }
                 }
             }
             button type="submit" class="btn" style="min-height: 44px; font-size: 16px;" {
                 "Create token"
             }
         }
+        script src=(crate::arena_assets::asset_url("snake-access-toggle.js")) {}
     }
 }
 

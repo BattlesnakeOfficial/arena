@@ -156,6 +156,48 @@ async fn page_defaults_to_read_only_and_refuses_framing(pool: PgPool) {
     assert!(body.contains("You don't have any API tokens yet."));
 }
 
+/// Snake access only limits the per-snake permissions, so only those mark
+/// themselves for the picker toggle; account-wide ones (games.create) don't.
+#[sqlx::test(migrations = "../migrations")]
+async fn snake_picker_is_tied_to_per_snake_permissions(pool: PgPool) {
+    let fx = Fx::new(pool);
+    let session_id = create_native_user_session(fx.db(), "snake-scoper").await;
+
+    let body = body_string(fx.get(PAGE, session_id).await).await;
+
+    for permission in [
+        "snake.url.read",
+        "snake.url.write",
+        "snake.edit",
+        "snake.compete",
+        "snake.delete",
+    ] {
+        assert!(
+            body.contains(&format!(r#"value="{permission}" data-per-snake"#)),
+            "{permission} should toggle the snake picker"
+        );
+    }
+    for permission in [
+        "profile.read",
+        "snakes.read",
+        "games.read",
+        "email.read",
+        "snakes.create",
+        "games.create",
+        "tokens.manage",
+    ] {
+        assert!(
+            !body.contains(&format!(r#"value="{permission}" data-per-snake"#))
+                && !body.contains(&format!(r#"value="{permission}" checked data-per-snake"#)),
+            "{permission} is account-wide"
+        );
+    }
+    assert!(body.contains(r#"id="snake-access""#));
+    assert!(body.contains("Which snakes can this token manage?"));
+    assert!(body.contains("Doesn't limit starting or reading games"));
+    assert!(body.contains("/snake-access-toggle."));
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn settings_nav_links_to_the_page(pool: PgPool) {
     let fx = Fx::new(pool);
