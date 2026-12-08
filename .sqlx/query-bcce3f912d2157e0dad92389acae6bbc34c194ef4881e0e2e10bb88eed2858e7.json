@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO clear_videos (source, moment_clear_id, variant, status)\n                       VALUES ('moment', $1, $2, 'pending')\n                       ON CONFLICT (moment_clear_id, variant) DO NOTHING\n                       RETURNING clear_video_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clear_video_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "clear_video_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bcce3f912d2157e0dad92389acae6bbc34c194ef4881e0e2e10bb88eed2858e7"
+}

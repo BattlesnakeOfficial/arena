@@ -259,6 +259,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/challenges/{slug}/cleared/{tier}/{user_id}/cta-click",
             post(clear_share::challenge_clear_cta_click),
         )
+        // Branded clear videos (DEV-2870)
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/video.mp4",
+            get(clear_share::challenge_clear_video),
+        )
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4",
+            get(clear_share::challenge_clear_video_vertical),
+        )
         // Public share pages for moment clears (DEV-2868)
         .route(
             "/moments/{slug}/cleared/{tier}/{user_id}",
@@ -275,6 +284,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/moments/{slug}/cleared/{tier}/{user_id}/cta-click",
             post(clear_share::moment_clear_cta_click),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/video.mp4",
+            get(clear_share::moment_clear_video),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4",
+            get(clear_share::moment_clear_video_vertical),
         )
         // Public share page for set completions (DEV-2868; a set has no
         // single game, so no clip route)

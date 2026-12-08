@@ -216,6 +216,23 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
             &format!("/moments/not-a-slug/cleared/base/{user_id}/clip.gif"),
             StatusCode::NOT_FOUND,
         ),
+        // DEV-2870 clear video routes: made-up-slug forms.
+        (
+            &format!("/challenges/not-a-slug/cleared/base/{user_id}/video.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/challenges/not-a-slug/cleared/base/{user_id}/video-9x16.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/not-a-slug/cleared/base/{user_id}/video.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/not-a-slug/cleared/base/{user_id}/video-9x16.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
         (
             &format!("/sets/not-a-slug/completed/{user_id}"),
             StatusCode::NOT_FOUND,
@@ -242,12 +259,29 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
             &format!("/challenges/survive_box/cleared/base/{user_id}/clip.gif"),
             StatusCode::NOT_FOUND,
         ),
+        // …real-slug/no-clear-row forms for the video routes too.
+        (
+            &format!("/challenges/survive_box/cleared/base/{user_id}/video.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/challenges/survive_box/cleared/base/{user_id}/video-9x16.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
         (
             &format!("/moments/giant_slayer/cleared/base/{user_id}"),
             StatusCode::NOT_FOUND,
         ),
         (
             &format!("/moments/giant_slayer/cleared/base/{user_id}/clip.gif"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/giant_slayer/cleared/base/{user_id}/video.mp4"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("/moments/giant_slayer/cleared/base/{user_id}/video-9x16.mp4"),
             StatusCode::NOT_FOUND,
         ),
         (

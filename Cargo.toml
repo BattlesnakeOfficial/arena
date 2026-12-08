@@ -53,6 +53,22 @@ opt-level = 3
 [profile.dev.package.gif]
 opt-level = 3
 
+# DEV-2870: the branded-video encoder. cc compiles the vendored Cisco
+# C/C++ at the package's profile OPT_LEVEL, and the openh264 wrapper's
+# RGBA→YUV conversion is per-pixel Rust — unoptimised both ways, a
+# 300-frame 1080p encode takes minutes in test runs and the sample-run
+# measurements overstate prod. (Sys-crate name: verify with
+# `cargo tree -p arena -i openh264` — a wrong profile name is a silent
+# no-op, cargo only warns.)
+[profile.dev.package.openh264]
+opt-level = 3
+
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+
+[profile.dev.package.mp4]
+opt-level = 3
+
 [profile.dev.package.color_quant]
 opt-level = 3
 

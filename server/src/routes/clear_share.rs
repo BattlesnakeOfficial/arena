@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::{
     arena_assets::asset_url,
+    clear_videos::{VideoSubject, rendered_video_object_path},
     components::{
         avatar::user_avatar,
         page_factory::PageFactory,
@@ -55,6 +56,7 @@ use crate::{
         customizations::{member_def, set_member_row},
     },
     state::AppState,
+    video::VideoVariant,
 };
 
 // ---------------------------------------------------------------------------
@@ -139,6 +141,11 @@ pub(crate) struct ChallengeClearView<'a> {
     /// A rendered clip exists AND the game is public — the page folds
     /// both and can't tell pending/failed/no-clip/hidden apart.
     pub clip_ready: bool,
+    /// Rendered video variants AND a public game (folded like
+    /// `clip_ready` — over-hiding is the safe direction; the routes 404
+    /// on hidden games anyway, so a hidden game must not advertise
+    /// buttons). DEV-2870.
+    pub videos: RenderedVideos,
     /// Hard tier only: a base clear row exists (the proxy for "the hard
     /// clear granted the head" — the award path's real decision skips
     /// items already in the upfront ownership snapshot, which covers
@@ -158,6 +165,9 @@ pub(crate) struct MomentClearView<'a> {
     pub game: Option<PublicGame>,
     /// A rendered clip exists AND the game is public.
     pub clip_ready: bool,
+    /// Rendered video variants AND a public game (DEV-2870; folded like
+    /// `clip_ready`).
+    pub videos: RenderedVideos,
     /// Hard tier only: a base clear row exists (the same proxy and
     /// error-direction argument as `ChallengeClearView::base_clear`).
     pub base_clear: bool,
@@ -170,6 +180,32 @@ pub(crate) struct SetClearView<'a> {
     /// Resolved member display names, registry order; a member that
     /// doesn't resolve (registry drift) renders nothing, never a slug.
     pub members: Vec<&'static str>,
+}
+
+/// Which branded-video variants are rendered for a clear (DEV-2870).
+/// Folded with game publicness by the loaders, exactly like
+/// `clip_ready` — a hidden game shows none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RenderedVideos {
+    pub(crate) square: bool,
+    pub(crate) vertical: bool,
+}
+
+impl RenderedVideos {
+    /// Fold rendered-variant rows (from `SELECT variant … WHERE status
+    /// = 'rendered'`); unknown keys (impossible via the CHECK) are
+    /// ignored.
+    fn from_keys(keys: &[String]) -> Self {
+        let mut out = Self::default();
+        for key in keys {
+            match key.as_str() {
+                "square" => out.square = true,
+                "vertical" => out.vertical = true,
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +264,22 @@ pub(crate) async fn load_challenge_clear_view<'a>(
         .is_some(),
         None => false,
     };
+    // Video availability folds the same way (DEV-2870): only a public
+    // game's rendered variants show; over-hiding is the safe direction.
+    let videos = match &game {
+        Some(_) => {
+            let keys = sqlx::query!(
+                "SELECT variant FROM clear_videos
+                 WHERE challenge_clear_id = $1 AND status = 'rendered'",
+                clear.challenge_clear_id,
+            )
+            .fetch_all(pool)
+            .await
+            .wrap_err("Failed to read challenge clear videos")?;
+            RenderedVideos::from_keys(&keys.into_iter().map(|row| row.variant).collect::<Vec<_>>())
+        }
+        None => RenderedVideos::default(),
+    };
     // Hard pages name the head only when the hard clear granted it (the
     // base-clear proxy).
     let base_clear = if matches!(tier, ChallengeTier::Hard) {
@@ -254,6 +306,7 @@ pub(crate) async fn load_challenge_clear_view<'a>(
         snake,
         game,
         clip_ready,
+        videos,
         base_clear,
     }))
 }
@@ -303,6 +356,21 @@ pub(crate) async fn load_moment_clear_view<'a>(
         .is_some(),
         None => false,
     };
+    // Video availability folds the same way (DEV-2870).
+    let videos = match &game {
+        Some(_) => {
+            let keys = sqlx::query!(
+                "SELECT variant FROM clear_videos
+                 WHERE moment_clear_id = $1 AND status = 'rendered'",
+                clear.moment_clear_id,
+            )
+            .fetch_all(pool)
+            .await
+            .wrap_err("Failed to read moment clear videos")?;
+            RenderedVideos::from_keys(&keys.into_iter().map(|row| row.variant).collect::<Vec<_>>())
+        }
+        None => RenderedVideos::default(),
+    };
     // Hard pages name the head only when the hard clear granted it (the
     // base-clear proxy).
     let base_clear = if matches!(tier, MomentTier::Hard) {
@@ -329,6 +397,7 @@ pub(crate) async fn load_moment_clear_view<'a>(
         snake,
         game,
         clip_ready,
+        videos,
         base_clear,
     }))
 }
@@ -393,12 +462,28 @@ pub(crate) fn challenge_clear_clip_path(slug: &str, tier: &str, user_id: Uuid) -
     format!("/challenges/{slug}/cleared/{tier}/{user_id}/clip.gif")
 }
 
+pub(crate) fn challenge_clear_video_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/challenges/{slug}/cleared/{tier}/{user_id}/video.mp4")
+}
+
+pub(crate) fn challenge_clear_video_vertical_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/challenges/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4")
+}
+
 pub(crate) fn moment_clear_page_path(slug: &str, tier: &str, user_id: Uuid) -> String {
     format!("/moments/{slug}/cleared/{tier}/{user_id}")
 }
 
 pub(crate) fn moment_clear_clip_path(slug: &str, tier: &str, user_id: Uuid) -> String {
     format!("/moments/{slug}/cleared/{tier}/{user_id}/clip.gif")
+}
+
+pub(crate) fn moment_clear_video_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/moments/{slug}/cleared/{tier}/{user_id}/video.mp4")
+}
+
+pub(crate) fn moment_clear_video_vertical_path(slug: &str, tier: &str, user_id: Uuid) -> String {
+    format!("/moments/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4")
 }
 
 pub(crate) fn set_completion_page_path(slug: &str, user_id: Uuid) -> String {
@@ -635,6 +720,22 @@ struct ClipFigure {
     download_name: String,
 }
 
+/// The inline square video (rendered AND public, DEV-2870). Replaces
+/// the GIF figure; the GIF is the not-yet-rendered branch. The owner's
+/// download buttons live in the share actions row, not the figure.
+///
+/// `poster` carries the GIF clip's path when the GIF is rendered too:
+/// the task's "GIF as fallback" applies *after* the video renders as
+/// well — the poster paints while the MP4 streams, stays visible when
+/// a browser blocks autoplay, and remains when a browser can't decode
+/// H.264 (a failed load keeps the poster frame up), so those visitors
+/// see the replay clip instead of an empty box.
+struct VideoFigure {
+    path: String,
+    /// The GIF clip route, when `clip_ready` (omitted otherwise).
+    poster: Option<String>,
+}
+
 /// The primary visitor CTA. Moment pages pass None (no CTA row).
 struct ClearCta {
     href: String,
@@ -665,6 +766,8 @@ struct ClearShareBody<'a> {
     game: Option<&'a PublicGame>,
     /// "Cleared" | "Earned".
     game_verb: &'static str,
+    /// The inline square video, when rendered (replaces `clip`).
+    video: Option<VideoFigure>,
     clip: Option<ClipFigure>,
     share_text: String,
     downloads: Vec<ShareDownload<'a>>,
@@ -717,10 +820,24 @@ fn clear_share_body(body: &ClearShareBody<'_>) -> Markup {
                     a href=(format!("/games/{}", game.game_id)) { "Watch the replay" }
                 }
             }
-            // The stored clip, streamed as bytes by the clip route.
-            // Shown only when a rendered clip exists AND the game is
-            // public (clip_ready folded both).
-            @if let Some(clip) = &body.clip {
+            // The stored clip or branded video, streamed as bytes by
+            // the clip/video routes. The video is shown when the square
+            // variant is rendered AND the game is public (folded by the
+            // loader); the GIF is the not-yet-rendered branch — and,
+            // once the video renders, the GIF rides along as the video
+            // poster (autoplay-blocked / no-H.264 / still-loading
+            // visitors see the clip, not an empty box).
+            @if let Some(video) = &body.video {
+                figure class="ach-share-clip" {
+                    // Maud's boolean attributes are bare names (no
+                    // `;` — that terminates the element and turns the
+                    // rest into bogus sibling elements; the exact-
+                    // fragment page test pins this). `poster=[…]` is
+                    // Maud's optional attribute: emitted only when the
+                    // GIF is rendered.
+                    video src=(video.path) poster=[video.poster.as_deref()] muted loop playsinline autoplay {}
+                }
+            } @else if let Some(clip) = &body.clip {
                 figure class="ach-share-clip" {
                     img src=(clip.path) alt=(clip.alt) width="504" height="504" loading="lazy";
                     @if body.is_owner {
@@ -819,11 +936,48 @@ pub(crate) async fn challenge_clear_page_response(
         format!("{owner_name} cleared {} on Battlesnake!", def.name)
     };
     let card_download = format!("{}-{}.png", def.slug, view.owner.username);
-    let downloads = vec![ShareDownload {
+    // DEV-2870: bind before `downloads` — a Vec<ShareDownload<'_>>
+    // outlives the statement, so inline &format!(…) temporaries would
+    // be E0716.
+    let clip_download_filename = format!("{}-{}-clip.gif", def.slug, view.tier.key());
+    let video_square_path = challenge_clear_video_path(def.slug, view.tier.key(), user_id);
+    let video_square_filename = format!("{}-{}-square.mp4", def.slug, view.tier.key());
+    let video_vertical_path =
+        challenge_clear_video_vertical_path(def.slug, view.tier.key(), user_id);
+    let video_vertical_filename = format!("{}-{}-vertical.mp4", def.slug, view.tier.key());
+    let mut downloads = vec![ShareDownload {
         href: &card_path,
         filename: &card_download,
         label: "Download Card",
     }];
+    // Review round 1: the <video> figure replaces the GIF figure (and
+    // its in-figure download button) once the square video renders,
+    // but the GIF still embeds where MP4s don't — the owner keeps the
+    // clip download in the actions row, and the GIF also rides along
+    // as the video poster (see VideoFigure).
+    if view.videos.square && view.clip_ready {
+        downloads.push(ShareDownload {
+            href: &clip_path,
+            filename: &clip_download_filename,
+            label: "Download Clip",
+        });
+    }
+    // Owner-only, rendered variants only; share-card.ts already counts
+    // [data-share-download] clicks as share_action channel download.
+    if view.videos.square {
+        downloads.push(ShareDownload {
+            href: &video_square_path,
+            filename: &video_square_filename,
+            label: "Download Video (Square)",
+        });
+    }
+    if view.videos.vertical {
+        downloads.push(ShareDownload {
+            href: &video_vertical_path,
+            filename: &video_vertical_filename,
+            label: "Download Video (Vertical)",
+        });
+    }
     // Reward display per tier: base shows the head; hard shows the
     // tail, plus the head when the hard clear granted it.
     let reward_imgs: Vec<RewardImg> = match def.reward {
@@ -902,10 +1056,14 @@ pub(crate) async fn challenge_clear_page_response(
         snake_verb: "Cleared by",
         game: view.game.as_ref(),
         game_verb: "Cleared",
+        video: view.videos.square.then(|| VideoFigure {
+            path: video_square_path.clone(),
+            poster: view.clip_ready.then(|| clip_path.clone()),
+        }),
         clip: view.clip_ready.then(|| ClipFigure {
-            path: clip_path,
+            path: clip_path.clone(),
             alt: format!("Replay clip of the game that cleared {}", def.name),
-            download_name: format!("{}-{}-clip.gif", def.slug, view.tier.key()),
+            download_name: clip_download_filename.clone(),
         }),
         share_text,
         downloads,
@@ -980,11 +1138,45 @@ pub(crate) async fn moment_clear_page_response(
         format!("{owner_name} earned {} on Battlesnake!", def.name)
     };
     let card_download = format!("{}-{}.png", def.slug, view.owner.username);
-    let downloads = vec![ShareDownload {
+    // DEV-2870: bind before `downloads` — a Vec<ShareDownload<'_>>
+    // outlives the statement, so inline &format!(…) temporaries would
+    // be E0716.
+    let clip_download_filename = format!("{}-{}-clip.gif", def.slug, view.tier.key());
+    let video_square_path = moment_clear_video_path(def.slug, view.tier.key(), user_id);
+    let video_square_filename = format!("{}-{}-square.mp4", def.slug, view.tier.key());
+    let video_vertical_path = moment_clear_video_vertical_path(def.slug, view.tier.key(), user_id);
+    let video_vertical_filename = format!("{}-{}-vertical.mp4", def.slug, view.tier.key());
+    let mut downloads = vec![ShareDownload {
         href: &card_path,
         filename: &card_download,
         label: "Download Card",
     }];
+    // Review round 1: the <video> figure replaces the GIF figure (and
+    // its in-figure download button) once the square video renders,
+    // but the GIF still embeds where MP4s don't — the owner keeps the
+    // clip download in the actions row, and the GIF also rides along
+    // as the video poster (see VideoFigure).
+    if view.videos.square && view.clip_ready {
+        downloads.push(ShareDownload {
+            href: &clip_path,
+            filename: &clip_download_filename,
+            label: "Download Clip",
+        });
+    }
+    if view.videos.square {
+        downloads.push(ShareDownload {
+            href: &video_square_path,
+            filename: &video_square_filename,
+            label: "Download Video (Square)",
+        });
+    }
+    if view.videos.vertical {
+        downloads.push(ShareDownload {
+            href: &video_vertical_path,
+            filename: &video_vertical_filename,
+            label: "Download Video (Vertical)",
+        });
+    }
     let reward_imgs: Vec<RewardImg> = match def.reward {
         Some(reward) => match view.tier {
             MomentTier::Base => vec![RewardImg {
@@ -1060,10 +1252,14 @@ pub(crate) async fn moment_clear_page_response(
         snake_verb: "Earned by",
         game: view.game.as_ref(),
         game_verb: "Earned",
+        video: view.videos.square.then(|| VideoFigure {
+            path: video_square_path.clone(),
+            poster: view.clip_ready.then(|| clip_path.clone()),
+        }),
         clip: view.clip_ready.then(|| ClipFigure {
-            path: clip_path,
+            path: clip_path.clone(),
             alt: format!("Replay clip of the game that earned {}", def.name),
-            download_name: format!("{}-{}-clip.gif", def.slug, view.tier.key()),
+            download_name: clip_download_filename.clone(),
         }),
         share_text,
         downloads,
@@ -1170,11 +1366,12 @@ pub(crate) async fn set_completion_page_response(
         reward_line,
         owner: &view.owner,
         // A set clear has no snake and no single game: no snake line,
-        // no clip.
+        // no clip, no video.
         snake: None,
         snake_verb: "Completed by",
         game: None,
         game_verb: "Completed",
+        video: None,
         clip: None,
         share_text,
         downloads,
@@ -1348,6 +1545,245 @@ fn not_found_error() -> ServerError<StatusCode> {
 }
 
 // ---------------------------------------------------------------------------
+// Video response functions (stored bytes + single-range support)
+// ---------------------------------------------------------------------------
+
+/// A parsed single-range `Range: bytes=…` header against an object length.
+#[derive(Debug, PartialEq)]
+enum ParsedRange {
+    /// `bytes=a-b` / `a-` / `-n`, clamped to `len - 1`.
+    Satisfiable { start: usize, end: usize },
+    /// A start past the end of the object: 416 territory.
+    Unsatisfiable,
+}
+
+/// Parse one `Range: bytes=…` header against `len` (RFC 9110 §14.2,
+/// single-range subset). `None` = serve the full 200 (no header,
+/// malformed, or multi-range — servers MAY ignore a Range they don't
+/// want to satisfy, and Safari only ever sends single ranges for
+/// media).
+fn parse_byte_range(header: &str, len: usize) -> Option<ParsedRange> {
+    let rest = header.trim();
+    if rest.len() < 6 || !rest[..6].eq_ignore_ascii_case("bytes=") {
+        return None;
+    }
+    let spec = rest[6..].trim();
+    if spec.contains(',') {
+        return None;
+    }
+    // A rendered row always carries bytes; defensive, never reachable.
+    if len == 0 {
+        return Some(ParsedRange::Unsatisfiable);
+    }
+    match spec.split_once('-') {
+        // `a-b`
+        Some((a, b)) if !a.is_empty() && !b.is_empty() => {
+            let start: usize = a.trim().parse().ok()?;
+            let end: usize = b.trim().parse().ok()?;
+            if start > end {
+                return None;
+            }
+            if start >= len {
+                return Some(ParsedRange::Unsatisfiable);
+            }
+            Some(ParsedRange::Satisfiable {
+                start,
+                end: end.min(len - 1),
+            })
+        }
+        // `a-` (to the end)
+        Some((a, "")) => {
+            let start: usize = a.trim().parse().ok()?;
+            if start >= len {
+                return Some(ParsedRange::Unsatisfiable);
+            }
+            Some(ParsedRange::Satisfiable {
+                start,
+                end: len - 1,
+            })
+        }
+        // `-n` (suffix)
+        Some(("", b)) => {
+            let n: usize = b.trim().parse().ok()?;
+            if n == 0 {
+                return Some(ParsedRange::Unsatisfiable);
+            }
+            if n >= len {
+                return Some(ParsedRange::Satisfiable {
+                    start: 0,
+                    end: len - 1,
+                });
+            }
+            Some(ParsedRange::Satisfiable {
+                start: len - n,
+                end: len - 1,
+            })
+        }
+        // "", "-", or anything unparsable: malformed, serve 200.
+        _ => None,
+    }
+}
+
+/// One stored clear video, range-aware. Shared by both families:
+/// `variant` selects the column and path; `subject` + `column` come
+/// from the family's clear row read. Every 404 gate fires before any
+/// Range interpretation.
+#[allow(clippy::too_many_arguments)] // mirrors the handler's extractor set
+async fn clear_video_response(
+    state: &AppState,
+    subject: VideoSubject,
+    game_id: Option<Uuid>,
+    variant: VideoVariant,
+    range_header: Option<&str>,
+) -> ServerResult<Response, StatusCode> {
+    let Some(game_id) = game_id else {
+        return Err(not_found_error());
+    };
+    // Serves only when a rendered video row exists for this variant.
+    let Some(path) = rendered_video_object_path(&state.db, subject, variant)
+        .await
+        .wrap_err("Failed to read clear video row")?
+    else {
+        return Err(not_found_error());
+    };
+    // Serve-time privacy re-check (after the rendered check, before the
+    // fetch). No existence check needed: the FK sets game_id NULL when
+    // the game row is deleted.
+    if game_is_hidden(&state.db, game_id).await? {
+        return Err(not_found_error());
+    }
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        state.object_store.get(&path),
+    )
+    .await
+    .wrap_err("Video object fetch timed out")?
+    .wrap_err_with(|| format!("Failed to fetch clear video object at {path}"))?
+    .ok_or_else(|| {
+        // ServerError with NOT_FOUND logs at debug only — say it loudly.
+        tracing::error!(%path, "Rendered clear video object missing from bucket");
+        ServerError(
+            eyre!("Rendered clear video object missing at {path}"),
+            StatusCode::NOT_FOUND,
+        )
+    })?;
+    let len = bytes.len();
+    match range_header.and_then(|h| parse_byte_range(h, len)) {
+        None => Ok((
+            [
+                (header::CONTENT_TYPE, "video/mp4".to_string()),
+                (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+            ],
+            bytes,
+        )
+            .into_response()),
+        Some(ParsedRange::Satisfiable { start, end }) => Ok((
+            StatusCode::PARTIAL_CONTENT,
+            [
+                (header::CONTENT_TYPE, "video/mp4".to_string()),
+                (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+                (header::ACCEPT_RANGES, "bytes".to_string()),
+                (header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}")),
+            ],
+            bytes[start..=end].to_vec(),
+        )
+            .into_response()),
+        Some(ParsedRange::Unsatisfiable) => Ok((
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+            Vec::new(),
+        )
+            .into_response()),
+    }
+}
+
+/// GET …/video.mp4 | …/video-9x16.mp4 — the stored branded video for
+/// one challenge clear. Same gate order as
+/// [`challenge_clear_clip_response`]: unknown slug, unreleased def,
+/// tier that doesn't exist, malformed id, missing clear, NULL game,
+/// unrendered variant, hidden game — all 404 alike, before any Range
+/// interpretation. Single-range requests get 206/416 (Safari requires
+/// range support for `<video>`); malformed or multi-range headers are
+/// ignored (full 200).
+#[allow(clippy::too_many_arguments)] // mirrors the handler's extractor set
+pub(crate) async fn challenge_clear_video_response(
+    state: &AppState,
+    registry: &[ChallengeDef],
+    now: DateTime<Utc>,
+    slug: &str,
+    tier: &str,
+    user_id: &str,
+    variant: VideoVariant,
+    range_header: Option<&str>,
+) -> ServerResult<Response, StatusCode> {
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
+        return Err(not_found_error());
+    };
+    let Some((def, tier)) = resolve_live_tier(registry, slug, tier, now) else {
+        return Err(not_found_error());
+    };
+    let clear = sqlx::query!(
+        "SELECT challenge_clear_id, game_id FROM challenge_clears
+         WHERE user_id = $1 AND challenge = $2 AND tier = $3",
+        user_id,
+        def.slug,
+        tier.key(),
+    )
+    .fetch_optional(&state.db)
+    .await
+    .wrap_err("Failed to read challenge clear for video")?
+    .ok_or_else(not_found_error)?;
+    clear_video_response(
+        state,
+        VideoSubject::ChallengeClear(clear.challenge_clear_id),
+        clear.game_id,
+        variant,
+        range_header,
+    )
+    .await
+}
+
+/// The `/moments/` twin of [`challenge_clear_video_response`].
+#[allow(clippy::too_many_arguments)] // mirrors the handler's extractor set
+pub(crate) async fn moment_clear_video_response(
+    state: &AppState,
+    registry: &[MomentDef],
+    now: DateTime<Utc>,
+    slug: &str,
+    tier: &str,
+    user_id: &str,
+    variant: VideoVariant,
+    range_header: Option<&str>,
+) -> ServerResult<Response, StatusCode> {
+    let Ok(user_id) = Uuid::parse_str(user_id) else {
+        return Err(not_found_error());
+    };
+    let Some((def, tier)) = resolve_live_moment_tier(registry, slug, tier, now) else {
+        return Err(not_found_error());
+    };
+    let clear = sqlx::query!(
+        "SELECT moment_clear_id, game_id FROM moment_clears
+         WHERE user_id = $1 AND moment = $2 AND tier = $3",
+        user_id,
+        def.slug,
+        tier.key(),
+    )
+    .fetch_optional(&state.db)
+    .await
+    .wrap_err("Failed to read moment clear for video")?
+    .ok_or_else(not_found_error)?;
+    clear_video_response(
+        state,
+        VideoSubject::MomentClear(clear.moment_clear_id),
+        clear.game_id,
+        variant,
+        range_header,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
 // POST response functions (family wrappers over the cores; the leak
 // tests call these with pinned `now`)
 // ---------------------------------------------------------------------------
@@ -1485,6 +1921,46 @@ pub async fn challenge_clear_clip(
     .await
 }
 
+/// GET /challenges/{slug}/cleared/{tier}/{user_id}/video.mp4 — the
+/// square branded video (DEV-2870) for one challenge clear.
+pub async fn challenge_clear_video(
+    State(state): State<AppState>,
+    Path((slug, tier, user_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> ServerResult<Response, StatusCode> {
+    challenge_clear_video_response(
+        &state,
+        crate::customizations::challenges::production_registry(),
+        Utc::now(),
+        &slug,
+        &tier,
+        &user_id,
+        VideoVariant::Square,
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
+    )
+    .await
+}
+
+/// GET /challenges/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4 —
+/// the vertical (9:16) branded video (DEV-2870).
+pub async fn challenge_clear_video_vertical(
+    State(state): State<AppState>,
+    Path((slug, tier, user_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> ServerResult<Response, StatusCode> {
+    challenge_clear_video_response(
+        &state,
+        crate::customizations::challenges::production_registry(),
+        Utc::now(),
+        &slug,
+        &tier,
+        &user_id,
+        VideoVariant::Vertical,
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
+    )
+    .await
+}
+
 /// POST /challenges/{slug}/cleared/{tier}/{user_id}/share-action —
 /// record a share action from the page's share buttons. Returns 204.
 pub async fn challenge_clear_share_action(
@@ -1562,6 +2038,46 @@ pub async fn moment_clear_clip(
         &slug,
         &tier,
         &user_id,
+    )
+    .await
+}
+
+/// GET /moments/{slug}/cleared/{tier}/{user_id}/video.mp4 — the square
+/// branded video (DEV-2870) for one moment clear.
+pub async fn moment_clear_video(
+    State(state): State<AppState>,
+    Path((slug, tier, user_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> ServerResult<Response, StatusCode> {
+    moment_clear_video_response(
+        &state,
+        crate::customizations::moments::production_registry(),
+        Utc::now(),
+        &slug,
+        &tier,
+        &user_id,
+        VideoVariant::Square,
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
+    )
+    .await
+}
+
+/// GET /moments/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4 — the
+/// vertical (9:16) branded video (DEV-2870).
+pub async fn moment_clear_video_vertical(
+    State(state): State<AppState>,
+    Path((slug, tier, user_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> ServerResult<Response, StatusCode> {
+    moment_clear_video_response(
+        &state,
+        crate::customizations::moments::production_registry(),
+        Utc::now(),
+        &slug,
+        &tier,
+        &user_id,
+        VideoVariant::Vertical,
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
     )
     .await
 }
@@ -3074,5 +3590,994 @@ mod tests {
         let body = body_string(response).await;
         assert!(body.contains("Earned in a game against Public Moment Rival"));
         assert!(body.contains(&format!("href=\"/games/{public_game}\"")));
+    }
+
+    // ---- DEV-2870: branded video serving + page integration ----
+
+    /// A rendered clear_videos row + its stored bytes.
+    async fn seed_rendered_video(
+        state: &AppState,
+        source: &str,
+        column: &str,
+        clear_id: Uuid,
+        variant: &str,
+        bytes: &[u8],
+    ) {
+        let sql = match column {
+            "challenge_clear_id" => {
+                "INSERT INTO clear_videos (source, challenge_clear_id, variant, status, byte_size, render_ms, rendered_at)
+                 VALUES ($1, $2, $3, 'rendered', $4, 10, NOW())"
+            }
+            "moment_clear_id" => {
+                "INSERT INTO clear_videos (source, moment_clear_id, variant, status, byte_size, render_ms, rendered_at)
+                 VALUES ($1, $2, $3, 'rendered', $4, 10, NOW())"
+            }
+            _ => unreachable!("unknown clear_videos column {column}"),
+        };
+        sqlx::query(sql)
+            .bind(source)
+            .bind(clear_id)
+            .bind(variant)
+            .bind(i32::try_from(bytes.len()).unwrap_or(i32::MAX))
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let path = format!("videos/{source}s/{clear_id}-{variant}.mp4");
+        state.object_store.put(&path, bytes.to_vec()).await.unwrap();
+    }
+
+    /// A clear_videos row in a non-serving status (pending or failed) —
+    /// no stored bytes.
+    async fn seed_unrendered_video(
+        state: &AppState,
+        source: &str,
+        column: &str,
+        clear_id: Uuid,
+        variant: &str,
+        status: &str,
+    ) {
+        let status_sql = match column {
+            "challenge_clear_id" => {
+                "INSERT INTO clear_videos (source, challenge_clear_id, variant, status) VALUES ($1, $2, $3, $4)"
+            }
+            "moment_clear_id" => {
+                "INSERT INTO clear_videos (source, moment_clear_id, variant, status) VALUES ($1, $2, $3, $4)"
+            }
+            _ => unreachable!("unknown clear_videos column {column}"),
+        };
+        sqlx::query(status_sql)
+            .bind(source)
+            .bind(clear_id)
+            .bind(variant)
+            .bind(status)
+            .execute(&state.db)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn parse_byte_range_matrix() {
+        use super::ParsedRange::*;
+
+        // Satisfiable forms.
+        assert!(matches!(
+            parse_byte_range("bytes=0-1", 100),
+            Some(Satisfiable { start: 0, end: 1 })
+        ));
+        // End clamped to len - 1.
+        assert!(matches!(
+            parse_byte_range("bytes=99-999", 100),
+            Some(Satisfiable { start: 99, end: 99 })
+        ));
+        // Open-ended.
+        assert!(matches!(
+            parse_byte_range("bytes=2-", 100),
+            Some(Satisfiable { start: 2, end: 99 })
+        ));
+        assert!(matches!(
+            parse_byte_range("bytes=99-", 100),
+            Some(Satisfiable { start: 99, end: 99 })
+        ));
+        // Suffix.
+        assert!(matches!(
+            parse_byte_range("bytes=-5", 100),
+            Some(Satisfiable { start: 95, end: 99 })
+        ));
+        // A suffix at least the whole file serves the whole file.
+        assert!(matches!(
+            parse_byte_range("bytes=-150", 100),
+            Some(Satisfiable { start: 0, end: 99 })
+        ));
+        // Case-insensitive unit; surrounding whitespace tolerated.
+        assert!(matches!(
+            parse_byte_range("BYTES= 0-1 ", 100),
+            Some(Satisfiable { start: 0, end: 1 })
+        ));
+
+        // Unsatisfiable forms.
+        assert!(matches!(
+            parse_byte_range("bytes=100-", 100),
+            Some(Unsatisfiable)
+        ));
+        assert!(matches!(
+            parse_byte_range("bytes=200-250", 100),
+            Some(Unsatisfiable)
+        ));
+        assert!(matches!(
+            parse_byte_range("bytes=-0", 100),
+            Some(Unsatisfiable)
+        ));
+        // Defensive: a zero-length object cannot occur (rendered rows
+        // carry byte_size > 0).
+        assert!(matches!(
+            parse_byte_range("bytes=0-1", 0),
+            Some(Unsatisfiable)
+        ));
+
+        // Ignored (serve 200) forms: malformed, reversed, multi-range,
+        // no unit, empty spec.
+        for bad in [
+            "bytes=5-2",
+            "bytes=abc",
+            "bytes=0-1,5-9",
+            "",
+            "items=0-1",
+            "bytes=",
+            "bytes=--",
+            "bytes=0-1-2",
+        ] {
+            assert_eq!(parse_byte_range(bad, 100), None, "{bad:?}");
+        }
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn video_serves_rendered_and_404s_otherwise(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let registry = crate::customizations::challenges::production_registry();
+        let video_bytes: Vec<u8> = (0u8..=99).collect();
+
+        // Rendered + public game: served with the stored bytes, both
+        // variants, correct headers, and a sized body.
+        let owner = user(&pool, 2133101).await;
+        let owner_snake = snake(&pool, owner, "video serve snake").await;
+        let game_id = game(&pool, "finished").await;
+        participant(&pool, game_id, owner_snake, 1, None).await;
+        let clear = seed_challenge_clear(
+            &pool,
+            owner,
+            "survive_box",
+            "base",
+            Some(owner_snake),
+            Some(game_id),
+        )
+        .await;
+        for variant in ["square", "vertical"] {
+            seed_rendered_video(
+                &state,
+                "challenge",
+                "challenge_clear_id",
+                clear,
+                variant,
+                &video_bytes,
+            )
+            .await;
+        }
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let response = challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &owner.to_string(),
+                variant,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, max-age=300"
+            );
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            // Content-Length rides the sized body (axum materializes
+            // it at the wire, not on the in-memory Response); the full
+            // body equality pins the length.
+            let body = body_string(response).await;
+            assert_eq!(body.as_bytes(), &video_bytes[..]);
+            assert_eq!(body.len(), 100);
+        }
+
+        // One moment-family pass: the vertical twin serves.
+        let moment_owner = user(&pool, 2133102).await;
+        let moment_snake = snake(&pool, moment_owner, "moment video serve snake").await;
+        let moment_clear = seed_moment_clear(
+            &pool,
+            moment_owner,
+            "giant_slayer",
+            "base",
+            Some(moment_snake),
+            Some(game_id),
+        )
+        .await;
+        participant(&pool, game_id, moment_snake, 3, None).await;
+        seed_rendered_video(
+            &state,
+            "moment",
+            "moment_clear_id",
+            moment_clear,
+            "vertical",
+            &video_bytes,
+        )
+        .await;
+        let response = moment_clear_video_response(
+            &state,
+            crate::customizations::moments::production_registry(),
+            ALL_LIVE_NOW,
+            "giant_slayer",
+            "base",
+            &moment_owner.to_string(),
+            VideoVariant::Vertical,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        let body = body_string(response).await;
+        assert_eq!(body.as_bytes(), &video_bytes[..]);
+
+        // Pending: 404.
+        let pending_owner = user(&pool, 2133103).await;
+        let pending_clear = seed_challenge_clear(
+            &pool,
+            pending_owner,
+            "survive_box",
+            "base",
+            None,
+            Some(game_id),
+        )
+        .await;
+        seed_unrendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            pending_clear,
+            "square",
+            "pending",
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &pending_owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Failed: 404.
+        let failed_owner = user(&pool, 2133104).await;
+        let failed_clear = seed_challenge_clear(
+            &pool,
+            failed_owner,
+            "survive_box",
+            "base",
+            None,
+            Some(game_id),
+        )
+        .await;
+        seed_unrendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            failed_clear,
+            "square",
+            "failed",
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &failed_owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // No clear_videos row: 404.
+        let no_row_owner = user(&pool, 2133105).await;
+        seed_challenge_clear(
+            &pool,
+            no_row_owner,
+            "survive_box",
+            "base",
+            None,
+            Some(game_id),
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &no_row_owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // NULL game: 404 before the video row is even read.
+        let null_game_owner = user(&pool, 2133106).await;
+        let null_clear =
+            seed_challenge_clear(&pool, null_game_owner, "survive_box", "base", None, None).await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            null_clear,
+            "square",
+            &video_bytes,
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &null_game_owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A private-leaderboard game: 404 at the serve-time re-check,
+        // the row still rendered.
+        let private_owner = user(&pool, 2133107).await;
+        let private_rival = user(&pool, 2133108).await;
+        let private_snake = snake(&pool, private_owner, "private video snake").await;
+        let private_rival_snake = snake(&pool, private_rival, "Private Video Rival").await;
+        let private_game = game(&pool, "finished").await;
+        let private_lb = crate::models::private_leaderboard::create(
+            &state.db,
+            &crate::models::private_leaderboard::CreatePrivateLeaderboard {
+                name: "Hidden Videos".to_string(),
+                game_type: "Standard".to_string(),
+                board_size: "11x11".to_string(),
+                match_size: 2,
+            },
+        )
+        .await
+        .unwrap();
+        let entry = crate::models::leaderboard::get_or_create_entry(
+            &state.db,
+            private_lb,
+            private_rival_snake,
+        )
+        .await
+        .unwrap()
+        .expect("live snake joins")
+        .leaderboard_entry_id;
+        participant(&state.db, private_game, private_snake, 1, None).await;
+        participant(&state.db, private_game, private_rival_snake, 2, Some(entry)).await;
+        crate::models::leaderboard::create_leaderboard_game(&state.db, private_lb, private_game)
+            .await
+            .unwrap();
+        let private_clear = seed_challenge_clear(
+            &pool,
+            private_owner,
+            "survive_box",
+            "base",
+            Some(private_snake),
+            Some(private_game),
+        )
+        .await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            private_clear,
+            "square",
+            &video_bytes,
+        )
+        .await;
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &private_owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let still_rendered: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM clear_videos WHERE challenge_clear_id = $1 AND status = 'rendered')",
+        )
+        .bind(private_clear)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert!(still_rendered, "the clear_videos row is still rendered");
+
+        // Before the def's release: 404 even with a seeded clear AND a
+        // rendered row (defense in depth, pinned now — no wall clock).
+        let pre_release_now =
+            crate::customizations::season1::RELEASE_JAN_01 - chrono::Duration::hours(1);
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                pre_release_now,
+                "survive_box",
+                "base",
+                &owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Malformed uuid, unknown slug, and a tier the def doesn't
+        // define: 404, indistinguishable from a made-up slug.
+        for (slug, tier, user_arg) in [
+            ("survive_box", "base", "not-a-uuid"),
+            ("not-a-slug", "base", &owner.to_string()),
+            ("avoid_walls", "hard", &owner.to_string()),
+        ] {
+            let status = crate::routes::test_support::resolved_response_status(
+                challenge_clear_video_response(
+                    &state,
+                    registry,
+                    ALL_LIVE_NOW,
+                    slug,
+                    tier,
+                    user_arg,
+                    VideoVariant::Square,
+                    None,
+                )
+                .await,
+            );
+            assert_eq!(status, StatusCode::NOT_FOUND, "{slug}/{tier}");
+        }
+        // Indistinguishable from a made-up slug's 404: same status.
+        let made_up = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "not-a-slug",
+                "base",
+                &owner.to_string(),
+                VideoVariant::Square,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(made_up, StatusCode::NOT_FOUND);
+
+        // Serving emits no events: a GET on the video route never
+        // touches the capture buffer (video_rendered comes only from
+        // the pipeline).
+        assert!(
+            crate::test_capture::Capture::shared()
+                .events_with_field("video_rendered", "challenge_clear_id", &clear.to_string())
+                .is_empty()
+        );
+        assert!(
+            crate::test_capture::Capture::shared()
+                .events_with_field(
+                    "video_rendered",
+                    "moment_clear_id",
+                    &moment_clear.to_string()
+                )
+                .is_empty()
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn video_route_answers_range_requests(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let registry = crate::customizations::challenges::production_registry();
+        let video_bytes: Vec<u8> = (0u8..=99).collect();
+
+        let owner = user(&pool, 2133121).await;
+        let owner_snake = snake(&pool, owner, "range video snake").await;
+        let game_id = game(&pool, "finished").await;
+        participant(&pool, game_id, owner_snake, 1, None).await;
+        let clear = seed_challenge_clear(
+            &pool,
+            owner,
+            "survive_box",
+            "base",
+            Some(owner_snake),
+            Some(game_id),
+        )
+        .await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            clear,
+            "square",
+            &video_bytes,
+        )
+        .await;
+
+        let owner_str = owner.to_string();
+        let request = |range: Option<&'static str>| {
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "survive_box",
+                "base",
+                &owner_str,
+                VideoVariant::Square,
+                range,
+            )
+        };
+
+        // No header: the full 200 (C17 pins the header details; this
+        // pins the body).
+        let response = request(None).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(body_string(response).await.as_bytes(), &video_bytes[..]);
+
+        // bytes=0-1: a two-byte 206.
+        let response = request(Some("bytes=0-1")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 0-1/100");
+        assert_eq!(body_string(response).await.as_bytes(), &video_bytes[0..=1]);
+
+        // bytes=2-: the rest.
+        let response = request(Some("bytes=2-")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-99/100");
+        assert_eq!(body_string(response).await.as_bytes(), &video_bytes[2..]);
+
+        // bytes=-5: the last five bytes.
+        let response = request(Some("bytes=-5")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 95-99/100");
+        assert_eq!(body_string(response).await.as_bytes(), &video_bytes[95..]);
+
+        // bytes={L}-: start == len: 416 with the unsatisfiable form.
+        let response = request(Some("bytes=100-")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */100");
+        assert_eq!(body_string(response).await, "");
+
+        // Malformed, reversed, and multi-range headers are ignored:
+        // full 200 bodies.
+        for ignored in ["bytes=5-2", "bytes=0-1,5-9", "bytes=abc"] {
+            let response = request(Some(ignored)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{ignored}");
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(
+                body_string(response).await.as_bytes(),
+                &video_bytes[..],
+                "{ignored}"
+            );
+        }
+
+        // Every 404 gate fires before any range logic: a Range header
+        // on an unknown slug still gets the branded 404.
+        let status = crate::routes::test_support::resolved_response_status(
+            challenge_clear_video_response(
+                &state,
+                registry,
+                ALL_LIVE_NOW,
+                "not-a-slug",
+                "base",
+                &owner.to_string(),
+                VideoVariant::Square,
+                Some("bytes=0-1"),
+            )
+            .await,
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn page_shows_video_and_download_buttons(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let registry = crate::customizations::challenges::production_registry();
+        let video_bytes: Vec<u8> = (0u8..=9).collect();
+
+        // Square + vertical rendered: the video replaces the GIF, the
+        // owner gets both download buttons, the visitor none.
+        let owner = user(&pool, 2133141).await;
+        let owner_snake = snake(&pool, owner, "page video snake").await;
+        let game_id = game(&pool, "finished").await;
+        participant(&pool, game_id, owner_snake, 1, None).await;
+        let clear = seed_challenge_clear(
+            &pool,
+            owner,
+            "survive_box",
+            "base",
+            Some(owner_snake),
+            Some(game_id),
+        )
+        .await;
+        seed_rendered_clip(&state, "challenge", "challenge_clear_id", clear).await;
+        for variant in ["square", "vertical"] {
+            seed_rendered_video(
+                &state,
+                "challenge",
+                "challenge_clear_id",
+                clear,
+                variant,
+                &video_bytes,
+            )
+            .await;
+        }
+        let owner_view = viewer(&pool, owner).await;
+        let response = challenge_clear_page_response(
+            &state,
+            owner_view,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        // The exact video element (review round 1: attributes asserted
+        // on the <video> tag itself, not merely present somewhere on
+        // the page; review round 3: the rendered GIF rides along as the
+        // poster — the GIF fallback for autoplay-blocked / no-H.264 /
+        // still-loading visitors).
+        assert!(body.contains(&format!(
+            "<video src=\"/challenges/survive_box/cleared/base/{owner}/video.mp4\" \
+             poster=\"/challenges/survive_box/cleared/base/{owner}/clip.gif\" \
+             muted loop playsinline autoplay></video>"
+        )));
+        // The GIF figure is replaced — but its download survives in the
+        // owner's actions row (review round 1: GIFs still embed where
+        // MP4s don't).
+        assert!(
+            !body.contains("Replay clip of the game that cleared"),
+            "the GIF figure is replaced"
+        );
+        assert!(body.contains("Download Clip"));
+        assert!(body.contains("download=\"survive_box-base-clip.gif\""));
+        assert!(body.contains("Download Video (Square)"));
+        assert!(body.contains("Download Video (Vertical)"));
+        assert!(body.contains("download=\"survive_box-base-square.mp4\""));
+        assert!(body.contains("download=\"survive_box-base-vertical.mp4\""));
+        assert!(body.contains("data-share-download"));
+
+        // The visitor: no share_actions row, no video download buttons.
+        let visitor = user(&pool, 2133142).await;
+        let visitor_view = viewer(&pool, visitor).await;
+        let response = challenge_clear_page_response(
+            &state,
+            visitor_view,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        assert!(body.contains("<video"), "the visitor still sees the video");
+        assert!(
+            !body.contains("Download Video"),
+            "no owner-only buttons for visitors"
+        );
+
+        // Square only: the video shows, only the square button appears.
+        let square_owner = user(&pool, 2133143).await;
+        let square_snake = snake(&pool, square_owner, "square only snake").await;
+        let square_game = game(&pool, "finished").await;
+        participant(&pool, square_game, square_snake, 1, None).await;
+        let square_clear = seed_challenge_clear(
+            &pool,
+            square_owner,
+            "survive_box",
+            "base",
+            Some(square_snake),
+            Some(square_game),
+        )
+        .await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            square_clear,
+            "square",
+            &video_bytes,
+        )
+        .await;
+        let response = challenge_clear_page_response(
+            &state,
+            viewer(&pool, square_owner).await,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &square_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        // No GIF row for this clear: the video element carries no
+        // poster (round 3 — the omitted-attribute branch).
+        assert!(body.contains(&format!(
+            "<video src=\"/challenges/survive_box/cleared/base/{square_owner}/video.mp4\" \
+             muted loop playsinline autoplay></video>"
+        )));
+        assert!(
+            !body.contains(&format!(
+                "poster=\"/challenges/survive_box/cleared/base/{square_owner}/clip.gif\""
+            )),
+            "no rendered GIF: no poster attribute"
+        );
+        assert!(body.contains("Download Video (Square)"));
+        assert!(!body.contains("Download Video (Vertical)"));
+
+        // Vertical only (review round 1: the other side of the
+        // videos.square guard): no inline video — the GIF figure stays —
+        // and only the vertical download button appears. The in-figure
+        // Download Clip button shows exactly once (no duplicate row
+        // entry, which only exists when the video replaces the figure).
+        let vertical_only_owner = user(&pool, 2133148).await;
+        let vertical_only_snake = snake(&pool, vertical_only_owner, "vertical only snake").await;
+        let vertical_only_game = game(&pool, "finished").await;
+        participant(&pool, vertical_only_game, vertical_only_snake, 1, None).await;
+        let vertical_only_clear = seed_challenge_clear(
+            &pool,
+            vertical_only_owner,
+            "survive_box",
+            "base",
+            Some(vertical_only_snake),
+            Some(vertical_only_game),
+        )
+        .await;
+        seed_rendered_clip(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            vertical_only_clear,
+        )
+        .await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            vertical_only_clear,
+            "vertical",
+            &video_bytes,
+        )
+        .await;
+        let response = challenge_clear_page_response(
+            &state,
+            viewer(&pool, vertical_only_owner).await,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &vertical_only_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        assert!(!body.contains("<video"), "no square video, no inline video");
+        assert!(
+            body.contains("Replay clip of the game that cleared"),
+            "the GIF figure stays"
+        );
+        assert!(body.contains("Download Video (Vertical)"));
+        assert!(body.contains("download=\"survive_box-base-vertical.mp4\""));
+        assert!(!body.contains("Download Video (Square)"));
+        assert_eq!(
+            body.matches("Download Clip").count(),
+            1,
+            "the in-figure clip button only, no duplicate row entry"
+        );
+
+        // Neither video rendered but the GIF is: DEV-2868's GIF figure
+        // unchanged, no video element, no video buttons.
+        let gif_owner = user(&pool, 2133144).await;
+        let gif_snake = snake(&pool, gif_owner, "gif only snake").await;
+        let gif_game = game(&pool, "finished").await;
+        participant(&pool, gif_game, gif_snake, 1, None).await;
+        let gif_clear = seed_challenge_clear(
+            &pool,
+            gif_owner,
+            "survive_box",
+            "base",
+            Some(gif_snake),
+            Some(gif_game),
+        )
+        .await;
+        seed_rendered_clip(&state, "challenge", "challenge_clear_id", gif_clear).await;
+        let response = challenge_clear_page_response(
+            &state,
+            viewer(&pool, gif_owner).await,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &gif_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        assert!(!body.contains("<video"));
+        assert!(!body.contains("Download Video"));
+        assert!(body.contains(&format!(
+            "/challenges/survive_box/cleared/base/{gif_owner}/clip.gif"
+        )));
+        assert!(body.contains("Download Clip"));
+
+        // A hidden game: no video element, no buttons, GIF gone — the
+        // loader folds availability with publicness.
+        let hidden_owner = user(&pool, 2133145).await;
+        let hidden_rival = user(&pool, 2133146).await;
+        let hidden_snake = snake(&pool, hidden_owner, "hidden video snake").await;
+        let hidden_rival_snake = snake(&pool, hidden_rival, "Hidden Video Rival").await;
+        let hidden_game = game(&pool, "finished").await;
+        let private_lb = crate::models::private_leaderboard::create(
+            &state.db,
+            &crate::models::private_leaderboard::CreatePrivateLeaderboard {
+                name: "Hidden Video Page".to_string(),
+                game_type: "Standard".to_string(),
+                board_size: "11x11".to_string(),
+                match_size: 2,
+            },
+        )
+        .await
+        .unwrap();
+        let entry = crate::models::leaderboard::get_or_create_entry(
+            &state.db,
+            private_lb,
+            hidden_rival_snake,
+        )
+        .await
+        .unwrap()
+        .expect("live snake joins")
+        .leaderboard_entry_id;
+        participant(&state.db, hidden_game, hidden_snake, 1, None).await;
+        participant(&state.db, hidden_game, hidden_rival_snake, 2, Some(entry)).await;
+        crate::models::leaderboard::create_leaderboard_game(&state.db, private_lb, hidden_game)
+            .await
+            .unwrap();
+        let hidden_clear = seed_challenge_clear(
+            &pool,
+            hidden_owner,
+            "survive_box",
+            "base",
+            Some(hidden_snake),
+            Some(hidden_game),
+        )
+        .await;
+        seed_rendered_clip(&state, "challenge", "challenge_clear_id", hidden_clear).await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            hidden_clear,
+            "square",
+            &video_bytes,
+        )
+        .await;
+        let response = challenge_clear_page_response(
+            &state,
+            viewer(&pool, hidden_owner).await,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &hidden_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        assert!(!body.contains("<video"));
+        assert!(!body.contains("Download Video"));
+        assert!(!body.contains("clip.gif"));
+
+        // One moment-family pass: the video shows and the owner's
+        // downloads appear on the moment page.
+        let moment_owner = user(&pool, 2133147).await;
+        let moment_snake = snake(&pool, moment_owner, "moment page video snake").await;
+        let moment_clear = seed_moment_clear(
+            &pool,
+            moment_owner,
+            "giant_slayer",
+            "base",
+            Some(moment_snake),
+            Some(game_id),
+        )
+        .await;
+        participant(&pool, game_id, moment_snake, 4, None).await;
+        seed_rendered_clip(&state, "moment", "moment_clear_id", moment_clear).await;
+        for variant in ["square", "vertical"] {
+            seed_rendered_video(
+                &state,
+                "moment",
+                "moment_clear_id",
+                moment_clear,
+                variant,
+                &video_bytes,
+            )
+            .await;
+        }
+        let response = moment_clear_page_response(
+            &state,
+            viewer(&pool, moment_owner).await,
+            crate::customizations::moments::production_registry(),
+            ALL_LIVE_NOW,
+            "giant_slayer",
+            "base",
+            &moment_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        // The exact fragment, poster included (the moment construction
+        // site shares the challenge one's shape).
+        assert!(body.contains(&format!(
+            "<video src=\"/moments/giant_slayer/cleared/base/{moment_owner}/video.mp4\" \
+             poster=\"/moments/giant_slayer/cleared/base/{moment_owner}/clip.gif\" \
+             muted loop playsinline autoplay></video>"
+        )));
+        assert!(body.contains("Download Video (Square)"));
+        assert!(body.contains("Download Video (Vertical)"));
+        assert!(body.contains("data-share-download"));
     }
 }

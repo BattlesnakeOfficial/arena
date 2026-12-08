@@ -590,7 +590,9 @@ async fn fail_clip_for_missing_game(
 /// The clip window's frames from whichever source serves this game:
 /// DB turns for recent games, the archive for pruned games. Parse
 /// failure of any frame is a render failure, never a dropped frame.
-async fn load_clip_frames(
+/// `pub(crate)` since DEV-2870: the clear-video pipeline reuses this as
+/// the one frame loader.
+pub(crate) async fn load_clip_frames(
     state: &AppState,
     record: &GameRow,
     earning_turn: Option<i32>,

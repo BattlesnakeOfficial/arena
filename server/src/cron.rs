@@ -8,10 +8,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::AppConfig;
 use crate::jobs::{
-    BackfillAchievementsJob, ClipsSweepJob, CustomizationActiveWeekBackfillJob,
-    LeaderboardMatchmakerJob, NativeGameBackupJob, PlayGrantReconcileJob, RateLimitPruneJob,
-    ReconcileRecentAchievementsJob, SessionPruneJob, SnakeHealthSweeperJob, StuckGameSweeperJob,
-    StuckMatchSweeperJob, TurnRetentionJob,
+    BackfillAchievementsJob, ClearVideosSweepJob, ClipsSweepJob,
+    CustomizationActiveWeekBackfillJob, LeaderboardMatchmakerJob, NativeGameBackupJob,
+    PlayGrantReconcileJob, RateLimitPruneJob, ReconcileRecentAchievementsJob, SessionPruneJob,
+    SnakeHealthSweeperJob, StuckGameSweeperJob, StuckMatchSweeperJob, TurnRetentionJob,
 };
 use crate::state::AppState;
 
@@ -43,6 +43,10 @@ pub const ACHIEVEMENT_RECONCILE_INTERVAL_SECS: u64 = 60 * 60;
 /// Clips sweep interval: a fresh earn's or clear's clip reaches the share
 /// page within a few ticks even behind the hourly backup burst.
 pub const CLIPS_SWEEP_INTERVAL_SECS: u64 = 60;
+
+/// Clear-video sweep interval: shares the clips cadence so a freshly
+/// swept clear's video trails its GIF by minutes, not hours.
+pub const CLEAR_VIDEOS_SWEEP_INTERVAL_SECS: u64 = 60;
 
 /// Weekly highlights digest: hourly tick computes the latest completed
 /// Saturday-noon week if missing, then retries pending Discord posts
@@ -98,6 +102,15 @@ pub(crate) fn cron_registry(config: &AppConfig) -> CronRegistry<AppState> {
         ClipsSweepJob,
         Some("Sweep earns and clears needing clips"),
         Duration::from_secs(CLIPS_SWEEP_INTERVAL_SECS),
+    );
+
+    // Clear videos (DEV-2870): drive new and pending branded MP4s for
+    // challenge and moment clears to a rendered object (bounded
+    // retries, one render at a time per process).
+    registry.register_job(
+        ClearVideosSweepJob,
+        Some("Sweep clears needing branded videos"),
+        Duration::from_secs(CLEAR_VIDEOS_SWEEP_INTERVAL_SECS),
     );
 
     // Hourly play grant and new-account reconciliation; configurable for rollout.

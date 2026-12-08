@@ -538,6 +538,47 @@ impl Job<AppState> for ClipsSweepJob {
     }
 }
 
+/// Cron job: sweep challenge and moment clears to branded MP4 videos
+/// (bounded retries). See [`crate::clear_videos`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ClearVideosSweepJob;
+
+#[async_trait::async_trait]
+impl Job<AppState> for ClearVideosSweepJob {
+    const NAME: &'static str = "ClearVideosSweepJob";
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::clear_videos::run_clear_video_sweep(&app_state, chrono::Utc::now()).await
+    }
+}
+
+/// Render one clear_videos row's branded MP4. Enqueued by the sweep at
+/// CLEAR_VIDEO_JOB_PRIORITY; idempotent (the attempt claim refuses
+/// duplicates). One video render at a time per process across all
+/// sources and variants — `Concurrency::PerProcess(1)`, enforced at
+/// claim (DEV-2427), the DEV-2817 OOM guard; the encode itself runs on
+/// a dedicated nice-19 thread (see [`crate::clear_videos`]) so live
+/// games always win the CPU on the 1-vCPU box.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RenderClearVideoJob {
+    pub clear_video_id: Uuid,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for RenderClearVideoJob {
+    const NAME: &'static str = "RenderClearVideoJob";
+    const CONCURRENCY: Concurrency = Concurrency::PerProcess(NonZeroUsize::MIN);
+    /// The cja default (15 min), stated: a nice-19 render starved by
+    /// game runners can outlive it in wall time while staying far
+    /// under the CPU deadline — see [`crate::video::MAX_RENDER_CPU_SECS`]
+    /// for what actually reclaims a wedged render.
+    const MAX_RUNTIME: Duration = Duration::from_secs(15 * 60);
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::clear_videos::render_clear_video(&app_state, self.clear_video_id).await
+    }
+}
+
 /// Render one clip row's GIF. Enqueued by the sweep at
 /// CLIP_JOB_PRIORITY; idempotent (a duplicate run is refused by the
 /// attempt claim and no-ops). Renders serialize per process via
@@ -892,6 +933,8 @@ cja::impl_job_registry!(
     ReconcileRecentAchievementsJob,
     ClipsSweepJob,
     RenderClipJob,
+    ClearVideosSweepJob,
+    RenderClearVideoJob,
     NativeGameBackupJob,
     NativeBackupSingleGameJob,
     TurnRetentionJob,
