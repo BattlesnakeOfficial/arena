@@ -338,8 +338,6 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
     let list_style =
         "list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px;";
     let row_style = "display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;";
-    let summary_style =
-        "min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 16px;";
     html! {
         form method="post" action=(API_TOKENS_PATH) class="form-stack" style="max-width: 560px;" {
             input type="hidden" name="csrf" value=(csrf);
@@ -355,8 +353,11 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                     @for permission in READ_PERMISSIONS { (permission_checkbox(permission)) }
                 }
             }
-            details {
-                summary style=(summary_style) { "Write permissions (off by default)" }
+            details class="perm-group" {
+                summary class="perm-group-summary" {
+                    "Write permissions"
+                    span class="help" { "optional" }
+                }
                 fieldset style="border: 0; padding: 0; margin: 0;" {
                     legend class="visually-hidden" { "Write" }
                     ul style=(list_style) {
@@ -364,8 +365,11 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                     }
                 }
             }
-            details {
-                summary style=(summary_style) { "Snake permissions (off by default)" }
+            details class="perm-group" {
+                summary class="perm-group-summary" {
+                    "Snake permissions"
+                    span class="help" { "optional" }
+                }
                 fieldset style="border: 0; padding: 0; margin: 0;" {
                     legend class="visually-hidden" { "Snake permissions" }
                     ul style=(list_style) {

@@ -2187,3 +2187,13 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 @media (max-width: 640px) {
   .ch-list { grid-template-columns: 1fr; }
 }
+
+/* API token form: collapsed permission groups need a visible disclosure marker. */
+.perm-group-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 44px;
+  cursor: pointer; list-style: none; font-size: 16px; padding-top: 10px;
+}
+.perm-group-summary::-webkit-details-marker { display: none; }
+.perm-group-summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+.perm-group[open] > .perm-group-summary::before { transform: rotate(90deg); }
+.perm-group-summary .help { margin: 0; color: var(--muted); font-size: 14px; }
