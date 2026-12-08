@@ -118,6 +118,10 @@ async fn render_user_profile(
         .await
         .wrap_err("Failed to fetch saved games")?;
 
+    let joined_at = crate::models::imported_account::profile_joined_at(&state.db, user.user_id)
+        .await?
+        .unwrap_or(user.created_at);
+
     let earned_achievements = crate::customizations::achievements::earned_for_profile(
         &state.db,
         user.user_id,
@@ -141,7 +145,7 @@ async fn render_user_profile(
                         "@" (user.username)
                         @if !user.pronouns.is_empty() { " · " (user.pronouns) }
                         @if !user.country.is_empty() { " · " (crate::components::flag::country_meta(&user.country)) }
-                        " · joined " (user.created_at.format("%b %Y"))
+                        " · joined " (joined_at.format("%b %Y"))
                     }
                     @if !user.backstory.is_empty() {
                         p class="bio" { (user.backstory) }
@@ -986,6 +990,44 @@ mod tests {
             .with_ymd_and_hms(y, m, d, h, 0, 0)
             .single()
             .expect("valid earn instant")
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn joined_date_prefers_claimed_play_account_creation(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let claimer = profile_user(&pool, 2130901).await;
+        let fresh = profile_user(&pool, 2130902).await;
+        sqlx::query(
+            "INSERT INTO imported_accounts (play_user_id, play_account_id, email, username, claimed_by_user_id, play_created_at)
+             VALUES ('joined-play', 'joined-account', 'joined@example.com', 'joinedplayer', $1, '2021-03-15T12:00:00Z')",
+        )
+        .bind(claimer)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let arena_joined = chrono::Utc::now().format("%b %Y").to_string();
+
+        let (status, body) = get(
+            &state,
+            &format!("/users/profile-ach-2130901/{claimer}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("joined Mar 2021"),
+            "claimed account should show its Play join date: {body}"
+        );
+        assert!(!body.contains(&format!("joined {arena_joined}")));
+
+        let (status, body) =
+            get(&state, &format!("/users/profile-ach-2130902/{fresh}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains(&format!("joined {arena_joined}")),
+            "unclaimed account keeps its Arena signup date"
+        );
     }
 
     #[sqlx::test(migrations = "../migrations")]

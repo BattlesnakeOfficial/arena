@@ -953,6 +953,25 @@ pub async fn claimed_username(pool: &PgPool, user_id: Uuid) -> cja::Result<Optio
     .wrap_err("Failed to look up claimed play account")
 }
 
+/// When a user joined Battlesnake for profile display: their Arena signup,
+/// or the creation date of the Play account they claimed if that is earlier.
+pub async fn profile_joined_at(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> cja::Result<Option<chrono::DateTime<chrono::Utc>>> {
+    sqlx::query_scalar!(
+        r#"SELECT LEAST(
+               u.created_at,
+               (SELECT MIN(ia.play_created_at) FROM imported_accounts ia WHERE ia.claimed_by_user_id = u.user_id)
+           ) AS "joined_at!"
+           FROM users u WHERE u.user_id = $1"#,
+        user_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to look up profile join date")
+}
+
 /// Hide the claim prompt for good. Idempotent: re-dismissing keeps the
 /// original timestamp.
 pub async fn dismiss_claim_prompt(pool: &PgPool, user_id: Uuid) -> cja::Result<()> {
