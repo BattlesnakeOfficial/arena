@@ -817,7 +817,11 @@ fn clear_share_body(body: &ClearShareBody<'_>) -> Markup {
             // loader); the GIF is the not-yet-rendered branch.
             @if let Some(video) = &body.video {
                 figure class="ach-share-clip" {
-                    video src=(video.path) muted; loop; playsinline; autoplay; {}
+                    // Maud's boolean attributes are bare names (no
+                    // `;` — that terminates the element and turns the
+                    // rest into bogus sibling elements; the exact-
+                    // fragment page test pins this).
+                    video src=(video.path) muted loop playsinline autoplay {}
                 }
             } @else if let Some(clip) = &body.clip {
                 figure class="ach-share-clip" {
@@ -921,6 +925,7 @@ pub(crate) async fn challenge_clear_page_response(
     // DEV-2870: bind before `downloads` — a Vec<ShareDownload<'_>>
     // outlives the statement, so inline &format!(…) temporaries would
     // be E0716.
+    let clip_download_filename = format!("{}-{}-clip.gif", def.slug, view.tier.key());
     let video_square_path = challenge_clear_video_path(def.slug, view.tier.key(), user_id);
     let video_square_filename = format!("{}-{}-square.mp4", def.slug, view.tier.key());
     let video_vertical_path =
@@ -931,6 +936,17 @@ pub(crate) async fn challenge_clear_page_response(
         filename: &card_download,
         label: "Download Card",
     }];
+    // Review round 1: the <video> figure replaces the GIF figure (and
+    // its in-figure download button) once the square video renders,
+    // but the GIF still embeds where MP4s don't — the owner keeps the
+    // clip download in the actions row.
+    if view.videos.square && view.clip_ready {
+        downloads.push(ShareDownload {
+            href: &clip_path,
+            filename: &clip_download_filename,
+            label: "Download Clip",
+        });
+    }
     // Owner-only, rendered variants only; share-card.ts already counts
     // [data-share-download] clicks as share_action channel download.
     if view.videos.square {
@@ -1029,9 +1045,9 @@ pub(crate) async fn challenge_clear_page_response(
             path: video_square_path.clone(),
         }),
         clip: view.clip_ready.then(|| ClipFigure {
-            path: clip_path,
+            path: clip_path.clone(),
             alt: format!("Replay clip of the game that cleared {}", def.name),
-            download_name: format!("{}-{}-clip.gif", def.slug, view.tier.key()),
+            download_name: clip_download_filename.clone(),
         }),
         share_text,
         downloads,
@@ -1109,6 +1125,7 @@ pub(crate) async fn moment_clear_page_response(
     // DEV-2870: bind before `downloads` — a Vec<ShareDownload<'_>>
     // outlives the statement, so inline &format!(…) temporaries would
     // be E0716.
+    let clip_download_filename = format!("{}-{}-clip.gif", def.slug, view.tier.key());
     let video_square_path = moment_clear_video_path(def.slug, view.tier.key(), user_id);
     let video_square_filename = format!("{}-{}-square.mp4", def.slug, view.tier.key());
     let video_vertical_path = moment_clear_video_vertical_path(def.slug, view.tier.key(), user_id);
@@ -1118,6 +1135,17 @@ pub(crate) async fn moment_clear_page_response(
         filename: &card_download,
         label: "Download Card",
     }];
+    // Review round 1: the <video> figure replaces the GIF figure (and
+    // its in-figure download button) once the square video renders,
+    // but the GIF still embeds where MP4s don't — the owner keeps the
+    // clip download in the actions row.
+    if view.videos.square && view.clip_ready {
+        downloads.push(ShareDownload {
+            href: &clip_path,
+            filename: &clip_download_filename,
+            label: "Download Clip",
+        });
+    }
     if view.videos.square {
         downloads.push(ShareDownload {
             href: &video_square_path,
@@ -1211,9 +1239,9 @@ pub(crate) async fn moment_clear_page_response(
             path: video_square_path.clone(),
         }),
         clip: view.clip_ready.then(|| ClipFigure {
-            path: clip_path,
+            path: clip_path.clone(),
             alt: format!("Replay clip of the game that earned {}", def.name),
-            download_name: format!("{}-{}-clip.gif", def.slug, view.tier.key()),
+            download_name: clip_download_filename.clone(),
         }),
         share_text,
         downloads,
@@ -4214,13 +4242,22 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_string(response).await;
+        // The exact video element (review round 1: attributes asserted
+        // on the <video> tag itself, not merely present somewhere on
+        // the page).
         assert!(body.contains(&format!(
-            "src=\"/challenges/survive_box/cleared/base/{owner}/video.mp4\""
-        ),));
-        for attr in ["muted", "loop", "playsinline", "autoplay"] {
-            assert!(body.contains(attr), "the video element is {attr}");
-        }
-        assert!(!body.contains("clip.gif"), "the GIF figure is replaced");
+            "<video src=\"/challenges/survive_box/cleared/base/{owner}/video.mp4\" \
+             muted loop playsinline autoplay></video>"
+        )));
+        // The GIF figure is replaced — but its download survives in the
+        // owner's actions row (review round 1: GIFs still embed where
+        // MP4s don't).
+        assert!(
+            !body.contains("Replay clip of the game that cleared"),
+            "the GIF figure is replaced"
+        );
+        assert!(body.contains("Download Clip"));
+        assert!(body.contains("download=\"survive_box-base-clip.gif\""));
         assert!(body.contains("Download Video (Square)"));
         assert!(body.contains("Download Video (Vertical)"));
         assert!(body.contains("download=\"survive_box-base-square.mp4\""));
@@ -4291,6 +4328,68 @@ mod tests {
         assert!(body.contains("<video"));
         assert!(body.contains("Download Video (Square)"));
         assert!(!body.contains("Download Video (Vertical)"));
+
+        // Vertical only (review round 1: the other side of the
+        // videos.square guard): no inline video — the GIF figure stays —
+        // and only the vertical download button appears. The in-figure
+        // Download Clip button shows exactly once (no duplicate row
+        // entry, which only exists when the video replaces the figure).
+        let vertical_only_owner = user(&pool, 2133148).await;
+        let vertical_only_snake = snake(&pool, vertical_only_owner, "vertical only snake").await;
+        let vertical_only_game = game(&pool, "finished").await;
+        participant(&pool, vertical_only_game, vertical_only_snake, 1, None).await;
+        let vertical_only_clear = seed_challenge_clear(
+            &pool,
+            vertical_only_owner,
+            "survive_box",
+            "base",
+            Some(vertical_only_snake),
+            Some(vertical_only_game),
+        )
+        .await;
+        seed_rendered_clip(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            vertical_only_clear,
+        )
+        .await;
+        seed_rendered_video(
+            &state,
+            "challenge",
+            "challenge_clear_id",
+            vertical_only_clear,
+            "vertical",
+            &video_bytes,
+        )
+        .await;
+        let response = challenge_clear_page_response(
+            &state,
+            viewer(&pool, vertical_only_owner).await,
+            registry,
+            ALL_LIVE_NOW,
+            "survive_box",
+            "base",
+            &vertical_only_owner.to_string(),
+            &browser_headers(),
+            test_page_factory(),
+        )
+        .await
+        .unwrap();
+        let body = body_string(response).await;
+        assert!(!body.contains("<video"), "no square video, no inline video");
+        assert!(
+            body.contains("Replay clip of the game that cleared"),
+            "the GIF figure stays"
+        );
+        assert!(body.contains("Download Video (Vertical)"));
+        assert!(body.contains("download=\"survive_box-base-vertical.mp4\""));
+        assert!(!body.contains("Download Video (Square)"));
+        assert_eq!(
+            body.matches("Download Clip").count(),
+            1,
+            "the in-figure clip button only, no duplicate row entry"
+        );
 
         // Neither video rendered but the GIF is: DEV-2868's GIF figure
         // unchanged, no video element, no video buttons.

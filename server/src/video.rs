@@ -368,6 +368,21 @@ fn patch_fixed_entries(box_bytes: &mut [u8], delta: i64, width: usize) -> cja::R
 // Composition
 // ---------------------------------------------------------------------------
 
+/// The vertical replay's stacked framing (DEV-2870 review round 1):
+/// the 9:16 task contract is "title above, board centered, URL
+/// below", and the replay is 60% of the video — a board alone would
+/// float in ~44% blank canvas. Square stays board-only (the board
+/// fills the frame).
+#[derive(Debug, Clone, Copy)]
+struct ReplayStack {
+    kicker_y: f32,
+    title_y: f32,
+    tier_y: f32,
+    url_y: f32,
+    wordmark_h: f32,
+    wordmark_cy: f32,
+}
+
 /// One variant's fixed composition geometry. The board is 1000 px in
 /// both variants (square: centered at the top; vertical: stacked below
 /// the title block); the numbers are starting points, eyeballed against
@@ -382,6 +397,10 @@ struct Layout {
     board_x: f32,
     board_y: f32,
     board_side: f32,
+    /// The replay's stacked pieces — None for the square variant
+    /// (board-only); Some for the vertical variant's title-above /
+    /// URL-below framing.
+    replay_stack: Option<ReplayStack>,
     end_board_x: f32,
     end_board_y: f32,
     end_board_side: f32,
@@ -404,6 +423,7 @@ impl VideoVariant {
                 board_x: 40.0,
                 board_y: 40.0,
                 board_side: 1000.0,
+                replay_stack: None,
                 end_board_x: 340.0,
                 end_board_y: 100.0,
                 end_board_side: 400.0,
@@ -422,6 +442,17 @@ impl VideoVariant {
                 board_x: 40.0,
                 board_y: 460.0,
                 board_side: 1000.0,
+                // The stacked replay pieces (title above, URL below) —
+                // the bands sit outside the board panel's glow
+                // (radius 620 around the board centre, y 340..1580).
+                replay_stack: Some(ReplayStack {
+                    kicker_y: 110.0,
+                    title_y: 225.0,
+                    tier_y: 315.0,
+                    url_y: 1640.0,
+                    wordmark_h: 72.0,
+                    wordmark_cy: 1790.0,
+                }),
                 end_board_x: 140.0,
                 end_board_y: 340.0,
                 end_board_side: 800.0,
@@ -473,7 +504,11 @@ fn draw_wordmark_centered(
     Ok(())
 }
 
-fn paint_intro(canvas: &mut Canvas, variant: VideoVariant, content: &VideoContent) {
+fn paint_intro(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &VideoContent,
+) -> cja::Result<()> {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
@@ -502,7 +537,6 @@ fn paint_intro(canvas: &mut Canvas, variant: VideoVariant, content: &VideoConten
         layout.intro_wordmark_cy,
         layout.intro_wordmark_h,
     )
-    .expect("the dark wordmark artwork is vendored");
 }
 
 /// The "CLEARED" beat: a pink pill centred on the board's top edge.
@@ -526,7 +560,11 @@ fn paint_cleared_pill(canvas: &mut Canvas, variant: VideoVariant) {
     canvas.draw(&line, text_x, layout.board_y + pill_h / 2.0 + cap / 2.0);
 }
 
-fn paint_end_card(canvas: &mut Canvas, variant: VideoVariant, content: &VideoContent) {
+fn paint_end_card(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &VideoContent,
+) -> cja::Result<()> {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
@@ -563,7 +601,38 @@ fn paint_end_card(canvas: &mut Canvas, variant: VideoVariant, content: &VideoCon
     draw_centered(canvas, &line, width, layout.end_url_y);
 
     draw_wordmark_centered(canvas, width, layout.end_wordmark_cy, layout.end_wordmark_h)
-        .expect("the dark wordmark artwork is vendored");
+}
+
+/// The vertical replay's stacked pieces: kicker/title/tier above the
+/// board, URL and wordmark below (the task's "title above, board
+/// centered, URL below" for 9:16 — the replay is 60% of the video,
+/// so the board alone would float in ~44% blank canvas). Square
+/// replays stay board-only.
+fn paint_replay_stack(
+    canvas: &mut Canvas,
+    stack: ReplayStack,
+    content: &VideoContent,
+) -> cja::Result<()> {
+    let width = VideoVariant::Vertical.dimensions().0 as f32;
+    let margin = width - 120.0;
+
+    let kicker = TextStyle::new(Font::Mono, 32.0, palette::pink()).tracking(0.06);
+    let line = canvas.ellipsize(&content.kicker.to_uppercase(), kicker, margin);
+    draw_centered(canvas, &line, width, stack.kicker_y);
+
+    let title = TextStyle::new(Font::Display, 68.0, palette::ink()).tracking(-0.02);
+    let line = canvas.fit_line(&content.title, title, margin, 34.0);
+    draw_centered(canvas, &line, width, stack.title_y);
+
+    let tier = TextStyle::new(Font::Mono, 34.0, palette::muted());
+    let line = canvas.ellipsize(&content.tier_name, tier, margin);
+    draw_centered(canvas, &line, width, stack.tier_y);
+
+    let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
+    let line = canvas.ellipsize(END_CARD_URL, url, margin);
+    draw_centered(canvas, &line, width, stack.url_y);
+
+    draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
 }
 
 /// Paint one scene to straight-alpha RGBA bytes.
@@ -577,7 +646,7 @@ fn paint_scene(
     let (w, h) = variant.dimensions();
     let mut canvas = Canvas::with_dimensions(w, h)?;
     match scene {
-        Scene::Intro => paint_intro(&mut canvas, variant, content),
+        Scene::Intro => paint_intro(&mut canvas, variant, content)?,
         Scene::Board { frame, cleared } => {
             let layout = variant.layout();
             let art = crate::routes::og::board(board_width, board_height, Some(frame), true);
@@ -585,8 +654,14 @@ fn paint_scene(
             if cleared {
                 paint_cleared_pill(&mut canvas, variant);
             }
+            // The vertical variant stacks the title above and the URL
+            // below the board (the 9:16 task contract); square is
+            // board-only.
+            if let Some(stack) = layout.replay_stack {
+                paint_replay_stack(&mut canvas, stack, content)?;
+            }
         }
-        Scene::EndCard => paint_end_card(&mut canvas, variant, content),
+        Scene::EndCard => paint_end_card(&mut canvas, variant, content)?,
     }
     Ok(canvas.into_rgba())
 }
@@ -624,6 +699,14 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
                 u16::try_from(VIDEO_FPS).expect("fits u16"),
             )))
             .bitrate(openh264::encoder::BitRate::from_bps(VIDEO_BITRATE_BPS))
+            // Single-threaded on purpose (review round 1): auto mode
+            // (the default, multiple_thread_idc = 0) spawns one worker
+            // per detected core, which both scales encoder memory with
+            // the host's core count — against the DEV-2817 predictability
+            // aim — and runs slice encoding on worker threads whose CPU
+            // time `thread_cpu_secs` (CLOCK_THREAD_CPUTIME_ID, calling
+            // thread only) cannot see, under-counting the CPU deadline.
+            .num_threads(1)
             // Never drop frames to hit the rate target: every output
             // frame must become a sample, or the duration lies.
             .skip_frames(false),
@@ -1315,6 +1398,45 @@ mod tests {
             FramePlan::short().total_frames(26)
         );
         assert_eq!(parsed.tracks[0].sample_count, 3 + 3 + 5 + 25 * 2);
+    }
+
+    #[test]
+    fn vertical_replay_stacks_title_above_and_url_below_the_board() {
+        // Review round 1: the 9:16 replay must stack the title above and
+        // the URL below the board — the board alone floated in ~44% blank
+        // canvas. The bands are outside the board panel's pink glow
+        // (radius 620 around the board centre, y 340..1580), so a diff
+        // against a blank canvas is text, not glow bleed.
+        let frames = fixture_frames();
+        let content = fixture_content();
+        let scene = Scene::Board {
+            frame: &frames[5],
+            cleared: true,
+        };
+        let stacked = paint_scene(VideoVariant::Vertical, &content, 11, 11, scene).unwrap();
+        let (w, h) = VideoVariant::Vertical.dimensions();
+        let blank = Canvas::with_dimensions(w, h).unwrap().into_rgba();
+        assert_eq!(stacked.len(), blank.len(), "same 1080×1920 RGBA");
+
+        let band_differs = |y0: usize, y1: usize| {
+            (y0..y1).any(|y| {
+                let row = y * w as usize * 4;
+                (0..w as usize).any(|x| {
+                    let at = row + x * 4;
+                    stacked[at..at + 3] != blank[at..at + 3]
+                })
+            })
+        };
+        assert!(
+            band_differs(0, 300),
+            "the kicker/title block must paint above the vertical replay board"
+        );
+        assert!(
+            band_differs(1600, h as usize),
+            "the URL and wordmark must paint below the vertical replay board"
+        );
+        // And the board itself still paints.
+        assert!(band_differs(500, 1400), "the board must still paint");
     }
 
     #[test]
