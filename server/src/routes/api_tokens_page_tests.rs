@@ -32,8 +32,17 @@ fn extract_after(body: &str, marker: &str) -> Option<String> {
     (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
 
+/// The secret rendered in the creation banner's `<code>` element.
 fn new_secret(body: &str) -> Option<String> {
-    extract_after(body, r#"id="new-token-secret""#)
+    let start = body.find(r#"id="new-token-secret""#)?;
+    let rest = &body[start..];
+    let rest = &rest[rest.find('>')? + 1..];
+    let value: String = rest
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    (value.len() == 64).then_some(value)
 }
 
 async fn active_token_count(pool: &PgPool, user_id: Uuid) -> i64 {

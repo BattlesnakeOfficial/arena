@@ -281,7 +281,7 @@ async fn render_page(
                 @for token in &tokens {
                     (token_card(token, &snakes, &csrf))
                 }
-                p class="help" {
+                p class="help" style="margin-top: 24px;" {
                     "Apps you've signed in to with Battlesnake are managed under "
                     a href="/settings/authorized-apps" { "Authorized Apps" } "."
                 }
@@ -299,10 +299,11 @@ fn created_banner(created: &CreateTokenResponse) -> Markup {
                 strong { "Token \u{201c}" (created.name) "\u{201d} created." }
                 " Copy it now \u{2014} you won't be able to see it again."
             }
-            label for="new-token-secret" class="visually-hidden" { "New token" }
-            input id="new-token-secret" type="text" readonly value=(created.secret)
-                data-testid="new-token-secret"
-                style="width: 100%; min-height: 44px; font-size: 16px; font-family: monospace; box-sizing: border-box;";
+            code id="new-token-secret" data-testid="new-token-secret"
+                aria-label="Your new token"
+                style="display: block; padding: 10px 12px; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; background: var(--card); border: 1px solid var(--hairline-dark); border-radius: 10px;" {
+                (created.secret)
+            }
         }
     }
 }
@@ -323,6 +324,10 @@ fn permission_checkbox(permission: Permission) -> Markup {
     }
 }
 
+/// Matches `.field label` so group legends read like the other field labels.
+const LEGEND_STYLE: &str = "font-family: var(--mono); font-size: 11.5px; text-transform: uppercase; \
+    letter-spacing: .12em; color: var(--muted); margin-bottom: 7px; padding: 0;";
+
 fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
     let list_style =
         "list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px;";
@@ -336,8 +341,8 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                     placeholder="e.g. GIF exporter"
                     style="min-height: 44px; font-size: 16px;";
             }
-            fieldset class="field" style="border: 0; padding: 0; margin: 0;" {
-                legend { "Read" }
+            fieldset style="border: 0; padding: 0; margin: 0;" {
+                legend style=(LEGEND_STYLE) { "Read permissions" }
                 ul style=(list_style) {
                     @for permission in READ_PERMISSIONS { (permission_checkbox(permission)) }
                 }
@@ -346,15 +351,15 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                 summary style="min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 16px;" {
                     "Write permissions (off by default)"
                 }
-                fieldset class="field" style="border: 0; padding: 0; margin: 0;" {
+                fieldset style="border: 0; padding: 0; margin: 0;" {
                     legend class="visually-hidden" { "Write" }
                     ul style=(list_style) {
                         @for permission in WRITE_PERMISSIONS { (permission_checkbox(permission)) }
                     }
                 }
             }
-            fieldset class="field" style="border: 0; padding: 0; margin: 0;" {
-                legend { "Snake access" }
+            fieldset style="border: 0; padding: 0; margin: 0;" {
+                legend style=(LEGEND_STYLE) { "Snake access" }
                 label style=(row_style) {
                     input type="radio" name="snake_access" value="all" checked
                         style="width: 22px; height: 22px; flex: none;";
