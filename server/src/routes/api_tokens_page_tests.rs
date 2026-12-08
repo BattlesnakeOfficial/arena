@@ -18,16 +18,14 @@ const PAGE: &str = "/settings/api-tokens";
 /// The CSRF token the page renders for this session.
 async fn page_csrf(fx: &Fx, session_id: Uuid) -> String {
     let body = body_string(fx.get(PAGE, session_id).await).await;
-    extract_after(&body, r#"name="csrf" value=""#).expect("page renders a CSRF token")
+    extract_after(&body, r#"name="csrf""#).expect("page renders a CSRF token")
 }
 
 /// The 64-hex value of the first `value="..."` after `marker`.
 fn extract_after(body: &str, marker: &str) -> Option<String> {
     let start = body.find(marker)? + marker.len();
     let rest = &body[start..];
-    let rest = rest
-        .find("value=\"")
-        .map_or(rest, |i| &rest[i + "value=\"".len()..]);
+    let rest = &rest[rest.find("value=\"")? + "value=\"".len()..];
     let value: String = rest.chars().take_while(|c| *c != '"').collect();
     (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
