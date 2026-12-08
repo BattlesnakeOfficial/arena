@@ -222,11 +222,14 @@ enum Credential {
     Token([u8; 32]),
 }
 
+/// Credential -> (account it resolved to, when it was looked up).
+type IdentityCache = HashMap<Credential, (Option<Uuid>, Instant)>;
+
 /// The in-memory limiter. Cheap to clone; clones share counters.
 #[derive(Clone, Default)]
 pub struct RateLimiter {
     counters: Arc<Mutex<Counters>>,
-    identities: Arc<Mutex<HashMap<Credential, (Option<Uuid>, Instant)>>>,
+    identities: Arc<Mutex<IdentityCache>>,
 }
 
 /// A held replay-socket slot; released on drop. The replay handler moves
