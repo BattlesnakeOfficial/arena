@@ -38,6 +38,9 @@ pub struct UpdateProfileForm {
 pub mod achievements;
 pub mod admin;
 pub mod api;
+pub mod api_tokens_page;
+#[cfg(test)]
+mod api_tokens_page_tests;
 pub mod auth;
 pub mod battlesnake;
 #[cfg(test)]
@@ -373,6 +376,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/settings/authorized-apps/{id}/snakes",
             post(settings::edit_authorized_app_snakes),
+        )
+        // Settings → API tokens (DEV-2993)
+        .route(
+            api_tokens_page::API_TOKENS_PATH,
+            get(api_tokens_page::api_tokens_page).post(api_tokens_page::create_token_from_form),
+        )
+        .route(
+            "/settings/api-tokens/{id}/revoke",
+            post(api_tokens_page::revoke_api_token),
         )
         // Sign-in page + passkey login and Security settings (DEV-2851)
         .route("/login", get(login::login_page))
@@ -1354,6 +1366,7 @@ async fn profile_page(
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
                 a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                a href="/settings/api-tokens" class="btn" { "API Tokens" }
                 a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
                 a href="/" class="btn" { "Back to Home" }

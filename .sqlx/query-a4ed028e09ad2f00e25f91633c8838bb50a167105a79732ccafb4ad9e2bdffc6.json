@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT t.id, t.user_id, t.token_hash, t.name,\n            t.snake_access AS \"snake_access: SnakeAccess\",\n            t.last_used_at, t.created_at, t.revoked_at,\n            ARRAY(SELECT p.permission FROM api_token_permissions p WHERE p.api_token_id = t.id) AS \"permissions!: Vec<String>\",\n            ARRAY(SELECT s.battlesnake_id FROM api_token_snakes s WHERE s.api_token_id = t.id) AS \"snake_ids!: Vec<Uuid>\"\n        FROM api_tokens t\n        WHERE t.user_id = $1 AND t.revoked_at IS NULL\n          AND ($2::uuid IS NULL OR t.id = $2)\n        ORDER BY t.created_at DESC\n        ",
+  "query": "\n        SELECT t.id, t.user_id, t.token_hash, t.name,\n            t.snake_access AS \"snake_access: SnakeAccess\",\n            t.last_used_at, t.created_at, t.revoked_at,\n            ARRAY(SELECT p.permission FROM api_token_permissions p WHERE p.api_token_id = t.id) AS \"permissions!: Vec<String>\",\n            ARRAY(SELECT s.battlesnake_id FROM api_token_snakes s WHERE s.api_token_id = t.id) AS \"snake_ids!: Vec<Uuid>\"\n        FROM api_tokens t\n        WHERE t.user_id = $1 AND t.revoked_at IS NULL\n          AND ($2::uuid IS NULL OR t.id = $2)\n          AND (NOT $3 OR t.oauth_grant_id IS NULL)\n        ORDER BY t.created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -57,7 +57,8 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Bool"
       ]
     },
     "nullable": [
@@ -73,5 +74,5 @@
       null
     ]
   },
-  "hash": "b7d123154643acc500fa7dce47c93eb2f5012d4dca83b8d69e751ffe546abde5"
+  "hash": "a4ed028e09ad2f00e25f91633c8838bb50a167105a79732ccafb4ad9e2bdffc6"
 }
