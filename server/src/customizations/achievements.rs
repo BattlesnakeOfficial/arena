@@ -292,6 +292,11 @@ struct AwardResult {
     /// Stays empty when earn recording failed (the failure was logged;
     /// the grants stand).
     earned_events: Vec<EarnedEvent>,
+    /// Whether this call's earn rows were committed. False only when the
+    /// earn savepoint rolled back: the grants stand, but no share page
+    /// exists for the unlocks, so the notification must not link one
+    /// (DEV-2869 — it falls back to the achievements page instead).
+    earns_recorded: bool,
 }
 
 /// A live earn recorded with provenance; drives the Eyes event.
@@ -769,6 +774,7 @@ async fn award_owner<F: Fn(Achievement) -> Release>(
                 .await
                 .wrap_err("Failed to release earn savepoint")?;
             result.earned_events = events;
+            result.earns_recorded = true;
         }
         Err(error) => {
             savepoint
@@ -1008,12 +1014,21 @@ pub async fn award_for_game<F: Fn(Achievement) -> Release>(
         // unlock (the body's first line); the email's Share-it button
         // carries the same page as an absolute URL. Option-shaped so no
         // indexing can panic even if the empty-guard above ever moves.
-        let share_path = awarded.newly_earned.first().map(|unlock| {
-            crate::routes::achievements::achievement_share_page_path(
-                unlock.achievement.slug(),
-                owner,
-            )
-        });
+        // Review r2: only when this call's earn rows committed — a
+        // recording failure keeps the grant and this notification but
+        // leaves the share page 404, so those rows keep the achievements
+        // page every pre-DEV-2869 reward notification linked (and the
+        // email keeps its pre-DEV-2869 shape: no Share-it action).
+        let share_path = if awarded.earns_recorded {
+            awarded.newly_earned.first().map(|unlock| {
+                crate::routes::achievements::achievement_share_page_path(
+                    unlock.achievement.slug(),
+                    owner,
+                )
+            })
+        } else {
+            None
+        };
         let share_url = share_path
             .as_deref()
             .map(|path| format!("{}{}", base_url.trim_end_matches('/'), path));
@@ -1027,7 +1042,10 @@ pub async fn award_for_game<F: Fn(Achievement) -> Release>(
                     kind: NotificationKind::AchievementEarned,
                     title: content.subject.clone(),
                     body,
-                    link: share_path,
+                    link: Some(
+                        share_path
+                            .unwrap_or_else(|| notifications::LEGACY_ACHIEVEMENT_LINK.to_string()),
+                    ),
                     email: Some(NewEmail {
                         subject: Some(content.subject),
                         text: Some(content.text),
@@ -3477,6 +3495,29 @@ mod tests {
             crate::test_capture::Capture::shared()
                 .events("achievement_earned", a)
                 .is_empty()
+        );
+        // DEV-2869 (review r2): the earn savepoint rolled back, so no
+        // share page exists for the unlock — the notification keeps the
+        // achievements-page link (which always renders) and the email
+        // keeps its pre-DEV-2869 shape (no Share-it action). The share
+        // page 404ing below is exactly why the fallback is required.
+        let (a_link, a_text): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT n.link, e.text FROM notifications n JOIN notification_emails e USING (notification_id) \
+             WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+        )
+        .bind(a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            a_link.as_deref(),
+            Some(crate::notifications::LEGACY_ACHIEVEMENT_LINK)
+        );
+        assert!(!a_text.unwrap().contains("Share it:"));
+        let share_state = crate::state::AppState::test_from_pool(pool.clone());
+        assert_eq!(
+            award_get(&share_state, &format!("/achievements/first_win/{a}")).await,
+            axum::http::StatusCode::NOT_FOUND
         );
 
         // Reconciliation completes for another owner with the trigger armed.
