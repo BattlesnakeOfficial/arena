@@ -42,6 +42,11 @@ use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, Noti
 /// ladder and the Season One completion set).
 pub const PRODUCTION: &[SetDef] = &[STARTER_LADDER, SEASON_ONE];
 
+/// The slug of the Season One completion set — single-sourced so the
+/// `SEASON_ONE` def and the profile's distinct season badge (DEV-2869)
+/// key on the same value.
+pub const SEASON_ONE_SLUG: &str = "season_1";
+
 pub fn production_registry() -> &'static [SetDef] {
     PRODUCTION
 }
@@ -129,7 +134,7 @@ const STARTER_LADDER: SetDef = SetDef {
 };
 
 const SEASON_ONE: SetDef = SetDef {
-    slug: "season_1",
+    slug: SEASON_ONE_SLUG,
     name: "Season One",
     description: "Clear the base tier of all six Season 1 drops.",
     members: &[
@@ -496,7 +501,9 @@ fn set_unlock(
 /// notification (link /customizations/achievements, payload via
 /// [`set_unlock`] — items = newly granted, possibly none; bare name
 /// then). Returns the notification receipts for the caller's
-/// post-commit `log_enqueued`. No Eyes event.
+/// post-commit `log_enqueued`. No Eyes event. The notification links
+/// the set's share page (DEV-2869) and its email carries a Share-it
+/// action.
 ///
 /// Lock-ordering: the challenge path has one user; the moment path
 /// iterates users in ascending `user_id` (its `clear_infos` is a
@@ -643,7 +650,12 @@ pub async fn award_completed_sets_in_tx(
             "{}/customizations/achievements",
             base_url.trim_end_matches('/')
         );
-        let content = messages::achievement_earned(&[unlock], &achievements_url);
+        // DEV-2869: one notification per set, so the link is simply the
+        // set's share page; the email's Share-it button carries the
+        // same page as an absolute URL.
+        let share_path = crate::routes::clear_share::set_completion_page_path(def.slug, user_id);
+        let share_url = format!("{}{}", base_url.trim_end_matches('/'), share_path);
+        let content = messages::achievement_earned(&[unlock], &achievements_url, Some(&share_url));
         receipts.push(
             notifications::record_in_tx(
                 &mut *tx,
@@ -652,7 +664,7 @@ pub async fn award_completed_sets_in_tx(
                     kind: NotificationKind::AchievementEarned,
                     title: content.subject.clone(),
                     body,
-                    link: Some("/customizations/achievements".to_string()),
+                    link: Some(share_path),
                     email: Some(NewEmail {
                         subject: Some(content.subject),
                         text: Some(content.text),
@@ -668,6 +680,50 @@ pub async fn award_completed_sets_in_tx(
         );
     }
     Ok(receipts)
+}
+
+/// One completed set for the public profile (DEV-2869): the
+/// profile-read counterpart of `achievements::earned_for_profile`.
+#[derive(Debug, Clone)]
+pub struct ProfileSetCompletion<'a> {
+    pub def: &'a SetDef,
+    pub completed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The user's completed sets for their public profile, newest first.
+/// Gated on each set's AWARD release — not `reveal_at` — so a
+/// `set_clears` row seeded inside the reveal window stays hidden
+/// (the same gate `load_set_clear_view` applies; they can't disagree).
+/// Rows whose slug no longer resolves to a live definition are
+/// skipped silently.
+pub async fn completed_for_profile<'a>(
+    pool: &sqlx::PgPool,
+    sets: &'a [SetDef],
+    user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<Vec<ProfileSetCompletion<'a>>> {
+    let rows = sqlx::query!(
+        "SELECT set_slug, completed_at FROM set_clears
+         WHERE user_id = $1
+         ORDER BY completed_at DESC, set_slug",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to read set completions for profile")?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let def = sets.iter().find(|def| def.slug == row.set_slug)?;
+            if !def.release.live(now) {
+                return None;
+            }
+            Some(ProfileSetCompletion {
+                def,
+                completed_at: row.completed_at,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1355,6 +1411,63 @@ mod tests {
             .unwrap();
         assert!(body.contains("Fixture set"), "body: {body}");
         assert!(body.contains("head frog"), "body: {body}");
+        // DEV-2869: the notification links the set's share page, and the
+        // email's Share-it action carries the same page as an absolute
+        // URL in both bodies.
+        let (link, text, html_body): (Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT n.link, e.text, e.html_body FROM notifications n \
+                 JOIN notification_emails e USING (notification_id) \
+                 WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+            )
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(link, Some(format!("/sets/fixture_set/completed/{user_id}")));
+        let share_url = format!("https://arena.example/sets/fixture_set/completed/{user_id}");
+        assert!(text.unwrap().contains(&format!("Share it: {share_url}")));
+        assert!(html_body.unwrap().contains(&share_url));
+        // Following the notification link as the owner returns 200: the
+        // set_clears row exists (the page 404s without one). The fixture
+        // set isn't in `production_registry()`, so call the same inner
+        // function the route calls.
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        let factory = crate::components::page_factory::PageFactory {
+            flash: crate::components::flash::Flash {
+                message: None,
+                flash_type: None,
+            },
+            user: None,
+            path: "/sets".to_string(),
+            base_url: "http://localhost:3000".to_string(),
+            unread_count: None,
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_static(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+            ),
+        );
+        assert_eq!(
+            crate::routes::test_support::resolved_response_status(
+                crate::routes::clear_share::set_completion_page_response(
+                    &state,
+                    None,
+                    std::slice::from_ref(&set),
+                    &[],
+                    &[],
+                    chrono::Utc::now(),
+                    "fixture_set",
+                    &user_id.to_string(),
+                    &headers,
+                    factory,
+                )
+                .await
+            ),
+            axum::http::StatusCode::OK
+        );
 
         // Second call in a fresh transaction: no new rows, no receipt.
         let mut tx = pool.begin().await.unwrap();

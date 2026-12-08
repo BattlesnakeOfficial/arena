@@ -29,6 +29,7 @@ pub struct AchievementUnlock {
 pub fn achievement_earned(
     achievements: &[AchievementUnlock],
     achievements_url: &str,
+    share_url: Option<&str>,
 ) -> EmailContent {
     let subject = if achievements.len() == 1 {
         format!("Achievement unlocked: {}", achievements[0].name)
@@ -52,6 +53,12 @@ pub fn achievement_earned(
         text.push('\n');
     }
     text.push_str(&format!("View achievements: {achievements_url}\n"));
+    // DEV-2869: the earning's share page as a second action. `None`
+    // preserves the pre-DEV-2869 rendering exactly (samples, delivery
+    // tests, legacy award paths).
+    if let Some(share_url) = share_url {
+        text.push_str(&format!("Share it: {share_url}\n"));
+    }
     let html_body = html! {
         @for achievement in achievements {
             h2 style="font-size:20px;margin:24px 0 12px" { (&achievement.name) }
@@ -64,6 +71,9 @@ pub fn achievement_earned(
             }
         }
         (action_button("View achievements", achievements_url))
+        @if let Some(share_url) = share_url {
+            (action_button("Share it", share_url))
+        }
     }.into_string();
     EmailContent {
         subject,
@@ -665,6 +675,11 @@ pub fn sample_notification(kind: NotificationKind, base_url: &str) -> Option<Ema
                 .ok()?,
             ],
             &format!("{base}/customizations/achievements"),
+            // DEV-2869: the admin preview reflects the new share-linked
+            // reward email shape.
+            Some(&format!(
+                "{base}/achievements/first_win/00000000-0000-4000-8000-000000000001"
+            )),
         )),
         NotificationKind::PasskeyRecovery => Some(passkey_recovery(
             "sample-player",
@@ -815,11 +830,17 @@ mod tests {
         let first = achievement_unlock(Achievement::FirstWin, true, false).unwrap();
         let crowd = achievement_unlock(Achievement::CrowdPleaser, true, true).unwrap();
         let url = "https://arena.example/customizations/achievements";
-        let singular = achievement_earned(std::slice::from_ref(&first), url);
+        // `None` preserves the legacy rendering exactly — no Share-it
+        // line or button anywhere.
+        let singular = achievement_earned(std::slice::from_ref(&first), url, None);
         assert_eq!(singular.subject, "Achievement unlocked: First Win");
         assert!(singular.text.contains("set head to \"frog\""));
         assert!(singular.html_body.contains("frog.png"));
-        let plural = achievement_earned(&[first, crowd], url);
+        assert!(!singular.text.contains("Share it"));
+        assert!(!singular.html_body.contains(">Share it<"));
+        let share_url =
+            "https://arena.example/achievements/first_win/00000000-0000-4000-8000-000000000001";
+        let plural = achievement_earned(&[first, crowd], url, Some(share_url));
         assert_eq!(plural.subject, "2 achievements unlocked");
         for value in ["First Win", "Crowd Pleaser", "frog", "monkey", url] {
             assert!(plural.text.contains(value));
@@ -827,6 +848,10 @@ mod tests {
         }
         assert_eq!(plural.html_body.matches("<img ").count(), 3);
         check_images(&plural.html_body);
+        // DEV-2869: the Share-it line and button ride along.
+        assert!(plural.text.contains(&format!("Share it: {share_url}")));
+        assert!(plural.html_body.contains(share_url));
+        assert!(plural.html_body.contains(">Share it<"));
         assert!(plural.text.contains("set tail to \"monkey\""));
         for forbidden in ["2024", "Collection", "purchase", "buy"] {
             assert!(!plural.text.contains(forbidden));

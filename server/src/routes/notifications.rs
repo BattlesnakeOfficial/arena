@@ -244,6 +244,17 @@ fn item_markup(item: &NotificationRecord) -> Markup {
     };
     let body: String = item.body.chars().take(160).collect();
     let shortened = item.body.chars().count() > 160;
+    // DEV-2869: reward notifications whose link is a share page get a
+    // Share it CTA. Legacy rows (written before DEV-2869) carry the
+    // achievements-page path and are never rewritten — that exact
+    // value is the legacy marker.
+    let show_share_cta = matches!(
+        NotificationKind::parse(&item.kind),
+        Some(NotificationKind::AchievementEarned)
+    ) && item
+        .link
+        .as_deref()
+        .is_some_and(|link| link != notification_logic::LEGACY_ACHIEVEMENT_LINK);
     html! {
         li class=(if item.read_at.is_none() { "notification-item unread" } else { "notification-item" }) {
             form action=(format!("/notifications/{}/open", item.notification_id)) method="post" {
@@ -259,6 +270,13 @@ fn item_markup(item: &NotificationRecord) -> Markup {
                         }
                     }
                     @if item.read_at.is_none() { span class="notification-unread-marker" aria-hidden="true" { "New" } }
+                }
+                @if show_share_cta {
+                    // POST /notifications/{id}/open: marks the row read
+                    // (idempotent) and redirects to the notification's
+                    // link — the share page. A sibling submit, never
+                    // nested inside the main button.
+                    button type="submit" class="notification-share" { "Share it" }
                 }
             }
         }

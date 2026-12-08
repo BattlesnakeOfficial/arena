@@ -1004,7 +1004,21 @@ pub async fn award_for_game<F: Fn(Achievement) -> Release>(
             "{}/customizations/achievements",
             base_url.trim_end_matches('/')
         );
-        let content = messages::achievement_earned(&unlocks, &achievements_url);
+        // DEV-2869: link the notification to the share page of its FIRST
+        // unlock (the body's first line); the email's Share-it button
+        // carries the same page as an absolute URL. Option-shaped so no
+        // indexing can panic even if the empty-guard above ever moves.
+        let share_path = awarded.newly_earned.first().map(|unlock| {
+            crate::routes::achievements::achievement_share_page_path(
+                unlock.achievement.slug(),
+                owner,
+            )
+        });
+        let share_url = share_path
+            .as_deref()
+            .map(|path| format!("{}{}", base_url.trim_end_matches('/'), path));
+        let content =
+            messages::achievement_earned(&unlocks, &achievements_url, share_url.as_deref());
         receipts.push(
             notifications::record_in_tx(
                 &mut tx,
@@ -1013,7 +1027,7 @@ pub async fn award_for_game<F: Fn(Achievement) -> Release>(
                     kind: NotificationKind::AchievementEarned,
                     title: content.subject.clone(),
                     body,
-                    link: Some("/customizations/achievements".to_string()),
+                    link: share_path,
                     email: Some(NewEmail {
                         subject: Some(content.subject),
                         text: Some(content.text),
@@ -1284,6 +1298,28 @@ mod tests {
         ).bind(game_id).bind(snake_id).bind(placement).bind(entry).execute(pool).await.unwrap();
     }
 
+    /// GET one URI through the real router with a browser UA — the
+    /// follow-the-link check for award-path notification links.
+    async fn award_get(state: &crate::state::AppState, uri: &str) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(
+                axum::http::header::USER_AGENT,
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+            )
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        response.status()
+    }
+
     async fn entry(pool: &PgPool, snake_id: Uuid) -> Uuid {
         sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id) SELECT leaderboard_id, (SELECT season_id FROM leaderboard_seasons s WHERE s.leaderboard_id = leaderboards.leaderboard_id), $1 FROM leaderboards LIMIT 1 RETURNING leaderboard_entry_id",
@@ -1416,11 +1452,27 @@ mod tests {
         ).fetch_one(&pool).await.unwrap();
         assert_eq!(row.title, "Achievement unlocked: First Win");
         assert_eq!(row.body, "First Win: head frog");
-        assert_eq!(row.link.as_deref(), Some("/customizations/achievements"));
+        assert_eq!(row.link, Some(format!("/achievements/first_win/{owner}")));
         assert!(row.recipient_user);
         assert!(row.recipient_override.is_none() && row.battlesnake_id.is_none());
-        assert!(row.text.unwrap().contains("set head to \"frog\""));
-        assert!(row.html_body.unwrap().contains("frog.png"));
+        let text = row.text.unwrap();
+        let html_body = row.html_body.unwrap();
+        assert!(text.contains("set head to \"frog\""));
+        assert!(html_body.contains("frog.png"));
+        // DEV-2869: the email carries the share page as a Share-it
+        // action, in both bodies.
+        let share_url = format!("https://arena.example/achievements/first_win/{owner}");
+        assert!(text.contains(&format!("Share it: {share_url}")), "{text}");
+        assert!(html_body.contains(&share_url), "{html_body}");
+        assert!(html_body.contains(">Share it<"), "{html_body}");
+        // Following the notification link as the owner returns 200: the
+        // earn row exists (a share page without one 404s — that is the
+        // check's teeth).
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        assert_eq!(
+            award_get(&state, &format!("/achievements/first_win/{owner}")).await,
+            axum::http::StatusCode::OK
+        );
 
         let next_owner = user(&pool, 1669003).await;
         let next_winner = snake(&pool, next_owner, "next winner").await;
@@ -1443,6 +1495,19 @@ mod tests {
         assert_eq!(
             row.body,
             "First Win: head frog\nCrowd Pleaser: head monkey, tail monkey"
+        );
+        // DEV-2869: the multi-unlock notification links the FIRST body
+        // line's share page (First Win — the first line).
+        let next_link: Option<String> = sqlx::query_scalar(
+            "SELECT link FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+        )
+        .bind(next_owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            next_link,
+            Some(format!("/achievements/first_win/{next_owner}"))
         );
         let count = sqlx::query_scalar!(
             "SELECT COUNT(*) AS \"count!\" FROM jobs WHERE name = 'SendNotificationEmailJob'"
