@@ -723,8 +723,17 @@ struct ClipFigure {
 /// The inline square video (rendered AND public, DEV-2870). Replaces
 /// the GIF figure; the GIF is the not-yet-rendered branch. The owner's
 /// download buttons live in the share actions row, not the figure.
+///
+/// `poster` carries the GIF clip's path when the GIF is rendered too:
+/// the task's "GIF as fallback" applies *after* the video renders as
+/// well — the poster paints while the MP4 streams, stays visible when
+/// a browser blocks autoplay, and remains when a browser can't decode
+/// H.264 (a failed load keeps the poster frame up), so those visitors
+/// see the replay clip instead of an empty box.
 struct VideoFigure {
     path: String,
+    /// The GIF clip route, when `clip_ready` (omitted otherwise).
+    poster: Option<String>,
 }
 
 /// The primary visitor CTA. Moment pages pass None (no CTA row).
@@ -814,14 +823,19 @@ fn clear_share_body(body: &ClearShareBody<'_>) -> Markup {
             // The stored clip or branded video, streamed as bytes by
             // the clip/video routes. The video is shown when the square
             // variant is rendered AND the game is public (folded by the
-            // loader); the GIF is the not-yet-rendered branch.
+            // loader); the GIF is the not-yet-rendered branch — and,
+            // once the video renders, the GIF rides along as the video
+            // poster (autoplay-blocked / no-H.264 / still-loading
+            // visitors see the clip, not an empty box).
             @if let Some(video) = &body.video {
                 figure class="ach-share-clip" {
                     // Maud's boolean attributes are bare names (no
                     // `;` — that terminates the element and turns the
                     // rest into bogus sibling elements; the exact-
-                    // fragment page test pins this).
-                    video src=(video.path) muted loop playsinline autoplay {}
+                    // fragment page test pins this). `poster=[…]` is
+                    // Maud's optional attribute: emitted only when the
+                    // GIF is rendered.
+                    video src=(video.path) poster=[video.poster.as_deref()] muted loop playsinline autoplay {}
                 }
             } @else if let Some(clip) = &body.clip {
                 figure class="ach-share-clip" {
@@ -939,7 +953,8 @@ pub(crate) async fn challenge_clear_page_response(
     // Review round 1: the <video> figure replaces the GIF figure (and
     // its in-figure download button) once the square video renders,
     // but the GIF still embeds where MP4s don't — the owner keeps the
-    // clip download in the actions row.
+    // clip download in the actions row, and the GIF also rides along
+    // as the video poster (see VideoFigure).
     if view.videos.square && view.clip_ready {
         downloads.push(ShareDownload {
             href: &clip_path,
@@ -1043,6 +1058,7 @@ pub(crate) async fn challenge_clear_page_response(
         game_verb: "Cleared",
         video: view.videos.square.then(|| VideoFigure {
             path: video_square_path.clone(),
+            poster: view.clip_ready.then(|| clip_path.clone()),
         }),
         clip: view.clip_ready.then(|| ClipFigure {
             path: clip_path.clone(),
@@ -1138,7 +1154,8 @@ pub(crate) async fn moment_clear_page_response(
     // Review round 1: the <video> figure replaces the GIF figure (and
     // its in-figure download button) once the square video renders,
     // but the GIF still embeds where MP4s don't — the owner keeps the
-    // clip download in the actions row.
+    // clip download in the actions row, and the GIF also rides along
+    // as the video poster (see VideoFigure).
     if view.videos.square && view.clip_ready {
         downloads.push(ShareDownload {
             href: &clip_path,
@@ -1237,6 +1254,7 @@ pub(crate) async fn moment_clear_page_response(
         game_verb: "Earned",
         video: view.videos.square.then(|| VideoFigure {
             path: video_square_path.clone(),
+            poster: view.clip_ready.then(|| clip_path.clone()),
         }),
         clip: view.clip_ready.then(|| ClipFigure {
             path: clip_path.clone(),
@@ -4244,9 +4262,12 @@ mod tests {
         let body = body_string(response).await;
         // The exact video element (review round 1: attributes asserted
         // on the <video> tag itself, not merely present somewhere on
-        // the page).
+        // the page; review round 3: the rendered GIF rides along as the
+        // poster — the GIF fallback for autoplay-blocked / no-H.264 /
+        // still-loading visitors).
         assert!(body.contains(&format!(
             "<video src=\"/challenges/survive_box/cleared/base/{owner}/video.mp4\" \
+             poster=\"/challenges/survive_box/cleared/base/{owner}/clip.gif\" \
              muted loop playsinline autoplay></video>"
         )));
         // The GIF figure is replaced — but its download survives in the
@@ -4325,7 +4346,18 @@ mod tests {
         .await
         .unwrap();
         let body = body_string(response).await;
-        assert!(body.contains("<video"));
+        // No GIF row for this clear: the video element carries no
+        // poster (round 3 — the omitted-attribute branch).
+        assert!(body.contains(&format!(
+            "<video src=\"/challenges/survive_box/cleared/base/{square_owner}/video.mp4\" \
+             muted loop playsinline autoplay></video>"
+        )));
+        assert!(
+            !body.contains(&format!(
+                "poster=\"/challenges/survive_box/cleared/base/{square_owner}/clip.gif\""
+            )),
+            "no rendered GIF: no poster attribute"
+        );
         assert!(body.contains("Download Video (Square)"));
         assert!(!body.contains("Download Video (Vertical)"));
 
@@ -4511,6 +4543,7 @@ mod tests {
         )
         .await;
         participant(&pool, game_id, moment_snake, 4, None).await;
+        seed_rendered_clip(&state, "moment", "moment_clear_id", moment_clear).await;
         for variant in ["square", "vertical"] {
             seed_rendered_video(
                 &state,
@@ -4536,8 +4569,12 @@ mod tests {
         .await
         .unwrap();
         let body = body_string(response).await;
+        // The exact fragment, poster included (the moment construction
+        // site shares the challenge one's shape).
         assert!(body.contains(&format!(
-            "src=\"/moments/giant_slayer/cleared/base/{moment_owner}/video.mp4\""
+            "<video src=\"/moments/giant_slayer/cleared/base/{moment_owner}/video.mp4\" \
+             poster=\"/moments/giant_slayer/cleared/base/{moment_owner}/clip.gif\" \
+             muted loop playsinline autoplay></video>"
         )));
         assert!(body.contains("Download Video (Square)"));
         assert!(body.contains("Download Video (Vertical)"));
