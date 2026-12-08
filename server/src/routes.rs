@@ -209,6 +209,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/conduct", get(policy::conduct_page))
         .route("/privacy", get(policy::privacy_page))
         .route("/terms", get(policy::terms_page))
+        .route(
+            crate::rate_limit::POLICY_PATH,
+            get(policy::rate_limits_page),
+        )
         // Public player directory
         .route("/players", get(users::list_players))
         // Old play.battlesnake.com profile links (DEV-2210)
@@ -692,6 +696,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            crate::rate_limit::enforce,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             inject_trace_context,

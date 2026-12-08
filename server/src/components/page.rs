@@ -393,6 +393,7 @@ impl Page {
                     a href="/conduct" { "Code of Conduct" }
                     a href="/privacy" { "Privacy Policy" }
                     a href="/terms" { "Terms of Service" }
+                    a href=(crate::rate_limit::POLICY_PATH) { "API & Rate Limits" }
                 }
             }
         }

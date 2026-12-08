@@ -2,9 +2,23 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use maud::{Markup, html};
 
-use crate::{components::page_factory::PageFactory, errors::ServerResult};
+use crate::{
+    components::page_factory::PageFactory,
+    errors::ServerResult,
+    rate_limit::{POLICY, POLICY_PATH as RATE_LIMITS_PATH},
+};
 
 const EFFECTIVE_DATE: &str = "July 2026";
+const TERMS_EFFECTIVE_DATE: &str = "December 2026";
+const RATE_LIMITS_EFFECTIVE_DATE: &str = "December 2026";
+/// Policy rules shared word-for-word by the Terms and the rate-limits page.
+/// Policy only: nothing detects or enforces them in code.
+const NO_EVASION_RULE: &str = "Spreading requests across multiple IP addresses, rotating IP \
+     addresses or user agents, or otherwise getting around the rate limits is not allowed. \
+     Clients that do may be blocked without notice.";
+const CONTACT_UA_RULE: &str = "Automated or scripted clients that are not signed in \
+     (scrapers, bots, dataset collectors) must include a contact email or URL in their \
+     User-Agent, for example mytool/1.0 (+you@example.com). Clients that don't may be blocked.";
 const PRIVACY_EFFECTIVE_DATE: &str = "November 2026";
 /// Links the Battlesnake brand to its legal operator for business-verification
 /// reviewers. Stated once, in the Terms; the site footer carries only the
@@ -25,6 +39,15 @@ pub async fn privacy_page(
 
 pub async fn terms_page(page_factory: PageFactory) -> ServerResult<impl IntoResponse, StatusCode> {
     Ok(page_factory.create_page("Terms of Service".to_string(), Box::new(terms_content())))
+}
+
+pub async fn rate_limits_page(
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    Ok(page_factory.create_page(
+        "API & Rate Limits".to_string(),
+        Box::new(rate_limits_content()),
+    ))
 }
 
 fn conduct_content() -> Markup {
@@ -203,7 +226,7 @@ fn terms_content() -> Markup {
     html! {
         div style="max-width: 800px; margin: 0 auto;" {
             h1 { "Terms of Service" }
-            p style="color: #666;" { "Effective: " (EFFECTIVE_DATE) }
+            p style="color: #666;" { "Effective: " (TERMS_EFFECTIVE_DATE) }
 
             h2 { "Acceptance" }
             p {
@@ -235,9 +258,12 @@ fn terms_content() -> Markup {
                 "content, or suspend accounts that violate these terms."
             }
             p {
-                "Rate limits apply to account claiming to prevent abuse. "
-                "Infrastructure-level limits may also apply."
+                "Requests to the site and API are rate limited; see "
+                a href=(RATE_LIMITS_PATH) { "API & Rate Limits" }
+                ". Account claiming has its own limits to prevent abuse."
             }
+            p { (NO_EVASION_RULE) }
+            p { (CONTACT_UA_RULE) }
 
             h2 { "Disclaimers" }
             p {
@@ -249,6 +275,88 @@ fn terms_content() -> Markup {
             h2 { "Contact" }
             p {
                 "Questions? Reach us on the "
+                a href="https://discord.gg/BYubeHQ" { "Battlesnake Discord" }
+                "."
+            }
+        }
+    }
+}
+
+fn rate_limits_content() -> Markup {
+    let m = POLICY.signed_in_multiplier;
+    html! {
+        div style="max-width: 800px; margin: 0 auto;" {
+            h1 { "API & Rate Limits" }
+            p style="color: #666;" { "Effective: " (RATE_LIMITS_EFFECTIVE_DATE) }
+
+            p {
+                "Battlesnake is free to use and its game data is public. These limits "
+                "keep the site fast for everyone. Normal browsing, watching games, and "
+                "the board viewer stay well under them."
+            }
+
+            h2 { "Limits" }
+            p {
+                "Visitors who aren't signed in are limited per IP address. Signed-in "
+                "users and API token clients are limited per account, at "
+                (m) "\u{00D7} the anonymous limits."
+            }
+            h3 { "Game replays, frames, and leaderboard entries" }
+            p { "These load a whole game or a lot of history, so their limits are tighter:" }
+            ul {
+                li { code { "GET /games/{id}/events" } " (the replay WebSocket), on the API and engine hosts" }
+                li { code { "GET /games/{id}/frames" } ", on the API and engine hosts" }
+                li { code { "GET /leaderboards/{id}/entries/{entry_id}" } }
+            }
+            ul {
+                li {
+                    (POLICY.expensive_per_minute) " requests per minute per IP, or "
+                    (POLICY.expensive_per_minute * m) " per minute per account"
+                }
+                li {
+                    (POLICY.replay_sockets) " replay WebSockets open at once per IP, or "
+                    (POLICY.replay_sockets * m) " per account"
+                }
+            }
+            h3 { "Everything else" }
+            ul {
+                li {
+                    (POLICY.general_per_minute) " requests per minute per IP, or "
+                    (POLICY.general_per_minute * m) " per minute per account"
+                }
+                li { "Static assets and health checks are not limited." }
+            }
+            p {
+                "Each limit is a token bucket: you can burst up to the per-minute number, "
+                "and it refills steadily over the minute."
+            }
+
+            h2 { "When you hit a limit" }
+            p {
+                "You get " code { "429 Too Many Requests" } " with a "
+                code { "Retry-After" } " header giving the number of seconds to wait. "
+                "Wait at least that long before retrying, and never retry in a tight loop."
+            }
+
+            h2 { "Rules for automated clients" }
+            p { (CONTACT_UA_RULE) }
+            p { (NO_EVASION_RULE) }
+            p {
+                "These rules are part of the "
+                a href="/terms" { "Terms of Service" }
+                "."
+            }
+
+            h2 { "Tips" }
+            ul {
+                li { "Use an API token so your limits follow your account, at " (m) "\u{00D7} the anonymous limits." }
+                li { "Cache finished games. They never change." }
+                li { "Fetch only the games you need instead of crawling everything." }
+            }
+
+            h2 { "Need more?" }
+            p {
+                "If a project needs bulk data or higher limits, ask on the "
                 a href="https://discord.gg/BYubeHQ" { "Battlesnake Discord" }
                 "."
             }
@@ -308,8 +416,42 @@ mod tests {
         assert!(html.contains("Your Content"));
         assert!(html.contains("Acceptable Use"));
         assert!(html.contains("Disclaimers"));
-        assert!(html.contains(EFFECTIVE_DATE));
+        assert!(html.contains(TERMS_EFFECTIVE_DATE));
         assert!(html.contains(OPERATOR_NOTICE));
+        assert!(html.contains(r#"href="/rate-limits""#));
+        assert!(html.contains(NO_EVASION_RULE));
+        assert!(html.contains(CONTACT_UA_RULE));
+    }
+
+    #[test]
+    fn rate_limits_content_publishes_the_enforced_policy() {
+        assert_eq!(
+            POLICY,
+            crate::rate_limit::RateLimitPolicy {
+                expensive_per_minute: 20,
+                general_per_minute: 120,
+                replay_sockets: 10,
+                signed_in_multiplier: 5,
+            },
+            "the approved DEV-2972 numbers"
+        );
+        let html = rate_limits_content().into_string();
+        for needle in [
+            "API &amp; Rate Limits",
+            "20 requests per minute per IP, or 100 per minute per account",
+            "10 replay WebSockets open at once per IP, or 50 per account",
+            "120 requests per minute per IP, or 600 per minute per account",
+            "429 Too Many Requests",
+            "Retry-After",
+            "/games/{id}/events",
+            "/games/{id}/frames",
+            "/leaderboards/{id}/entries/{entry_id}",
+            NO_EVASION_RULE,
+            CONTACT_UA_RULE,
+            r#"href="/terms""#,
+        ] {
+            assert!(html.contains(needle), "missing {needle:?}");
+        }
     }
 
     #[test]
@@ -325,6 +467,7 @@ mod tests {
         assert!(html.contains(r#"href="/conduct""#));
         assert!(html.contains(r#"href="/privacy""#));
         assert!(html.contains(r#"href="/terms""#));
+        assert!(html.contains(r#"href="/rate-limits""#));
         let year = chrono::Utc::now().format("%Y");
         let expected = format!("© {year} COREYJA LLC<");
         assert!(

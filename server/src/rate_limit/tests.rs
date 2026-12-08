@@ -1,0 +1,666 @@
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Extension, Router,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    routing::get,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::*;
+use crate::routes::test_support::{
+    api_app, create_user, create_user_session, send_with_host, signed_session_cookie,
+};
+use crate::state::AppState;
+
+const LB: &str = "136.110.251.85";
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+fn xff(values: &[&str]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for value in values {
+        headers.append("x-forwarded-for", HeaderValue::from_str(value).unwrap());
+    }
+    headers
+}
+
+// ---------- X-Forwarded-For parsing ----------
+
+#[test]
+fn client_ip_is_the_entry_the_load_balancer_appended() {
+    // The shape every prod span has: `<client>, <LB>`.
+    let headers = xff(&[&format!("160.79.106.150, {LB}")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("160.79.106.150")));
+}
+
+#[test]
+fn client_supplied_entries_are_ignored() {
+    // Verified on prod 2026-12-08: a client sending `X-Forwarded-For:
+    // 9.9.9.9` arrives as `9.9.9.9, <real>, <LB>`.
+    let headers = xff(&[&format!("9.9.9.9, 72.88.204.196, {LB}")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("72.88.204.196")));
+
+    let headers = xff(&[&format!("1.1.1.1, 2.2.2.2, 3.3.3.3, 72.88.204.196, {LB}")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("72.88.204.196")));
+}
+
+#[test]
+fn multiple_header_lines_are_one_list_in_order() {
+    let headers = xff(&["9.9.9.9", &format!("72.88.204.196, {LB}")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("72.88.204.196")));
+}
+
+#[test]
+fn whitespace_and_empty_entries_are_tolerated() {
+    let headers = xff(&[&format!(" 9.9.9.9 ,, 72.88.204.196 ,{LB} ")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("72.88.204.196")));
+}
+
+#[test]
+fn ipv6_clients_parse() {
+    let headers = xff(&[&format!("2001:db8::1, {LB}")]);
+    assert_eq!(client_ip(&headers, 1), Some(ip("2001:db8::1")));
+}
+
+#[test]
+fn trusted_hops_are_configurable() {
+    let headers = xff(&["9.9.9.9, 72.88.204.196, 10.0.0.1, 136.110.251.85"]);
+    assert_eq!(client_ip(&headers, 2), Some(ip("72.88.204.196")));
+    assert_eq!(client_ip(&headers, 0), Some(ip(LB)));
+}
+
+#[test]
+fn too_few_entries_fall_back_to_the_leftmost() {
+    assert_eq!(
+        client_ip(&xff(&["72.88.204.196"]), 1),
+        Some(ip("72.88.204.196"))
+    );
+    assert_eq!(
+        client_ip(&xff(&["72.88.204.196"]), 3),
+        Some(ip("72.88.204.196"))
+    );
+}
+
+#[test]
+fn missing_or_garbage_header_yields_none() {
+    assert_eq!(client_ip(&HeaderMap::new(), 1), None);
+    assert_eq!(client_ip(&xff(&[""]), 1), None);
+    assert_eq!(client_ip(&xff(&[" , "]), 1), None);
+    assert_eq!(client_ip(&xff(&[&format!("unknown, {LB}")]), 1), None);
+    assert_eq!(client_ip(&xff(&[&format!("1.2.3.4:5678, {LB}")]), 1), None);
+}
+
+// ---------- route classification ----------
+
+#[test]
+fn classify_routes() {
+    let expensive = RouteClass::Limited {
+        tier: Tier::Expensive,
+        replay_socket: false,
+    };
+    let socket = RouteClass::Limited {
+        tier: Tier::Expensive,
+        replay_socket: true,
+    };
+    let general = RouteClass::Limited {
+        tier: Tier::General,
+        replay_socket: false,
+    };
+    for (path, want) in [
+        ("/api/games/abc/events", socket),
+        ("/games/abc/events", socket),
+        ("/api/games/abc/frames", expensive),
+        ("/games/abc/frames", expensive),
+        ("/leaderboards/1/entries/2", expensive),
+        // The API's leave-leaderboard DELETE is cheap.
+        ("/api/leaderboards/1/entries/2", general),
+        ("/games/abc", general),
+        ("/api/games/abc", general),
+        ("/games//events", general),
+        ("/games/abc/events/extra", general),
+        ("/notifications/count", general),
+        ("/", general),
+        ("/no/such/page", general),
+        ("/health", RouteClass::Exempt),
+        ("/healthz/ready", RouteClass::Exempt),
+        ("/assets/arena-abc123.css", RouteClass::Exempt),
+        ("/brand/wordmark.png", RouteClass::Exempt),
+        ("/favicon.ico", RouteClass::Exempt),
+        ("/robots.txt", RouteClass::Exempt),
+        ("/healthcheck", general),
+    ] {
+        assert_eq!(classify(path), want, "{path}");
+    }
+}
+
+// ---------- token buckets and socket slots ----------
+
+#[test]
+fn anonymous_expensive_burst_then_refill() {
+    let limiter = RateLimiter::default();
+    let key = ClientKey::Ip(ip("1.2.3.4"));
+    let t0 = Instant::now();
+    for _ in 0..20 {
+        limiter.admit(key, Tier::Expensive, false, t0).unwrap();
+    }
+    let wait = limiter.admit(key, Tier::Expensive, false, t0).unwrap_err();
+    // 20/min refills one token every 3s.
+    assert!(
+        wait > Duration::from_millis(2900) && wait <= Duration::from_secs(3),
+        "{wait:?}"
+    );
+    // Refused requests don't spend tokens: one token is back after 3s.
+    let t1 = t0 + Duration::from_secs(3);
+    limiter.admit(key, Tier::Expensive, false, t1).unwrap();
+    limiter.admit(key, Tier::Expensive, false, t1).unwrap_err();
+    // A full minute refills the whole burst, never more.
+    let t2 = t1 + Duration::from_secs(600);
+    for _ in 0..20 {
+        limiter.admit(key, Tier::Expensive, false, t2).unwrap();
+    }
+    limiter.admit(key, Tier::Expensive, false, t2).unwrap_err();
+}
+
+#[test]
+fn tiers_and_clients_are_independent() {
+    let limiter = RateLimiter::default();
+    let a = ClientKey::Ip(ip("1.2.3.4"));
+    let b = ClientKey::Ip(ip("5.6.7.8"));
+    let now = Instant::now();
+    for _ in 0..20 {
+        limiter.admit(a, Tier::Expensive, false, now).unwrap();
+    }
+    limiter.admit(a, Tier::Expensive, false, now).unwrap_err();
+    limiter.admit(b, Tier::Expensive, false, now).unwrap();
+    for _ in 0..120 {
+        limiter.admit(a, Tier::General, false, now).unwrap();
+    }
+    limiter.admit(a, Tier::General, false, now).unwrap_err();
+}
+
+#[test]
+fn accounts_get_five_times_the_limits() {
+    let limiter = RateLimiter::default();
+    let key = ClientKey::Account(Uuid::new_v4());
+    let now = Instant::now();
+    for _ in 0..100 {
+        limiter.admit(key, Tier::Expensive, false, now).unwrap();
+    }
+    limiter.admit(key, Tier::Expensive, false, now).unwrap_err();
+    for _ in 0..600 {
+        limiter.admit(key, Tier::General, false, now).unwrap();
+    }
+    limiter.admit(key, Tier::General, false, now).unwrap_err();
+}
+
+#[test]
+fn replay_sockets_are_capped_while_open_and_freed_on_drop() {
+    let limiter = RateLimiter::default();
+    let key = ClientKey::Ip(ip("1.2.3.4"));
+    let mut now = Instant::now();
+    let mut slots = Vec::new();
+    for _ in 0..10 {
+        // Space them out so tokens aren't what binds.
+        now += Duration::from_secs(10);
+        slots.push(
+            limiter
+                .admit(key, Tier::Expensive, true, now)
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(limiter.open_sockets(key), 10);
+    now += Duration::from_secs(60);
+    assert_eq!(
+        limiter.admit(key, Tier::Expensive, true, now).unwrap_err(),
+        SOCKET_RETRY_AFTER
+    );
+    // A refused socket spent no token: frames still get the full burst.
+    for _ in 0..20 {
+        limiter.admit(key, Tier::Expensive, false, now).unwrap();
+    }
+
+    // Clones share one slot; it frees when the last clone drops.
+    let first = slots.remove(0);
+    let clone = first.clone();
+    drop(first);
+    assert_eq!(limiter.open_sockets(key), 10);
+    drop(clone);
+    assert_eq!(limiter.open_sockets(key), 9);
+    drop(slots);
+    assert_eq!(limiter.open_sockets(key), 0);
+}
+
+#[test]
+fn account_socket_cap_is_fifty() {
+    let limiter = RateLimiter::default();
+    let key = ClientKey::Account(Uuid::new_v4());
+    let now = Instant::now() + Duration::from_secs(3600);
+    let mut slots = Vec::new();
+    for i in 0..50 {
+        let at = now + Duration::from_secs(i);
+        slots.push(limiter.admit(key, Tier::Expensive, true, at).unwrap());
+    }
+    limiter
+        .admit(key, Tier::Expensive, true, now + Duration::from_secs(120))
+        .unwrap_err();
+}
+
+#[test]
+fn idle_buckets_are_pruned() {
+    let limiter = RateLimiter::default();
+    let now = Instant::now();
+    for i in 0..100u8 {
+        let key = ClientKey::Ip(IpAddr::from([10, 0, 0, i]));
+        limiter.admit(key, Tier::General, false, now).unwrap();
+    }
+    assert_eq!(lock(&limiter.counters).buckets.len(), 100);
+    let later = now + PRUNE_INTERVAL + Duration::from_secs(1);
+    limiter
+        .admit(ClientKey::Ip(ip("1.1.1.1")), Tier::General, false, later)
+        .unwrap();
+    assert_eq!(lock(&limiter.counters).buckets.len(), 1);
+}
+
+#[test]
+fn too_many_requests_response_carries_retry_after_and_policy_link() {
+    let response = too_many_requests("https://arena.example/", Duration::from_millis(2100), true);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "3");
+    assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    // Never `Retry-After: 0`; site pages get no CORS header.
+    let response = too_many_requests("https://arena.example", Duration::ZERO, false);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+}
+
+// ---------- through the real router ----------
+
+fn from(client: &str) -> String {
+    format!("{client}, {LB}")
+}
+
+async fn status(
+    app: &Router,
+    path: &str,
+    host: &str,
+    headers: &[(&'static str, &str)],
+) -> StatusCode {
+    send_with_host(app, "GET", path, host, headers)
+        .await
+        .status()
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn anonymous_frames_are_limited_per_client_ip_not_spoofed_entry(db: PgPool) {
+    let state = AppState::test_from_pool(db);
+    let app = api_app(&state);
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for i in 0..20 {
+        // Rotating the client-supplied part of the header changes nothing.
+        let spoofed = format!("10.0.0.{i}, {}", from("203.0.113.7"));
+        let got = status(&app, &path, "localhost", &[("x-forwarded-for", &spoofed)]).await;
+        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
+    }
+    let response = send_with_host(
+        &app,
+        "GET",
+        &path,
+        "localhost",
+        &[(
+            "x-forwarded-for",
+            &format!("10.9.9.9, {}", from("203.0.113.7")),
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = response.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=3).contains(&retry), "{retry}");
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("/rate-limits"));
+
+    // Another client is unaffected, and so are cheap routes for the same one.
+    let other = from("203.0.113.8");
+    assert_ne!(
+        status(&app, &path, "localhost", &[("x-forwarded-for", &other)]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let same = from("203.0.113.7");
+    assert_eq!(
+        status(
+            &app,
+            "/rate-limits",
+            "localhost",
+            &[("x-forwarded-for", &same)]
+        )
+        .await,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn engine_host_routes_share_the_same_limits(db: PgPool) {
+    let state = AppState::test_from_pool(db);
+    let host = state.config.engine_api_hosts[0].clone();
+    let app = api_app(&state);
+    let client = from("203.0.113.9");
+    let path = format!("/games/{}/frames", Uuid::new_v4());
+    for _ in 0..20 {
+        let got = status(&app, &path, &host, &[("x-forwarded-for", &client)]).await;
+        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS);
+    }
+    // The same client's /api budget is the same bucket.
+    let api_path = format!("/api/games/{}/frames", Uuid::new_v4());
+    let response = send_with_host(
+        &app,
+        "GET",
+        &api_path,
+        "localhost",
+        &[("x-forwarded-for", &client)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response
+            .headers()
+            .get_all(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .iter()
+            .count(),
+        1,
+        "the /api 429 carries exactly one CORS header"
+    );
+    let engine = send_with_host(
+        &app,
+        "GET",
+        &path,
+        &host,
+        &[
+            ("x-forwarded-for", &client),
+            ("origin", "https://board.battlesnake.com"),
+        ],
+    )
+    .await;
+    assert_eq!(engine.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        engine
+            .headers()
+            .get_all(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .iter()
+            .count(),
+        1,
+        "the engine host's CORS layer covers its 429 once"
+    );
+    // The engine host's own exempt health checks still answer.
+    assert_eq!(
+        status(
+            &app,
+            "/healthz/ready",
+            &host,
+            &[("x-forwarded-for", &client)]
+        )
+        .await,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn health_and_static_assets_are_never_limited(db: PgPool) {
+    let state = AppState::test_from_pool(db);
+    let app = api_app(&state);
+    let client = from("203.0.113.10");
+    for _ in 0..300 {
+        assert_ne!(
+            status(
+                &app,
+                "/robots.txt",
+                "localhost",
+                &[("x-forwarded-for", &client)]
+            )
+            .await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(
+        lock(&state.rate_limiter.counters).buckets.len(),
+        0,
+        "exempt routes never create a bucket"
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn requests_without_forwarded_for_are_not_limited(db: PgPool) {
+    // Local dev, tests, internal callers: nothing to key on.
+    let state = AppState::test_from_pool(db);
+    let app = api_app(&state);
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for _ in 0..30 {
+        assert_ne!(
+            status(&app, &path, "localhost", &[]).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn kill_switch_disables_limits(db: PgPool) {
+    let mut state = AppState::test_from_pool(db);
+    let mut config = (*state.config).clone();
+    config.rate_limits_enabled = false;
+    state.config = Arc::new(config);
+    let app = api_app(&state);
+    let client = from("203.0.113.11");
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for _ in 0..30 {
+        assert_ne!(
+            status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let session_id = create_user_session(&db, 972_001, false).await;
+    let cookie = format!(
+        "{}={}",
+        crate::models::session::SESSION_COOKIE_NAME,
+        signed_session_cookie(&state, session_id)
+    );
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for i in 0..100 {
+        // A different IP each time: the account is the key.
+        let client = from(&format!("198.51.100.{}", i % 200));
+        let got = status(
+            &app,
+            &path,
+            "localhost",
+            &[("x-forwarded-for", &client), ("cookie", &cookie)],
+        )
+        .await;
+        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
+    }
+    let client = from("198.51.100.250");
+    assert_eq!(
+        status(
+            &app,
+            &path,
+            "localhost",
+            &[("x-forwarded-for", &client), ("cookie", &cookie)]
+        )
+        .await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // The same IP without the cookie has its own anonymous budget.
+    assert_ne!(
+        status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn api_token_clients_are_keyed_per_account(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let user_id = create_user(&db, 972_002, false).await;
+    let token = crate::models::api_token::create_api_token(
+        &db,
+        user_id,
+        "rate-limit",
+        crate::models::api_token::Permission::ALL.as_slice(),
+        crate::models::api_token::SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap();
+    let bearer = format!("Bearer {}", token.secret);
+    let client = from("198.51.100.77");
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for i in 0..100 {
+        let got = status(
+            &app,
+            &path,
+            "localhost",
+            &[("x-forwarded-for", &client), ("authorization", &bearer)],
+        )
+        .await;
+        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
+    }
+    assert_eq!(
+        status(
+            &app,
+            &path,
+            "localhost",
+            &[("x-forwarded-for", &client), ("authorization", &bearer)]
+        )
+        .await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let anonymous_session: Uuid =
+        sqlx::query_scalar("INSERT INTO sessions DEFAULT VALUES RETURNING session_id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let cookie = format!(
+        "{}={}",
+        crate::models::session::SESSION_COOKIE_NAME,
+        signed_session_cookie(&state, anonymous_session)
+    );
+    let client = from("198.51.100.88");
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    for i in 0..20 {
+        // Fresh fake tokens and a session with no user don't buy new buckets.
+        let bearer = format!("Bearer fake-{i}");
+        let headers: &[(&'static str, &str)] = if i % 2 == 0 {
+            &[("x-forwarded-for", &client), ("authorization", &bearer)]
+        } else {
+            &[("x-forwarded-for", &client), ("cookie", &cookie)]
+        };
+        assert_ne!(
+            status(&app, &path, "localhost", headers).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(
+        status(
+            &app,
+            &path,
+            "localhost",
+            &[
+                ("x-forwarded-for", &client),
+                ("authorization", "Bearer fake-x")
+            ]
+        )
+        .await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
+    // A stand-in replay route behind the real middleware that keeps every
+    // slot it is handed, the way the upgrade task holds one per socket.
+    let state = AppState::test_from_pool(db);
+    let held: Arc<Mutex<Vec<ReplaySlot>>> = Arc::default();
+    let held_in_handler = held.clone();
+    let app: Router = Router::new()
+        .route(
+            "/api/games/{id}/events",
+            get(move |slot: Option<Extension<ReplaySlot>>| {
+                let held = held_in_handler.clone();
+                async move {
+                    let Extension(slot) = slot.expect("middleware hands the handler a slot");
+                    held.lock().unwrap().push(slot);
+                    StatusCode::SWITCHING_PROTOCOLS
+                }
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(state.clone(), enforce))
+        .with_state(state.clone());
+    let client = from("198.51.100.99");
+    let path = format!("/api/games/{}/events", Uuid::new_v4());
+    for _ in 0..10 {
+        assert_eq!(
+            status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
+            StatusCode::SWITCHING_PROTOCOLS
+        );
+    }
+    let refused = send_with_host(
+        &app,
+        "GET",
+        &path,
+        "localhost",
+        &[("x-forwarded-for", &client)],
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.headers()[header::RETRY_AFTER], "10");
+
+    let key = ClientKey::Ip(ip("198.51.100.99"));
+    assert_eq!(state.rate_limiter.open_sockets(key), 10);
+    held.lock().unwrap().pop();
+    assert_eq!(state.rate_limiter.open_sockets(key), 9);
+    assert_eq!(
+        status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
+        StatusCode::SWITCHING_PROTOCOLS
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn policy_page_is_public_and_linked_from_the_footer(db: PgPool) {
+    let state = AppState::test_from_pool(db);
+    let app = api_app(&state);
+    let response = send_with_host(&app, "GET", "/rate-limits", "localhost", &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("API &amp; Rate Limits"));
+    assert!(html.contains(r#"href="/rate-limits""#), "footer link");
+}

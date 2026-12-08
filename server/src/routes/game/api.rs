@@ -645,9 +645,14 @@ pub async fn game_events_websocket(
     State(state): State<AppState>,
     Path(game_id): Path<Uuid>,
     RawQuery(query): RawQuery,
+    slot: Option<axum::Extension<crate::rate_limit::ReplaySlot>>,
 ) -> impl IntoResponse {
     let start_frame = start_frame_from_query(query.as_deref());
-    ws.on_upgrade(move |socket| handle_game_websocket(socket, state, game_id, start_frame))
+    ws.on_upgrade(move |socket| async move {
+        // The rate limiter's concurrency slot is held until the socket ends.
+        let _slot = slot;
+        handle_game_websocket(socket, state, game_id, start_frame).await;
+    })
 }
 
 /// Send a WebSocket close frame and wait for the client to acknowledge.
