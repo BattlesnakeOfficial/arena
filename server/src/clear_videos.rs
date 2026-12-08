@@ -1445,6 +1445,252 @@ mod tests {
         assert_eq!(store.put_count(), 0);
     }
 
+    /// A fully eligible challenge clear on a public finished game
+    /// (live slug, game, turn, participant), ready to be swept.
+    /// `hours_old` backdates `earned_at` for deterministic candidate
+    /// ordering; `None` leaves the seed-time NOW(), making the clear
+    /// the newest candidate.
+    async fn eligible_challenge_clear(
+        pool: &PgPool,
+        game_id: Uuid,
+        github_id: i64,
+        hours_old: Option<i32>,
+    ) -> Uuid {
+        let owner = user(pool, github_id).await;
+        participant(
+            pool,
+            game_id,
+            snake(pool, owner, &format!("eligible snake {github_id}")).await,
+            1,
+        )
+        .await;
+        let clear = seed_challenge_clear(
+            pool,
+            owner,
+            "survive_box",
+            "base",
+            None,
+            Some(game_id),
+            Some(30),
+        )
+        .await;
+        if let Some(hours) = hours_old {
+            sqlx::query(
+                "UPDATE challenge_clears
+                 SET earned_at = NOW() - make_interval(hours => $1)
+                 WHERE challenge_clear_id = $2",
+            )
+            .bind(hours)
+            .bind(clear)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        clear
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn video_sweep_admits_at_most_two_subjects_per_tick(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let (state, store) = video_state(&pool).await;
+
+        // Three eligible subjects on one public game, distinct
+        // earned_at (newest first). The per-tick bound is
+        // CLEAR_VIDEO_SWEEP_BATCH (2): the oldest waits for a later
+        // tick instead of piling render work into this one.
+        let game_id = game(&pool, "finished").await;
+        seed_turn(&pool, game_id, 30).await;
+        let newest = eligible_challenge_clear(&pool, game_id, 2133121, Some(1)).await;
+        let middle = eligible_challenge_clear(&pool, game_id, 2133122, Some(2)).await;
+        let oldest = eligible_challenge_clear(&pool, game_id, 2133123, Some(3)).await;
+
+        run_clear_video_sweep(&state, ALL_LIVE_NOW).await.unwrap();
+
+        // The two newest subjects: both variants each, one job each.
+        for clear in [newest, middle] {
+            for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+                let subject = VideoSubject::ChallengeClear(clear);
+                let row = video_row(&pool, subject, variant).await.unwrap();
+                assert_eq!((row.status.as_str(), row.attempts), ("pending", 0));
+                let clear_video_id = video_id_for(&pool, subject, variant).await;
+                assert_eq!(
+                    video_jobs(&pool, clear_video_id).await,
+                    vec![("RenderClearVideoJob".to_string(), CLEAR_VIDEO_JOB_PRIORITY)]
+                );
+            }
+        }
+        // The third subject is left for a later tick.
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            assert!(
+                video_row(&pool, VideoSubject::ChallengeClear(oldest), variant)
+                    .await
+                    .is_none(),
+                "the third subject must wait for a later tick ({variant:?})"
+            );
+        }
+        let subjects: i64 =
+            sqlx::query_scalar("SELECT COUNT(DISTINCT challenge_clear_id) FROM clear_videos")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(subjects, CLEAR_VIDEO_SWEEP_BATCH);
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_videos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 4, "two subjects x two variants");
+        let jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE name = 'RenderClearVideoJob'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs, 4, "one render job per admitted row");
+        assert_eq!(store.put_count(), 0);
+
+        // The bound is per tick, not an exclusion: drain the pending
+        // rows (terminal-failed by hand — the sweep never re-admits a
+        // subject that holds both variant rows) and the next sweep
+        // admits the third subject.
+        sqlx::query("UPDATE clear_videos SET status = 'failed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_clear_video_sweep(&state, ALL_LIVE_NOW).await.unwrap();
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let subject = VideoSubject::ChallengeClear(oldest);
+            let row = video_row(&pool, subject, variant).await.unwrap();
+            assert_eq!(row.status.as_str(), "pending");
+            let clear_video_id = video_id_for(&pool, subject, variant).await;
+            assert_eq!(
+                video_jobs(&pool, clear_video_id).await,
+                vec![("RenderClearVideoJob".to_string(), CLEAR_VIDEO_JOB_PRIORITY)]
+            );
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_videos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 6, "the failed subjects keep their rows");
+        let jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE name = 'RenderClearVideoJob'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs, 6);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn video_sweep_respects_pending_cap(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let (state, store) = video_state(&pool).await;
+
+        // Three hand-seeded pending rows of backlog (the shape earlier
+        // ticks leave behind): both variants on one subject, square
+        // only on another. That leaves one slot under
+        // CLEAR_VIDEO_MAX_PENDING (4).
+        let game_id = game(&pool, "finished").await;
+        seed_turn(&pool, game_id, 30).await;
+        let both = eligible_challenge_clear(&pool, game_id, 2133124, Some(3)).await;
+        let square_only = eligible_challenge_clear(&pool, game_id, 2133125, Some(2)).await;
+        for (clear, variant) in [
+            (both, VideoVariant::Square),
+            (both, VideoVariant::Vertical),
+            (square_only, VideoVariant::Square),
+        ] {
+            sqlx::query(
+                "INSERT INTO clear_videos (source, challenge_clear_id, variant, status)
+                 VALUES ('challenge', $1, $2, 'pending')",
+            )
+            .bind(clear)
+            .bind(variant.key())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // A fresh candidate, newest earned_at, missing both variants.
+        let candidate = eligible_challenge_clear(&pool, game_id, 2133126, None).await;
+
+        run_clear_video_sweep(&state, ALL_LIVE_NOW).await.unwrap();
+
+        // One slot: exactly the candidate's square row. The vertical
+        // variant and the partially backlogged subject both wait —
+        // the cap, not the subject list, is what stops the work.
+        let subject = VideoSubject::ChallengeClear(candidate);
+        let row = video_row(&pool, subject, VideoVariant::Square)
+            .await
+            .unwrap();
+        assert_eq!((row.status.as_str(), row.attempts), ("pending", 0));
+        assert!(
+            video_row(&pool, subject, VideoVariant::Vertical)
+                .await
+                .is_none(),
+            "only one variant fits under the pending cap"
+        );
+        let clear_video_id = video_id_for(&pool, subject, VideoVariant::Square).await;
+        assert_eq!(
+            video_jobs(&pool, clear_video_id).await,
+            vec![("RenderClearVideoJob".to_string(), CLEAR_VIDEO_JOB_PRIORITY)]
+        );
+        assert!(
+            video_row(
+                &pool,
+                VideoSubject::ChallengeClear(square_only),
+                VideoVariant::Vertical
+            )
+            .await
+            .is_none(),
+            "the backlogged subject gains nothing"
+        );
+        let square_only_id = video_id_for(
+            &pool,
+            VideoSubject::ChallengeClear(square_only),
+            VideoVariant::Square,
+        )
+        .await;
+        assert_eq!(
+            video_jobs(&pool, square_only_id).await,
+            vec![],
+            "hand-seeded backlog carries no job"
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_videos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, CLEAR_VIDEO_MAX_PENDING);
+        let pending: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM clear_videos WHERE status = 'pending'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pending, CLEAR_VIDEO_MAX_PENDING);
+        assert_eq!(store.put_count(), 0);
+
+        // At the cap, a fourth fresh candidate admits nothing: no rows,
+        // no jobs, no render work entering the queue.
+        let at_cap = eligible_challenge_clear(&pool, game_id, 2133127, None).await;
+        run_clear_video_sweep(&state, ALL_LIVE_NOW).await.unwrap();
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            assert!(
+                video_row(&pool, VideoSubject::ChallengeClear(at_cap), variant)
+                    .await
+                    .is_none(),
+                "nothing is admitted at the pending cap ({variant:?})"
+            );
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clear_videos")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, CLEAR_VIDEO_MAX_PENDING, "no new rows at the cap");
+        let jobs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE name = 'RenderClearVideoJob'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs, 1, "no new jobs at the cap");
+    }
+
     #[sqlx::test(migrations = "../migrations")]
     async fn video_sweep_skips_unlive_unknown_null_and_missing(pool: PgPool) {
         crate::test_capture::Capture::shared();
