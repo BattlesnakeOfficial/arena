@@ -1717,14 +1717,38 @@ mod tests {
         // Reward-less ladder steps: the neutral tile, no item art.
         assert!(avoid_row.contains("profile-badge-tile"), "{avoid_row}");
         assert_eq!(avoid_row.matches("<img").count(), 0, "{avoid_row}");
-        // Drift rows appear nowhere.
+        // Drift rows appear nowhere: the unknown slug, and the hard
+        // tier for a def that doesn't define one.
         assert!(!body.contains("mystery"), "{body}");
-        // The Season One completion badge is set apart.
+        assert!(
+            !body.contains(&format!("/challenges/avoid_walls/cleared/hard/{owner}")),
+            "tier the def doesn't define is skipped: {body}"
+        );
+        // The Season One completion badge is set apart — and ONLY the
+        // Season One row: the starter_ladder row is plain, and each
+        // season marker appears exactly once in the body.
         assert!(
             body.contains("class=\"profile-achievement season-complete\""),
             "{body}"
         );
-        assert!(body.contains("Season complete"), "{body}");
+        let starter_row = body
+            .split(&format!("/sets/starter_ladder/completed/{owner}"))
+            .nth(1)
+            .unwrap()
+            .split("</a>")
+            .next()
+            .unwrap();
+        assert!(!starter_row.contains("Season complete"), "{starter_row}");
+        assert_eq!(
+            body.matches("season-complete").count(),
+            1,
+            "only the Season One row carries the class: {body}"
+        );
+        assert_eq!(
+            body.matches("Season complete").count(),
+            1,
+            "only the Season One row carries the chip: {body}"
+        );
         // Newest first across families: the rows appear in this byte
         // order (set completion > moment clear > challenge hard >
         // achievement), proving the merged sort.

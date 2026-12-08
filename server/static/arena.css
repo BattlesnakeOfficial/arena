@@ -2145,11 +2145,13 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .profile-achievement-date { color: var(--muted); font-size: 16px; }
 /* DEV-2869: neutral tile for reward-less ladder steps — same box as the
    art images so rows stay aligned, and the same fixed light tile the
-   art images use (snake art is dark line-work on transparent). */
+   art images use (snake art is dark line-work on transparent). The glyph
+   colour is a fixed dark ink to match the fixed light tile: var(--ink)
+   flips near-white in the dark theme and disappears on the #F4F1EB tile. */
 .profile-achievement-art .profile-badge-tile {
   width: 44px; height: 44px; padding: 5px; box-sizing: border-box;
   background: #F4F1EB; border-radius: 8px; display: grid; place-items: center;
-  font-size: 22px; color: var(--ink); flex: none;
+  font-size: 22px; color: #17141A; flex: none;
 }
 /* DEV-2869: the Season One completion badge, set apart. The chip text is
    16px: the profile e2e asserts every visible text node is >= 16px. */

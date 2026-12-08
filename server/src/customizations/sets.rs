@@ -498,12 +498,11 @@ fn set_unlock(
 /// cleared and whose release is live: INSERT set_clears ON CONFLICT DO
 /// NOTHING (None => already done), grant the reward items (source
 /// 'set', ON CONFLICT DO NOTHING), and record one AchievementEarned
-/// notification (link /customizations/achievements, payload via
-/// [`set_unlock`] — items = newly granted, possibly none; bare name
-/// then). Returns the notification receipts for the caller's
-/// post-commit `log_enqueued`. No Eyes event. The notification links
-/// the set's share page (DEV-2869) and its email carries a Share-it
-/// action.
+/// notification (payload via [`set_unlock`] — items = newly granted,
+/// possibly none; bare name then). Returns the notification receipts
+/// for the caller's post-commit `log_enqueued`. No Eyes event. The
+/// notification links the set's share page (DEV-2869) and its email
+/// carries a Share-it action.
 ///
 /// Lock-ordering: the challenge path has one user; the moment path
 /// iterates users in ascending `user_id` (its `clear_infos` is a

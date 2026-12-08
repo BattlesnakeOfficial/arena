@@ -986,7 +986,14 @@ mod tests {
             }
             assert_eq!(
                 message.html.matches("class=\"email-cta\"").count(),
-                usize::from(kind != NotificationKind::PlayAccountClaimed)
+                match kind {
+                    NotificationKind::PlayAccountClaimed => 0,
+                    // DEV-2869: the reward email deliberately carries two
+                    // actions — "View achievements" and "Share it" — so its
+                    // sample renders two CTA buttons.
+                    NotificationKind::AchievementEarned => 2,
+                    _ => 1,
+                }
             );
             assert_eq!(
                 message.html.matches("/unsubscribe\"").count(),
