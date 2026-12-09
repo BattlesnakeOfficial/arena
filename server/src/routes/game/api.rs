@@ -291,10 +291,18 @@ pub(crate) fn serves_from_archive(record: &GameRow) -> bool {
 /// re-archive overwrites at the SAME deterministic key
 /// (`native_backup::native_gcs_path`), and the cache cannot distinguish
 /// same-path bytes — so a failed-era fetch must never seed an entry that
-/// outlives the object it read. Finished rows are safe to cache:
+/// outlives the object it read. Finished rows cache with one narrow,
+/// accepted race (writer fix tracked as a separate follow-up):
 /// `mark_game_finished_tx` clears the pointers on any failed→finished
-/// transition, so a finished row's `gcs_path` can only name the complete
-/// re-archive, and a pruned game's object is never rewritten (DEV-2178).
+/// transition, so a finished row's `gcs_path` normally names the complete
+/// re-archive — but a failed-era `NativeBackupSingleGameJob` whose frame
+/// fetch raced the finish can `put` its partial prefix AFTER the
+/// finished-era job's complete put, at the same deterministic key (its
+/// status-guarded mark no-ops, so only the object is overwritten). The
+/// finished row then serves — and caches — that truncated prefix until
+/// the prune's content-confirm sees the frame-count mismatch, clears the
+/// pointer, and discovery re-archives the complete game. A pruned game's
+/// object is otherwise never rewritten (DEV-2178).
 /// Error mapping stays with the callers (HTTP 404/500, the WS error
 /// events, the shout job's retry, clips' eyre).
 pub(crate) async fn load_archive_for_row(
@@ -4013,8 +4021,10 @@ mod live_tests {
     /// writer) yields identical WS messages — including shout
     /// suppression and `startFrame` filtering — and identical
     /// info/frames HTTP bodies. Plus the failed-row half of the
-    /// predicate: a failed game replays identically on both paths (its
-    /// loads go uncached, which cannot affect parity).
+    /// predicate: a failed game replays identically on both paths, and
+    /// the uncached rule is proven through the real WS entry point —
+    /// every failed archive socket re-fetches the object, while a
+    /// finished-game socket is a cache hit.
     #[sqlx::test(migrations = "../migrations")]
     async fn archived_game_replays_identically_while_turns_remain(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
@@ -4234,6 +4244,13 @@ mod live_tests {
             .unwrap();
         assert_eq!(turn1["Data"]["Snakes"][0]["Shout"], "hello");
         assert_eq!(turn1["Data"]["Snakes"][1]["Shout"], "");
+        // Non-vacuous Author fill: the fixture persists `Author: ""` and
+        // BOTH paths call `frame_author_map`, so a broken fill would pass
+        // parity silently. The served frames must carry the exact owner
+        // logins (`owner_name = COALESCE(NULLIF(display_name, ''),
+        // username)`; the fixture users have no display_name).
+        assert_eq!(turn1["Data"]["Snakes"][0]["Author"], "parity-9980101");
+        assert_eq!(turn1["Data"]["Snakes"][1]["Author"], "parity-9980102");
 
         // startFrame=2: exactly the turn-2 frame, then game_end.
         let frames_sf: Vec<_> = ws_db_sf.iter().filter(|m| m["Type"] == "frame").collect();
@@ -4241,7 +4258,7 @@ mod live_tests {
         assert_eq!(frames_sf[0]["Data"]["Turn"], 2);
         assert_eq!(ws_db_sf.last().unwrap()["Type"], "game_end");
 
-        assert_game_end(&ws_db.last().unwrap(), game_id, &info_db["Game"]);
+        assert_game_end(ws_db.last().unwrap(), game_id, &info_db["Game"]);
 
         // --- The failed-row half: identical replay, uncached loads. ---
         let fail_id: Uuid = sqlx::query_scalar(
@@ -4307,8 +4324,38 @@ mod live_tests {
         crate::native_backup::archive_native_game(&state, fail_id)
             .await
             .unwrap();
+        let fail_gcs_path: Option<String> =
+            sqlx::query_scalar("SELECT gcs_path FROM games WHERE game_id = $1")
+                .bind(fail_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            fail_gcs_path.is_some(),
+            "the writer marked the failed row archived"
+        );
+
+        // The uncached rule, proven through the real WS entry point: the
+        // Failed branch of `load_archive_for_row` re-fetches the object
+        // on EVERY socket (g1 > g0, g2 > g1). The finished-game contrast
+        // at the end of this test is what pins the Failed condition:
+        // with failed rows cached, the second socket here would be a hit.
+        let g0 = store.get_count();
         let ws_fail_arch = ws_messages(state.clone(), fail_id, None).await;
+        let g1 = store.get_count();
+        assert!(g1 > g0, "uncached: the first failed archive socket fetched");
+        let ws_fail_arch_2 = ws_messages(state.clone(), fail_id, None).await;
+        let g2 = store.get_count();
+        assert!(
+            g2 > g1,
+            "uncached: a second failed archive socket re-fetched"
+        );
+
         assert_eq!(ws_fail_db, ws_fail_arch, "failed game replays identically");
+        assert_eq!(
+            ws_fail_arch_2, ws_fail_arch,
+            "uncached loads serve the same bytes"
+        );
         // The failed-game terminal sequence on both paths: one frame,
         // exactly one `Game failed` error event, then game_end.
         for (label, ws) in [("db", &ws_fail_db), ("archive", &ws_fail_arch)] {
@@ -4325,5 +4372,19 @@ mod live_tests {
             assert_eq!(errors, 1, "{label}: exactly one failed-game error event");
             assert_eq!(ws[2]["Type"], "game_end");
         }
+
+        // Contrast: a finished-game archive socket is a cache hit — the
+        // count does not move, and the replay is still the DB-path one.
+        // (The failed sockets above each fetched; flipping the Failed
+        // condition in `load_archive_for_row` would turn the second one
+        // into a hit and fail `g2 > g1`.)
+        let g3 = store.get_count();
+        let ws_finished_hit = ws_messages(state.clone(), game_id, None).await;
+        assert_eq!(
+            store.get_count(),
+            g3,
+            "finished game: the cache absorbs the replay"
+        );
+        assert_eq!(ws_finished_hit, ws_db);
     }
 }
