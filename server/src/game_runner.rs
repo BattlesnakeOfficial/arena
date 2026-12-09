@@ -855,18 +855,29 @@ async fn enqueue_post_completion_jobs(app_state: &AppState, game_id: Uuid) -> cj
     // retries.
     // Best-effort: an enqueue error must not fail the PostCompletion phase
     // (a retry would re-enqueue the achievement/rating/shout jobs above).
-    if let Err(error) = cja::jobs::Job::enqueue(
-        crate::jobs::NativeBackupSingleGameJob { game_id },
-        app_state.clone(),
-        format!("Archive finished native game {game_id}"),
-        Some(crate::backup::BACKUP_JOB_PRIORITY),
-    )
-    .await
-    {
-        tracing::warn!(
+    // Unconfigured store (dev/e2e: GCS_BUCKET unset => DisabledObjectStore):
+    // skip the enqueue, like every other archive entry point (discovery in
+    // native_backup.rs, turn retention) — the job would only error "GCS
+    // bucket not configured" and retry to dead-letter.
+    if app_state.object_store.is_configured() {
+        if let Err(error) = cja::jobs::Job::enqueue(
+            crate::jobs::NativeBackupSingleGameJob { game_id },
+            app_state.clone(),
+            format!("Archive finished native game {game_id}"),
+            Some(crate::backup::BACKUP_JOB_PRIORITY),
+        )
+        .await
+        {
+            tracing::warn!(
+                %game_id,
+                error = %format_args!("{error:#}"),
+                "Failed to enqueue finish-time native backup; hourly discovery will archive it"
+            );
+        }
+    } else {
+        tracing::debug!(
             %game_id,
-            error = %format_args!("{error:#}"),
-            "Failed to enqueue finish-time native backup; hourly discovery will archive it"
+            "Skipping finish-time native backup enqueue: object store not configured"
         );
     }
 
@@ -1152,6 +1163,34 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(rows, 1, "the enqueued job targets this game");
+        Ok(())
+    }
+
+    /// DEV-2989 (review r1): with the object store unconfigured (dev and
+    /// e2e hold `DisabledObjectStore` while GCS_BUCKET is unset), the
+    /// finish-time backup enqueue is skipped — the job would only error
+    /// "GCS bucket not configured" inside `archive_native_game` and
+    /// retry to dead-letter. The skip must not short-circuit the phase:
+    /// the other post-completion jobs still enqueue.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn finished_game_skips_backup_enqueue_without_object_store(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let mut app_state = AppState::test_from_pool(pool.clone());
+        app_state.object_store = std::sync::Arc::new(crate::object_store::DisabledObjectStore);
+        let game_id = fixture_game(&pool, "finished").await?;
+
+        run_game(&app_state, game_id).await?;
+
+        assert_eq!(
+            count_jobs(&pool, "NativeBackupSingleGameJob").await?,
+            0,
+            "unconfigured store: no backup job enqueued (no dead-letter churn in dev/e2e)"
+        );
+        // The guard skipped only the archive enqueue — the rest of the
+        // PostCompletion phase ran.
+        assert_eq!(count_jobs(&pool, "AwardAchievementsForGameJob").await?, 1);
+        assert_eq!(count_jobs(&pool, "ScreenShoutsJob").await?, 1);
         Ok(())
     }
 

@@ -4819,4 +4819,61 @@ mod live_tests {
         assert_game_end(ws_db.last().unwrap(), game_id, &info_db["Game"]);
         assert_game_end(ws_db_sf.last().unwrap(), game_id, &info_db["Game"]);
     }
+
+    /// DEV-2989 (review r1): the chunk-boundary shape the 13-frame
+    /// parity test does not cover — a frame count that is an exact
+    /// multiple of the chunk. 8 frames at the test chunk of 4 walk pages
+    /// 4, 4, and then an EMPTY third page, so `stream_frame_chunks`
+    /// terminates via the empty-page branch (`let Some(last) =
+    /// page.last() else { break }`), not the short-page one. If that
+    /// branch ever failed to break, the handler would re-fetch the empty
+    /// page forever and never reach the terminal close — this test fails
+    /// by `next()` timeout instead of hanging. Every turn must arrive
+    /// exactly once and in order, and `game_end` must follow for the
+    /// finished game.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chunked_replay_exact_multiple_terminates_on_empty_page(pool: PgPool) {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Exactly 8 frames: pages 4, 4, then empty at the test chunk.
+        for number in 0..=7 {
+            crate::models::turn::create_turn(
+                &pool,
+                id,
+                number,
+                Some(serde_json::json!({ "Turn": number })),
+            )
+            .await
+            .unwrap();
+        }
+
+        let state = AppState::test_from_pool(pool.clone());
+        let ws = ws_messages(state.clone(), id, None).await;
+
+        let turns: Vec<i64> = ws
+            .iter()
+            .filter(|m| m["Type"] == "frame")
+            .map(|m| m["Data"]["Turn"].as_i64().unwrap())
+            .collect();
+        assert_eq!(
+            turns,
+            (0..=7).map(i64::from).collect::<Vec<_>>(),
+            "every turn exactly once, in order, across pages 4, 4, empty"
+        );
+
+        let game_info_game = body_json(
+            get_game_info(State(state.clone()), Path(id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await["Game"]
+            .clone();
+        assert_game_end(ws.last().unwrap(), id, &game_info_game);
+    }
 }
