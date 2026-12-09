@@ -1996,7 +1996,7 @@ mod tests {
     /// 2x2 image — no hand-rolled colour math to drift.
     fn expected_yuv(color: [u8; 4]) -> (u8, u8, u8) {
         use openh264::formats::YUVSource as _;
-        let data: Vec<u8> = std::iter::repeat(color).take(4).flatten().collect();
+        let data: Vec<u8> = std::iter::repeat_n(color, 4).flatten().collect();
         let buf = openh264::formats::YUVBuffer::from_rgba8_source(
             openh264::formats::RgbaSliceU8::new(&data, (2, 2)),
         );
