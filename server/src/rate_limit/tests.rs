@@ -664,3 +664,109 @@ async fn policy_page_is_public_and_linked_from_the_footer(db: PgPool) {
     assert!(html.contains("API &amp; Rate Limits"));
     assert!(html.contains(r#"href="/rate-limits""#), "footer link");
 }
+
+/// Sends `n` requests to an expensive route and returns how many were 429.
+async fn count_limited(app: &Router, n: usize, auth: (&'static str, &str)) -> usize {
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    let client = from("198.51.100.99");
+    let mut limited = 0;
+    for _ in 0..n {
+        if status(
+            app,
+            &path,
+            "localhost",
+            &[("x-forwarded-for", &client), auth],
+        )
+        .await
+            == StatusCode::TOO_MANY_REQUESTS
+        {
+            limited += 1;
+        }
+    }
+    limited
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn admin_sessions_are_not_limited(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let session_id = create_user_session(&db, 972_010, true).await;
+    let cookie = format!(
+        "{}={}",
+        crate::models::session::SESSION_COOKIE_NAME,
+        signed_session_cookie(&state, session_id)
+    );
+    // Well past the 100/min account budget.
+    assert_eq!(count_limited(&app, 150, ("cookie", &cookie)).await, 0);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn admin_personal_tokens_are_not_limited(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let user_id = create_user(&db, 972_011, true).await;
+    let token = crate::models::api_token::create_api_token(
+        &db,
+        user_id,
+        "load-test",
+        crate::models::api_token::Permission::ALL.as_slice(),
+        crate::models::api_token::SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap();
+    let bearer = format!("Bearer {}", token.secret);
+    assert_eq!(
+        count_limited(&app, 150, ("authorization", &bearer)).await,
+        0
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
+    let state = AppState::test_from_pool(db.clone());
+    let app = api_app(&state);
+    let user_id = create_user(&db, 972_012, true).await;
+    let client = crate::models::oauth::create_client(
+        &db,
+        crate::models::oauth::CreateOauthClientInput {
+            name: "ratelimit-client".to_string(),
+            logo_url: None,
+            homepage_url: Some("https://ratelimit-client.example".to_string()),
+            onboarding_url: None,
+            description: None,
+            kind: crate::models::oauth::OauthClientKind::Standard,
+            redirect_uris: vec!["https://ratelimit-client.example/cb".to_string()],
+            hosting_domains: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let grant_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_grants (user_id, oauth_client_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(client.client.id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let token = crate::models::api_token::create_api_token_on(
+        &mut tx,
+        user_id,
+        "client-token",
+        crate::models::api_token::Permission::ALL.as_slice(),
+        crate::models::api_token::SnakeAccess::All,
+        &[],
+        Some(grant_id),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let bearer = format!("Bearer {}", token.secret);
+    // The normal account budget: 100 admitted, then 429s.
+    assert_eq!(
+        count_limited(&app, 110, ("authorization", &bearer)).await,
+        10
+    );
+}
