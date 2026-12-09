@@ -627,6 +627,37 @@ pub(crate) async fn load_clip_frames(
         .collect()
 }
 
+/// The explicit-window twin of [`load_clip_frames`]: the archive for
+/// archived terminal games (DEV-3002: as soon as the backup job records
+/// them), DB turns otherwise. Parse failure of any frame is a render
+/// failure, never a dropped frame. DEV-2886's game clips.
+pub(crate) async fn load_frames_for_window(
+    state: &AppState,
+    record: &GameRow,
+    from_turn: i32,
+    to_turn: i32,
+) -> cja::Result<Vec<EngineGameFrame>> {
+    let game_id = record.game.game_id;
+    if crate::routes::game::api::serves_from_archive(record) {
+        let archived = match crate::routes::game::api::load_archive_for_row(state, record).await {
+            Ok(archived) => archived,
+            Err(LoadArchiveError::ObjectMissing { path }) => {
+                return Err(eyre!("Archive object missing at {path}"));
+            }
+            Err(LoadArchiveError::Failed(report)) => return Err(report),
+        };
+        return state
+            .archive
+            .frames_for_window(archived, from_turn, to_turn)
+            .await;
+    }
+    get_turn_frames_range(&state.db, game_id, from_turn, to_turn)
+        .await?
+        .into_iter()
+        .map(|frame| serde_json::from_value(frame).wrap_err("Failed to parse clip frame"))
+        .collect()
+}
+
 /// Paint + encode + store. Returns (bytes, render_ms), where render_ms
 /// measures encode + object put only (the clock starts just before the
 /// paint, not at job start). On failure the error carries the same

@@ -3520,3 +3520,26 @@ async fn passkey_recovery_transport_failure_rolls_back_the_mint(pool: PgPool) ->
     assert_ne!(tokens[0], tokens[1], "the retry minted a fresh token");
     Ok(())
 }
+
+/// D1 (DEV-2886): both video render job types sit on the ONE shared
+/// `video-render` budget. Two `PerProcess(1)` types would allow 2
+/// concurrent renders (the BACKUP_SLOT lesson); cja fails worker startup
+/// on conflicting limits for one key, but same-limit-different-key is
+/// silent — this pins the key itself. The behavioral serialization is
+/// proven by `shared_key_types_never_run_concurrently` (DEV-2432).
+#[test]
+fn video_render_job_types_share_one_budget() {
+    use cja::jobs::Concurrency;
+
+    let clear = <super::RenderClearVideoJob as Job<crate::state::AppState>>::CONCURRENCY;
+    let game = <super::RenderGameClipJob as Job<crate::state::AppState>>::CONCURRENCY;
+    assert_eq!(clear, game, "both video job types must share the budget");
+    assert_eq!(
+        clear,
+        Concurrency::PerProcessShared {
+            key: super::VIDEO_RENDER_CONCURRENCY_KEY,
+            limit: NonZeroUsize::MIN,
+        },
+        "the shared key IS video-render, not a same-limit look-alike"
+    );
+}

@@ -115,6 +115,19 @@ impl FramePlan {
         }
     }
 
+    /// The game-clip plan (DEV-2886): 1.5 s intro, 8 frames per board
+    /// turn (30 fps ÷ 8 ≈ 3.75 turns/sec ≈ the task's ~4), 1.0 s
+    /// final-position hold, 2.5 s end card. A 30-turn window ≈ 12.7 s;
+    /// the 150-turn clamp ≈ 44.7 s (inside Bluesky's 3 min / 100 MB).
+    pub(crate) const fn game() -> Self {
+        Self {
+            intro_frames: 45,
+            board_frame_repeat: 8,
+            cleared_hold_frames: 30,
+            end_frames: 75,
+        }
+    }
+
     /// Total output frames for `board_frames` distinct replay frames.
     pub(crate) fn total_frames(self, board_frames: usize) -> u32 {
         self.intro_frames
@@ -125,11 +138,25 @@ impl FramePlan {
     }
 }
 
-/// The end card's content: the snake's outfit and the lines under it.
-/// Owns its strings so the render closure can move it into
-/// `spawn_blocking` (and the dedicated render thread) without lifetime
-/// gymnastics.
-pub(crate) struct VideoContent {
+/// The card content of one video: DEV-2870's clear content or DEV-2886's
+/// game-window content. The encoder, muxer, and frame loop are shared;
+/// only the intro/end cards and the hold-pill differ. Owns its strings
+/// so the render closure can move it into `spawn_blocking` (and the
+/// dedicated render thread) without lifetime gymnastics.
+#[derive(Debug, Clone)]
+pub(crate) enum VideoContent {
+    /// A challenge/moment clear video (DEV-2870). Unchanged fields.
+    Clear(ClearCardContent),
+    /// An on-demand game window clip (DEV-2886). Game facts only — never
+    /// an achievement, challenge, or moment name (the DEV-2886 no-leaks
+    /// contract; `GameCardContent` cannot express one).
+    Game(GameCardContent),
+}
+
+/// DEV-2870's clear-video content: the snake's outfit and the lines
+/// under it.
+#[derive(Debug, Clone)]
+pub(crate) struct ClearCardContent {
     /// Intro kicker, e.g. "CHALLENGE CLEARED" / "MOMENT CLEARED".
     pub(crate) kicker: String,
     /// Def name (intro title; "Cleared {name}" on a reward-less end card).
@@ -147,6 +174,37 @@ pub(crate) struct VideoContent {
     /// The end-card snake's outfit slugs ("default" when reward-less).
     pub(crate) head_slug: String,
     pub(crate) tail_slug: String,
+}
+
+/// One roster line on a game clip's intro card (DEV-2886): the snake's
+/// name in its own colour, so viewers match names to board snakes.
+#[derive(Debug, Clone)]
+pub(crate) struct RosterSnake {
+    pub(crate) name: String,
+    pub(crate) color: tiny_skia::Color,
+}
+
+/// A game-window clip's cards (DEV-2886): game facts only, by
+/// construction.
+#[derive(Debug, Clone)]
+pub(crate) struct GameCardContent {
+    /// Intro kicker: `TURNS {from_turn}-{to_turn}`.
+    pub(crate) kicker: String,
+    /// Intro title: the game type's display name (`GameType::as_str()`,
+    /// e.g. "Standard", "Royale", "Snail Mode").
+    pub(crate) title: String,
+    /// Intro roster lines, at most 4 (arena games are 1–4 snakes; a
+    /// longer list truncates with a final "…" line, built by
+    /// `game_clips::cap_roster`). May be empty: the intro card then
+    /// paints kicker + title + wordmark only. Carries the snakes alive
+    /// at the window's first turn — for a late-game window that's the
+    /// finalists (eliminated snakes are not in the video, so they are
+    /// not on the card).
+    pub(crate) roster: Vec<RosterSnake>,
+    /// End card URL: `arena.battlesnake.com/games/{game_id}` — the
+    /// public game page (`/games/{id}`), so a viewer can watch the
+    /// whole game.
+    pub(crate) url: String,
 }
 
 /// Everything [`encode_video`] needs. Borrows only the frame slice — the
@@ -470,7 +528,9 @@ enum Scene<'a> {
     Intro,
     Board {
         frame: &'a EngineGameFrame,
-        /// The clearing turn: the board frame carries the CLEARED pill.
+        /// The hold frame: the board frame carries the CLEARED pill
+        /// (clear videos only — a game clip's hold frame is the bare
+        /// final board position).
         cleared: bool,
     },
     EndCard,
@@ -509,6 +569,20 @@ fn paint_intro(
     variant: VideoVariant,
     content: &VideoContent,
 ) -> cja::Result<()> {
+    match content {
+        VideoContent::Clear(c) => paint_clear_intro(canvas, variant, c),
+        VideoContent::Game(c) => paint_game_intro(canvas, variant, c),
+    }
+}
+
+/// DEV-2870's clear intro card, verbatim (moved into the Clear arm of
+/// the enum wrap: same fonts, sizes, colours, and positions, so clear
+/// output bytes do not move).
+fn paint_clear_intro(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &ClearCardContent,
+) -> cja::Result<()> {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
@@ -529,6 +603,46 @@ fn paint_intro(
         let style = TextStyle::new(Font::Body, 44.0, palette::muted());
         let line = canvas.ellipsize(&format!("Cleared by {name}"), style, margin);
         draw_centered(canvas, &line, width, layout.intro_snake_y);
+    }
+
+    draw_wordmark_centered(
+        canvas,
+        width,
+        layout.intro_wordmark_cy,
+        layout.intro_wordmark_h,
+    )
+}
+
+/// DEV-2886's game intro card: kicker, the game type, the roster
+/// (each name in its own colour, so viewers match names to board
+/// snakes), and the wordmark. Game facts only — never an achievement,
+/// challenge, or moment name. An empty roster paints no lines (kicker +
+/// title + wordmark carry the card).
+fn paint_game_intro(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &GameCardContent,
+) -> cja::Result<()> {
+    let layout = variant.layout();
+    let width = variant.dimensions().0 as f32;
+    let margin = width - 160.0;
+
+    let kicker = TextStyle::new(Font::Mono, 34.0, palette::pink()).tracking(0.06);
+    let line = canvas.ellipsize(&content.kicker.to_uppercase(), kicker, margin);
+    draw_centered(canvas, &line, width, layout.intro_kicker_y);
+
+    let title = TextStyle::new(Font::Display, 88.0, palette::ink()).tracking(-0.02);
+    let line = canvas.fit_line(&content.title, title, margin, 40.0);
+    draw_centered(canvas, &line, width, layout.intro_title_y);
+
+    // Roster lines stacked under the title (56 px line height, capped
+    // at 4 + "…" by the builder — `game_clips::cap_roster`).
+    let mut baseline = layout.intro_tier_y;
+    for snake in &content.roster {
+        let style = TextStyle::new(Font::Strong, 44.0, snake.color);
+        let line = canvas.ellipsize(&snake.name, style, margin);
+        draw_centered(canvas, &line, width, baseline);
+        baseline += 56.0;
     }
 
     draw_wordmark_centered(
@@ -564,6 +678,19 @@ fn paint_end_card(
     canvas: &mut Canvas,
     variant: VideoVariant,
     content: &VideoContent,
+) -> cja::Result<()> {
+    match content {
+        VideoContent::Clear(c) => paint_clear_end_card(canvas, variant, c),
+        VideoContent::Game(c) => paint_game_end_card(canvas, variant, c),
+    }
+}
+
+/// DEV-2870's clear end card, verbatim (moved into the Clear arm of the
+/// enum wrap: identical output bytes).
+fn paint_clear_end_card(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &ClearCardContent,
 ) -> cja::Result<()> {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
@@ -603,6 +730,28 @@ fn paint_end_card(
     draw_wordmark_centered(canvas, width, layout.end_wordmark_cy, layout.end_wordmark_h)
 }
 
+/// DEV-2886's game end card: the wordmark (ink height 120, centred in
+/// the upper third) and the game's arena URL. `fit_line` shrinks then
+/// ellipsizes, so a long URL always fits.
+fn paint_game_end_card(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    content: &GameCardContent,
+) -> cja::Result<()> {
+    let layout = variant.layout();
+    let width = variant.dimensions().0 as f32;
+    let margin = width - 160.0;
+
+    let height = variant.dimensions().1 as f32;
+    draw_wordmark_centered(canvas, width, height / 4.0, 120.0)?;
+
+    let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
+    let line = canvas.fit_line(&content.url, url, margin, 24.0);
+    draw_centered(canvas, &line, width, layout.end_url_y);
+
+    Ok(())
+}
+
 /// The vertical replay's stacked pieces: kicker/title/tier above the
 /// board, URL and wordmark below (the task's "title above, board
 /// centered, URL below" for 9:16 — the replay is 60% of the video,
@@ -612,6 +761,19 @@ fn paint_replay_stack(
     canvas: &mut Canvas,
     stack: ReplayStack,
     content: &VideoContent,
+) -> cja::Result<()> {
+    match content {
+        VideoContent::Clear(c) => paint_clear_replay_stack(canvas, stack, c),
+        VideoContent::Game(c) => paint_game_replay_stack(canvas, stack, c),
+    }
+}
+
+/// DEV-2870's clear replay stack, verbatim (moved into the Clear arm of
+/// the enum wrap: identical output bytes).
+fn paint_clear_replay_stack(
+    canvas: &mut Canvas,
+    stack: ReplayStack,
+    content: &ClearCardContent,
 ) -> cja::Result<()> {
     let width = VideoVariant::Vertical.dimensions().0 as f32;
     let margin = width - 120.0;
@@ -630,6 +792,33 @@ fn paint_replay_stack(
 
     let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
     let line = canvas.ellipsize(END_CARD_URL, url, margin);
+    draw_centered(canvas, &line, width, stack.url_y);
+
+    draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
+}
+
+/// DEV-2886's game replay stack: kicker and game type above the board,
+/// the game's arena URL and the wordmark below (the same 9:16 contract
+/// as the clear stack — the board alone would float in ~44% blank
+/// canvas). Game facts only.
+fn paint_game_replay_stack(
+    canvas: &mut Canvas,
+    stack: ReplayStack,
+    content: &GameCardContent,
+) -> cja::Result<()> {
+    let width = VideoVariant::Vertical.dimensions().0 as f32;
+    let margin = width - 120.0;
+
+    let kicker = TextStyle::new(Font::Mono, 32.0, palette::pink()).tracking(0.06);
+    let line = canvas.ellipsize(&content.kicker.to_uppercase(), kicker, margin);
+    draw_centered(canvas, &line, width, stack.kicker_y);
+
+    let title = TextStyle::new(Font::Display, 68.0, palette::ink()).tracking(-0.02);
+    let line = canvas.fit_line(&content.title, title, margin, 34.0);
+    draw_centered(canvas, &line, width, stack.title_y);
+
+    let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
+    let line = canvas.fit_line(&content.url, url, margin, 24.0);
     draw_centered(canvas, &line, width, stack.url_y);
 
     draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
@@ -741,7 +930,9 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
         (
             Scene::Board {
                 frame: &spec.frames[clear_index],
-                cleared: true,
+                // DEV-2886: the CLEARED pill is clear-video-only; a game
+                // clip's hold frame is the bare final board position.
+                cleared: matches!(spec.content, VideoContent::Clear(_)),
             },
             spec.frame_plan.cleared_hold_frames,
         ),
@@ -868,6 +1059,87 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
         .wrap_err("Failed to finish the MP4 file")?;
     let file = writer.into_writer().into_inner();
     faststart(file)
+}
+
+// ---------------------------------------------------------------------------
+// The render thread: dedicated, nice 19, dies with its value
+// (moved from clear_videos.rs — shared by DEV-2870's clear videos and
+// DEV-2886's game clips; bodies unchanged)
+// ---------------------------------------------------------------------------
+
+/// The render thread's nice value: minutes of paint/encode must not
+/// compete with game runners at equal priority on the shared vCPU (the
+/// studio worker's accepted posture — best effort, never unsafe).
+const VIDEO_RENDER_NICE: i32 = 19;
+
+/// Read this thread's nice value. `getpriority` legitimately returns -1
+/// (nice -1), so errno must be cleared and checked — glibc returns the
+/// plain nice value directly (not the kernel's +20 form). Test-only
+/// caller (the no-leak proof), hence the cfg.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn current_nice() -> std::io::Result<i32> {
+    let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
+    // SAFETY: errno is thread-local; clearing it before the call lets a
+    // -1 return distinguish "nice -1" from a real error.
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    let raw = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid) };
+    if raw == -1 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error().is_some() {
+            return Err(err);
+        }
+    }
+    Ok(raw)
+}
+
+/// Run one render closure on a dedicated OS thread at nice 19 and join
+/// it: minutes of CPU must not compete with game runners at equal
+/// priority. A dedicated thread, never a blocking-pool thread — nice can
+/// be raised unprivileged but not lowered back (no `CAP_SYS_NICE`), so
+/// the thread must die with its value instead of being reused. The pool
+/// thread parks on join (sleeping, not burning CPU at its own
+/// priority). A panic in the closure surfaces as a render failure
+/// through the join result.
+#[cfg(target_os = "linux")]
+pub(crate) fn encode_on_low_priority_thread<F, R>(render: F) -> cja::Result<R>
+where
+    F: FnOnce() -> cja::Result<R> + Send + 'static,
+    R: Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("clear-video-render".to_string())
+        .spawn(move || {
+            // Nice is per-thread on Linux: raise THIS thread by its
+            // TID. Best effort, like the studio worker — a render at
+            // normal priority is slower for the games, not unsafe.
+            let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
+            let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, VIDEO_RENDER_NICE) };
+            if rc != 0 {
+                tracing::debug!(
+                    error = %std::io::Error::last_os_error(),
+                    "setpriority failed; rendering at the inherited priority"
+                );
+            }
+            render()
+        })
+        .wrap_err("Failed to spawn the clear video render thread")?;
+    match handle.join() {
+        Ok(result) => result,
+        Err(panic) => Err(eyre!("Clear video render thread panicked: {panic:?}")),
+    }
+}
+
+/// The non-Linux twin runs the closure inline: prod, CI and the dev VM
+/// are all Linux, and macOS nice is process-wide, so it must not be
+/// raised there.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn encode_on_low_priority_thread<F, R>(render: F) -> cja::Result<R>
+where
+    F: FnOnce() -> cja::Result<R>,
+{
+    render()
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,7 +1448,7 @@ mod tests {
     }
 
     fn fixture_content() -> VideoContent {
-        VideoContent {
+        VideoContent::Clear(ClearCardContent {
             kicker: "CHALLENGE CLEARED".into(),
             title: "Survive the Box".into(),
             tier_name: "Survive 500".into(),
@@ -1185,11 +1457,11 @@ mod tests {
             snake_color: crate::og::canvas::snake_color("#ff3d8a"),
             head_slug: "survive-box".into(),
             tail_slug: "default".into(),
-        }
+        })
     }
 
     fn fixture_content_rewardless() -> VideoContent {
-        VideoContent {
+        VideoContent::Clear(ClearCardContent {
             kicker: "CHALLENGE CLEARED".into(),
             title: "Avoid Walls".into(),
             tier_name: "Avoid every wall".into(),
@@ -1198,6 +1470,116 @@ mod tests {
             snake_color: crate::og::canvas::snake_color("#ff3d8a"),
             head_slug: "default".into(),
             tail_slug: "default".into(),
+        })
+    }
+
+    // ---- DEV-2886: game-clip fixtures ----
+
+    /// `count` game frames with two snakes ("Rufus" #ff3d8a, "Bluebird"
+    /// #38bdf8) with growing bodies — the clips `turn_frame` shape, as
+    /// structs.
+    fn game_frames(count: usize) -> Vec<EngineGameFrame> {
+        (0..count as i32).map(game_frame).collect()
+    }
+
+    fn game_frame(turn: i32) -> EngineGameFrame {
+        EngineGameFrame {
+            turn,
+            snakes: vec![
+                EngineSnake {
+                    id: "rufus".into(),
+                    name: "Rufus".into(),
+                    url: None,
+                    body: (0..=(turn.rem_euclid(9)))
+                        .map(|i| Point { x: 5, y: 5 - i })
+                        .collect(),
+                    health: 100,
+                    death: None,
+                    color: Some("#ff3d8a".into()),
+                    head_type: Some("dragon".into()),
+                    tail_type: Some("bolt".into()),
+                    latency: None,
+                    shout: None,
+                    squad: None,
+                    team: None,
+                    api_version: None,
+                    author: None,
+                    status_code: None,
+                    error: None,
+                    timing_micros: HashMap::new(),
+                    is_bot: None,
+                    is_environment: None,
+                    proxy_url: None,
+                },
+                EngineSnake {
+                    id: "bluebird".into(),
+                    name: "Bluebird".into(),
+                    url: None,
+                    body: (0..=(turn.rem_euclid(7)))
+                        .map(|i| Point { x: 15, y: 5 + i })
+                        .collect(),
+                    health: 100,
+                    death: None,
+                    color: Some("#38bdf8".into()),
+                    head_type: Some("default".into()),
+                    tail_type: Some("default".into()),
+                    latency: None,
+                    shout: None,
+                    squad: None,
+                    team: None,
+                    api_version: None,
+                    author: None,
+                    status_code: None,
+                    error: None,
+                    timing_micros: HashMap::new(),
+                    is_bot: None,
+                    is_environment: None,
+                    proxy_url: None,
+                },
+            ],
+            food: vec![Point {
+                x: (turn * 3).rem_euclid(11),
+                y: (turn * 7).rem_euclid(11),
+            }],
+            hazards: vec![],
+            game_state: HashMap::new(),
+            point_state: vec![],
+        }
+    }
+
+    fn game_content(turns: usize) -> GameCardContent {
+        GameCardContent {
+            kicker: format!("TURNS 0-{}", turns - 1),
+            title: "Standard".into(),
+            roster: vec![
+                RosterSnake {
+                    name: "Rufus".into(),
+                    color: crate::og::canvas::snake_color("#ff3d8a"),
+                },
+                RosterSnake {
+                    name: "Bluebird".into(),
+                    color: crate::og::canvas::snake_color("#38bdf8"),
+                },
+            ],
+            url: "arena.battlesnake.com/games/c984f594-1c4f-4483-a277-55c7bcf498ee".into(),
+        }
+    }
+
+    fn fixture_game_spec<'a>(
+        variant: VideoVariant,
+        content: GameCardContent,
+        frames: &'a [EngineGameFrame],
+        plan: FramePlan,
+    ) -> VideoSpec<'a> {
+        VideoSpec {
+            variant,
+            content: VideoContent::Game(content),
+            frame_plan: plan,
+            board_width: 11,
+            board_height: 11,
+            frames,
+            clear_index: frames.len().saturating_sub(1),
+            cpu_deadline_secs: None,
         }
     }
 
@@ -1459,6 +1841,509 @@ mod tests {
         assert!(encode_video(&spec).is_ok());
     }
 
+    // ---- DEV-2886: game-clip tests ----
+
+    /// A1: a game clip is a faststart MP4 with the game plan's frame
+    /// count (382 for 30 turns: 45 intro + 29×8 board + 30 hold + 75 end).
+    #[test]
+    fn game_clip_encodes_faststart_mp4() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let frames = game_frames(30);
+            let spec = fixture_game_spec(variant, game_content(30), &frames, FramePlan::game());
+            let bytes = encode_video(&spec).unwrap();
+            let parsed = parse_mp4(&bytes);
+
+            assert_eq!(parsed.ftyp_brand, "isom", "{variant:?}");
+            assert_eq!(parsed.top_level.first().map(String::as_str), Some("ftyp"));
+            let moov_at = parsed
+                .top_level
+                .iter()
+                .position(|b| b == "moov")
+                .expect("a moov box");
+            let mdat_at = parsed
+                .top_level
+                .iter()
+                .position(|b| b == "mdat")
+                .expect("an mdat box");
+            assert!(moov_at < mdat_at, "moov must precede mdat in {variant:?}");
+            assert!(
+                parsed.top_level.iter().filter(|b| *b == "mdat").count() == 1,
+                "exactly one mdat"
+            );
+
+            assert_eq!(parsed.tracks.len(), 1, "one track only (no audio)");
+            let track = &parsed.tracks[0];
+            assert_eq!(track.hdlr, "vide");
+            assert_eq!(
+                (u32::from(track.width), u32::from(track.height)),
+                variant.dimensions()
+            );
+            assert_eq!(track.length_size_minus_one, 3);
+
+            let expected = FramePlan::game().total_frames(30);
+            assert_eq!(expected, 382, "the plan arithmetic the PR cites");
+            assert_eq!(track.sample_count, expected, "{variant:?}");
+            // 382 frames at 30 fps = 12.7333 s: exact in the 3000
+            // timescale (382 × 100).
+            assert_eq!(parsed.mvhd_timescale, 3000);
+            assert_eq!(parsed.mvhd_duration, u64::from(expected) * 100);
+            assert!(!track.stts.is_empty());
+            assert!(!track.stco.is_empty());
+            assert!(!track.stsc.is_empty());
+
+            // External well-formedness check on the spliced layout.
+            let reader = std::io::Cursor::new(bytes.clone());
+            let size = u64::try_from(bytes.len()).unwrap();
+            let mp4 = mp4::Mp4Reader::read_header(reader, size).unwrap();
+            assert_eq!(mp4.tracks().len(), 1);
+            let t = mp4.tracks().get(&1).unwrap();
+            assert_eq!(
+                (u32::from(t.width()), u32::from(t.height())),
+                variant.dimensions()
+            );
+            assert_eq!(t.sample_count(), expected);
+        }
+    }
+
+    /// A2: every sample decodes (the Annex-B round trip).
+    #[test]
+    fn game_clip_decodes_frame_by_frame() {
+        use openh264::formats::YUVSource as _;
+
+        let (vw, vh) = VideoVariant::Square.dimensions();
+        let frames = game_frames(10);
+        let spec = fixture_game_spec(
+            VideoVariant::Square,
+            game_content(10),
+            &frames,
+            FramePlan::short(),
+        );
+        let bytes = encode_video(&spec).unwrap();
+        let parsed = parse_mp4(&bytes);
+        let track = &parsed.tracks[0];
+        assert_eq!(track.hdlr, "vide");
+        assert!(!track.stsz_sizes.is_empty());
+
+        // Rebuild the sample table the way a demuxer does.
+        let samples = demux_samples(&bytes);
+
+        let start_code = [0u8, 0, 0, 1];
+        let mut params: Vec<u8> = Vec::new();
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.sps);
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.pps);
+        let mut decoded = 0usize;
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        for (i, sample) in samples.iter().enumerate() {
+            let mut packet = Vec::new();
+            if i == 0 {
+                packet.extend_from_slice(&params);
+            }
+            let mut at = 0usize;
+            while at + 4 <= sample.len() {
+                let len = be_u32(&sample[at..at + 4]) as usize;
+                at += 4;
+                packet.extend_from_slice(&start_code);
+                packet.extend_from_slice(&sample[at..at + len]);
+                at += len;
+            }
+            if let Some(yuv) = decoder.decode(&packet).unwrap() {
+                assert_eq!(yuv.dimensions(), (vw as usize, vh as usize));
+                decoded += 1;
+            }
+        }
+        assert_eq!(decoded, track.sample_count as usize, "every sample decodes");
+    }
+
+    /// A3: the regression tripwire — the Clear arm still encodes the same
+    /// faststart CONTAINER shape after the game extension (DEV-2870's own
+    /// tests are the other half of the byte-stability guard). The payload
+    /// oracle — decoded intro/hold/end content — is
+    /// [`clear_scene_content_decodes_as_dev2870_paints_it`] below.
+    #[test]
+    fn clear_content_unchanged_by_game_extension() {
+        let frames = fixture_frames();
+        let spec = fixture_spec(
+            VideoVariant::Square,
+            fixture_content(),
+            &frames,
+            FramePlan::full(),
+        );
+        let bytes = encode_video(&spec).unwrap();
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(parsed.ftyp_brand, "isom");
+        let moov_at = parsed.top_level.iter().position(|b| b == "moov").unwrap();
+        let mdat_at = parsed.top_level.iter().position(|b| b == "mdat").unwrap();
+        assert!(moov_at < mdat_at);
+        assert_eq!(parsed.tracks.len(), 1);
+        let track = &parsed.tracks[0];
+        assert_eq!(track.hdlr, "vide");
+        assert_eq!(
+            (u32::from(track.width), u32::from(track.height)),
+            (1080, 1080)
+        );
+        assert_eq!(track.length_size_minus_one, 3);
+        let expected = FramePlan::full().total_frames(26);
+        assert_eq!(track.sample_count, expected);
+        assert_eq!(parsed.mvhd_duration, u64::from(expected) * 100);
+    }
+
+    // ---- A3 payload: decoded-scene content oracles (PR review round 2) ----
+
+    /// Expected Y/U/V of a colour, through the SAME RGBA→YUV conversion
+    /// the encoder input uses (`YUVBuffer::from_rgba8_source`) on a solid
+    /// 2x2 image — no hand-rolled colour math to drift.
+    fn expected_yuv(color: [u8; 4]) -> (u8, u8, u8) {
+        use openh264::formats::YUVSource as _;
+        let data: Vec<u8> = std::iter::repeat_n(color, 4).flatten().collect();
+        let buf = openh264::formats::YUVBuffer::from_rgba8_source(
+            openh264::formats::RgbaSliceU8::new(&data, (2, 2)),
+        );
+        (buf.y()[0], buf.u()[0], buf.v()[0])
+    }
+
+    /// One decoded frame's owned planes: the decoder lends its buffers,
+    /// so the frames a test keeps are copied out plane by plane (with
+    /// the decoder's strides — they may be padded past the width).
+    struct OwnedYuv {
+        y: Vec<u8>,
+        u: Vec<u8>,
+        v: Vec<u8>,
+        y_stride: usize,
+        u_stride: usize,
+        v_stride: usize,
+    }
+
+    impl OwnedYuv {
+        fn y_at(&self, x: usize, row: usize) -> u8 {
+            self.y[row * self.y_stride + x]
+        }
+        fn u_at(&self, x: usize, row: usize) -> u8 {
+            self.u[(row / 2) * self.u_stride + x / 2]
+        }
+        fn v_at(&self, x: usize, row: usize) -> u8 {
+            self.v[(row / 2) * self.v_stride + x / 2]
+        }
+    }
+
+    /// Demux the sample table the way a demuxer does (extracted from
+    /// `game_clip_decodes_frame_by_frame`, which keeps using it).
+    fn demux_samples(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let parsed = parse_mp4(bytes);
+        let track = &parsed.tracks[0];
+        let mut samples: Vec<Vec<u8>> = Vec::new();
+        for (i, entry) in track.stsc.iter().enumerate() {
+            let first = usize::try_from(entry.0).unwrap().max(1);
+            let per_chunk = usize::try_from(entry.1).unwrap();
+            let last = track
+                .stsc
+                .get(i + 1)
+                .map_or(track.stco.len(), |next| (next.0 as usize).saturating_sub(1));
+            for chunk in first..=last {
+                let mut at = track.stco[chunk - 1] as usize;
+                for _ in 0..per_chunk {
+                    let size = track.stsz_sizes[samples.len()] as usize;
+                    samples.push(bytes[at..at + size].to_vec());
+                    at += size;
+                }
+            }
+        }
+        assert_eq!(samples.len(), track.sample_count as usize);
+        samples
+    }
+
+    /// Decode every sample in order (H.264 P-frames reference their
+    /// predecessors — every packet is fed through the decoder), keeping
+    /// owned copies of only the sample indices in `keep` (ascending).
+    /// Every sample decodes to a picture: the same 1:1 contract
+    /// `game_clip_decodes_frame_by_frame` asserts.
+    fn decode_samples(bytes: &[u8], keep: &[usize]) -> Vec<OwnedYuv> {
+        use openh264::formats::YUVSource as _;
+
+        let parsed = parse_mp4(bytes);
+        let track = &parsed.tracks[0];
+        let samples = demux_samples(bytes);
+
+        let start_code = [0u8, 0, 0, 1];
+        let mut params: Vec<u8> = Vec::new();
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.sps);
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.pps);
+
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let mut kept: Vec<OwnedYuv> = Vec::new();
+        let mut decoded = 0usize;
+        for (i, sample) in samples.iter().enumerate() {
+            let mut packet = Vec::new();
+            if i == 0 {
+                packet.extend_from_slice(&params);
+            }
+            let mut at = 0usize;
+            while at + 4 <= sample.len() {
+                let len = be_u32(&sample[at..at + 4]) as usize;
+                at += 4;
+                packet.extend_from_slice(&start_code);
+                packet.extend_from_slice(&sample[at..at + len]);
+                at += len;
+            }
+            if let Some(yuv) = decoder.decode(&packet).unwrap() {
+                if keep.contains(&decoded) {
+                    let strides = yuv.strides();
+                    kept.push(OwnedYuv {
+                        y: yuv.y().to_vec(),
+                        u: yuv.u().to_vec(),
+                        v: yuv.v().to_vec(),
+                        y_stride: strides.0,
+                        u_stride: strides.1,
+                        v_stride: strides.2,
+                    });
+                }
+                decoded += 1;
+            }
+        }
+        assert_eq!(decoded, samples.len(), "every sample decodes to a picture");
+        assert_eq!(kept.len(), keep.len(), "every kept index produced a frame");
+        kept
+    }
+
+    /// A pixel rectangle, half-open: x in [x0, x1), y in [y0, y1).
+    struct Rect {
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    }
+
+    fn rect(x0: usize, y0: usize, x1: usize, y1: usize) -> Rect {
+        Rect { x0, y0, x1, y1 }
+    }
+
+    fn region_pixels(region: &Rect) -> usize {
+        (region.x1 - region.x0) * (region.y1 - region.y0)
+    }
+
+    /// Pixels within `tol_y` (luma) and `tol_uv` (each chroma plane) of
+    /// an expected colour. The separate chroma bound is deliberate for
+    /// the pill predicate: food's chroma (U 110) sits inside pink's
+    /// (U 132) luma tolerance, so a pill-presence check must bound U
+    /// more tightly than Y.
+    fn pixels_within(
+        frame: &OwnedYuv,
+        region: &Rect,
+        expected: (u8, u8, u8),
+        tol_y: i32,
+        tol_uv: i32,
+    ) -> usize {
+        let mut n = 0usize;
+        for row in region.y0..region.y1 {
+            for x in region.x0..region.x1 {
+                let dy = (i32::from(frame.y_at(x, row)) - i32::from(expected.0)).abs();
+                let du = (i32::from(frame.u_at(x, row)) - i32::from(expected.1)).abs();
+                let dv = (i32::from(frame.v_at(x, row)) - i32::from(expected.2)).abs();
+                if dy <= tol_y && du <= tol_uv && dv <= tol_uv {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Pixels whose luma is at least 100: every text colour the cards
+    /// use (pink 125, ink 222, muted 143) against the paper card (32).
+    /// Antialiased blends below ~60% stroke coverage fall out — only
+    /// stroke cores count — so thresholds are set far below any
+    /// plausible text render.
+    fn bright_pixels(frame: &OwnedYuv, region: &Rect) -> usize {
+        let mut n = 0usize;
+        for row in region.y0..region.y1 {
+            for x in region.x0..region.x1 {
+                if frame.y_at(x, row) >= 100 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// A3's payload half (PR review round 2): decode the Clear intro,
+    /// hold, and end scenes and pin their painted content against the
+    /// DEV-2870 card — the background colour, every text line's band,
+    /// and the CLEARED pill. The container-shape half is
+    /// `clear_content_unchanged_by_game_extension`; DEV-2870's own tests
+    /// are the third guard. The palette bytes and band geometry below
+    /// ARE DEV-2870's (verified against the merge-base when the enum
+    /// wrap landed); changing the Clear card's text, styling, or pill
+    /// must update them deliberately.
+    ///
+    /// Tolerances are measured, not guessed: a standalone encode/decode
+    /// probe at this crate's exact openh264 config (30 fps, 3 Mbps, one
+    /// thread, no frame skip; the probe lives in the PR's review
+    /// thread) shows flat fills decode with |dY| <= 1 and the pill's
+    /// text-free fill with dY = dU = dV = 0, so 16/30 sit at 2x+ margin.
+    /// Text strokes are asserted by COUNT (~10x under any plausible
+    /// render), never by pixel equality.
+    #[test]
+    fn clear_scene_content_decodes_as_dev2870_paints_it() {
+        // palette::paper() / palette::pink() in og/canvas.rs.
+        let paper = expected_yuv([0x17, 0x11, 0x17, 0xFF]);
+        let pink = expected_yuv([0xFF, 0x3D, 0x8A, 0xFF]);
+
+        let frames = fixture_frames();
+        let plan = FramePlan::short();
+        let spec = fixture_spec(VideoVariant::Square, fixture_content(), &frames, plan);
+        let bytes = encode_video(&spec).unwrap();
+
+        // Scene sample indices, from encode_video's scene layout: the
+        // intro first, the hold after `clear_index` board frames
+        // (fixture_spec pins clear_index 20), the end card last.
+        let clear_index = 20usize;
+        let hold = plan.intro_frames as usize + clear_index * plan.board_frame_repeat as usize;
+        let last = plan.total_frames(frames.len()) as usize - 1;
+        let scenes = decode_samples(&bytes, &[0, hold, last]);
+        let (intro, hold_frame, end_card) = (&scenes[0], &scenes[1], &scenes[2]);
+
+        // -- intro: a paper card with kicker/title/tier/snake/wordmark --
+        let corner = rect(10, 10, 190, 190);
+        let within = pixels_within(intro, &corner, paper, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&corner) as f64 >= 0.99,
+            "the intro card's background is paper ({within})"
+        );
+        for (band, min) in [
+            (rect(200, 300, 880, 360), 300),  // kicker (pink Mono 34)
+            (rect(200, 410, 880, 540), 2000), // title (Display 88)
+            (rect(200, 530, 880, 590), 200),  // tier (Mono 38)
+            (rect(200, 600, 880, 660), 400),  // "Cleared by Video Snake"
+            (rect(200, 840, 880, 940), 500),  // wordmark (cy 890, h 84)
+        ] {
+            let bright = bright_pixels(intro, &band);
+            assert!(
+                bright >= min,
+                "intro band y {}..{} lost its text ({bright} bright pixels)",
+                band.y0,
+                band.y1
+            );
+        }
+
+        // -- hold: the CLEARED pill, centred on the board's top edge
+        // (292x80 at x 394 = 40 + (1000 - 292)/2, y 40) --
+        // The text-free bottom strip: below the 44px text's baseline,
+        // inside the 40px corner radii.
+        let strip = rect(440, 102, 640, 114);
+        let within = pixels_within(hold_frame, &strip, pink, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&strip) as f64 >= 0.95,
+            "the pill's text-free fill is pink ({within})"
+        );
+        // The whole pill minus its text: the fill dominates.
+        let pill = rect(402, 48, 678, 112);
+        let within = pixels_within(hold_frame, &pill, pink, 30, 16) as f64;
+        assert!(
+            within / region_pixels(&pill) as f64 >= 0.60,
+            "the pill dominates its rect ({within})"
+        );
+
+        // -- end card: paper with reward/url/wordmark --
+        let corner = rect(10, 10, 190, 90);
+        let within = pixels_within(end_card, &corner, paper, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&corner) as f64 >= 0.99,
+            "the end card's background is paper ({within})"
+        );
+        for (band, min) in [
+            (rect(200, 600, 880, 680), 400), // reward (Display 56)
+            (rect(200, 690, 880, 770), 200), // url (Mono 36)
+            (rect(200, 880, 880, 960), 500), // wordmark (cy 920, h 70)
+        ] {
+            let bright = bright_pixels(end_card, &band);
+            assert!(
+                bright >= min,
+                "end card band y {}..{} lost its text ({bright} bright pixels)",
+                band.y0,
+                band.y1
+            );
+        }
+    }
+
+    /// The other half of the pill/content gate (PR review round 2): a
+    /// game clip's hold frame is the BARE final board position — no
+    /// CLEARED pill — and its end card carries only the wordmark and the
+    /// game's URL, no reward line. These contrast assertions are what
+    /// make the Clear test's pill and reward-line oracles meaningful: a
+    /// dispatch regression painting the pill (or the reward band) for
+    /// BOTH arms fails here.
+    #[test]
+    fn game_clip_hold_and_end_card_carry_no_clear_content() {
+        let frames = game_frames(10);
+        let plan = FramePlan::short();
+        let spec = fixture_game_spec(VideoVariant::Square, game_content(10), &frames, plan);
+        let bytes = encode_video(&spec).unwrap();
+
+        // fixture_game_spec pins clear_index = frames.len() - 1 = 9; the
+        // fixture's hold frame (turn 9) puts Rufus at a single cell
+        // (board row 5), Bluebird off-board (col 15 > 10), and the food
+        // at row 8 — so nothing but dark board fills the pill rect.
+        let hold = plan.intro_frames as usize + 9 * plan.board_frame_repeat as usize;
+        let last = plan.total_frames(frames.len()) as usize - 1;
+        let scenes = decode_samples(&bytes, &[hold, last]);
+        let (hold_frame, end_card) = (&scenes[0], &scenes[1]);
+
+        let pink = expected_yuv([0xFF, 0x3D, 0x8A, 0xFF]);
+        let pill = rect(402, 48, 678, 112);
+        let within = pixels_within(hold_frame, &pill, pink, 30, 16) as f64;
+        assert!(
+            within / region_pixels(&pill) as f64 <= 0.01,
+            "no pill on a game clip's hold frame ({within})"
+        );
+
+        // The game end card paints the wordmark (upper third) and the
+        // URL only — the Clear end card's reward band is paper here.
+        let reward_band = rect(200, 600, 880, 680);
+        let bright = bright_pixels(end_card, &reward_band);
+        assert!(
+            bright <= 50,
+            "no reward line on a game clip's end card ({bright} bright pixels)"
+        );
+    }
+
+    /// A4: the plan-count arithmetic (150 / 382 / 1342 — the clamp
+    /// sizing the PR cites).
+    #[test]
+    fn game_frame_plan_counts() {
+        assert_eq!(FramePlan::game().total_frames(1), 150);
+        assert_eq!(FramePlan::game().total_frames(30), 382);
+        assert_eq!(FramePlan::game().total_frames(150), 1342);
+    }
+
+    /// A5: variant parsing round-trips.
+    #[test]
+    fn variant_from_key_round_trips() {
+        assert_eq!(
+            VideoVariant::from_key("square").unwrap(),
+            VideoVariant::Square
+        );
+        assert_eq!(
+            VideoVariant::from_key("vertical").unwrap(),
+            VideoVariant::Vertical
+        );
+        assert!(VideoVariant::from_key("nope").is_err());
+    }
+
+    /// The render-thread priority proof (moved from clear_videos with
+    /// the thread helpers): the dedicated thread runs at nice 19, and the
+    /// CALLING thread's nice is unchanged before-vs-after.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn render_thread_runs_at_nice_19_and_the_calling_thread_keeps_its_own() {
+        let before = current_nice().unwrap();
+        let nice = encode_on_low_priority_thread(|| Ok(current_nice()?)).unwrap();
+        assert_eq!(nice, VIDEO_RENDER_NICE);
+        let after = current_nice().unwrap();
+        assert_eq!(before, after, "the calling thread's nice must be unchanged");
+    }
+
     // ---- sample renders for review (manual, --ignored) ----
 
     fn write_sample(variant: VideoVariant, content: VideoContent, filename: &str) {
@@ -1509,5 +2394,49 @@ mod tests {
             fixture_content_rewardless(),
             "sample-square-rewardless.mp4",
         );
+    }
+
+    /// DEV-2886's sample game clips — the 30/150 pair is the RSS+CPU
+    /// measurement vehicle (one process per sample for honest numbers).
+    fn write_game_sample(variant: VideoVariant, turns: usize, filename: &str) {
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR")
+            .expect("set ARENA_VIDEO_SAMPLES_DIR to the output directory");
+        let frames = game_frames(turns);
+        let spec = fixture_game_spec(variant, game_content(turns), &frames, FramePlan::game());
+        let started = std::time::Instant::now();
+        let bytes = encode_video(&spec).unwrap();
+        // It parses as a faststart MP4 before it lands anywhere.
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(parsed.top_level.first().map(String::as_str), Some("ftyp"));
+        let moov_at = parsed.top_level.iter().position(|b| b == "moov").unwrap();
+        let mdat_at = parsed.top_level.iter().position(|b| b == "mdat").unwrap();
+        assert!(moov_at < mdat_at);
+        let path = std::path::Path::new(&dir).join(filename);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        println!(
+            "{filename}: {} bytes, {} frames, {:?}",
+            bytes.len(),
+            parsed.tracks[0].sample_count,
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_game_clip_30_square() {
+        write_game_sample(VideoVariant::Square, 30, "sample-game-30-square.mp4");
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_game_clip_30_vertical() {
+        write_game_sample(VideoVariant::Vertical, 30, "sample-game-30-vertical.mp4");
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_game_clip_150_square() {
+        write_game_sample(VideoVariant::Square, 150, "sample-game-150-square.mp4");
     }
 }

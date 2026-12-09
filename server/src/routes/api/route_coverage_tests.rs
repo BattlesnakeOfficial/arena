@@ -235,6 +235,34 @@ fn routes() -> Vec<CoveredRoute> {
             Some(Permission::Admin),
             true,
         ),
+        covered(
+            "POST",
+            "/admin/game-clips",
+            |_s| {
+                // A random game_id 404s in-handler — the Json extractor
+                // must see a VALID body or it dies 422 before the auth
+                // assertions run.
+                Some(serde_json::json!({
+                    "game_id": Uuid::new_v4().to_string()
+                }))
+            },
+            Some(Permission::Admin),
+            true,
+        ),
+        covered(
+            "GET",
+            "/admin/game-clips/{id}",
+            no_body,
+            Some(Permission::Admin),
+            true,
+        ),
+        covered(
+            "GET",
+            "/admin/game-clips/{id}/file",
+            no_body,
+            Some(Permission::Admin),
+            true,
+        ),
         covered("GET", "/stats", no_body, Some(Permission::Admin), true),
         covered(
             "POST",
