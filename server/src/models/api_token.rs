@@ -241,6 +241,7 @@ async fn load_token_summaries(
     pool: &PgPool,
     user_id: Uuid,
     token_id: Option<Uuid>,
+    personal_only: bool,
 ) -> cja::Result<Vec<TokenSummary>> {
     let rows = sqlx::query!(
         r#"
@@ -252,10 +253,12 @@ async fn load_token_summaries(
         FROM api_tokens t
         WHERE t.user_id = $1 AND t.revoked_at IS NULL
           AND ($2::uuid IS NULL OR t.id = $2)
+          AND (NOT $3 OR t.oauth_grant_id IS NULL)
         ORDER BY t.created_at DESC
         "#,
         user_id,
-        token_id
+        token_id,
+        personal_only
     )
     .fetch_all(pool)
     .await
@@ -282,7 +285,27 @@ async fn load_token_summaries(
 
 /// Get all active (non-revoked) tokens for a user, with their scope.
 pub async fn list_user_tokens(pool: &PgPool, user_id: Uuid) -> cja::Result<Vec<TokenSummary>> {
-    load_token_summaries(pool, user_id, None).await
+    load_token_summaries(pool, user_id, None, false).await
+}
+
+/// The user's active personal tokens (minted via `POST /api/tokens`, the CLI,
+/// or Settings → API tokens), newest first. Excludes OAuth app tokens, which
+/// are managed per grant on Settings → Authorized apps.
+pub async fn list_personal_tokens(pool: &PgPool, user_id: Uuid) -> cja::Result<Vec<TokenSummary>> {
+    load_token_summaries(pool, user_id, None, true).await
+}
+
+/// One of the user's active personal tokens. `None` when the token is
+/// unknown, revoked, an OAuth app token, or belongs to someone else.
+pub async fn get_personal_token(
+    pool: &PgPool,
+    user_id: Uuid,
+    token_id: Uuid,
+) -> cja::Result<Option<TokenSummary>> {
+    Ok(load_token_summaries(pool, user_id, Some(token_id), true)
+        .await?
+        .into_iter()
+        .next())
 }
 
 /// Get one of the user's active tokens, with its scope. `None` when the token
@@ -292,7 +315,7 @@ pub async fn get_user_token(
     user_id: Uuid,
     token_id: Uuid,
 ) -> cja::Result<Option<TokenSummary>> {
-    Ok(load_token_summaries(pool, user_id, Some(token_id))
+    Ok(load_token_summaries(pool, user_id, Some(token_id), false)
         .await?
         .into_iter()
         .next())

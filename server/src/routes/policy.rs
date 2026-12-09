@@ -349,7 +349,12 @@ fn rate_limits_content() -> Markup {
 
             h2 { "Tips" }
             ul {
-                li { "Use an API token so your limits follow your account, at " (m) "\u{00D7} the anonymous limits." }
+                li {
+                    "Use an API token so your limits follow your account, at " (m) "\u{00D7} the anonymous limits. "
+                    "Create one under "
+                    a href=(crate::routes::api_tokens_page::API_TOKENS_PATH) { "Settings \u{2192} API tokens" }
+                    ", and send it as " code { "Authorization: Bearer <token>" } "."
+                }
                 li { "Cache finished games. They never change." }
                 li { "Fetch only the games you need instead of crawling everything." }
             }
@@ -443,6 +448,7 @@ mod tests {
             "120 requests per minute per IP, or 600 per minute per account",
             "429 Too Many Requests",
             "Retry-After",
+            r#"href="/settings/api-tokens""#,
             "/games/{id}/events",
             "/games/{id}/frames",
             "/leaderboards/{id}/entries/{entry_id}",
