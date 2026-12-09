@@ -102,13 +102,17 @@ fn missing_or_garbage_header_yields_none() {
 
 #[test]
 fn classify_routes() {
-    let expensive = RouteClass::Limited {
-        tier: Tier::Expensive,
+    let replay = RouteClass::Limited {
+        tier: Tier::Replay,
         replay_socket: false,
     };
     let socket = RouteClass::Limited {
-        tier: Tier::Expensive,
+        tier: Tier::Replay,
         replay_socket: true,
+    };
+    let entry = RouteClass::Limited {
+        tier: Tier::LeaderboardEntry,
+        replay_socket: false,
     };
     let general = RouteClass::Limited {
         tier: Tier::General,
@@ -117,9 +121,9 @@ fn classify_routes() {
     for (path, want) in [
         ("/api/games/abc/events", socket),
         ("/games/abc/events", socket),
-        ("/api/games/abc/frames", expensive),
-        ("/games/abc/frames", expensive),
-        ("/leaderboards/1/entries/2", expensive),
+        ("/api/games/abc/frames", replay),
+        ("/games/abc/frames", replay),
+        ("/leaderboards/1/entries/2", entry),
         // The API's leave-leaderboard DELETE is cheap.
         ("/api/leaderboards/1/entries/2", general),
         ("/games/abc", general),
@@ -144,14 +148,18 @@ fn classify_routes() {
 // ---------- token buckets and socket slots ----------
 
 #[test]
-fn anonymous_expensive_burst_then_refill() {
+fn anonymous_leaderboard_entry_burst_then_refill() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Ip(ip("1.2.3.4"));
     let t0 = Instant::now();
     for _ in 0..20 {
-        limiter.admit(key, Tier::Expensive, false, t0).unwrap();
+        limiter
+            .admit(key, Tier::LeaderboardEntry, false, t0)
+            .unwrap();
     }
-    let wait = limiter.admit(key, Tier::Expensive, false, t0).unwrap_err();
+    let wait = limiter
+        .admit(key, Tier::LeaderboardEntry, false, t0)
+        .unwrap_err();
     // 20/min refills one token every 3s.
     assert!(
         wait > Duration::from_millis(2900) && wait <= Duration::from_secs(3),
@@ -159,14 +167,41 @@ fn anonymous_expensive_burst_then_refill() {
     );
     // Refused requests don't spend tokens: one token is back after 3s.
     let t1 = t0 + Duration::from_secs(3);
-    limiter.admit(key, Tier::Expensive, false, t1).unwrap();
-    limiter.admit(key, Tier::Expensive, false, t1).unwrap_err();
+    limiter
+        .admit(key, Tier::LeaderboardEntry, false, t1)
+        .unwrap();
+    limiter
+        .admit(key, Tier::LeaderboardEntry, false, t1)
+        .unwrap_err();
     // A full minute refills the whole burst, never more.
     let t2 = t1 + Duration::from_secs(600);
     for _ in 0..20 {
-        limiter.admit(key, Tier::Expensive, false, t2).unwrap();
+        limiter
+            .admit(key, Tier::LeaderboardEntry, false, t2)
+            .unwrap();
     }
-    limiter.admit(key, Tier::Expensive, false, t2).unwrap_err();
+    limiter
+        .admit(key, Tier::LeaderboardEntry, false, t2)
+        .unwrap_err();
+}
+
+#[test]
+fn anonymous_replay_burst_then_refill() {
+    let limiter = RateLimiter::default();
+    let key = ClientKey::Ip(ip("1.2.3.4"));
+    let t0 = Instant::now();
+    for _ in 0..60 {
+        limiter.admit(key, Tier::Replay, false, t0).unwrap();
+    }
+    let wait = limiter.admit(key, Tier::Replay, false, t0).unwrap_err();
+    // 60/min refills one token every second.
+    assert!(
+        wait > Duration::from_millis(900) && wait <= Duration::from_secs(1),
+        "{wait:?}"
+    );
+    limiter
+        .admit(key, Tier::Replay, false, t0 + Duration::from_secs(1))
+        .unwrap();
 }
 
 #[test]
@@ -175,11 +210,20 @@ fn tiers_and_clients_are_independent() {
     let a = ClientKey::Ip(ip("1.2.3.4"));
     let b = ClientKey::Ip(ip("5.6.7.8"));
     let now = Instant::now();
-    for _ in 0..20 {
-        limiter.admit(a, Tier::Expensive, false, now).unwrap();
+    for _ in 0..60 {
+        limiter.admit(a, Tier::Replay, false, now).unwrap();
     }
-    limiter.admit(a, Tier::Expensive, false, now).unwrap_err();
-    limiter.admit(b, Tier::Expensive, false, now).unwrap();
+    limiter.admit(a, Tier::Replay, false, now).unwrap_err();
+    limiter.admit(b, Tier::Replay, false, now).unwrap();
+    // A spent replay bucket leaves leaderboard entry pages untouched.
+    for _ in 0..20 {
+        limiter
+            .admit(a, Tier::LeaderboardEntry, false, now)
+            .unwrap();
+    }
+    limiter
+        .admit(a, Tier::LeaderboardEntry, false, now)
+        .unwrap_err();
     for _ in 0..120 {
         limiter.admit(a, Tier::General, false, now).unwrap();
     }
@@ -191,10 +235,18 @@ fn accounts_get_five_times_the_limits() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Account(Uuid::new_v4());
     let now = Instant::now();
-    for _ in 0..100 {
-        limiter.admit(key, Tier::Expensive, false, now).unwrap();
+    for _ in 0..300 {
+        limiter.admit(key, Tier::Replay, false, now).unwrap();
     }
-    limiter.admit(key, Tier::Expensive, false, now).unwrap_err();
+    limiter.admit(key, Tier::Replay, false, now).unwrap_err();
+    for _ in 0..100 {
+        limiter
+            .admit(key, Tier::LeaderboardEntry, false, now)
+            .unwrap();
+    }
+    limiter
+        .admit(key, Tier::LeaderboardEntry, false, now)
+        .unwrap_err();
     for _ in 0..600 {
         limiter.admit(key, Tier::General, false, now).unwrap();
     }
@@ -207,51 +259,54 @@ fn replay_sockets_are_capped_while_open_and_freed_on_drop() {
     let key = ClientKey::Ip(ip("1.2.3.4"));
     let mut now = Instant::now();
     let mut slots = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..20 {
         // Space them out so tokens aren't what binds.
         now += Duration::from_secs(10);
         slots.push(
             limiter
-                .admit(key, Tier::Expensive, true, now)
+                .admit(key, Tier::Replay, true, now)
                 .unwrap()
                 .unwrap(),
         );
     }
-    assert_eq!(limiter.open_sockets(key), 10);
+    assert_eq!(limiter.open_sockets(key), 20);
     now += Duration::from_secs(60);
     assert_eq!(
-        limiter.admit(key, Tier::Expensive, true, now).unwrap_err(),
+        limiter.admit(key, Tier::Replay, true, now).unwrap_err(),
         SOCKET_RETRY_AFTER
     );
     // A refused socket spent no token: frames still get the full burst.
-    for _ in 0..20 {
-        limiter.admit(key, Tier::Expensive, false, now).unwrap();
+    for _ in 0..60 {
+        limiter.admit(key, Tier::Replay, false, now).unwrap();
     }
 
     // Clones share one slot; it frees when the last clone drops.
     let first = slots.remove(0);
     let clone = first.clone();
     drop(first);
-    assert_eq!(limiter.open_sockets(key), 10);
+    assert_eq!(limiter.open_sockets(key), 20);
     drop(clone);
-    assert_eq!(limiter.open_sockets(key), 9);
+    assert_eq!(limiter.open_sockets(key), 19);
     drop(slots);
     assert_eq!(limiter.open_sockets(key), 0);
 }
 
 #[test]
-fn account_socket_cap_is_fifty() {
+fn account_socket_cap_is_one_hundred() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Account(Uuid::new_v4());
     let now = Instant::now() + Duration::from_secs(3600);
     let mut slots = Vec::new();
-    for i in 0..50 {
+    for i in 0..100 {
         let at = now + Duration::from_secs(i);
-        slots.push(limiter.admit(key, Tier::Expensive, true, at).unwrap());
+        slots.push(limiter.admit(key, Tier::Replay, true, at).unwrap());
     }
-    limiter
-        .admit(key, Tier::Expensive, true, now + Duration::from_secs(120))
-        .unwrap_err();
+    assert_eq!(
+        limiter
+            .admit(key, Tier::Replay, true, now + Duration::from_secs(200))
+            .unwrap_err(),
+        SOCKET_RETRY_AFTER
+    );
 }
 
 #[test]
@@ -308,7 +363,7 @@ async fn anonymous_frames_are_limited_per_client_ip_not_spoofed_entry(db: PgPool
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for i in 0..20 {
+    for i in 0..60 {
         // Rotating the client-supplied part of the header changes nothing.
         let spoofed = format!("10.0.0.{i}, {}", from("203.0.113.7"));
         let got = status(&app, &path, "localhost", &[("x-forwarded-for", &spoofed)]).await;
@@ -363,7 +418,7 @@ async fn engine_host_routes_share_the_same_limits(db: PgPool) {
     let app = api_app(&state);
     let client = from("203.0.113.9");
     let path = format!("/games/{}/frames", Uuid::new_v4());
-    for _ in 0..20 {
+    for _ in 0..60 {
         let got = status(&app, &path, &host, &[("x-forwarded-for", &client)]).await;
         assert_ne!(got, StatusCode::TOO_MANY_REQUESTS);
     }
@@ -451,7 +506,7 @@ async fn requests_without_forwarded_for_are_not_limited(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for _ in 0..30 {
+    for _ in 0..100 {
         assert_ne!(
             status(&app, &path, "localhost", &[]).await,
             StatusCode::TOO_MANY_REQUESTS
@@ -468,7 +523,7 @@ async fn kill_switch_disables_limits(db: PgPool) {
     let app = api_app(&state);
     let client = from("203.0.113.11");
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for _ in 0..30 {
+    for _ in 0..100 {
         assert_ne!(
             status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
             StatusCode::TOO_MANY_REQUESTS
@@ -487,7 +542,7 @@ async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
         signed_session_cookie(&state, session_id)
     );
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for i in 0..100 {
+    for i in 0..300 {
         // A different IP each time: the account is the key.
         let client = from(&format!("198.51.100.{}", i % 200));
         let got = status(
@@ -535,7 +590,7 @@ async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     let bearer = format!("Bearer {}", token.secret);
     let client = from("198.51.100.77");
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for i in 0..100 {
+    for i in 0..300 {
         let got = status(
             &app,
             &path,
@@ -573,7 +628,7 @@ async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
     );
     let client = from("198.51.100.88");
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
-    for i in 0..20 {
+    for i in 0..60 {
         // Fresh fake tokens and a session with no user don't buy new buckets.
         let bearer = format!("Bearer fake-{i}");
         let headers: &[(&'static str, &str)] = if i % 2 == 0 {
@@ -624,7 +679,7 @@ async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
         .with_state(state.clone());
     let client = from("198.51.100.99");
     let path = format!("/api/games/{}/events", Uuid::new_v4());
-    for _ in 0..10 {
+    for _ in 0..20 {
         assert_eq!(
             status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
             StatusCode::SWITCHING_PROTOCOLS
@@ -642,9 +697,9 @@ async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
     assert_eq!(refused.headers()[header::RETRY_AFTER], "10");
 
     let key = ClientKey::Ip(ip("198.51.100.99"));
-    assert_eq!(state.rate_limiter.open_sockets(key), 10);
+    assert_eq!(state.rate_limiter.open_sockets(key), 20);
     held.lock().unwrap().pop();
-    assert_eq!(state.rate_limiter.open_sockets(key), 9);
+    assert_eq!(state.rate_limiter.open_sockets(key), 19);
     assert_eq!(
         status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
         StatusCode::SWITCHING_PROTOCOLS
@@ -665,7 +720,7 @@ async fn policy_page_is_public_and_linked_from_the_footer(db: PgPool) {
     assert!(html.contains(r#"href="/rate-limits""#), "footer link");
 }
 
-/// Sends `n` requests to an expensive route and returns how many were 429.
+/// Sends `n` requests to a replay route and returns how many were 429.
 async fn count_limited(app: &Router, n: usize, auth: (&'static str, &str)) -> usize {
     let path = format!("/api/games/{}/frames", Uuid::new_v4());
     let client = from("198.51.100.99");
@@ -696,8 +751,8 @@ async fn admin_sessions_are_not_limited(db: PgPool) {
         crate::models::session::SESSION_COOKIE_NAME,
         signed_session_cookie(&state, session_id)
     );
-    // Well past the 100/min account budget.
-    assert_eq!(count_limited(&app, 150, ("cookie", &cookie)).await, 0);
+    // Well past the 300/min account replay budget.
+    assert_eq!(count_limited(&app, 350, ("cookie", &cookie)).await, 0);
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -717,7 +772,7 @@ async fn admin_personal_tokens_are_not_limited(db: PgPool) {
     .unwrap();
     let bearer = format!("Bearer {}", token.secret);
     assert_eq!(
-        count_limited(&app, 150, ("authorization", &bearer)).await,
+        count_limited(&app, 350, ("authorization", &bearer)).await,
         0
     );
 }
@@ -764,9 +819,9 @@ async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
     .unwrap();
     tx.commit().await.unwrap();
     let bearer = format!("Bearer {}", token.secret);
-    // The normal account budget: 100 admitted, then 429s.
+    // The normal account budget: 300 admitted, then 429s.
     assert_eq!(
-        count_limited(&app, 110, ("authorization", &bearer)).await,
+        count_limited(&app, 310, ("authorization", &bearer)).await,
         10
     );
 }
