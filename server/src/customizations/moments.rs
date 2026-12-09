@@ -1272,11 +1272,13 @@ async fn prepare_run(
 }
 
 /// Per-(user, def) clear bookkeeping for the notification: whether any
-/// clear row was newly inserted for this moment, and which items this
-/// game's clears newly granted.
+/// clear row was newly inserted for this moment, which items this
+/// game's clears newly granted, and whether a HARD tier was among them
+/// (DEV-2869: the share link points at the hard page when it was).
 #[derive(Debug, Default, Clone, Copy)]
 struct ClearInfo {
     newly_cleared: bool,
+    hard_cleared: bool,
     head_granted: bool,
     tail_granted: bool,
 }
@@ -1364,6 +1366,11 @@ async fn clear_and_grant(
         .entry(def_index)
         .or_default();
     info.newly_cleared = true;
+    // DEV-2869: a hard row in this game upgrades the share link to the
+    // hard page (the highest tier newly cleared for this def).
+    if tier == MomentTier::Hard {
+        info.hard_cleared = true;
+    }
     let Some(reward) = def.reward else {
         // A reward-less def clears and notifies with a bare name — no
         // grants (rule 5).
@@ -1655,6 +1662,11 @@ async fn score_game_in_tx(
     for (user_id, defs) in &clear_infos {
         let mut unlocks = Vec::new();
         let mut lines = Vec::new();
+        // DEV-2869: the link follows the notification's FIRST body line
+        // (registry order — the same order the lines are built in); the
+        // tier is the highest tier newly cleared in that game for that
+        // def (hard page when a hard row landed, else base).
+        let mut share_path: Option<String> = None;
         for (def_index, def) in registry.iter().enumerate() {
             let Some(info) = defs.get(&def_index) else {
                 continue;
@@ -1676,6 +1688,18 @@ async fn score_game_in_tx(
                 lines.push(format!("{}: {items}", unlock.name));
             }
             unlocks.push(unlock);
+            if share_path.is_none() {
+                let tier = if info.hard_cleared {
+                    MomentTier::Hard
+                } else {
+                    MomentTier::Base
+                };
+                share_path = Some(crate::routes::clear_share::moment_clear_page_path(
+                    def.slug,
+                    tier.key(),
+                    *user_id,
+                ));
+            }
         }
         if unlocks.is_empty() {
             continue;
@@ -1685,7 +1709,11 @@ async fn score_game_in_tx(
             "{}/customizations/achievements",
             base_url.trim_end_matches('/')
         );
-        let content = messages::achievement_earned(&unlocks, &achievements_url);
+        let share_url = share_path
+            .as_deref()
+            .map(|path| format!("{}{}", base_url.trim_end_matches('/'), path));
+        let content =
+            messages::achievement_earned(&unlocks, &achievements_url, share_url.as_deref());
         receipts.push(
             notifications::record_in_tx(
                 &mut *tx,
@@ -1694,7 +1722,7 @@ async fn score_game_in_tx(
                     kind: NotificationKind::AchievementEarned,
                     title: content.subject.clone(),
                     body,
-                    link: Some("/customizations/achievements".to_string()),
+                    link: share_path,
                     email: Some(NewEmail {
                         subject: Some(content.subject),
                         text: Some(content.text),
@@ -1993,6 +2021,73 @@ fn moment_unlock(
         head,
         tail,
     })
+}
+
+/// One cleared moment tier for the public profile (DEV-2869): the
+/// profile-read counterpart of `achievements::earned_for_profile`.
+/// Same gates as the share-page loader (`load_moment_clear_view`):
+/// unknown slug, unreleased def, tier the def doesn't define — but
+/// none of the game/clip fields, which the profile never shows.
+#[derive(Debug, Clone)]
+pub struct ProfileMomentClear<'a> {
+    pub def: &'a MomentDef,
+    pub tier: MomentTier,
+    pub cleared_at: chrono::DateTime<chrono::Utc>,
+    /// Hard rows: a base clear row exists for this (user, def) — the
+    /// same head-credit proxy the share pages use, deciding whether
+    /// the profile shows the head art alongside the tail.
+    pub base_clear: bool,
+}
+
+/// The user's cleared moment tiers for their public profile, newest
+/// first, release-gated at `now`. Rows whose slug or tier no longer
+/// resolves to a live definition are skipped silently, so a stale row
+/// can never break a public page.
+pub async fn cleared_for_profile<'a>(
+    pool: &PgPool,
+    registry: &'a [MomentDef],
+    user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<Vec<ProfileMomentClear<'a>>> {
+    let rows = sqlx::query!(
+        "SELECT moment, tier, earned_at FROM moment_clears
+         WHERE user_id = $1
+         ORDER BY earned_at DESC, moment, tier",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to read moment clears for profile")?;
+    // Hard rows render head art only when no base clear row exists —
+    // computable in-memory from the same query result (no extra
+    // EXISTS query). Owned set because rows borrow the slugs.
+    let base_slugs: HashSet<String> = rows
+        .iter()
+        .filter(|row| row.tier == "base")
+        .map(|row| row.moment.clone())
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let def = registry.iter().find(|def| def.slug == row.moment)?;
+            if !def.release.live(now) {
+                return None;
+            }
+            let tier = match row.tier.as_str() {
+                "base" => MomentTier::Base,
+                "hard" if def.hard.is_some() => MomentTier::Hard,
+                // Registry drift: a tier the def no longer defines.
+                _ => return None,
+            };
+            let base_clear = tier == MomentTier::Hard && base_slugs.contains(&row.moment);
+            Some(ProfileMomentClear {
+                def,
+                tier,
+                cleared_at: row.earned_at,
+                base_clear,
+            })
+        })
+        .collect())
 }
 // === Tests ===
 
@@ -3528,8 +3623,64 @@ mod tests {
         .unwrap();
         assert_eq!(row.title, "Achievement unlocked: Giant Slayer");
         assert_eq!(row.body, "Giant Slayer: head turtle");
-        assert_eq!(row.link.as_deref(), Some("/customizations/achievements"));
-        assert!(row.text.unwrap().contains("set head to \"turtle\""));
+        assert_eq!(
+            row.link,
+            Some(format!("/moments/giant_slayer/cleared/base/{winner}"))
+        );
+        let text = row.text.unwrap();
+        assert!(text.contains("set head to \"turtle\""));
+        // DEV-2869: the email's Share-it action carries the share page,
+        // absolute, in both bodies.
+        let share_url = format!("https://arena.example/moments/giant_slayer/cleared/base/{winner}");
+        assert!(text.contains(&format!("Share it: {share_url}")), "{text}");
+        let html_body: Option<String> = sqlx::query_scalar(
+            "SELECT e.html_body FROM notification_emails e JOIN notifications n USING (notification_id) \
+             WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+        )
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(html_body.unwrap().contains(&share_url));
+        // Following the notification link as the owner returns 200: the
+        // clear row exists (the page 404s without one). Fixture defs
+        // aren't in `production_registry()`, so call the same inner
+        // function the route calls.
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        let factory = crate::components::page_factory::PageFactory {
+            flash: crate::components::flash::Flash {
+                message: None,
+                flash_type: None,
+            },
+            user: None,
+            path: "/moments".to_string(),
+            base_url: "http://localhost:3000".to_string(),
+            unread_count: None,
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_static(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+            ),
+        );
+        assert_eq!(
+            crate::routes::test_support::resolved_response_status(
+                crate::routes::clear_share::moment_clear_page_response(
+                    &state,
+                    None,
+                    &registry,
+                    chrono::Utc::now(),
+                    "giant_slayer",
+                    "base",
+                    &winner.to_string(),
+                    &headers,
+                    factory,
+                )
+                .await
+            ),
+            axum::http::StatusCode::OK
+        );
 
         let events = crate::test_capture::Capture::shared().events("moment_attempt", winner);
         assert_eq!(events.len(), 1);
@@ -3582,6 +3733,19 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(row.body, "Giant Slayer: head turtle, tail turtle");
+        // DEV-2869: base+hard cleared in one game — the notification
+        // links the hard page (the highest tier newly cleared).
+        let link: Option<String> = sqlx::query_scalar(
+            "SELECT link FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+        )
+        .bind(winner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            link,
+            Some(format!("/moments/giant_slayer/cleared/hard/{winner}"))
+        );
         let notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",

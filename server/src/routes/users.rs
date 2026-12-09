@@ -41,9 +41,11 @@ pub async fn show_user_profile(
         return Ok(crate::routes::render_not_found(page_factory));
     };
 
-    Ok(render_user_profile(&state, viewer, user, page_factory)
-        .await?
-        .into_response())
+    Ok(
+        render_user_profile(&state, viewer, user, page_factory, chrono::Utc::now())
+            .await?
+            .into_response(),
+    )
 }
 
 /// GET /users/{login}/{user_id} — public user profile addressed by its stable
@@ -70,9 +72,11 @@ pub async fn show_user_profile_by_id(
         );
     }
 
-    Ok(render_user_profile(&state, viewer, user, page_factory)
-        .await?
-        .into_response())
+    Ok(
+        render_user_profile(&state, viewer, user, page_factory, chrono::Utc::now())
+            .await?
+            .into_response(),
+    )
 }
 
 /// Render the public profile of an already-resolved user. Shared by both
@@ -82,12 +86,15 @@ pub async fn show_user_profile_by_id(
 /// profiles on play.battlesnake.com: identity fields the user chose to share,
 /// their snakes, and where those snakes sit on the leaderboards. Snake
 /// visibility only controls matchmaking eligibility, not who can see it, so
-/// all snakes are listed (private ones badged).
+/// all snakes are listed (private ones badged). `now` pins the release
+/// gates for every badge family, so tests never depend on the wall clock
+/// relative to Season 1 dates.
 async fn render_user_profile(
     state: &AppState,
     viewer: Option<User>,
     user: User,
     page_factory: PageFactory,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> ServerResult<Page, StatusCode> {
     let is_self = viewer.as_ref().is_some_and(|v| v.user_id == user.user_id);
     let global_score = global_ranking::get_global_player_score(&state.db, user.user_id)
@@ -118,13 +125,41 @@ async fn render_user_profile(
         .await
         .wrap_err("Failed to fetch saved games")?;
 
-    let earned_achievements = crate::customizations::achievements::earned_for_profile(
+    let earned_achievements =
+        crate::customizations::achievements::earned_for_profile(&state.db, user.user_id, now)
+            .await
+            .wrap_err("Failed to fetch profile achievements")?;
+    let challenge_clears = crate::customizations::challenges::cleared_for_profile(
         &state.db,
+        crate::customizations::challenges::production_registry(),
         user.user_id,
-        chrono::Utc::now(),
+        now,
     )
     .await
-    .wrap_err("Failed to fetch profile achievements")?;
+    .wrap_err("Failed to fetch profile challenge clears")?;
+    let moment_clears = crate::customizations::moments::cleared_for_profile(
+        &state.db,
+        crate::customizations::moments::production_registry(),
+        user.user_id,
+        now,
+    )
+    .await
+    .wrap_err("Failed to fetch profile moment clears")?;
+    let set_completions = crate::customizations::sets::completed_for_profile(
+        &state.db,
+        crate::customizations::sets::production_registry(),
+        user.user_id,
+        now,
+    )
+    .await
+    .wrap_err("Failed to fetch profile set completions")?;
+
+    let badges = profile_badges(
+        earned_achievements,
+        challenge_clears,
+        moment_clears,
+        set_completions,
+    );
 
     let name = user.public_name().to_string();
     let social_image = crate::routes::og::player_card_path(user.user_id);
@@ -158,7 +193,7 @@ async fn render_user_profile(
 
             (render_profile_rating(global_score.as_ref()))
 
-            (render_profile_achievements(user.user_id, &earned_achievements))
+            (render_profile_badges(user.user_id, &badges))
 
             section class="section" {
                 h2 { "Battlesnakes" }
@@ -279,38 +314,218 @@ fn render_profile_rating(score: Option<&GlobalPlayerScore>) -> Markup {
     }
 }
 
-/// The player's earned achievements, newest first, each linking to its
-/// share page. Renders nothing at all for a player with no earns — no
-/// heading, no empty section. The section never reads or shows game
-/// context, so an earn from a private game looks the same as any other.
-fn render_profile_achievements(
-    profile_user_id: Uuid,
-    earned: &[(
+/// One row of the combined profile badge list (DEV-2869): everything a
+/// player earned — classic achievements, cleared challenge tiers,
+/// cleared moment tiers, and completed sets — in one chronological feed.
+enum ProfileBadge<'a> {
+    Achievement(
         crate::customizations::achievements::Achievement,
         chrono::DateTime<chrono::Utc>,
-    )],
-) -> Markup {
-    if earned.is_empty() {
+    ),
+    ChallengeClear(crate::customizations::challenges::ProfileChallengeClear<'a>),
+    MomentClear(crate::customizations::moments::ProfileMomentClear<'a>),
+    SetCompletion(crate::customizations::sets::ProfileSetCompletion<'a>),
+}
+
+impl ProfileBadge<'_> {
+    /// The row's date — the list sorts newest-first on this.
+    fn earned_instant(&self) -> chrono::DateTime<chrono::Utc> {
+        match self {
+            ProfileBadge::Achievement(_, earned_at) => *earned_at,
+            ProfileBadge::ChallengeClear(clear) => clear.cleared_at,
+            ProfileBadge::MomentClear(clear) => clear.cleared_at,
+            ProfileBadge::SetCompletion(completion) => completion.completed_at,
+        }
+    }
+
+    /// A stable per-family key so same-instant rows (grant-dated
+    /// clears can share an instant) render in a deterministic order.
+    fn sort_key(&self) -> String {
+        match self {
+            ProfileBadge::Achievement(achievement, _) => {
+                format!("achievement|{}", achievement.slug())
+            }
+            ProfileBadge::ChallengeClear(clear) => {
+                format!("challenge|{}|{}", clear.def.slug, clear.tier.key())
+            }
+            ProfileBadge::MomentClear(clear) => {
+                format!("moment|{}|{}", clear.def.slug, clear.tier.key())
+            }
+            ProfileBadge::SetCompletion(completion) => {
+                format!("set|{}", completion.def.slug)
+            }
+        }
+    }
+}
+
+/// Merge the four families into one badge list, newest first with a
+/// stable tie-break.
+fn profile_badges<'a>(
+    earned: Vec<(
+        crate::customizations::achievements::Achievement,
+        chrono::DateTime<chrono::Utc>,
+    )>,
+    challenge_clears: Vec<crate::customizations::challenges::ProfileChallengeClear<'a>>,
+    moment_clears: Vec<crate::customizations::moments::ProfileMomentClear<'a>>,
+    set_completions: Vec<crate::customizations::sets::ProfileSetCompletion<'a>>,
+) -> Vec<ProfileBadge<'a>> {
+    let mut badges: Vec<ProfileBadge<'_>> = Vec::with_capacity(
+        earned.len() + challenge_clears.len() + moment_clears.len() + set_completions.len(),
+    );
+    badges.extend(
+        earned
+            .into_iter()
+            .map(|(achievement, earned_at)| ProfileBadge::Achievement(achievement, earned_at)),
+    );
+    badges.extend(
+        challenge_clears
+            .into_iter()
+            .map(ProfileBadge::ChallengeClear),
+    );
+    badges.extend(moment_clears.into_iter().map(ProfileBadge::MomentClear));
+    badges.extend(set_completions.into_iter().map(ProfileBadge::SetCompletion));
+    badges.sort_by(|a, b| {
+        b.earned_instant()
+            .cmp(&a.earned_instant())
+            .then_with(|| a.sort_key().cmp(&b.sort_key()))
+    });
+    badges
+}
+
+/// The player's earned badges — achievements, cleared challenge and
+/// moment tiers, and completed sets — newest first, each linking to
+/// its share page. Renders nothing at all for a player with no rows —
+/// no heading, no empty section. The section never reads or shows game
+/// context, so an earn from a private game looks the same as any other.
+fn render_profile_badges(profile_user_id: Uuid, badges: &[ProfileBadge<'_>]) -> Markup {
+    if badges.is_empty() {
         return html! {};
     }
     html! {
         section class="section profile-achievements" {
             h2 { "Achievements" }
             ul class="profile-achievements-list" {
-                @for (achievement, earned_at) in earned {
-                    @let def = achievement.def();
+                @for badge in badges {
                     li {
-                        a class="profile-achievement"
-                           href={"/achievements/"(achievement.slug())"/"(profile_user_id)} {
-                            span class="profile-achievement-art" aria-hidden="true" {
-                                img src=(def.head.image_url()) alt="" width="44" height="44" loading="lazy";
-                                @if let Some(tail) = def.tail {
-                                    img src=(tail.image_url()) alt="" width="44" height="44" loading="lazy";
+                        @match badge {
+                            ProfileBadge::Achievement(achievement, earned_at) => {
+                                @let def = achievement.def();
+                                a class="profile-achievement"
+                                   href={"/achievements/"(achievement.slug())"/"(profile_user_id)} {
+                                    span class="profile-achievement-art" aria-hidden="true" {
+                                        img src=(def.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                        @if let Some(tail) = def.tail {
+                                            img src=(tail.image_url()) alt="" width="44" height="44" loading="lazy";
+                                        }
+                                    }
+                                    span class="profile-achievement-copy" {
+                                        span class="profile-achievement-name" { (def.name) }
+                                        span class="profile-achievement-date" { "Unlocked " (earned_at.format("%b %-d, %Y")) }
+                                    }
                                 }
                             }
-                            span class="profile-achievement-copy" {
-                                span class="profile-achievement-name" { (def.name) }
-                                span class="profile-achievement-date" { "Unlocked " (earned_at.format("%b %-d, %Y")) }
+                            ProfileBadge::ChallengeClear(clear) => {
+                                @let def = clear.def;
+                                a class="profile-achievement"
+                                   href=(crate::routes::clear_share::challenge_clear_page_path(def.slug, clear.tier.key(), profile_user_id)) {
+                                    span class="profile-achievement-art" aria-hidden="true" {
+                                        @if let Some(reward) = def.reward {
+                                            @match clear.tier {
+                                                crate::customizations::challenges::ChallengeTier::Base => {
+                                                    img src=(reward.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                }
+                                                crate::customizations::challenges::ChallengeTier::Hard => {
+                                                    // Hard row: tail art, plus the head only
+                                                    // when no base clear row exists for this
+                                                    // (user, def) — the share pages' rule.
+                                                    @if !clear.base_clear {
+                                                        img src=(reward.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                    }
+                                                    @if let Some(tail) = reward.tail {
+                                                        img src=(tail.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                    }
+                                                }
+                                            }
+                                        } @else {
+                                            // Reward-less ladder steps: no item art, so
+                                            // a neutral tile glyph keeps rows aligned.
+                                            span class="profile-badge-tile" aria-hidden="true" { "✓" }
+                                        }
+                                    }
+                                    span class="profile-achievement-copy" {
+                                        span class="profile-achievement-name" { (def.name) }
+                                        @if def.hard.is_some() {
+                                            span class="profile-achievement-date" {
+                                                "Cleared " (clear.cleared_at.format("%b %-d, %Y"))
+                                                " · " (crate::routes::clear_share::challenge_tier_name(def, clear.tier))
+                                            }
+                                        } @else {
+                                            span class="profile-achievement-date" {
+                                                "Cleared " (clear.cleared_at.format("%b %-d, %Y"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ProfileBadge::MomentClear(clear) => {
+                                @let def = clear.def;
+                                a class="profile-achievement"
+                                   href=(crate::routes::clear_share::moment_clear_page_path(def.slug, clear.tier.key(), profile_user_id)) {
+                                    span class="profile-achievement-art" aria-hidden="true" {
+                                        @if let Some(reward) = def.reward {
+                                            @match clear.tier {
+                                                crate::customizations::moments::MomentTier::Base => {
+                                                    img src=(reward.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                }
+                                                crate::customizations::moments::MomentTier::Hard => {
+                                                    @if !clear.base_clear {
+                                                        img src=(reward.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                    }
+                                                    @if let Some(tail) = reward.tail {
+                                                        img src=(tail.image_url()) alt="" width="44" height="44" loading="lazy";
+                                                    }
+                                                }
+                                            }
+                                        } @else {
+                                            span class="profile-badge-tile" aria-hidden="true" { "✓" }
+                                        }
+                                    }
+                                    span class="profile-achievement-copy" {
+                                        span class="profile-achievement-name" { (def.name) }
+                                        @if def.hard.is_some() {
+                                            span class="profile-achievement-date" {
+                                                "Cleared " (clear.cleared_at.format("%b %-d, %Y"))
+                                                " · " (crate::routes::clear_share::moment_tier_name(def, clear.tier))
+                                            }
+                                        } @else {
+                                            span class="profile-achievement-date" {
+                                                "Cleared " (clear.cleared_at.format("%b %-d, %Y"))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ProfileBadge::SetCompletion(completion) => {
+                                @let def = completion.def;
+                                @let season_one = def.slug == crate::customizations::sets::SEASON_ONE_SLUG;
+                                a class={"profile-achievement" @if season_one { " season-complete" }}
+                                   href=(crate::routes::clear_share::set_completion_page_path(def.slug, profile_user_id)) {
+                                    span class="profile-achievement-art" aria-hidden="true" {
+                                        img src=(def.reward.head.image_url()) alt="" width="44" height="44" loading="lazy";
+                                        @if let Some(tail) = def.reward.tail {
+                                            img src=(tail.image_url()) alt="" width="44" height="44" loading="lazy";
+                                        }
+                                    }
+                                    span class="profile-achievement-copy" {
+                                        span class="profile-achievement-name" { (def.name) }
+                                        @if season_one {
+                                            // The row already prints the set's name, so the
+                                            // chip must not repeat it.
+                                            span class="profile-achievement-season" { "Season complete" }
+                                        }
+                                        span class="profile-achievement-date" { "Completed " (completion.completed_at.format("%b %-d, %Y")) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -927,6 +1142,103 @@ mod tests {
         .unwrap();
     }
 
+    /// A raw challenge clear row (DEV-2869 profile seeding).
+    /// `battlesnake_id`/`game_id` are nullable; profile rows never read
+    /// them, so NULL keeps the seed minimal.
+    async fn seed_challenge_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        challenge: &str,
+        tier: &str,
+        earned_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        sqlx::query(
+            "INSERT INTO challenge_clears (user_id, challenge, tier, earned_at)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(user_id)
+        .bind(challenge)
+        .bind(tier)
+        .bind(earned_at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A raw moment clear row (DEV-2869 profile seeding).
+    async fn seed_moment_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        moment: &str,
+        tier: &str,
+        earned_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        sqlx::query(
+            "INSERT INTO moment_clears (user_id, moment, tier, earned_at)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(user_id)
+        .bind(moment)
+        .bind(tier)
+        .bind(earned_at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A raw set completion row (DEV-2869 profile seeding).
+    async fn seed_set_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        set_slug: &str,
+        completed_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        sqlx::query(
+            "INSERT INTO set_clears (user_id, set_slug, completed_at)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(user_id)
+        .bind(set_slug)
+        .bind(completed_at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Render the whole profile page HTML at a PINNED instant — the
+    /// DEV-2869 tests must never depend on the wall clock relative to
+    /// Season 1 dates.
+    async fn render_profile_html(
+        state: &AppState,
+        user_id: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let user = crate::models::user::get_user_by_id(&state.db, user_id)
+            .await
+            .unwrap()
+            .expect("seeded user");
+        let page_factory = crate::components::page_factory::PageFactory {
+            flash: crate::components::flash::Flash {
+                message: None,
+                flash_type: None,
+            },
+            user: None,
+            path: "/users".to_string(),
+            base_url: "http://localhost:3000".to_string(),
+            unread_count: None,
+        };
+        let page = render_user_profile(state, None, user, page_factory, now)
+            .await
+            .unwrap();
+        use maud::Render as _;
+        page.render().into_string()
+    }
+
+    /// 2027-03-01 — after every Season 1 release (the same pin the
+    /// clear-share tests use as `ALL_LIVE_NOW`).
+    const ALL_LIVE_NOW: chrono::DateTime<chrono::Utc> =
+        crate::customizations::release::utc(1_803_859_200);
+
     async fn get(state: &AppState, uri: &str, cookie: Option<&str>) -> (StatusCode, String) {
         let mut builder = Request::builder().method("GET").uri(uri);
         if let Some(cookie) = cookie {
@@ -1263,10 +1575,410 @@ mod tests {
         assert!(signed_owner.1.contains("Edit Profile"));
     }
 
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_renders_clears_and_completions_with_share_links(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130501).await;
+        // Seeded deliberately out of the expected display order: the
+        // newest rows (set completions) are inserted FIRST.
+        seed_set_clear(&pool, owner, "season_1", earn_instant(2027, 2, 6, 12)).await;
+        seed_set_clear(&pool, owner, "starter_ladder", earn_instant(2027, 2, 4, 12)).await;
+        seed_moment_clear(
+            &pool,
+            owner,
+            "giant_slayer",
+            "base",
+            earn_instant(2027, 2, 3, 12),
+        )
+        .await;
+        seed_challenge_clear(
+            &pool,
+            owner,
+            "survive_box",
+            "hard",
+            earn_instant(2027, 1, 20, 12),
+        )
+        .await;
+        seed_challenge_clear(
+            &pool,
+            owner,
+            "avoid_walls",
+            "base",
+            earn_instant(2027, 1, 12, 12),
+        )
+        .await;
+        seed_challenge_clear(
+            &pool,
+            owner,
+            "survive_box",
+            "base",
+            earn_instant(2027, 1, 10, 12),
+        )
+        .await;
+        seed_earn(
+            &pool,
+            owner,
+            "first_win",
+            earn_instant(2027, 1, 5, 12),
+            None,
+            None,
+            false,
+        )
+        .await;
+        // Drift rows: an unknown slug and a tier the def doesn't define.
+        seed_challenge_clear(
+            &pool,
+            owner,
+            "mystery",
+            "base",
+            earn_instant(2027, 1, 8, 12),
+        )
+        .await;
+        seed_challenge_clear(
+            &pool,
+            owner,
+            "avoid_walls",
+            "hard",
+            earn_instant(2027, 1, 9, 12),
+        )
+        .await;
+
+        let body = render_profile_html(&state, owner, ALL_LIVE_NOW).await;
+        assert!(body.contains("<h2>Achievements</h2>"), "{body}");
+        // Every family links its share page.
+        for href in [
+            format!("/challenges/survive_box/cleared/base/{owner}"),
+            format!("/challenges/survive_box/cleared/hard/{owner}"),
+            format!("/challenges/avoid_walls/cleared/base/{owner}"),
+            format!("/moments/giant_slayer/cleared/base/{owner}"),
+            format!("/sets/starter_ladder/completed/{owner}"),
+            format!("/sets/season_1/completed/{owner}"),
+            format!("/achievements/first_win/{owner}"),
+        ] {
+            assert!(body.contains(&format!("href=\"{href}\"")), "missing {href}");
+        }
+        for name in [
+            "Survive the Box",
+            "Avoid Walls",
+            "Giant Slayer",
+            "Starter Ladder",
+        ] {
+            assert!(body.contains(name), "missing name {name}");
+        }
+        // Tier labels ride the date line only for multi-tier defs.
+        assert!(
+            body.contains("Cleared Jan 10, 2027 · Survive 500"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Cleared Jan 20, 2027 · Survive 2,000"),
+            "{body}"
+        );
+        let avoid_row = body
+            .split(&format!("/challenges/avoid_walls/cleared/base/{owner}"))
+            .nth(1)
+            .unwrap()
+            .split("</a>")
+            .next()
+            .unwrap();
+        assert!(
+            avoid_row.contains("Cleared Jan 12, 2027"),
+            "single-tier date line: {avoid_row}"
+        );
+        assert!(!avoid_row.contains(" · "), "no tier label: {avoid_row}");
+        assert!(body.contains("Cleared Jan 10, 2027"));
+        assert!(body.contains("Completed Feb 6, 2027"));
+        assert!(body.contains("Completed Feb 4, 2027"));
+        // The hard survive_box row renders tail art only (a base row
+        // exists — the share pages' head-credit rule).
+        let hard_row = body
+            .split(&format!("/challenges/survive_box/cleared/hard/{owner}"))
+            .nth(1)
+            .unwrap()
+            .split("</a>")
+            .next()
+            .unwrap();
+        let survive_head = crate::customizations::Head::SurviveBox.image_url();
+        let survive_tail = crate::customizations::Tail::SurviveBox.image_url();
+        assert_eq!(hard_row.matches("<img").count(), 1, "{hard_row}");
+        assert_eq!(hard_row.matches(&survive_head).count(), 0, "{hard_row}");
+        assert_eq!(hard_row.matches(&survive_tail).count(), 1, "{hard_row}");
+        // The base row renders head art only.
+        let base_row = body
+            .split(&format!("/challenges/survive_box/cleared/base/{owner}"))
+            .nth(1)
+            .unwrap()
+            .split("</a>")
+            .next()
+            .unwrap();
+        assert_eq!(base_row.matches("<img").count(), 1, "{base_row}");
+        assert_eq!(base_row.matches(&survive_head).count(), 1, "{base_row}");
+        // Reward-less ladder steps: the neutral tile, no item art.
+        assert!(avoid_row.contains("profile-badge-tile"), "{avoid_row}");
+        assert_eq!(avoid_row.matches("<img").count(), 0, "{avoid_row}");
+        // Drift rows appear nowhere: the unknown slug, and the hard
+        // tier for a def that doesn't define one.
+        assert!(!body.contains("mystery"), "{body}");
+        assert!(
+            !body.contains(&format!("/challenges/avoid_walls/cleared/hard/{owner}")),
+            "tier the def doesn't define is skipped: {body}"
+        );
+        // The Season One completion badge is set apart — and ONLY the
+        // Season One row: the starter_ladder row is plain, and each
+        // season marker appears exactly once in the body.
+        assert!(
+            body.contains("class=\"profile-achievement season-complete\""),
+            "{body}"
+        );
+        let starter_row = body
+            .split(&format!("/sets/starter_ladder/completed/{owner}"))
+            .nth(1)
+            .unwrap()
+            .split("</a>")
+            .next()
+            .unwrap();
+        assert!(!starter_row.contains("Season complete"), "{starter_row}");
+        assert_eq!(
+            body.matches("season-complete").count(),
+            1,
+            "only the Season One row carries the class: {body}"
+        );
+        assert_eq!(
+            body.matches("Season complete").count(),
+            1,
+            "only the Season One row carries the chip: {body}"
+        );
+        // Newest first across families: the rows appear in this byte
+        // order (set completion > moment clear > challenge hard >
+        // achievement), proving the merged sort.
+        let position = |needle: &str| body.find(needle).expect(needle);
+        let season_one = position(&format!("/sets/season_1/completed/{owner}"));
+        let moment = position(&format!("/moments/giant_slayer/cleared/base/{owner}"));
+        let hard = position(&format!("/challenges/survive_box/cleared/hard/{owner}"));
+        let achievement = position(&format!("/achievements/first_win/{owner}"));
+        assert!(season_one < moment, "set completion is newest");
+        assert!(moment < hard, "moment clear beats challenge hard");
+        assert!(hard < achievement, "achievement is oldest");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_badges_hidden_before_release_needle_sweep(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130601).await;
+        // Base+hard clears for EVERY production challenge and moment
+        // def, plus both set completions, dated mid-January — plus one
+        // LIVE earn as the sweep's positive control.
+        for def in crate::customizations::challenges::production_registry() {
+            seed_challenge_clear(
+                &pool,
+                owner,
+                def.slug,
+                "base",
+                earn_instant(2027, 1, 15, 12),
+            )
+            .await;
+            if def.hard.is_some() {
+                seed_challenge_clear(
+                    &pool,
+                    owner,
+                    def.slug,
+                    "hard",
+                    earn_instant(2027, 1, 16, 12),
+                )
+                .await;
+            }
+        }
+        for def in crate::customizations::moments::production_registry() {
+            seed_moment_clear(
+                &pool,
+                owner,
+                def.slug,
+                "base",
+                earn_instant(2027, 1, 15, 12),
+            )
+            .await;
+            if def.hard.is_some() {
+                seed_moment_clear(
+                    &pool,
+                    owner,
+                    def.slug,
+                    "hard",
+                    earn_instant(2027, 1, 16, 12),
+                )
+                .await;
+            }
+        }
+        for def in crate::customizations::sets::production_registry() {
+            seed_set_clear(&pool, owner, def.slug, earn_instant(2027, 1, 15, 12)).await;
+        }
+        seed_earn(
+            &pool,
+            owner,
+            "first_win",
+            earn_instant(2027, 1, 15, 12),
+            None,
+            None,
+            false,
+        )
+        .await;
+
+        let now = crate::customizations::season1::RELEASE_JAN_01 - chrono::Duration::hours(1);
+        let body = render_profile_html(&state, owner, now).await;
+        // Positive control: the sweep can't pass vacuously.
+        assert!(body.contains(&format!("href=\"/achievements/first_win/{owner}\"")));
+        for needle in crate::routes::test_support::unreleased_needles(now) {
+            assert!(!body.contains(&needle), "leaked needle: {needle}");
+        }
+        assert!(!body.contains("/challenges/"), "{body}");
+        assert!(!body.contains("/moments/"), "{body}");
+        assert!(!body.contains("/sets/"), "{body}");
+        assert!(!body.contains("Season complete"), "{body}");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_badges_needle_sweep_mid_season(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130701).await;
+        for def in crate::customizations::challenges::production_registry() {
+            seed_challenge_clear(
+                &pool,
+                owner,
+                def.slug,
+                "base",
+                earn_instant(2027, 1, 15, 12),
+            )
+            .await;
+            if def.hard.is_some() {
+                seed_challenge_clear(
+                    &pool,
+                    owner,
+                    def.slug,
+                    "hard",
+                    earn_instant(2027, 1, 16, 12),
+                )
+                .await;
+            }
+        }
+        for def in crate::customizations::moments::production_registry() {
+            seed_moment_clear(
+                &pool,
+                owner,
+                def.slug,
+                "base",
+                earn_instant(2027, 1, 15, 12),
+            )
+            .await;
+            if def.hard.is_some() {
+                seed_moment_clear(
+                    &pool,
+                    owner,
+                    def.slug,
+                    "hard",
+                    earn_instant(2027, 1, 16, 12),
+                )
+                .await;
+            }
+        }
+        for def in crate::customizations::sets::production_registry() {
+            seed_set_clear(&pool, owner, def.slug, earn_instant(2027, 1, 15, 12)).await;
+        }
+
+        // Jan 15 + 1h: survive_box/avoid_walls/starter_ladder (Jan 1),
+        // giant_slayer (Jan 8) and max_snake (Jan 15 exactly) are live;
+        // corners_frame (Jan 29), clean_sweep (Jan 22), double_kill and
+        // season_1 (Feb 5) are not.
+        let now = crate::customizations::season1::RELEASE_JAN_15 + chrono::Duration::hours(1);
+        let body = render_profile_html(&state, owner, now).await;
+        for href in [
+            format!("/challenges/survive_box/cleared/base/{owner}"),
+            format!("/challenges/avoid_walls/cleared/base/{owner}"),
+            format!("/challenges/max_snake/cleared/base/{owner}"),
+            format!("/moments/giant_slayer/cleared/base/{owner}"),
+            format!("/sets/starter_ladder/completed/{owner}"),
+        ] {
+            assert!(body.contains(&format!("href=\"{href}\"")), "missing {href}");
+        }
+        for needle in crate::routes::test_support::unreleased_needles(now) {
+            assert!(!body.contains(&needle), "leaked needle: {needle}");
+        }
+        // The seeded season_1 set_clears row stays hidden until the set's
+        // own release (Feb 5) — no href, no chip.
+        assert!(
+            !body.contains(&format!("/sets/season_1/completed/{owner}")),
+            "{body}"
+        );
+        assert!(!body.contains("Season complete"), "{body}");
+        assert!(!body.contains(&format!("/challenges/corners_frame/cleared/base/{owner}")));
+        assert!(!body.contains(&format!("/moments/clean_sweep/cleared/base/{owner}")));
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn season_one_badge_requires_set_clear_row(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130801).await;
+        // All six season_1 member base clears, but NO season_1
+        // set_clears row: the completion badge must not appear.
+        for slug in [
+            "survive_box",
+            "max_snake",
+            "corners_frame",
+            "giant_slayer",
+            "clean_sweep",
+            "double_kill",
+        ] {
+            seed_challenge_or_moment_clear(&pool, owner, slug, earn_instant(2027, 1, 20, 12)).await;
+        }
+        let body = render_profile_html(&state, owner, ALL_LIVE_NOW).await;
+        assert!(
+            !body.contains(&format!("/sets/season_1/completed/{owner}")),
+            "{body}"
+        );
+        assert!(!body.contains("Season complete"), "{body}");
+        assert!(
+            !body.contains("class=\"profile-achievement season-complete\""),
+            "{body}"
+        );
+
+        // Insert the set_clears row: the badge, chip, and link appear.
+        seed_set_clear(&pool, owner, "season_1", earn_instant(2027, 2, 6, 12)).await;
+        let body = render_profile_html(&state, owner, ALL_LIVE_NOW).await;
+        assert!(
+            body.contains(&format!("/sets/season_1/completed/{owner}")),
+            "{body}"
+        );
+        assert!(body.contains("Season complete"), "{body}");
+        assert!(
+            body.contains("class=\"profile-achievement season-complete\""),
+            "{body}"
+        );
+    }
+
+    /// Seed a season_1 member's base clear in the family the slug
+    /// belongs to (three challenges, three moments).
+    async fn seed_challenge_or_moment_clear(
+        pool: &PgPool,
+        user_id: Uuid,
+        slug: &str,
+        earned_at: chrono::DateTime<chrono::Utc>,
+    ) {
+        if crate::customizations::challenges::production_registry()
+            .iter()
+            .any(|def| def.slug == slug)
+        {
+            seed_challenge_clear(pool, user_id, slug, "base", earned_at).await;
+        } else {
+            seed_moment_clear(pool, user_id, slug, "base", earned_at).await;
+        }
+    }
+
     #[test]
     fn profile_achievements_render_nothing_for_no_earns() {
         assert!(
-            render_profile_achievements(Uuid::nil(), &[])
+            render_profile_badges(Uuid::nil(), &[])
                 .into_string()
                 .trim()
                 .is_empty()
@@ -1277,9 +1989,9 @@ mod tests {
     fn profile_achievements_render_link_art_and_date() {
         let user_id = Uuid::from_u128(0x2123);
         let earned_at = earn_instant(2026, 11, 2, 12);
-        let html = render_profile_achievements(
+        let html = render_profile_badges(
             user_id,
-            &[(
+            &[ProfileBadge::Achievement(
                 crate::customizations::achievements::Achievement::FirstWin,
                 earned_at,
             )],
@@ -1294,9 +2006,9 @@ mod tests {
 
     #[test]
     fn profile_achievements_render_tail_art_when_defined() {
-        let html = render_profile_achievements(
+        let html = render_profile_badges(
             Uuid::nil(),
-            &[(
+            &[ProfileBadge::Achievement(
                 crate::customizations::achievements::Achievement::CrowdPleaser,
                 earn_instant(2026, 10, 20, 0),
             )],
