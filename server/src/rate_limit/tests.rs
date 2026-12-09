@@ -371,7 +371,7 @@ async fn drain_bucket(
     headers: impl Fn(usize) -> Vec<(&'static str, String)>,
 ) -> axum::response::Response {
     let started = Instant::now();
-    for admitted in 0..per_minute * 20 {
+    for admitted in 0..per_minute * 3 {
         let owned = headers(admitted);
         let borrowed: Vec<(&'static str, &str)> =
             owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -386,7 +386,7 @@ async fn drain_bucket(
             return response;
         }
     }
-    panic!("no 429 after {} requests to {path}", per_minute * 20);
+    panic!("no 429 after {} requests to {path}", per_minute * 3);
 }
 
 /// Sends until the first 429 (capped at 1000) and returns how many were
@@ -410,16 +410,12 @@ async fn send_until_429(
 async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
-    // Leaderboard entry tier (20/min): keying, not a particular tier, is
-    // what this test is about.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
+    // A frames 404 is the cheapest limited request: fast requests keep the
+    // drain well ahead of the bucket's refill.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
     // Rotating the client-supplied part of the header changes nothing: one
     // bucket, keyed on the entry the load balancer appended.
-    let response = drain_bucket(&app, &path, 20, |i| {
+    let response = drain_bucket(&app, &path, 60, |i| {
         vec![(
             "x-forwarded-for",
             format!("10.0.{}.{}, {}", i / 250, i % 250, from("203.0.113.7")),
@@ -590,16 +586,12 @@ async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
         crate::models::session::SESSION_COOKIE_NAME,
         signed_session_cookie(&state, session_id)
     );
-    // Leaderboard entry tier (100/min per account). Exact per-tier budgets
-    // are covered by the unit tests above.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
+    // A frames 404 is the cheapest limited request (replay tier). Exact
+    // per-tier budgets are covered by the unit tests above.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
     // A different IP each time: the account is the key. Per-IP keying would
-    // give each of the 200 IPs its own 20 and never reach a 429 this soon.
-    drain_bucket(&app, &path, 100, |i| {
+    // give each of the 200 IPs its own 60 and never reach a 429 this soon.
+    drain_bucket(&app, &path, 300, |i| {
         vec![
             ("x-forwarded-for", from(&format!("198.51.100.{}", i % 200))),
             ("cookie", cookie.clone()),
@@ -631,15 +623,11 @@ async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     .unwrap();
     let bearer = format!("Bearer {}", token.secret);
     let client = from("198.51.100.77");
-    // Leaderboard entry tier (100/min per account). Exact per-tier budgets
-    // are covered by the unit tests above.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    // 100, not the anonymous 20: the token's account is the key.
-    drain_bucket(&app, &path, 100, |_| {
+    // A frames 404 is the cheapest limited request (replay tier). Exact
+    // per-tier budgets are covered by the unit tests above.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    // 300, not the anonymous 60: the token's account is the key.
+    drain_bucket(&app, &path, 300, |_| {
         vec![
             ("x-forwarded-for", client.clone()),
             ("authorization", bearer.clone()),
@@ -663,16 +651,12 @@ async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
         signed_session_cookie(&state, anonymous_session)
     );
     let client = from("198.51.100.88");
-    // Leaderboard entry tier (20/min): keying, not a particular tier, is
-    // what this test is about.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
+    // A frames 404 is the cheapest limited request: fast requests keep the
+    // drain well ahead of the bucket's refill.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
     // Fresh fake tokens and a session with no user don't buy new buckets:
-    // all of them share the IP's anonymous 20.
-    drain_bucket(&app, &path, 20, |i| {
+    // all of them share the IP's anonymous 60.
+    drain_bucket(&app, &path, 60, |i| {
         if i % 2 == 0 {
             vec![
                 ("x-forwarded-for", client.clone()),
@@ -855,13 +839,9 @@ async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
     .unwrap();
     tx.commit().await.unwrap();
     let bearer = format!("Bearer {}", token.secret);
-    // The normal account budget (leaderboard entry tier, 100 per account).
-    let entry = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    drain_bucket(&app, &entry, 100, |_| {
+    // The normal account budget (replay tier, 300 per account).
+    let entry = format!("/api/games/{}/frames", Uuid::new_v4());
+    drain_bucket(&app, &entry, 300, |_| {
         vec![
             ("x-forwarded-for", from("198.51.100.99")),
             ("authorization", bearer.clone()),
