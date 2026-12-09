@@ -111,6 +111,12 @@ pub async fn lookup_by_usernames(
     pool: &PgPool,
     usernames: &[String],
 ) -> cja::Result<Vec<DiscordLinkLookupEntry>> {
+    // Case-fold the INPUT side here, not just the DB column: the contract is
+    // case-insensitive on both sides, and a caller must not have to know the
+    // SQL lowercases only `u.username`. Caught by the in-file test on the
+    // first CI run that ever completed (PR #439 review r3) — mixed-case
+    // input silently matched nothing.
+    let usernames: Vec<String> = usernames.iter().map(|u| u.to_lowercase()).collect();
     sqlx::query_as!(
         DiscordLinkLookupEntry,
         r#"
@@ -120,7 +126,7 @@ pub async fn lookup_by_usernames(
         WHERE LOWER(u.username) = ANY($1::text[])
         ORDER BY u.username
         "#,
-        usernames
+        &usernames
     )
     .fetch_all(pool)
     .await
