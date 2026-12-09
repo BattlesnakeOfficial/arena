@@ -17,6 +17,9 @@ the single 1-vCPU instance on 2026-12-07/08.
   with and without the `/api` prefix and on the engine host, plus the site page
   `/leaderboards/{id}/entries/{entry_id}`.
 - Exempt routes: `/health`, `/healthz/*`, `/assets/*`, `/brand/*`, `/favicon.ico`, `/robots.txt`.
+- Exempt accounts: admins (`users.is_admin`) signed in or on a personal API token are not limited,
+  so the operators can load-test and bulk-export. A token an admin granted to an OAuth client is
+  still limited. Admin status is cached with the identity for up to 60s.
 - Each limit is a token bucket: a client can burst up to the per-minute number, and the bucket
   refills steadily over the minute. A refused request spends no token.
 - A client over a limit gets `429` with `Retry-After` in seconds. The replay-socket cap answers

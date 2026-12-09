@@ -11,6 +11,11 @@
 //! * Replay sockets also hold a concurrency slot for the socket's whole
 //!   lifetime ([`ReplaySlot`], moved into the upgrade task by the handler).
 //! * Over a limit: `429 Too Many Requests` with `Retry-After`.
+//! * Admin accounts (`users.is_admin`) are not limited at all, whether
+//!   signed in or on a personal API token, so the operators can load-test
+//!   and bulk-export. A token an admin granted to an OAuth client stays
+//!   limited: the exemption is for admins themselves, not third-party apps
+//!   acting for them.
 //!
 //! Counters are process-local. That is correct only because prod runs a
 //! single instance (min = max = 1); more instances would multiply every
@@ -222,8 +227,16 @@ enum Credential {
     Token([u8; 32]),
 }
 
+/// The account a credential resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Account {
+    user_id: Uuid,
+    /// Admin acting directly (session or personal token): skips limits.
+    exempt: bool,
+}
+
 /// Credential -> (account it resolved to, when it was looked up).
-type IdentityCache = HashMap<Credential, (Option<Uuid>, Instant)>;
+type IdentityCache = HashMap<Credential, (Option<Account>, Instant)>;
 
 /// The in-memory limiter. Cheap to clone; clones share counters.
 #[derive(Clone, Default)]
@@ -307,7 +320,7 @@ impl RateLimiter {
         }))))
     }
 
-    fn cached_identity(&self, credential: Credential, now: Instant) -> Option<Option<Uuid>> {
+    fn cached_identity(&self, credential: Credential, now: Instant) -> Option<Option<Account>> {
         let identities = lock(&self.identities);
         identities
             .get(&credential)
@@ -315,7 +328,7 @@ impl RateLimiter {
             .map(|(user, _)| *user)
     }
 
-    fn cache_identity(&self, credential: Credential, user: Option<Uuid>, now: Instant) {
+    fn cache_identity(&self, credential: Credential, user: Option<Account>, now: Instant) {
         let mut identities = lock(&self.identities);
         if identities.len() >= IDENTITY_CACHE_MAX {
             identities.clear();
@@ -333,7 +346,7 @@ impl RateLimiter {
 /// The account behind the request's API token or session cookie, if any.
 /// Lookups are cached for [`IDENTITY_TTL`]. Invalid credentials and lookup
 /// errors fall back to anonymous (IP-keyed) limits.
-async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -> Option<Uuid> {
+async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -> Option<Account> {
     let now = Instant::now();
     let limiter = &state.rate_limiter;
 
@@ -343,8 +356,8 @@ async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -
         if let Some(user) = limiter.cached_identity(credential, now) {
             return user;
         }
-        let user = match crate::models::api_token::authenticate_token(&state.db, token).await {
-            Ok(auth) => auth.map(|auth| auth.user_id),
+        let user = match token_account(state, token).await {
+            Ok(user) => user,
             Err(error) => {
                 tracing::warn!("Rate limit token lookup failed: {error:#}");
                 return None;
@@ -365,7 +378,10 @@ async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -
         return user;
     }
     let user = match crate::models::session::get_session_with_user(&state.db, session_id).await {
-        Ok(found) => found.and_then(|(_, user)| user).map(|user| user.user_id),
+        Ok(found) => found.and_then(|(_, user)| user).map(|user| Account {
+            user_id: user.user_id,
+            exempt: user.is_admin,
+        }),
         Err(error) => {
             tracing::warn!("Rate limit session lookup failed: {error:#}");
             return None;
@@ -373,6 +389,23 @@ async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -
     };
     limiter.cache_identity(credential, user, now);
     user
+}
+
+/// The account behind an API token. Only a personal token (no OAuth
+/// client) of an admin is exempt, which costs one user lookup per
+/// identity-cache miss.
+async fn token_account(state: &AppState, token: &str) -> cja::Result<Option<Account>> {
+    let Some(auth) = crate::models::api_token::authenticate_token(&state.db, token).await? else {
+        return Ok(None);
+    };
+    let exempt = auth.oauth_client_id.is_none()
+        && crate::models::user::get_user_by_id(&state.db, auth.user_id)
+            .await?
+            .is_some_and(|user| user.is_admin);
+    Ok(Some(Account {
+        user_id: auth.user_id,
+        exempt,
+    }))
 }
 
 /// The middleware. Layered onto every host router in `routes::routes`.
@@ -390,7 +423,10 @@ pub async fn enforce(State(state): State<AppState>, request: Request, next: Next
 
     let (mut parts, body) = request.into_parts();
     let key = match account_for(&state, &mut parts).await {
-        Some(user_id) => Some(ClientKey::Account(user_id)),
+        Some(Account { exempt: true, .. }) => {
+            return next.run(Request::from_parts(parts, body)).await;
+        }
+        Some(Account { user_id, .. }) => Some(ClientKey::Account(user_id)),
         None => {
             client_ip(&parts.headers, state.config.rate_limit_trusted_proxy_hops).map(ClientKey::Ip)
         }
