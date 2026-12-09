@@ -198,9 +198,10 @@ struct CacheState {
 }
 
 /// Byte-bounded FIFO cache of decoded archive objects keyed by arena
-/// `game_id`. No TTL: entries are immutable terminal games, and all mutable
-/// serve-time state (authors, suppressed shouts) is applied outside the
-/// cache.
+/// `game_id`. No TTL: entries are immutable terminal games (failed rows
+/// are never cached — DEV-3002 — because a re-archive can overwrite their
+/// object at the same key), and all mutable serve-time state (authors,
+/// suppressed shouts) is applied outside the cache.
 pub struct ArchiveCache {
     max_bytes: usize,
     state: std::sync::Mutex<CacheState>,
@@ -393,6 +394,24 @@ impl ArchiveReader {
         self.cache
             .insert(game_id, gcs_path, archived.clone(), weight);
         Ok(archived)
+    }
+
+    /// Load one game's decoded archive WITHOUT consulting or populating
+    /// the cache — the FAILED-row rule (DEV-3002). A failed native
+    /// game's object can be a partial prefix that a later re-archive
+    /// overwrites at the SAME deterministic key, and the cache cannot
+    /// tell same-path bytes apart, so a failed-era fetch must never seed
+    /// an entry; the finished-era load then re-fetches the complete
+    /// object. Fetch timeout, decode slot, and data-loss logging are
+    /// identical to [`ArchiveReader::load`].
+    pub async fn load_uncached(
+        &self,
+        game_id: Uuid,
+        gcs_path: &str,
+        kind: ArchiveRowKind,
+    ) -> Result<Arc<ArchivedGame>, LoadArchiveError> {
+        let archived = self.fetch_and_decode(game_id, gcs_path, kind).await?;
+        Ok(Arc::new(archived))
     }
 
     async fn fetch_and_decode(
@@ -934,6 +953,58 @@ mod tests {
         // ...but it cannot poison the cache for the new path.
         let served = r.load(id, "new", ArchiveRowKind::Play).await.unwrap();
         assert_eq!(served.parse_game().unwrap().width as i64, new_w);
+    }
+
+    /// DEV-3002: failed rows load uncached. A failed native game's
+    /// object can be a partial prefix that a later re-archive
+    /// overwrites at the SAME key, and the cache cannot tell
+    /// same-path bytes apart — so a failed-era fetch must never seed
+    /// an entry, and the finished-era load fetches fresh bytes.
+    #[tokio::test]
+    async fn uncached_load_never_seeds_the_cache() {
+        let store = Arc::new(InMemoryObjectStore::default());
+        let id = Uuid::new_v4();
+        // Two objects whose headers differ in a visible way (Width): the
+        // failed-era prefix and the finished-era complete object, at the
+        // SAME key (native_gcs_path is deterministic across re-archives).
+        let failed_era = fx::v1_archive("eeeeeeee-5555-5555-5555-555555555555");
+        let finished_era = {
+            let json = zstd::decode_all(failed_era.as_slice()).unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            value["game"]["Width"] = serde_json::json!(19);
+            let text = serde_json::to_vec(&value).unwrap();
+            zstd::stream::encode_all(text.as_slice(), 3).unwrap()
+        };
+        let width_of = |bytes: &[u8]| {
+            let json = zstd::decode_all(bytes).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            value["game"]["Width"].as_i64().unwrap()
+        };
+        let (failed_w, finished_w) = (width_of(&failed_era), width_of(&finished_era));
+        assert_ne!(failed_w, finished_w);
+        store.put("same", failed_era).await.unwrap();
+
+        let r = reader(store.clone(), DEFAULT_ARCHIVE_CACHE_MAX_BYTES);
+        // The failed row: serves the object that exists right now...
+        let served = r
+            .load_uncached(id, "same", ArchiveRowKind::Play)
+            .await
+            .unwrap();
+        assert_eq!(served.parse_game().unwrap().width as i64, failed_w);
+        // ...and seeds nothing — that is the whole rule.
+        assert!(!r.cached(id), "a failed-era fetch is never cached");
+
+        // The re-archive overwrites the same key with the complete object.
+        store.put("same", finished_era).await.unwrap();
+
+        // The finished row: the cached load cannot hit a failed-era entry
+        // (there is none) and re-fetches the new bytes.
+        let served = r.load(id, "same", ArchiveRowKind::Play).await.unwrap();
+        assert_eq!(served.parse_game().unwrap().width as i64, finished_w);
+        assert_eq!(store.get_count(), 2, "the finished load re-fetched");
+        // And from here the entry is a normal cache hit.
+        r.load(id, "same", ArchiveRowKind::Play).await.unwrap();
+        assert_eq!(store.get_count(), 2, "the finished entry is now a hit");
     }
 
     #[tokio::test]

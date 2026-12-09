@@ -78,19 +78,33 @@ still in place.)
   and the `/games/{id}` page. All four accept either an arena `game_id` or
   a Play game id (`games.engine_game_id`).
 - Decoded archives are cached in-process as raw JSON text, bounded by
-  `ARCHIVE_CACHE_MAX_BYTES` (default 64 MiB; 0 disables caching). Same-game
-  loads singleflight; decompression and page parsing run on the blocking
-  pool under a 2-permit semaphore.
+  `ARCHIVE_CACHE_MAX_BYTES` (default 64 MiB; 0 disables caching). Failed
+  rows are never cached (DEV-3002): a failed game's object can be a
+  partial prefix that a later re-archive overwrites at the same
+  deterministic key, and the cache cannot distinguish same-path bytes —
+  so failed rows fetch on every load, and every other archive-served row
+  caches as before. Same-game loads singleflight; decompression and page
+  parsing run on the blocking pool under a 2-permit semaphore.
 
 ## Serving rule
 
-A row serves from the archive iff it has `gcs_path` set, is terminal
-(`finished`/`failed`), and has no renderable frame in `turns`
-(`models::turn::has_frames`). Live games always take the DB/live path; the
-`turns` probe only runs for archived-looking terminal rows. All 5.6M prod
-stub rows were verified `finished` on 2026-10-31 (the only writer of
-`engine_game_id` hardcodes that status). A hypothetical non-terminal stub
-takes the DB path and serves `{Game, LastFrame: null}` — never a silent 404.
+A row serves from the archive iff it has `gcs_path` set and is terminal
+(`finished`/`failed`) — archive-first (DEV-3002), regardless of whether
+`turns` still has frames: a finished native game serves from its object
+as soon as the backup job records the pointer (~1h after finish), not
+only after the 30-day turn prune. Live games always take the DB/live
+path. All 5.6M prod stub rows were verified `finished` on 2026-10-31
+(the only writer of `engine_game_id` hardcodes that status). A
+hypothetical non-terminal stub takes the DB path and serves
+`{Game, LastFrame: null}` — never a silent 404.
+
+Accepted edges: a failed game whose object is a partial prefix (the
+sweeper race — archived mid-run, straggler turns after) serves that
+prefix for up to the 30-day retention window, self-healed by the
+prune's pointer clear + re-archive (and its loads are uncached, so the
+moment the re-archive lands every viewer fetches the complete object);
+and a GCS read failure or missing object now fails replays for every
+archived terminal game — see Failure semantics below.
 
 ## Row-decides rule
 
@@ -113,11 +127,18 @@ The `games` row — never the object — decides how `Game` is served:
 - Storage error, timeout (10 s fetch cap), or corrupt/oversized object
   (64 MiB caps before and after decompression): 500; nothing partial is
   cached. The websocket uses its usual error-event-then-close behavior.
+- Since DEV-3002 a GCS read failure or missing object fails replays for
+  EVERY archived terminal game (not only pruned ones); the `turns` rows
+  in Postgres are a revert-time rollback copy, not a runtime fallback —
+  recovery is a code revert or an object restore.
 
 ## Turn retention (pruning, DEV-1981)
 
 `turns`/`snake_turns` rows for archived native games are deleted after a
-retention window, once the archive object's CONTENT is confirmed. Env
+retention window, once the archive object's CONTENT is confirmed. Replay
+serving no longer depends on prune state (DEV-3002): the prune is the
+content-confirmed deletion of the redundant `turns` copy, not the switch
+that moves serving onto the archive. Env
 `ARENA_TURN_RETENTION_DAYS` (default 30, clamped ≥ 1; large values
 effectively disable pruning).
 

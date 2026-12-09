@@ -172,12 +172,14 @@ fn download_filename(game_id: Uuid, turn: i32, snake_name: &str) -> String {
     format!("{game_id}-turn-{turn}-{slug}.json")
 }
 
-/// DEV-1981: a pruned native game has no `turns` rows, so its
-/// move-request frame comes from the archive. Native rows only, resolved
-/// by their arena `game_id`: imported Play stubs carry `gcs_path` but
-/// Play-shaped frames (never raw-parsed into `EngineGameFrame`), and
-/// legacy Play ids resolve a different row — both keep today's 404.
-/// Caller has already established the game is terminal.
+/// DEV-1981 + DEV-3002: an archive-served terminal native game whose DB
+/// turn lookup missed (pruned rows, or a turn with no frame) takes its
+/// move-request frame from the archive; a turn beyond the archive still
+/// 404s identically. Native rows only, resolved by their arena
+/// `game_id`: imported Play stubs carry `gcs_path` but Play-shaped frames
+/// (never raw-parsed into `EngineGameFrame`), and legacy Play ids resolve
+/// a different row — both keep today's 404. Caller has already
+/// established the game is terminal.
 async fn archived_turn_frame(
     state: &AppState,
     game_id: Uuid,
@@ -195,7 +197,7 @@ async fn archived_turn_frame(
     if record.engine_game_id.is_some() || record.game.game_id != game_id {
         return Ok(None);
     }
-    if !crate::routes::game::api::serves_from_archive(&state.db, &record).await? {
+    if !crate::routes::game::api::serves_from_archive(&record) {
         return Ok(None);
     }
     let archived = crate::routes::game::api::load_archived_for_http(state, &record).await?;

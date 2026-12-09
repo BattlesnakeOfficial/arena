@@ -25,7 +25,7 @@ use crate::{
         GameRow, GameStatus, GameType, get_game_by_id, get_game_row_by_any_id, get_game_source,
     },
     models::game_battlesnake::get_battlesnakes_by_game_id,
-    models::turn::{get_latest_frame, get_turn_frames_page, get_turns_by_game_id, has_frames},
+    models::turn::{get_latest_frame, get_turn_frames_page, get_turns_by_game_id},
     state::AppState,
 };
 
@@ -270,17 +270,45 @@ pub(crate) fn archive_row_kind(record: &GameRow) -> ArchiveRowKind {
     }
 }
 
-/// True when this game's frames must come from the archive: the row has an
-/// archive pointer, is terminal, and has no renderable frame in `turns`
-/// (imported Play stubs, or pruned native games — DEV-1981). The status
-/// guard keeps live games (waiting/running) on the DB path and the live
-/// websocket even if they carry a stale `gcs_path`. The `turns` probe runs
-/// only for archived-looking rows, so live games pay nothing.
-pub(crate) async fn serves_from_archive(db: &sqlx::PgPool, record: &GameRow) -> cja::Result<bool> {
-    if record.gcs_path.is_none() || !record.game.status.is_terminal() {
-        return Ok(false);
+/// True when this game's frames come from the archive: the row is
+/// terminal and has an archive pointer. Archive-first (DEV-3002): a
+/// finished native game serves from its object as soon as
+/// `NativeGameBackupJob` records it (~1h after finish), not only after
+/// the 30-day turn prune (DEV-1981) — replay reads move off Postgres
+/// onto GCS while the `turns` rows stay in place as the rollback copy
+/// until the prune confirms the object. Failed rows serve from the
+/// archive too, but load uncached — see [`load_archive_for_row`]. The
+/// status guard keeps live games (waiting/running) on the DB path and
+/// the live websocket even if they carry a stale `gcs_path`. Pure row
+/// check: no DB round trip.
+pub(crate) fn serves_from_archive(record: &GameRow) -> bool {
+    record.gcs_path.is_some() && record.game.status.is_terminal()
+}
+
+/// Load a row's archived game with the DEV-3002 cache rule: FAILED rows
+/// load uncached, every other row through the cache. A failed native
+/// game's object can be a partial prefix (the sweeper race) that a later
+/// re-archive overwrites at the SAME deterministic key
+/// (`native_backup::native_gcs_path`), and the cache cannot distinguish
+/// same-path bytes — so a failed-era fetch must never seed an entry that
+/// outlives the object it read. Finished rows are safe to cache:
+/// `mark_game_finished_tx` clears the pointers on any failed→finished
+/// transition, so a finished row's `gcs_path` can only name the complete
+/// re-archive, and a pruned game's object is never rewritten (DEV-2178).
+/// Error mapping stays with the callers (HTTP 404/500, the WS error
+/// events, the shout job's retry, clips' eyre).
+pub(crate) async fn load_archive_for_row(
+    state: &AppState,
+    record: &GameRow,
+) -> Result<std::sync::Arc<ArchivedGame>, LoadArchiveError> {
+    let path = record.gcs_path.clone().unwrap_or_default();
+    let kind = archive_row_kind(record);
+    let game_id = record.game.game_id;
+    if matches!(record.game.status, GameStatus::Failed) {
+        state.archive.load_uncached(game_id, &path, kind).await
+    } else {
+        state.archive.load(game_id, &path, kind).await
     }
-    Ok(!has_frames(db, record.game.game_id).await?)
 }
 
 /// Load the archived game for an HTTP endpoint: missing object → 404
@@ -289,14 +317,9 @@ pub(crate) async fn load_archived_for_http(
     state: &AppState,
     record: &GameRow,
 ) -> ServerResult<std::sync::Arc<ArchivedGame>, StatusCode> {
-    let path = record.gcs_path.clone().unwrap_or_default();
-    match state
-        .archive
-        .load(record.game.game_id, &path, archive_row_kind(record))
-        .await
-    {
+    match load_archive_for_row(state, record).await {
         Ok(archived) => Ok(archived),
-        Err(LoadArchiveError::ObjectMissing { .. }) => Err(crate::errors::ServerError(
+        Err(LoadArchiveError::ObjectMissing { path }) => Err(crate::errors::ServerError(
             color_eyre::eyre::eyre!(
                 "Archive object missing for game {}: {path}",
                 record.game.game_id
@@ -400,14 +423,14 @@ fn board_viewer_game_from_archived(
 
 /// The engine-API `Game` object for a resolved row: the archived engine
 /// header for archived Play rows, the arena row (plus its source)
-/// otherwise — native pruned games included. Single construction site
-/// shared by `get_game_info` and the `game_end` websocket payload, so the
-/// two can never drift apart.
+/// otherwise — native archive-served games included (DEV-3002). Single
+/// construction site shared by `get_game_info` and the `game_end`
+/// websocket payload, so the two can never drift apart.
 async fn board_viewer_game_for_record(
     state: &AppState,
     record: &GameRow,
 ) -> ServerResult<BoardViewerGame, StatusCode> {
-    if serves_from_archive(&state.db, record).await? && record.engine_game_id.is_some() {
+    if serves_from_archive(record) && record.engine_game_id.is_some() {
         let archived = load_archived_for_http(state, record).await?;
         let engine_game = archived
             .parse_game()
@@ -458,7 +481,7 @@ pub async fn get_game_info(
         })?;
     let game_id = record.game.game_id;
 
-    if serves_from_archive(&state.db, &record).await? {
+    if serves_from_archive(&record) {
         let archived = load_archived_for_http(&state, &record).await?;
         let authors = frame_author_map(&state.db, game_id).await;
         let suppressed =
@@ -564,7 +587,7 @@ pub async fn get_game_frames(
         })?;
     let game_id = record.game.game_id;
 
-    if serves_from_archive(&state.db, &record).await? {
+    if serves_from_archive(&record) {
         let archived = load_archived_for_http(&state, &record).await?;
         let (offset, limit) = clamp_frames_pagination(query.offset, query.limit);
         let authors = frame_author_map(&state.db, game_id).await;
@@ -803,12 +826,7 @@ async fn handle_archived_websocket(
     start_frame: i64,
 ) {
     let game_id = record.game.game_id;
-    let path = record.gcs_path.clone().unwrap_or_default();
-    let archived = match state
-        .archive
-        .load(game_id, &path, archive_row_kind(record))
-        .await
-    {
+    let archived = match load_archive_for_row(state, record).await {
         Ok(archived) => archived,
         Err(LoadArchiveError::ObjectMissing { .. }) => {
             send_error_and_close(sender, receiver, "Game not found").await;
@@ -883,19 +901,9 @@ async fn handle_game_websocket(
     // Canonical arena id from here on: subscribe, turns, and terminal
     // rereads all key on it, whichever id kind the client connected with.
     let game_id = record.game.game_id;
-    match serves_from_archive(&state.db, &record).await {
-        Ok(true) => {
-            handle_archived_websocket(&mut sender, &mut receiver, &state, &record, start_frame)
-                .await;
-            return;
-        }
-        Ok(false) => {}
-        Err(error) => {
-            tracing::error!(%game_id, error = %format_args!("{error:#}"),
-                "Failed archive check for WebSocket");
-            send_error_and_close(&mut sender, &mut receiver, "Internal server error").await;
-            return;
-        }
+    if serves_from_archive(&record) {
+        handle_archived_websocket(&mut sender, &mut receiver, &state, &record, start_frame).await;
+        return;
     }
     let mut subscription = state.watched_games.subscribe(game_id).await;
     let mut retired_before_history = false;
@@ -1194,10 +1202,13 @@ pub(crate) mod fixtures {
         Ok(game_id)
     }
 
-    /// Native row: `engine_game_id` NULL, terminal status, `gcs_path`
-    /// `native/YYYY/MM/DD/<id>.json.zst`, archive_version 2, archived_at —
-    /// plus one battlesnakes + game_battlesnakes pair so author fill has a
-    /// row to read. Returns `(game_id, game_battlesnake_id)`.
+    /// Native row: `engine_game_id` NULL, terminal status, no archive
+    /// pointers — plus one battlesnakes + `game_battlesnakes` pair so
+    /// author fill has a row to read. Returns `(game_id,
+    /// game_battlesnake_id)`. Archive pointers are the caller's concern:
+    /// tests apply the backup mark (`UPDATE games SET archived_at =
+    /// NOW(), gcs_path = …, archive_version = 2`) when simulating
+    /// `NativeGameBackupJob`.
     pub(crate) async fn fixture_native_game(pool: &PgPool) -> cja::Result<(Uuid, Uuid)> {
         let game_id: Uuid = sqlx::query_scalar(
             r#"
@@ -1207,14 +1218,6 @@ pub(crate) mod fixtures {
             "#,
         )
         .fetch_one(pool)
-        .await?;
-        let gcs_path = format!("native/2026/10/31/{game_id}.json.zst");
-        sqlx::query(
-            "UPDATE games SET archived_at = NOW(), gcs_path = $1, archive_version = 2 WHERE game_id = $2",
-        )
-        .bind(&gcs_path)
-        .bind(game_id)
-        .execute(pool)
         .await?;
         let user_id = crate::routes::test_support::create_user(pool, 424242, false).await;
         let battlesnake_id: Uuid = sqlx::query_scalar(
@@ -3355,10 +3358,12 @@ mod live_tests {
         assert_eq!(store.get_count(), 1);
     }
 
-    /// A native game serves byte-identically before and after its `turns`
-    /// rows are pruned (DEV-1981): `Game` from the arena row both times,
-    /// frames from the archive after pruning, authors filled from
-    /// `game_battlesnakes`.
+    /// A native game serves identically on the DB path (turns present,
+    /// no archive pointer — the pre-backup window), after the backup
+    /// mark (archive path, turns STILL in PG — DEV-3002), and after the
+    /// prune deletes the turns: `Game` from the arena row all three
+    /// times, frames from the archive once the pointer exists, authors
+    /// filled from `game_battlesnakes`.
     #[sqlx::test(migrations = "../migrations")]
     async fn pruned_native_game_serves_from_archive_like_db(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
@@ -3373,7 +3378,8 @@ mod live_tests {
             .unwrap();
         let state = fx::archived_state(pool.clone(), store);
 
-        // (a) DB path: turns present, archive ignored.
+        // (a) DB path: turns present, no archive pointer — the
+        // pre-backup window.
         for turn in 0..2 {
             crate::models::turn::create_turn(
                 &pool,
@@ -3391,6 +3397,29 @@ mod live_tests {
                 .into_response(),
         )
         .await;
+
+        // (b′) The backup mark — what `NativeGameBackupJob` records within
+        // ~1h of finish. Turns are STILL in PG: the DEV-3002 invariant is
+        // that the archive path serves here already.
+        sqlx::query(
+            "UPDATE games SET archived_at = NOW(), gcs_path = $1, archive_version = 2 WHERE game_id = $2",
+        )
+        .bind(&native_path)
+        .bind(game_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let archived_info = body_json(
+            get_game_info(State(state.clone()), Path(game_id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            db_info["Game"], archived_info["Game"],
+            "turns still in PG (DEV-3002)"
+        );
 
         // (b) Archive path: prune turns, serve again, `Game` is byte-identical.
         sqlx::query("DELETE FROM turns WHERE game_id = $1")
@@ -3731,13 +3760,14 @@ mod live_tests {
         web.await.unwrap();
         job_worker.await.unwrap().unwrap();
     }
-    /// SC (DEV-1981): every public replay surface is byte-identical
-    /// before and after the real pruner deletes the game's `turns`: the
-    /// `/api/games/{id}` body, every `/frames` page, the `/events`
-    /// websocket sequence (all frames, exactly one `game_end`, close), and
-    /// the `/games/{id}` page. The fixture's persisted frames carry
-    /// NON-empty URL/ProxyURL/APIVersion so the blanking is proven on both
-    /// paths (both must serve them blank).
+    /// SC (DEV-1981 + DEV-3002): every public replay surface is
+    /// byte-identical before the archive exists (DB path), after the real
+    /// writer (archive path, turns STILL in PG — DEV-3002), and after the
+    /// real pruner deletes the turns: the `/api/games/{id}` body, every
+    /// `/frames` page, the `/events` websocket sequence (all frames,
+    /// exactly one `game_end`, close), and the `/games/{id}` page. The
+    /// fixture's persisted frames carry NON-empty URL/ProxyURL/APIVersion
+    /// so the blanking is proven on all paths (all must serve them blank).
     #[sqlx::test(migrations = "../migrations")]
     async fn replays_identical_before_and_after_prune(pool: PgPool) {
         use tower::ServiceExt as _;
@@ -3826,11 +3856,6 @@ mod live_tests {
                 .unwrap();
         }
 
-        // The REAL writer, then capture before pruning.
-        crate::native_backup::archive_native_game(&state, game_id)
-            .await
-            .unwrap();
-
         let capture = |state: AppState| async move {
             let info = axum::body::to_bytes(
                 get_game_info(State(state.clone()), Path(game_id))
@@ -3868,7 +3893,9 @@ mod live_tests {
             }
             (info, frames_pages)
         };
-        let (info_before, pages_before) = capture(state.clone()).await;
+        // 1. The true DB path: the writer has not run, so the row has no
+        // archive pointers and every surface below reads `turns`.
+        let (info_db, pages_db) = capture(state.clone()).await;
 
         // The websocket sequence, and the game page status.
         let ws_sequence = |state: AppState| async move {
@@ -3884,7 +3911,7 @@ mod live_tests {
             web.await.unwrap();
             messages
         };
-        let ws_before = ws_sequence(state.clone()).await;
+        let ws_db = ws_sequence(state.clone()).await;
 
         let page_status = |state: AppState| async move {
             let response = crate::routes::routes(state)
@@ -3900,7 +3927,17 @@ mod live_tests {
                 .unwrap();
             response.status()
         };
-        let page_before = page_status(state.clone()).await;
+        let page_db = page_status(state.clone()).await;
+
+        // 2. The REAL writer — the backup mark. Turns are STILL in PG:
+        // DEV-3002 flips the row to the archive path here.
+        crate::native_backup::archive_native_game(&state, game_id)
+            .await
+            .unwrap();
+
+        // 3. The archive path with turns STILL in PG (DEV-3002).
+        let (info_arch, pages_arch) = capture(state.clone()).await;
+        let ws_arch = ws_sequence(state.clone()).await;
 
         // The REAL pruner.
         crate::turn_retention::prune_game_turns(&state, game_id)
@@ -3920,17 +3957,27 @@ mod live_tests {
         let ws_after = ws_sequence(state.clone()).await;
         let page_after = page_status(state.clone()).await;
 
-        assert_eq!(info_before, info_after, "game info byte-identical");
+        // Three-way: DB path == archive path with turns in PG == post-prune.
         assert_eq!(
-            pages_before, pages_after,
-            "every frames page byte-identical"
+            info_db, info_arch,
+            "game info identical while turns remain in PG (DEV-3002)"
         );
-        assert_eq!(ws_before, ws_after, "websocket sequence identical");
-        assert_eq!(page_before, axum::http::StatusCode::OK);
+        assert_eq!(info_arch, info_after, "game info byte-identical");
+        assert_eq!(
+            pages_db, pages_arch,
+            "every frames page identical while turns remain in PG (DEV-3002)"
+        );
+        assert_eq!(pages_arch, pages_after, "every frames page byte-identical");
+        assert_eq!(
+            ws_db, ws_arch,
+            "websocket sequence identical while turns remain in PG (DEV-3002)"
+        );
+        assert_eq!(ws_arch, ws_after, "websocket sequence identical");
+        assert_eq!(page_db, axum::http::StatusCode::OK);
         assert_eq!(page_after, axum::http::StatusCode::OK);
 
         // Exactly one game_end in each sequence.
-        for (label, ws) in [("before", &ws_before), ("after", &ws_after)] {
+        for (label, ws) in [("db", &ws_db), ("archive", &ws_arch), ("after", &ws_after)] {
             let ends = ws.iter().filter(|m| m["Type"] == "game_end").count();
             assert_eq!(ends, 1, "{label}: exactly one game_end");
         }
@@ -3955,7 +4002,328 @@ mod live_tests {
             }
             let _ = label;
         };
-        check_blanks("before", &ws_before, &pages_before);
+        check_blanks("db", &ws_db, &pages_db);
+        check_blanks("archive", &ws_arch, &pages_arch);
         check_blanks("after", &ws_after, &pages_after);
+    }
+
+    /// DEV-3002 parity: the same finished game served via the DB path
+    /// (turns present, no archive pointer — the pre-backup window) and
+    /// the archive path (turns STILL in PG, object written by the REAL
+    /// writer) yields identical WS messages — including shout
+    /// suppression and `startFrame` filtering — and identical
+    /// info/frames HTTP bodies. Plus the failed-row half of the
+    /// predicate: a failed game replays identically on both paths (its
+    /// loads go uncached, which cannot affect parity).
+    #[sqlx::test(migrations = "../migrations")]
+    async fn archived_game_replays_identically_while_turns_remain(pool: PgPool) {
+        let store = Arc::new(InMemoryObjectStore::default());
+
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Two snakes (distinct users, names, usernames).
+        let mut gb_ids = Vec::new();
+        for (github, name) in [(9_980_101, "Parity One"), (9_980_102, "Parity Two")] {
+            let login = format!("parity-{github}");
+            let user_id: Uuid =
+                sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+                    .bind(&login)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let snake_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url, visibility)
+                 VALUES ($1, $2, 'http://snake', 'public') RETURNING battlesnake_id",
+            )
+            .bind(user_id)
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let gb: Uuid = sqlx::query_scalar(
+                "INSERT INTO game_battlesnakes (game_id, battlesnake_id)
+                 VALUES ($1, $2) RETURNING game_battlesnake_id",
+            )
+            .bind(game_id)
+            .bind(snake_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            gb_ids.push((gb, name));
+        }
+
+        // Three frames, two snakes each, with NON-empty private fields
+        // (blanking parity on both paths) and a turn-1 shout pair: snake
+        // A "hello" (survives), snake B "get rekt" (suppressed below).
+        let frame = |turn: i32| {
+            let snakes: Vec<serde_json::Value> = gb_ids
+                .iter()
+                .enumerate()
+                .map(|(i, (gb, name))| {
+                    serde_json::json!({
+                        "ID": gb.to_string(),
+                        "Name": name,
+                        "Body": [{"X": 1 + i, "Y": 1 + turn}],
+                        "Health": 100 - turn,
+                        "Color": "#123456",
+                        "HeadType": "beluga",
+                        "TailType": "curled",
+                        "Latency": "42",
+                        "Shout": if turn == 1 && i == 0 { "hello" }
+                            else if turn == 1 { "get rekt" }
+                            else { "" },
+                        "Death": null,
+                        "URL": "https://snake.example.com/move?token=sekrit",
+                        "ProxyURL": "https://proxy.example.com/s",
+                        "APIVersion": "1",
+                        "Author": "",
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "Turn": turn,
+                "Snakes": snakes,
+                "Food": [{"X": 9, "Y": 9}],
+                "Hazards": [],
+            })
+        };
+        for turn in 0..3 {
+            crate::models::turn::create_turn(&pool, game_id, turn, Some(frame(turn)))
+                .await
+                .unwrap();
+        }
+
+        // Snake B's turn-1 shout is suppressed: both serve paths must
+        // strip it identically.
+        crate::models::shout_moderation::insert_suppressed_shout(
+            &pool,
+            game_id,
+            &gb_ids[1].0.to_string(),
+            "get rekt",
+            Some(0.97),
+            Some("test"),
+        )
+        .await
+        .unwrap();
+
+        let state = fx::archived_state(pool.clone(), store.clone());
+
+        // WS capture: every message through `game_end` (inclusive), then
+        // the close code. Local to this test.
+        async fn ws_messages(
+            state: AppState,
+            game_id: Uuid,
+            query: Option<&str>,
+        ) -> Vec<serde_json::Value> {
+            let (base, web_shutdown, web) = start(state).await;
+            let mut client = match query {
+                Some(query) => connect_query(&base, game_id, query).await,
+                None => connect(&base, game_id).await,
+            };
+            let mut messages = Vec::new();
+            loop {
+                let message = next(&mut client).await;
+                let done = message["Type"] == "game_end";
+                messages.push(message);
+                if done {
+                    break;
+                }
+            }
+            close(&mut client).await;
+            web_shutdown.cancel();
+            web.await.unwrap();
+            messages
+        }
+
+        // --- Phase 1: the DB path (turns present, no archive pointer). ---
+        let ws_db = ws_messages(state.clone(), game_id, None).await;
+        let ws_db_sf = ws_messages(state.clone(), game_id, Some("startFrame=2")).await;
+        let info_db = body_json(
+            get_game_info(State(state.clone()), Path(game_id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        let frames_db = body_json(
+            get_game_frames(
+                State(state.clone()),
+                Path(game_id),
+                Query(FramesQuery {
+                    offset: Some(0),
+                    limit: Some(100),
+                }),
+            )
+            .await
+            .unwrap()
+            .into_response(),
+        )
+        .await;
+        assert_eq!(
+            store.get_count(),
+            0,
+            "the DB path never touched the object store"
+        );
+
+        // --- Phase 2: the REAL writer — the backup mark. Turns STAY in PG. ---
+        crate::native_backup::archive_native_game(&state, game_id)
+            .await
+            .unwrap();
+        let gcs_path: Option<String> =
+            sqlx::query_scalar("SELECT gcs_path FROM games WHERE game_id = $1")
+                .bind(game_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(gcs_path.is_some(), "the writer marked the row archived");
+        let turns_kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(turns_kept, 3, "turns kept in PG (DEV-3002)");
+        assert_eq!(store.put_count(), 1, "the writer put exactly one object");
+
+        // --- Phase 3: the archive path, turns still in PG. ---
+        let ws_arch = ws_messages(state.clone(), game_id, None).await;
+        let ws_arch_sf = ws_messages(state.clone(), game_id, Some("startFrame=2")).await;
+        let info_arch = body_json(
+            get_game_info(State(state.clone()), Path(game_id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        let frames_arch = body_json(
+            get_game_frames(
+                State(state.clone()),
+                Path(game_id),
+                Query(FramesQuery {
+                    offset: Some(0),
+                    limit: Some(100),
+                }),
+            )
+            .await
+            .unwrap()
+            .into_response(),
+        )
+        .await;
+        assert!(
+            store.get_count() >= 1,
+            "the archive actually served (finished rows load through the cache)"
+        );
+
+        // Parity: same game, same messages, same HTTP bodies.
+        assert_eq!(ws_db, ws_arch, "WS messages identical across paths");
+        assert_eq!(ws_db_sf, ws_arch_sf, "startFrame sequences identical");
+        assert_eq!(info_db["Game"], info_arch["Game"], "info Game identical");
+        assert_eq!(frames_db, frames_arch, "frames page identical");
+
+        // Non-vacuousness: the fixture's shouts actually fired on the DB
+        // capture (equality carries it to the archive one) — A's survives,
+        // B's is suppressed.
+        let turn1 = ws_db
+            .iter()
+            .find(|m| m["Type"] == "frame" && m["Data"]["Turn"] == 1)
+            .unwrap();
+        assert_eq!(turn1["Data"]["Snakes"][0]["Shout"], "hello");
+        assert_eq!(turn1["Data"]["Snakes"][1]["Shout"], "");
+
+        // startFrame=2: exactly the turn-2 frame, then game_end.
+        let frames_sf: Vec<_> = ws_db_sf.iter().filter(|m| m["Type"] == "frame").collect();
+        assert_eq!(frames_sf.len(), 1, "one frame survives startFrame=2");
+        assert_eq!(frames_sf[0]["Data"]["Turn"], 2);
+        assert_eq!(ws_db_sf.last().unwrap()["Type"], "game_end");
+
+        assert_game_end(&ws_db.last().unwrap(), game_id, &info_db["Game"]);
+
+        // --- The failed-row half: identical replay, uncached loads. ---
+        let fail_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'failed') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let fail_user: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+                .bind("parity-9980103")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let fail_snake: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, visibility)
+             VALUES ($1, 'Parity Fail', 'http://snake', 'public') RETURNING battlesnake_id",
+        )
+        .bind(fail_user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let fail_gb: Uuid = sqlx::query_scalar(
+            "INSERT INTO game_battlesnakes (game_id, battlesnake_id)
+             VALUES ($1, $2) RETURNING game_battlesnake_id",
+        )
+        .bind(fail_id)
+        .bind(fail_snake)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        crate::models::turn::create_turn(
+            &pool,
+            fail_id,
+            0,
+            Some(serde_json::json!({
+                "Turn": 0,
+                "Snakes": [{
+                    "ID": fail_gb.to_string(),
+                    "Name": "Parity Fail",
+                    "Body": [{"X": 1, "Y": 1}],
+                    "Health": 100,
+                    "Color": "#123456",
+                    "HeadType": "beluga",
+                    "TailType": "curled",
+                    "Latency": "42",
+                    "Shout": "",
+                    "Death": null,
+                    "URL": "https://snake.example.com/move?token=sekrit",
+                    "ProxyURL": "https://proxy.example.com/s",
+                    "APIVersion": "1",
+                    "Author": "",
+                }],
+                "Food": [{"X": 9, "Y": 9}],
+                "Hazards": [],
+            })),
+        )
+        .await
+        .unwrap();
+
+        let ws_fail_db = ws_messages(state.clone(), fail_id, None).await;
+        crate::native_backup::archive_native_game(&state, fail_id)
+            .await
+            .unwrap();
+        let ws_fail_arch = ws_messages(state.clone(), fail_id, None).await;
+        assert_eq!(ws_fail_db, ws_fail_arch, "failed game replays identically");
+        // The failed-game terminal sequence on both paths: one frame,
+        // exactly one `Game failed` error event, then game_end.
+        for (label, ws) in [("db", &ws_fail_db), ("archive", &ws_fail_arch)] {
+            assert_eq!(ws.len(), 3, "{label}: frame, error, game_end");
+            assert_eq!(ws[0]["Type"], "frame");
+            assert_eq!(ws[0]["Data"]["Turn"], 0);
+            let errors = ws
+                .iter()
+                .filter(|m| {
+                    m["Type"] == "error"
+                        && m["Data"] == serde_json::json!({"message": "Game failed"})
+                })
+                .count();
+            assert_eq!(errors, 1, "{label}: exactly one failed-game error event");
+            assert_eq!(ws[2]["Type"], "game_end");
+        }
     }
 }

@@ -5,8 +5,9 @@
 //! are redundant and this module deletes them.
 //!
 //! Pipeline: archive (DEV-1980) → confirm the object's content matches
-//! `turns` now → prune DB rows → serve from archive (DEV-1979 + the
-//! move-request and shout-extraction fallbacks).
+//! `turns` now → prune DB rows. Serving begins at the archive mark
+//! (DEV-3002), so the prune's job is deleting the redundant DB copy, not
+//! switching the serving path.
 //!
 //! Operational facts, pinned here so they survive the code:
 //!
