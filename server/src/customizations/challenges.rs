@@ -2190,14 +2190,31 @@ mod tests {
         .unwrap();
         assert_eq!(tiers, vec!["base".to_string(), "hard".to_string()]);
 
-        let grants: Vec<(String, String)> = sqlx::query_as(
-            "SELECT customization_type, slug FROM customization_grants WHERE user_id = $1 ORDER BY customization_type",
+        let grants: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT customization_type, slug, source FROM customization_grants WHERE user_id = $1 ORDER BY customization_type",
         )
         .bind(owner)
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(grants, vec![("head".to_string(), "turtle".to_string())]);
+        // The only tail row is the pre-seeded one (source 'achievement'):
+        // the hard clear granted nothing — the tail was already owned and
+        // the head insert hit the base tier's grant from this transaction.
+        assert_eq!(
+            grants,
+            vec![
+                (
+                    "head".to_string(),
+                    "turtle".to_string(),
+                    "challenge".to_string()
+                ),
+                (
+                    "tail".to_string(),
+                    "turtle".to_string(),
+                    "achievement".to_string()
+                ),
+            ]
+        );
 
         let row = sqlx::query!(
             "SELECT title, body FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
