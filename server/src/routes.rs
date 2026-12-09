@@ -51,6 +51,9 @@ pub mod challenges;
 pub mod claim;
 pub mod clear_share;
 pub mod customizations;
+pub mod discord_auth;
+#[cfg(test)]
+mod discord_auth_tests;
 pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
@@ -155,6 +158,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/admin/game-clips", post(api::game_clips::create))
         .route("/admin/game-clips/{id}", get(api::game_clips::show))
         .route("/admin/game-clips/{id}/file", get(api::game_clips::file))
+        // Discord account link lookup for the #social-feed follower (DEV-3011)
+        .route("/admin/discord-links", get(api::discord_links::lookup))
         .route("/stats", get(stats::stats_json))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
@@ -353,6 +358,19 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Appearance (theme) preference - requires authentication
         .route("/settings/appearance", post(settings::update_appearance))
+        // Discord account linking (DEV-3011) — 404s while the OAuth secrets are absent
+        .route(
+            "/settings/discord/connect",
+            post(discord_auth::discord_connect_start),
+        )
+        .route(
+            "/settings/discord/callback",
+            get(discord_auth::discord_connect_callback),
+        )
+        .route(
+            "/settings/discord/disconnect",
+            post(discord_auth::discord_disconnect),
+        )
         // GitHub OAuth routes
         .route("/auth/github", get(github_auth::github_auth))
         .route(
@@ -1327,6 +1345,8 @@ async fn profile_page(
         crate::models::notification_email::resolved_recipient(&mut email_connection, user.user_id)
             .await?;
     let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id).await?;
+    let discord_identity =
+        crate::models::discord_identity::get_by_user_id(&state.db, user.user_id).await?;
     let needs_verification =
         crate::models::user::needs_email_verification(&state.db, user.user_id).await?;
 
@@ -1490,6 +1510,11 @@ async fn profile_page(
                     }
                 }
             }
+
+            (discord_auth::render_discord_section(
+                state.discord_oauth.is_some(),
+                discord_identity.as_ref(),
+            ))
 
         }),
         flash,

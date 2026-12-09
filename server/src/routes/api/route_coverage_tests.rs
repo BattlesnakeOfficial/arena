@@ -263,6 +263,13 @@ fn routes() -> Vec<CoveredRoute> {
             Some(Permission::Admin),
             true,
         ),
+        covered(
+            "GET",
+            "/admin/discord-links",
+            no_body,
+            Some(Permission::Admin),
+            true,
+        ),
         covered("GET", "/stats", no_body, Some(Permission::Admin), true),
         covered(
             "POST",
