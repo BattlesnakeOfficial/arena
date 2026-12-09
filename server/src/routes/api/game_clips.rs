@@ -378,6 +378,45 @@ mod tests {
         assert_eq!(json["variant"], "vertical");
     }
 
+    // ---- C1b (PR review round 2): the `turns` limit at its boundary,
+    // through the admin POST — the JSON body's `turns` mapping plus the
+    // clamp. 150 resolves unchanged; 151 clamps to exactly 150 and hits
+    // the same cache-key row. ----
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn create_turns_limit_is_150_at_the_boundary(db: PgPool) {
+        let state = crate::state::AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let admin = crate::routes::test_support::create_user(&db, ADMIN_GH, true).await;
+        let token = admin_token(&db, admin).await;
+        // 200 turns (0..199): the width, not the game, binds.
+        let game_id = seeded_game(&db, 200).await;
+
+        let (status, body) = create(
+            &app,
+            &token,
+            serde_json::json!({ "game_id": game_id.to_string(), "turns": 150 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["from_turn"], 50);
+        assert_eq!(json["to_turn"], 199);
+
+        // 151 clamps onto the same resolved window — the same row.
+        let (status, body) = create(
+            &app,
+            &token,
+            serde_json::json!({ "game_id": game_id.to_string(), "turns": 151 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let json_151: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json_151["from_turn"], 50);
+        assert_eq!(json_151["to_turn"], 199);
+        assert_eq!(json_151["game_clip_id"], json["game_clip_id"]);
+    }
+
     // ---- C2: refusals map to status codes ----
 
     #[sqlx::test(migrations = "../migrations")]

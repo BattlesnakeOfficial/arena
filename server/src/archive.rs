@@ -587,10 +587,15 @@ impl ArchiveReader {
     }
 
     /// The explicit-window twin of [`Self::frames_for_clip`]: one pass
-    /// parses every raw frame as a Value, then parses the in-window
-    /// frames as EngineGameFrames — bailing on any failure (the window
-    /// filter never silently drops a malformed frame). Used by DEV-2886's
-    /// game clips.
+    /// parses every raw frame as a Value — validating ALL of them (a
+    /// parse failure or a missing/non-numeric Turn fails the whole call;
+    /// the window filter never silently drops a malformed frame) — but
+    /// retains only the in-window frames, so peak memory is bounded by
+    /// the window, not the archive
+    /// (dq:archive-window-memory, coordinator ruling 2026-12-09: archive
+    /// objects reach 64 MiB decompressed; a parsed `Value` per frame for
+    /// the whole game would stack that on top of the cached raw object).
+    /// Used by DEV-2886's game clips.
     pub async fn frames_for_window(
         &self,
         archived: Arc<ArchivedGame>,
@@ -603,44 +608,35 @@ impl ArchiveReader {
             .wrap_err("Archive decode slot closed")?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            // One pass: parse every raw frame as a Value, then parse the
-            // in-window frames as EngineGameFrames — bailing on any
-            // failure. Duplicating `frames_for_clip`'s ~25-line parse
-            // loop rather than refactoring just-merged code (DEV-2886
-            // accepted duplication: `frames_for_clip` is byte-frozen for
-            // DEV-2870).
-            let mut parsed: Vec<serde_json::Value> = Vec::with_capacity(archived.frames().len());
+            // One pass: validate every raw frame, push only the in-window
+            // ones (out-of-window `Value`s are dropped as soon as their
+            // Turn is read). Duplicating `frames_for_clip`'s ~25-line
+            // parse loop rather than refactoring just-merged code
+            // (DEV-2886 accepted duplication: `frames_for_clip` is
+            // byte-frozen for DEV-2870 — a follow-up task owns folding
+            // it in).
+            let mut window_frames: Vec<crate::engine_models::EngineGameFrame> = Vec::new();
             for raw in archived.frames() {
                 let frame: serde_json::Value =
                     serde_json::from_str(raw.get()).wrap_err("Failed to parse archived frame")?;
                 // A missing or non-numeric Turn fails the whole call, on
-                // the same path as a parse failure: the window filter
-                // below must never silently drop a turn from the clip.
-                let _turn = frame
+                // the same path as a parse failure — for every frame,
+                // in-window or not: the window filter must never
+                // silently drop a malformed frame.
+                let turn = frame
                     .get("Turn")
                     .and_then(serde_json::Value::as_i64)
                     .ok_or_else(|| {
                         cja::color_eyre::eyre::eyre!("Archived frame lacks a numeric Turn")
                     })?;
-                parsed.push(frame);
+                if turn >= i64::from(from_turn) && turn <= i64::from(to_turn) {
+                    window_frames.push(
+                        serde_json::from_value(frame)
+                            .wrap_err("Failed to parse archived clip frame as an engine frame")?,
+                    );
+                }
             }
-            parsed
-                .into_iter()
-                // Every frame carries a numeric Turn (checked above), so
-                // this filter selects without ever dropping a malformed one.
-                .filter(|frame| {
-                    frame
-                        .get("Turn")
-                        .and_then(serde_json::Value::as_i64)
-                        .is_some_and(|turn| {
-                            turn >= i64::from(from_turn) && turn <= i64::from(to_turn)
-                        })
-                })
-                .map(|frame| {
-                    serde_json::from_value(frame)
-                        .wrap_err("Failed to parse archived clip frame as an engine frame")
-                })
-                .collect()
+            Ok(window_frames)
         })
         .await
         .wrap_err("Archive clip-frames task panicked")?
@@ -833,6 +829,69 @@ mod tests {
         // No overflow panic in debug, no wrap in release.
         assert_eq!(archived.frame_slice(usize::MAX, 1).len(), 0);
         assert_eq!(archived.frame_slice(0, 0).len(), 0);
+    }
+
+    /// dq:archive-window-memory (coordinator ruling 2026-12-09):
+    /// `frames_for_window` validates EVERY raw frame — an out-of-window
+    /// malformed frame fails the call exactly like an in-window one
+    /// (the scan retains only the window, but never skips validation) —
+    /// and returns exactly the in-window frames, in order.
+    #[tokio::test]
+    async fn frames_for_window_validates_all_frames_and_returns_only_the_window() {
+        let store = Arc::new(InMemoryObjectStore::default());
+        let reader = reader(store, 0);
+
+        let window_object = |frames: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "archive_version": 2,
+                "game_id": "66666666-6666-6666-6666-666666666666",
+                "game": {"game_type": "Standard", "board_size": "11x11", "status": "finished"},
+                "frames": frames,
+                "exported_at": "2026-12-09T00:00:00Z",
+            })
+        };
+
+        // Turns 0..=4: the window (1, 3) selects 1, 2, 3 — in order,
+        // nothing else; a window wider than the game returns the lot.
+        let frames: Vec<serde_json::Value> = (0..=4)
+            .map(|turn| fx::native_frame_json(turn, "window-snake"))
+            .collect();
+        let archived = Arc::new(
+            decode_archive_object(
+                &fx::zstd_json(&window_object(frames), 9),
+                ArchiveRowKind::Native,
+            )
+            .unwrap(),
+        );
+        let window = reader
+            .frames_for_window(archived.clone(), 1, 3)
+            .await
+            .unwrap();
+        let turns: Vec<i32> = window.iter().map(|frame| frame.turn).collect();
+        assert_eq!(turns, vec![1, 2, 3]);
+        let all = reader.frames_for_window(archived, 0, 100).await.unwrap();
+        assert_eq!(all.len(), 5);
+
+        // An OUT-of-window frame with a non-numeric Turn fails the whole
+        // call: validation is total, whether or not the frame would be
+        // retained (the retain-in-scan change must not weaken it).
+        let mut frames: Vec<serde_json::Value> = (0..=4)
+            .map(|turn| fx::native_frame_json(turn, "window-snake"))
+            .collect();
+        frames[4]["Turn"] = serde_json::json!("not-a-number");
+        let bad = Arc::new(
+            decode_archive_object(
+                &fx::zstd_json(&window_object(frames), 9),
+                ArchiveRowKind::Native,
+            )
+            .unwrap(),
+        );
+        // Turn 4 is outside the requested window (1, 3) and still fails.
+        let result = reader.frames_for_window(bad, 1, 3).await;
+        assert!(
+            result.is_err(),
+            "an out-of-window malformed frame must fail the call"
+        );
     }
 
     #[tokio::test]

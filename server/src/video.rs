@@ -1925,24 +1925,7 @@ mod tests {
         assert!(!track.stsz_sizes.is_empty());
 
         // Rebuild the sample table the way a demuxer does.
-        let mut samples: Vec<Vec<u8>> = Vec::new();
-        for (i, entry) in track.stsc.iter().enumerate() {
-            let first = usize::try_from(entry.0).unwrap().max(1);
-            let per_chunk = usize::try_from(entry.1).unwrap();
-            let last = track
-                .stsc
-                .get(i + 1)
-                .map_or(track.stco.len(), |next| (next.0 as usize).saturating_sub(1));
-            for chunk in first..=last {
-                let mut at = track.stco[chunk - 1] as usize;
-                for _ in 0..per_chunk {
-                    let size = track.stsz_sizes[samples.len()] as usize;
-                    samples.push(bytes[at..at + size].to_vec());
-                    at += size;
-                }
-            }
-        }
-        assert_eq!(samples.len(), track.sample_count as usize);
+        let samples = demux_samples(&bytes);
 
         let start_code = [0u8, 0, 0, 1];
         let mut params: Vec<u8> = Vec::new();
@@ -1974,8 +1957,10 @@ mod tests {
     }
 
     /// A3: the regression tripwire — the Clear arm still encodes the same
-    /// faststart shape after the game extension (DEV-2870's own tests are
-    /// the other half of the byte-stability guard).
+    /// faststart CONTAINER shape after the game extension (DEV-2870's own
+    /// tests are the other half of the byte-stability guard). The payload
+    /// oracle — decoded intro/hold/end content — is
+    /// [`clear_scene_content_decodes_as_dev2870_paints_it`] below.
     #[test]
     fn clear_content_unchanged_by_game_extension() {
         let frames = fixture_frames();
@@ -2002,6 +1987,325 @@ mod tests {
         let expected = FramePlan::full().total_frames(26);
         assert_eq!(track.sample_count, expected);
         assert_eq!(parsed.mvhd_duration, u64::from(expected) * 100);
+    }
+
+    // ---- A3 payload: decoded-scene content oracles (PR review round 2) ----
+
+    /// Expected Y/U/V of a colour, through the SAME RGBA→YUV conversion
+    /// the encoder input uses (`YUVBuffer::from_rgba8_source`) on a solid
+    /// 2x2 image — no hand-rolled colour math to drift.
+    fn expected_yuv(color: [u8; 4]) -> (u8, u8, u8) {
+        use openh264::formats::YUVSource as _;
+        let data: Vec<u8> = std::iter::repeat(color).take(4).flatten().collect();
+        let buf = openh264::formats::YUVBuffer::from_rgba8_source(
+            openh264::formats::RgbaSliceU8::new(&data, (2, 2)),
+        );
+        (buf.y()[0], buf.u()[0], buf.v()[0])
+    }
+
+    /// One decoded frame's owned planes: the decoder lends its buffers,
+    /// so the frames a test keeps are copied out plane by plane (with
+    /// the decoder's strides — they may be padded past the width).
+    struct OwnedYuv {
+        y: Vec<u8>,
+        u: Vec<u8>,
+        v: Vec<u8>,
+        y_stride: usize,
+        u_stride: usize,
+        v_stride: usize,
+    }
+
+    impl OwnedYuv {
+        fn y_at(&self, x: usize, row: usize) -> u8 {
+            self.y[row * self.y_stride + x]
+        }
+        fn u_at(&self, x: usize, row: usize) -> u8 {
+            self.u[(row / 2) * self.u_stride + x / 2]
+        }
+        fn v_at(&self, x: usize, row: usize) -> u8 {
+            self.v[(row / 2) * self.v_stride + x / 2]
+        }
+    }
+
+    /// Demux the sample table the way a demuxer does (extracted from
+    /// `game_clip_decodes_frame_by_frame`, which keeps using it).
+    fn demux_samples(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let parsed = parse_mp4(bytes);
+        let track = &parsed.tracks[0];
+        let mut samples: Vec<Vec<u8>> = Vec::new();
+        for (i, entry) in track.stsc.iter().enumerate() {
+            let first = usize::try_from(entry.0).unwrap().max(1);
+            let per_chunk = usize::try_from(entry.1).unwrap();
+            let last = track
+                .stsc
+                .get(i + 1)
+                .map_or(track.stco.len(), |next| (next.0 as usize).saturating_sub(1));
+            for chunk in first..=last {
+                let mut at = track.stco[chunk - 1] as usize;
+                for _ in 0..per_chunk {
+                    let size = track.stsz_sizes[samples.len()] as usize;
+                    samples.push(bytes[at..at + size].to_vec());
+                    at += size;
+                }
+            }
+        }
+        assert_eq!(samples.len(), track.sample_count as usize);
+        samples
+    }
+
+    /// Decode every sample in order (H.264 P-frames reference their
+    /// predecessors — every packet is fed through the decoder), keeping
+    /// owned copies of only the sample indices in `keep` (ascending).
+    /// Every sample decodes to a picture: the same 1:1 contract
+    /// `game_clip_decodes_frame_by_frame` asserts.
+    fn decode_samples(bytes: &[u8], keep: &[usize]) -> Vec<OwnedYuv> {
+        use openh264::formats::YUVSource as _;
+
+        let parsed = parse_mp4(bytes);
+        let track = &parsed.tracks[0];
+        let samples = demux_samples(bytes);
+
+        let start_code = [0u8, 0, 0, 1];
+        let mut params: Vec<u8> = Vec::new();
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.sps);
+        params.extend_from_slice(&start_code);
+        params.extend_from_slice(&track.pps);
+
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let mut kept: Vec<OwnedYuv> = Vec::new();
+        let mut decoded = 0usize;
+        for (i, sample) in samples.iter().enumerate() {
+            let mut packet = Vec::new();
+            if i == 0 {
+                packet.extend_from_slice(&params);
+            }
+            let mut at = 0usize;
+            while at + 4 <= sample.len() {
+                let len = be_u32(&sample[at..at + 4]) as usize;
+                at += 4;
+                packet.extend_from_slice(&start_code);
+                packet.extend_from_slice(&sample[at..at + len]);
+                at += len;
+            }
+            if let Some(yuv) = decoder.decode(&packet).unwrap() {
+                if keep.contains(&decoded) {
+                    let strides = yuv.strides();
+                    kept.push(OwnedYuv {
+                        y: yuv.y().to_vec(),
+                        u: yuv.u().to_vec(),
+                        v: yuv.v().to_vec(),
+                        y_stride: strides.0,
+                        u_stride: strides.1,
+                        v_stride: strides.2,
+                    });
+                }
+                decoded += 1;
+            }
+        }
+        assert_eq!(decoded, samples.len(), "every sample decodes to a picture");
+        assert_eq!(kept.len(), keep.len(), "every kept index produced a frame");
+        kept
+    }
+
+    /// A pixel rectangle, half-open: x in [x0, x1), y in [y0, y1).
+    struct Rect {
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    }
+
+    fn rect(x0: usize, y0: usize, x1: usize, y1: usize) -> Rect {
+        Rect { x0, y0, x1, y1 }
+    }
+
+    fn region_pixels(region: &Rect) -> usize {
+        (region.x1 - region.x0) * (region.y1 - region.y0)
+    }
+
+    /// Pixels within `tol_y` (luma) and `tol_uv` (each chroma plane) of
+    /// an expected colour. The separate chroma bound is deliberate for
+    /// the pill predicate: food's chroma (U 110) sits inside pink's
+    /// (U 132) luma tolerance, so a pill-presence check must bound U
+    /// more tightly than Y.
+    fn pixels_within(
+        frame: &OwnedYuv,
+        region: &Rect,
+        expected: (u8, u8, u8),
+        tol_y: i32,
+        tol_uv: i32,
+    ) -> usize {
+        let mut n = 0usize;
+        for row in region.y0..region.y1 {
+            for x in region.x0..region.x1 {
+                let dy = (i32::from(frame.y_at(x, row)) - i32::from(expected.0)).abs();
+                let du = (i32::from(frame.u_at(x, row)) - i32::from(expected.1)).abs();
+                let dv = (i32::from(frame.v_at(x, row)) - i32::from(expected.2)).abs();
+                if dy <= tol_y && du <= tol_uv && dv <= tol_uv {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Pixels whose luma is at least 100: every text colour the cards
+    /// use (pink 125, ink 222, muted 143) against the paper card (32).
+    /// Antialiased blends below ~60% stroke coverage fall out — only
+    /// stroke cores count — so thresholds are set far below any
+    /// plausible text render.
+    fn bright_pixels(frame: &OwnedYuv, region: &Rect) -> usize {
+        let mut n = 0usize;
+        for row in region.y0..region.y1 {
+            for x in region.x0..region.x1 {
+                if frame.y_at(x, row) >= 100 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// A3's payload half (PR review round 2): decode the Clear intro,
+    /// hold, and end scenes and pin their painted content against the
+    /// DEV-2870 card — the background colour, every text line's band,
+    /// and the CLEARED pill. The container-shape half is
+    /// `clear_content_unchanged_by_game_extension`; DEV-2870's own tests
+    /// are the third guard. The palette bytes and band geometry below
+    /// ARE DEV-2870's (verified against the merge-base when the enum
+    /// wrap landed); changing the Clear card's text, styling, or pill
+    /// must update them deliberately.
+    ///
+    /// Tolerances are measured, not guessed: a standalone encode/decode
+    /// probe at this crate's exact openh264 config (30 fps, 3 Mbps, one
+    /// thread, no frame skip; the probe lives in the PR's review
+    /// thread) shows flat fills decode with |dY| <= 1 and the pill's
+    /// text-free fill with dY = dU = dV = 0, so 16/30 sit at 2x+ margin.
+    /// Text strokes are asserted by COUNT (~10x under any plausible
+    /// render), never by pixel equality.
+    #[test]
+    fn clear_scene_content_decodes_as_dev2870_paints_it() {
+        // palette::paper() / palette::pink() in og/canvas.rs.
+        let paper = expected_yuv([0x17, 0x11, 0x17, 0xFF]);
+        let pink = expected_yuv([0xFF, 0x3D, 0x8A, 0xFF]);
+
+        let frames = fixture_frames();
+        let plan = FramePlan::short();
+        let spec = fixture_spec(VideoVariant::Square, fixture_content(), &frames, plan);
+        let bytes = encode_video(&spec).unwrap();
+
+        // Scene sample indices, from encode_video's scene layout: the
+        // intro first, the hold after `clear_index` board frames
+        // (fixture_spec pins clear_index 20), the end card last.
+        let clear_index = 20usize;
+        let hold = plan.intro_frames as usize + clear_index * plan.board_frame_repeat as usize;
+        let last = plan.total_frames(frames.len()) as usize - 1;
+        let scenes = decode_samples(&bytes, &[0, hold, last]);
+        let (intro, hold_frame, end_card) = (&scenes[0], &scenes[1], &scenes[2]);
+
+        // -- intro: a paper card with kicker/title/tier/snake/wordmark --
+        let corner = rect(10, 10, 190, 190);
+        let within = pixels_within(intro, &corner, paper, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&corner) as f64 >= 0.99,
+            "the intro card's background is paper ({within})"
+        );
+        for (band, min) in [
+            (rect(200, 300, 880, 360), 300),  // kicker (pink Mono 34)
+            (rect(200, 410, 880, 540), 2000), // title (Display 88)
+            (rect(200, 530, 880, 590), 200),  // tier (Mono 38)
+            (rect(200, 600, 880, 660), 400),  // "Cleared by Video Snake"
+            (rect(200, 840, 880, 940), 500),  // wordmark (cy 890, h 84)
+        ] {
+            let bright = bright_pixels(intro, &band);
+            assert!(
+                bright >= min,
+                "intro band y {}..{} lost its text ({bright} bright pixels)",
+                band.y0,
+                band.y1
+            );
+        }
+
+        // -- hold: the CLEARED pill, centred on the board's top edge
+        // (292x80 at x 394 = 40 + (1000 - 292)/2, y 40) --
+        // The text-free bottom strip: below the 44px text's baseline,
+        // inside the 40px corner radii.
+        let strip = rect(440, 102, 640, 114);
+        let within = pixels_within(hold_frame, &strip, pink, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&strip) as f64 >= 0.95,
+            "the pill's text-free fill is pink ({within})"
+        );
+        // The whole pill minus its text: the fill dominates.
+        let pill = rect(402, 48, 678, 112);
+        let within = pixels_within(hold_frame, &pill, pink, 30, 16) as f64;
+        assert!(
+            within / region_pixels(&pill) as f64 >= 0.60,
+            "the pill dominates its rect ({within})"
+        );
+
+        // -- end card: paper with reward/url/wordmark --
+        let corner = rect(10, 10, 190, 90);
+        let within = pixels_within(end_card, &corner, paper, 16, 16) as f64;
+        assert!(
+            within / region_pixels(&corner) as f64 >= 0.99,
+            "the end card's background is paper ({within})"
+        );
+        for (band, min) in [
+            (rect(200, 600, 880, 680), 400), // reward (Display 56)
+            (rect(200, 690, 880, 770), 200), // url (Mono 36)
+            (rect(200, 880, 880, 960), 500), // wordmark (cy 920, h 70)
+        ] {
+            let bright = bright_pixels(end_card, &band);
+            assert!(
+                bright >= min,
+                "end card band y {}..{} lost its text ({bright} bright pixels)",
+                band.y0,
+                band.y1
+            );
+        }
+    }
+
+    /// The other half of the pill/content gate (PR review round 2): a
+    /// game clip's hold frame is the BARE final board position — no
+    /// CLEARED pill — and its end card carries only the wordmark and the
+    /// game's URL, no reward line. These contrast assertions are what
+    /// make the Clear test's pill and reward-line oracles meaningful: a
+    /// dispatch regression painting the pill (or the reward band) for
+    /// BOTH arms fails here.
+    #[test]
+    fn game_clip_hold_and_end_card_carry_no_clear_content() {
+        let frames = game_frames(10);
+        let plan = FramePlan::short();
+        let spec = fixture_game_spec(VideoVariant::Square, game_content(10), &frames, plan);
+        let bytes = encode_video(&spec).unwrap();
+
+        // fixture_game_spec pins clear_index = frames.len() - 1 = 9; the
+        // fixture's hold frame (turn 9) puts Rufus at a single cell
+        // (board row 5), Bluebird off-board (col 15 > 10), and the food
+        // at row 8 — so nothing but dark board fills the pill rect.
+        let hold = plan.intro_frames as usize + 9 * plan.board_frame_repeat as usize;
+        let last = plan.total_frames(frames.len()) as usize - 1;
+        let scenes = decode_samples(&bytes, &[hold, last]);
+        let (hold_frame, end_card) = (&scenes[0], &scenes[1]);
+
+        let pink = expected_yuv([0xFF, 0x3D, 0x8A, 0xFF]);
+        let pill = rect(402, 48, 678, 112);
+        let within = pixels_within(hold_frame, &pill, pink, 30, 16) as f64;
+        assert!(
+            within / region_pixels(&pill) as f64 <= 0.01,
+            "no pill on a game clip's hold frame ({within})"
+        );
+
+        // The game end card paints the wordmark (upper third) and the
+        // URL only — the Clear end card's reward band is paper here.
+        let reward_band = rect(200, 600, 880, 680);
+        let bright = bright_pixels(end_card, &reward_band);
+        assert!(
+            bright <= 50,
+            "no reward line on a game clip's end card ({bright} bright pixels)"
+        );
     }
 
     /// A4: the plan-count arithmetic (150 / 382 / 1342 — the clamp

@@ -1172,6 +1172,25 @@ mod tests {
     }
 
     #[test]
+    fn resolve_window_turns_limit_is_exactly_150() {
+        // PR review round 2: the `turns` width limit at its boundary.
+        // 150 resolves to a 150-wide window (not 149), and 151 clamps
+        // to the SAME 150-wide window — including the from/to re-anchor
+        // equivalence (the turns path and the explicit from+to path
+        // agree on the widest possible window).
+        for turns in [150, 151] {
+            let req = WindowRequest {
+                turns: Some(turns),
+                ..Default::default()
+            };
+            assert_eq!(resolve_game_clip_window(&req, 199).unwrap(), (50, 199));
+            assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (713, 862));
+            let (from, to) = resolve_game_clip_window(&req, 862).unwrap();
+            assert_eq!(to - from + 1, 150, "turns={turns} resolves to exactly 150");
+        }
+    }
+
+    #[test]
     fn resolve_window_explicit_from_to() {
         let req = WindowRequest {
             from: Some(800),
@@ -1491,6 +1510,79 @@ mod tests {
                 .unwrap();
         assert_eq!(control, 0, "the default priority is 0");
         assert!(GAME_CLIP_JOB_PRIORITY < control, "below game runners");
+    }
+
+    /// B2b (PR review round 2): the `turns` limit at its boundary,
+    /// through the request path — the user's `--turns` knob and the
+    /// render-cost bound. 150 resolves to exactly 150 turns (not 149)
+    /// and 151 clamps to exactly 150, on the RETURNED row AND the stored
+    /// row; both requests land on the same cache-key row (no second
+    /// job, no second render). The overwide explicit from/to clamp is
+    /// `resolve_window_width_clamp_anchors_at_the_end`; the plan
+    /// arithmetic is `game_frame_plan_counts`.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn request_window_turns_limit_is_150_at_the_boundary(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let (state, _store) = clip_state(&pool).await;
+        // 200 turns (0..199): the width, not the game's length, is the
+        // binding constraint.
+        let game_id = seeded_game(&pool, 200).await;
+
+        // turns=150: the limit itself, unchanged.
+        let req = WindowRequest {
+            turns: Some(150),
+            ..Default::default()
+        };
+        let outcome = request_game_clip(&state, game_id, &req, VideoVariant::Square, false)
+            .await
+            .unwrap();
+        let GameClipRequestOutcome::Row { row, enqueued } = outcome else {
+            panic!("expected a row, got {outcome:?}");
+        };
+        assert!(enqueued);
+        assert_eq!((row.from_turn, row.to_turn), (50, 199));
+        assert_eq!(row.to_turn - row.from_turn + 1, 150);
+        // The stored row carries the resolved window too — the request
+        // path's insert, not just the returned struct.
+        let stored = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT from_turn, to_turn FROM game_clips WHERE game_clip_id = $1",
+        )
+        .bind(row.game_clip_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, (50, 199));
+
+        // turns=151: clamps to exactly 150 — the SAME resolved window,
+        // so the same cache-key row: a cache hit, no second job.
+        let req = WindowRequest {
+            turns: Some(151),
+            ..Default::default()
+        };
+        let outcome = request_game_clip(&state, game_id, &req, VideoVariant::Square, false)
+            .await
+            .unwrap();
+        let GameClipRequestOutcome::Row {
+            row: row_151,
+            enqueued: enqueued_151,
+        } = outcome
+        else {
+            panic!("expected a row, got {outcome:?}");
+        };
+        assert!(!enqueued_151, "151 clamps onto the 150 row: a cache hit");
+        assert_eq!(row_151.game_clip_id, row.game_clip_id);
+        assert_eq!((row_151.from_turn, row_151.to_turn), (50, 199));
+        assert_eq!(row_151.to_turn - row_151.from_turn + 1, 150);
+
+        // Exactly one row and one job for the game.
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_clips WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+        let jobs = clip_jobs(&pool, row.game_clip_id).await;
+        assert_eq!(jobs.len(), 1);
     }
 
     // ---- B3: a repeat request is a cache hit ----
