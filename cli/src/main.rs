@@ -2045,6 +2045,31 @@ mod game_clip_tests {
         }
     }
 
+    /// PR review pin (DEV-2886 round 1): the plan maps the admin-gate 403
+    /// to the mint hint. `AdminApiUser` answers an ADMIN user whose token
+    /// lacks the admin scope with `missing permission: admin` (the most
+    /// likely misconfiguration for Byte's token) — that 403 must also
+    /// surface the `--permission admin` mint hint.
+    #[tokio::test]
+    async fn game_clip_scoped_token_403_surfaces_the_admin_mint_hint() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/admin/game-clips"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("missing permission: admin"))
+            .mount(&server)
+            .await;
+        let body = serde_json::json!({ "game_id": "c984f594-1c4f-4483-a277-55c7bcf498ee" });
+        let text = post_game_clip(&server.uri(), "t", &body)
+            .await
+            .unwrap_err()
+            .into_report()
+            .to_string();
+        assert!(
+            text.contains("auth token create --permission admin"),
+            "a missing-admin-scope 403 must carry the mint hint, got: {text}"
+        );
+    }
+
     /// E5: the timeout hint names the resume path (pure — no mock).
     #[test]
     fn game_clip_timeout_hint_names_resume() {
