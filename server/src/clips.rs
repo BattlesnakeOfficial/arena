@@ -15,7 +15,6 @@ use crate::engine_models::EngineGameFrame;
 use crate::models::game::GameRow;
 use crate::models::turn::get_turn_frames_range;
 use crate::og::board::BoardArt;
-use crate::routes::game::api::archive_row_kind;
 use crate::state::AppState;
 
 /// Turns of game before the earning turn a clip covers.
@@ -587,24 +586,19 @@ async fn fail_clip_for_missing_game(
     Ok(())
 }
 
-/// The clip window's frames from whichever source serves this game:
-/// DB turns for recent games, the archive for pruned games. Parse
-/// failure of any frame is a render failure, never a dropped frame.
-/// `pub(crate)` since DEV-2870: the clear-video pipeline reuses this as
-/// the one frame loader.
+/// The clip window's frames from whichever source serves this game: the
+/// archive for archived terminal games (DEV-3002: as soon as the backup
+/// job records them), DB turns otherwise. Parse failure of any frame is a
+/// render failure, never a dropped frame. `pub(crate)` since DEV-2870:
+/// the clear-video pipeline reuses this as the one frame loader.
 pub(crate) async fn load_clip_frames(
     state: &AppState,
     record: &GameRow,
     earning_turn: Option<i32>,
 ) -> cja::Result<Vec<EngineGameFrame>> {
     let game_id = record.game.game_id;
-    if crate::routes::game::api::serves_from_archive(&state.db, record).await? {
-        let path = record.gcs_path.clone().unwrap_or_default();
-        let archived = match state
-            .archive
-            .load(game_id, &path, archive_row_kind(record))
-            .await
-        {
+    if crate::routes::game::api::serves_from_archive(record) {
+        let archived = match crate::routes::game::api::load_archive_for_row(state, record).await {
             Ok(archived) => archived,
             Err(LoadArchiveError::ObjectMissing { path }) => {
                 return Err(eyre!("Archive object missing at {path}"));

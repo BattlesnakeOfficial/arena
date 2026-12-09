@@ -369,16 +369,18 @@ pub(crate) fn board_sides(size: &GameBoardSize) -> (i32, i32) {
     (side(w), side(h))
 }
 
-/// DEV-1981: a pruned native game has no `turns` rows, so the social
-/// card's frame comes from the archive — the final frame for spoiler
+/// DEV-1981 + DEV-3002: an archive-served terminal native game whose DB
+/// frame fetch missed (pruned rows, or no frame in `turns`) takes the
+/// social card's frame from the archive — the final frame for spoiler
 /// cards, else the last of the first `UNFURLED_TURN + 1` frames (the
-/// exact selection the DB path performs). Native rows only, resolved by
-/// their arena `game_id`: imported Play stubs carry `gcs_path` but
-/// Play-shaped frames and keep today's empty board, and legacy Play ids
-/// resolve a different row and keep it too. A missing archive object 404s
-/// the card (the frames endpoints' mapping — the object was
-/// content-confirmed at prune time, so its absence is data loss).
-/// Caller has already established the game is terminal.
+/// exact selection the DB path performs); the DB frame fetch still wins
+/// when `turns` has frames. Native rows only, resolved by their arena
+/// `game_id`: imported Play stubs carry `gcs_path` but Play-shaped frames
+/// and keep today's empty board, and legacy Play ids resolve a different
+/// row and keep it too. A missing archive object 404s the card (the
+/// frames endpoints' mapping — the object was content-confirmed at
+/// prune time, so its absence is data loss). Caller has already
+/// established the game is terminal.
 async fn archived_card_frame(
     state: &AppState,
     game_id: Uuid,
@@ -396,7 +398,7 @@ async fn archived_card_frame(
     if record.engine_game_id.is_some() || record.game.game_id != game_id {
         return Ok(None);
     }
-    if !crate::routes::game::api::serves_from_archive(&state.db, &record).await? {
+    if !crate::routes::game::api::serves_from_archive(&record) {
         return Ok(None);
     }
     let archived = crate::routes::game::api::load_archived_for_http(state, &record).await?;
