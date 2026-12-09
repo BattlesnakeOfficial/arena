@@ -47,6 +47,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             "live-page-refresh.js",
         ))
         .entry(cja_build::Entry::new(
+            "src/snake-access-toggle.ts",
+            "snake-access-toggle.js",
+        ))
+        .entry(cja_build::Entry::new(
             "src/url-normalization.ts",
             "url-normalization.js",
         ))

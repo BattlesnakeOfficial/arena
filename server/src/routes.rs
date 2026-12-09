@@ -38,6 +38,9 @@ pub struct UpdateProfileForm {
 pub mod achievements;
 pub mod admin;
 pub mod api;
+pub mod api_tokens_page;
+#[cfg(test)]
+mod api_tokens_page_tests;
 pub mod auth;
 pub mod battlesnake;
 #[cfg(test)]
@@ -209,6 +212,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/conduct", get(policy::conduct_page))
         .route("/privacy", get(policy::privacy_page))
         .route("/terms", get(policy::terms_page))
+        .route(
+            crate::rate_limit::POLICY_PATH,
+            get(policy::rate_limits_page),
+        )
         // Public player directory
         .route("/players", get(users::list_players))
         // Old play.battlesnake.com profile links (DEV-2210)
@@ -369,6 +376,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/settings/authorized-apps/{id}/snakes",
             post(settings::edit_authorized_app_snakes),
+        )
+        // Settings → API tokens (DEV-2993)
+        .route(
+            api_tokens_page::API_TOKENS_PATH,
+            get(api_tokens_page::api_tokens_page).post(api_tokens_page::create_token_from_form),
+        )
+        .route(
+            "/settings/api-tokens/{id}/revoke",
+            post(api_tokens_page::revoke_api_token),
         )
         // Sign-in page + passkey login and Security settings (DEV-2851)
         .route("/login", get(login::login_page))
@@ -692,6 +708,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            crate::rate_limit::enforce,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             inject_trace_context,
@@ -1346,6 +1366,7 @@ async fn profile_page(
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
                 a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                a href="/settings/api-tokens" class="btn" { "API Tokens" }
                 a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
                 a href="/" class="btn" { "Back to Home" }
