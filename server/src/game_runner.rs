@@ -845,6 +845,31 @@ async fn enqueue_post_completion_jobs(app_state: &AppState, game_id: Uuid) -> cj
     .await
     .wrap_err("Failed to enqueue shout screening job")?;
 
+    // Archive this game now instead of waiting for hourly discovery
+    // (DEV-2989): minutes after finish the row serves from its GCS object
+    // (DEV-3002), shrinking the window where finished-game replays hit
+    // Neon. The job self-guards (native + terminal + unpruned + unarchived
+    // inside the attempt), duplicates no-op against the archived_at
+    // re-check, and hourly discovery remains the safety net for
+    // sweeper-failed flips, crashes between commit and enqueue, and
+    // retries.
+    // Best-effort: an enqueue error must not fail the PostCompletion phase
+    // (a retry would re-enqueue the achievement/rating/shout jobs above).
+    if let Err(error) = cja::jobs::Job::enqueue(
+        crate::jobs::NativeBackupSingleGameJob { game_id },
+        app_state.clone(),
+        format!("Archive finished native game {game_id}"),
+        Some(crate::backup::BACKUP_JOB_PRIORITY),
+    )
+    .await
+    {
+        tracing::warn!(
+            %game_id,
+            error = %format_args!("{error:#}"),
+            "Failed to enqueue finish-time native backup; hourly discovery will archive it"
+        );
+    }
+
     Ok(())
 }
 
@@ -1105,6 +1130,28 @@ mod tests {
         assert_eq!(count_jobs(&pool, "LeaderboardRatingUpdateJob").await?, 0);
         assert_eq!(count_jobs(&pool, "RunMatchJob").await?, 0);
 
+        Ok(())
+    }
+
+    /// DEV-2989: finishing (or retry-finishing) a native game enqueues its
+    /// single-game backup job in the post-completion phase, so archive
+    /// serving starts minutes after finish instead of at the next hourly
+    /// discovery run.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn finished_game_enqueues_native_backup_job(pool: PgPool) -> cja::Result<()> {
+        let app_state = AppState::test_from_pool(pool.clone());
+        let game_id = fixture_game(&pool, "finished").await?;
+
+        run_game(&app_state, game_id).await?;
+
+        assert_eq!(count_jobs(&pool, "NativeBackupSingleGameJob").await?, 1);
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE name = 'NativeBackupSingleGameJob' AND payload->>'game_id' = $1",
+        )
+        .bind(game_id.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(rows, 1, "the enqueued job targets this game");
         Ok(())
     }
 

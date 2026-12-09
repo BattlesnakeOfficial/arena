@@ -25,7 +25,9 @@ use crate::{
         GameRow, GameStatus, GameType, get_game_by_id, get_game_row_by_any_id, get_game_source,
     },
     models::game_battlesnake::get_battlesnakes_by_game_id,
-    models::turn::{get_latest_frame, get_turn_frames_page, get_turns_by_game_id},
+    models::turn::{
+        get_latest_frame, get_latest_frame_cursor, get_turn_frames_after, get_turn_frames_page,
+    },
     state::AppState,
 };
 
@@ -545,6 +547,19 @@ pub async fn get_game_info(
 /// this cap (applied in SQL) is what keeps the endpoint bounded.
 const MAX_FRAMES_LIMIT: i64 = 100;
 
+/// Frames per chunked DB-replay page (DEV-2989). Prod native games with
+/// turns: p50 198, p95 530, max 1244 — 200 keeps the median game at one
+/// page (today's round-trip count) while bounding per-socket memory at
+/// one page instead of the whole game.
+const REPLAY_CHUNK_FRAMES: i64 = 200;
+
+/// Test builds shrink the chunk so small fixtures span multiple pages —
+/// the parity and boundary tests must exercise chunking, not the
+/// single-page happy path.
+fn replay_chunk_frames() -> i64 {
+    if cfg!(test) { 4 } else { REPLAY_CHUNK_FRAMES }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FramesQuery {
     pub offset: Option<i64>,
@@ -758,6 +773,43 @@ async fn send_frames(
     true
 }
 
+/// One pass of chunked keyset frame loads for the DB replay path
+/// (DEV-2989): fetch a `get_turn_frames_after` page, send it, repeat
+/// until a short page (the game's current end). Per-socket memory stays
+/// at one chunk, and a client that goes away mid-replay stops the
+/// remaining loads. Returns `false` when a send failed — the client is
+/// gone; the caller returns without further loads or messages.
+/// `last_sent_turn` is advanced by `send_frames`' own
+/// `turn_number <= last_sent_turn` guard, so re-sends overlapping a
+/// poller broadcast are skipped.
+async fn stream_frame_chunks(
+    sender: &mut WsSender,
+    db: &sqlx::PgPool,
+    game_id: Uuid,
+    last_sent_turn: &mut i32,
+    context: &FrameContext<'_>,
+) -> cja::Result<bool> {
+    let chunk = replay_chunk_frames();
+    // Start at the `startFrame`-derived cursor: pages load only the turns
+    // the send guard would keep, so a `?startFrame=N` client never pays
+    // for the skipped prefix. Output is unchanged — those turns produced
+    // no messages today either (the guard filtered them).
+    let mut after = *last_sent_turn;
+    loop {
+        let page = get_turn_frames_after(db, game_id, after, chunk).await?;
+        let Some(last) = page.last() else { break };
+        after = last.turn_number;
+        let full_page = page.len() as i64 == chunk;
+        if !send_frames(sender, &page, last_sent_turn, context).await {
+            return Ok(false);
+        }
+        if !full_page {
+            break;
+        }
+    }
+    Ok(true)
+}
+
 async fn send_terminal(
     sender: &mut WsSender,
     receiver: &mut WsReceiver,
@@ -932,26 +984,29 @@ async fn handle_game_websocket(
             let _ = subscription.readiness.changed().await;
         }
     }
-    let existing_turns = match get_turns_by_game_id(&state.db, game_id).await {
-        Ok(turns) => turns,
-        Err(error) => {
-            tracing::error!(%game_id, error = %format_args!("{error:#}"), "Failed to fetch turns for WebSocket");
-            send_error_and_close(&mut sender, &mut receiver, "Failed to fetch game frames").await;
-            return;
-        }
-    };
+    // DEV-2989: the seed cursor comes from a dedicated identity query (no
+    // JSONB) run BEFORE any client-paced history send. Every other viewer
+    // of this game is parked in the readiness loop on this activation, and
+    // a slow history client must not stall them. The values are exactly
+    // what the old full-pull seed derived: `(turn_number, turn_id)` of the
+    // newest renderable frame.
     if subscription.created {
-        let last = existing_turns
-            .iter()
-            .rev()
-            .find(|turn| turn.frame_data.is_some());
+        let cursor = match get_latest_frame_cursor(&state.db, game_id).await {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                tracing::error!(%game_id, error = %format_args!("{error:#}"), "Failed to fetch turns for WebSocket");
+                send_error_and_close(&mut sender, &mut receiver, "Failed to fetch game frames")
+                    .await;
+                return;
+            }
+        };
         state
             .watched_games
             .seed_with_turn_id(
                 game_id,
                 &mut subscription,
-                last.map_or(-1, |turn| turn.turn_number),
-                last.map(|turn| turn.turn_id),
+                cursor.map_or(-1, |(turn, _)| turn),
+                cursor.map(|(_, id)| id),
             )
             .await;
     }
@@ -973,7 +1028,28 @@ async fn handle_game_websocket(
     let mut last_sent_turn = start_frame
         .saturating_sub(1)
         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    if !send_frames(&mut sender, &existing_turns, &mut last_sent_turn, &context).await {
+    // Catch-up: chunked keyset loads, each page sent as it arrives
+    // (DEV-2989). The entry is already Active (seeded above), so turns
+    // written mid-catch-up are also broadcast by the poller and buffered
+    // in the subscription's broadcast channel; `send_frames`' guard makes
+    // any overlap duplicate-free.
+    let alive = match stream_frame_chunks(
+        &mut sender,
+        &state.db,
+        game_id,
+        &mut last_sent_turn,
+        &context,
+    )
+    .await
+    {
+        Ok(alive) => alive,
+        Err(error) => {
+            tracing::error!(%game_id, error = %format_args!("{error:#}"), "Failed to fetch turns for WebSocket");
+            send_error_and_close(&mut sender, &mut receiver, "Failed to fetch game frames").await;
+            return;
+        }
+    };
+    if !alive {
         return;
     }
     match get_game_by_id(&state.db, game_id).await {
@@ -2685,6 +2761,34 @@ mod live_tests {
         let _ = client.close(None).await;
     }
 
+    /// WS capture: every message through `game_end` (inclusive), then the
+    /// close code. Shared by the archive parity test (DEV-3002) and the
+    /// chunked-replay parity test (DEV-2989).
+    async fn ws_messages(
+        state: AppState,
+        game_id: Uuid,
+        query: Option<&str>,
+    ) -> Vec<serde_json::Value> {
+        let (base, web_shutdown, web) = start(state).await;
+        let mut client = match query {
+            Some(query) => connect_query(&base, game_id, query).await,
+            None => connect(&base, game_id).await,
+        };
+        let mut messages = Vec::new();
+        loop {
+            let message = next(&mut client).await;
+            let done = message["Type"] == "game_end";
+            messages.push(message);
+            if done {
+                break;
+            }
+        }
+        close(&mut client).await;
+        web_shutdown.cancel();
+        web.await.unwrap();
+        messages
+    }
+
     async fn game(pool: &PgPool) -> Uuid {
         sqlx::query_scalar!("INSERT INTO games (board_size, game_type, status) VALUES ('11x11', 'Solo', 'running') RETURNING game_id")
             .fetch_one(pool).await.unwrap()
@@ -2767,6 +2871,147 @@ mod live_tests {
             .clone();
         let message = next(&mut client).await;
         assert_game_end(&message, id, &game_info_game);
+        close(&mut client).await;
+        poll_shutdown.cancel();
+        web_shutdown.cancel();
+        poller.await.unwrap().unwrap();
+        web.await.unwrap();
+    }
+
+    /// DEV-2989: no dropped or duplicated turn across the
+    /// catch-up/subscribe boundary with chunking on. 9 frames exist
+    /// before connecting (3 pages at the test chunk of 4); a write of
+    /// turn 9 races the catch-up immediately after connect. Whichever
+    /// path delivers the racing turn — a keyset page if it committed
+    /// before that page's query, a buffered/read poller broadcast if
+    /// after — the collected sequence must be every turn exactly once,
+    /// in order. Turn 10 then proves the catch-up→live hand-off across
+    /// the chunk boundary.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn live_game_chunked_catchup_no_drop_or_dup(pool: PgPool) {
+        let id = game(&pool).await;
+        let writer = AppState::test_from_pool(pool.clone());
+        let reader = AppState::test_from_pool(pool.clone());
+        assert!(!reader.watched_games.same_registry(&writer.watched_games));
+        let poll_shutdown = CancellationToken::new();
+        let poller = tokio::spawn(run_watched_games(
+            pool.clone(),
+            pool.connect_options().as_ref().clone(),
+            reader.watched_games.clone(),
+            poll_shutdown.clone(),
+        ));
+        let (base, web_shutdown, web) = start(reader.clone()).await;
+        // 9 frames before connecting: the handler's chunked catch-up
+        // streams them as 3 pages (4, 4, 1).
+        for number in 0..=8 {
+            turn(&pool, &writer, id, number).await;
+        }
+        let mut client = connect(&base, id).await;
+        wait_active(&reader.watched_games, id).await;
+        // A write racing the chunked catch-up.
+        let racing = tokio::spawn({
+            let pool = pool.clone();
+            let writer = writer.clone();
+            async move {
+                turn(&pool, &writer, id, 9).await;
+            }
+        });
+        let mut turns_seen: Vec<i64> = Vec::new();
+        for _ in 0..10 {
+            let message = next(&mut client).await;
+            assert_eq!(message["Type"], "frame");
+            turns_seen.push(message["Data"]["Turn"].as_i64().unwrap());
+        }
+        assert_eq!(turns_seen, (0..=9).map(i64::from).collect::<Vec<_>>());
+        racing.await.unwrap();
+        // The catch-up→live hand-off: one more frame arrives through the
+        // subscription the catch-up overlapped.
+        turn(&pool, &writer, id, 10).await;
+        let message = next(&mut client).await;
+        assert_eq!(message["Type"], "frame");
+        assert_eq!(message["Data"]["Turn"], 10);
+        sqlx::query!(
+            "UPDATE games SET status = 'finished' WHERE game_id = $1",
+            id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let game_info_game = body_json(
+            get_game_info(State(reader.clone()), Path(id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await["Game"]
+            .clone();
+        let message = next(&mut client).await;
+        assert_game_end(&message, id, &game_info_game);
+        close(&mut client).await;
+        poll_shutdown.cancel();
+        web_shutdown.cancel();
+        poller.await.unwrap().unwrap();
+        web.await.unwrap();
+    }
+
+    /// DEV-2989: a game that finishes while the chunked catch-up is still
+    /// streaming still delivers every remaining frame and then
+    /// `game_end` — no stuck socket, no lost terminal signal. A smoke
+    /// test of the handler's step order, not a deterministic regression:
+    /// the flip usually lands after the seed (which activates the entry
+    /// for the poller's status sweep), and the reread covers the
+    /// pre-seed window. The test fails by `next()` timeout if a terminal
+    /// signal is ever lost.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn terminal_flip_mid_catchup_delivers_game_end(pool: PgPool) {
+        let id = game(&pool).await;
+        let writer = AppState::test_from_pool(pool.clone());
+        let reader = AppState::test_from_pool(pool.clone());
+        assert!(!reader.watched_games.same_registry(&writer.watched_games));
+        let poll_shutdown = CancellationToken::new();
+        let poller = tokio::spawn(run_watched_games(
+            pool.clone(),
+            pool.connect_options().as_ref().clone(),
+            reader.watched_games.clone(),
+            poll_shutdown.clone(),
+        ));
+        let (base, web_shutdown, web) = start(reader.clone()).await;
+        for number in 0..=8 {
+            turn(&pool, &writer, id, number).await;
+        }
+        let mut client = connect(&base, id).await;
+        // Real finish order — final turn first, then the flip — both
+        // racing the chunked catch-up (and possibly the seed itself:
+        // no wait_active, so the flip may land in the Pending window
+        // where the status NOTIFY is dropped and only the reread can
+        // deliver the terminal).
+        turn(&pool, &writer, id, 9).await;
+        sqlx::query!(
+            "UPDATE games SET status = 'finished' WHERE game_id = $1",
+            id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut turns_seen: Vec<i64> = Vec::new();
+        loop {
+            let message = next(&mut client).await;
+            if message["Type"] == "game_end" {
+                let game_info_game = body_json(
+                    get_game_info(State(reader.clone()), Path(id))
+                        .await
+                        .unwrap()
+                        .into_response(),
+                )
+                .await["Game"]
+                    .clone();
+                assert_game_end(&message, id, &game_info_game);
+                break;
+            }
+            assert_eq!(message["Type"], "frame");
+            turns_seen.push(message["Data"]["Turn"].as_i64().unwrap());
+        }
+        assert_eq!(turns_seen, (0..=9).map(i64::from).collect::<Vec<_>>());
         close(&mut client).await;
         poll_shutdown.cancel();
         web_shutdown.cancel();
@@ -4125,31 +4370,7 @@ mod live_tests {
         let state = fx::archived_state(pool.clone(), store.clone());
 
         // WS capture: every message through `game_end` (inclusive), then
-        // the close code. Local to this test.
-        async fn ws_messages(
-            state: AppState,
-            game_id: Uuid,
-            query: Option<&str>,
-        ) -> Vec<serde_json::Value> {
-            let (base, web_shutdown, web) = start(state).await;
-            let mut client = match query {
-                Some(query) => connect_query(&base, game_id, query).await,
-                None => connect(&base, game_id).await,
-            };
-            let mut messages = Vec::new();
-            loop {
-                let message = next(&mut client).await;
-                let done = message["Type"] == "game_end";
-                messages.push(message);
-                if done {
-                    break;
-                }
-            }
-            close(&mut client).await;
-            web_shutdown.cancel();
-            web.await.unwrap();
-            messages
-        }
+        // the close code — the module-level `ws_messages` helper.
 
         // --- Phase 1: the DB path (turns present, no archive pointer). ---
         let ws_db = ws_messages(state.clone(), game_id, None).await;
@@ -4386,5 +4607,216 @@ mod live_tests {
             "finished game: the cache absorbs the replay"
         );
         assert_eq!(ws_finished_hit, ws_db);
+    }
+
+    /// DEV-2989 parity: the same finished game replayed through the
+    /// chunked DB path (turns present, no archive pointer — the
+    /// pre-backup window) and through the archive path (DEV-3002's own
+    /// parity test pins the archive path to the old single-pull output,
+    /// so chunked == archive == single pull) yields identical WS
+    /// messages — including shout suppression, author fill, and
+    /// `startFrame` — for a 13-frame game that spans 4 pages at the test
+    /// chunk of 4.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn db_replay_chunked_matches_archive(pool: PgPool) {
+        let store = Arc::new(InMemoryObjectStore::default());
+
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // Two snakes (distinct users, names, usernames); display names
+        // distinct from usernames so the Author-fill assert is
+        // non-vacuous against the username fallback.
+        let mut gb_ids = Vec::new();
+        for (github, display, snake_name) in [
+            (9_980_101, "Chunk One", "Chunked Alpha"),
+            (9_980_102, "Chunk Two", "Chunked Beta"),
+        ] {
+            let login = format!("chunked-{github}");
+            let user_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO users (username, display_name)
+                 VALUES ($1, $2) RETURNING user_id",
+            )
+            .bind(&login)
+            .bind(display)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let snake_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url, visibility)
+                 VALUES ($1, $2, 'http://snake', 'public') RETURNING battlesnake_id",
+            )
+            .bind(user_id)
+            .bind(snake_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let gb: Uuid = sqlx::query_scalar(
+                "INSERT INTO game_battlesnakes (game_id, battlesnake_id)
+                 VALUES ($1, $2) RETURNING game_battlesnake_id",
+            )
+            .bind(game_id)
+            .bind(snake_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            gb_ids.push((gb, display));
+        }
+
+        // 13 frames (turns 0..=12): at the test chunk of 4 that is 4
+        // pages (4, 4, 4, 1). NON-empty private fields (blanking parity),
+        // `Author: ""` (fill parity), and a turn-5 shout pair: Alpha
+        // "hello" (survives), Beta "chunk-shout" (suppressed below).
+        let frame = |turn: i32| {
+            let snakes: Vec<serde_json::Value> = gb_ids
+                .iter()
+                .enumerate()
+                .map(|(i, (gb, display))| {
+                    serde_json::json!({
+                        "ID": gb.to_string(),
+                        "Name": format!("Snake {display}"),
+                        "Body": [{"X": 1 + i, "Y": 1 + turn}],
+                        "Health": 100 - turn,
+                        "Color": "#123456",
+                        "HeadType": "beluga",
+                        "TailType": "curled",
+                        "Latency": "42",
+                        "Shout": if turn == 5 && i == 0 { "hello" }
+                            else if turn == 5 { "chunk-shout" }
+                            else { "" },
+                        "Death": null,
+                        "URL": "https://snake.example.com/move?token=sekrit",
+                        "ProxyURL": "https://proxy.example.com/s",
+                        "APIVersion": "1",
+                        "Author": "",
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "Turn": turn,
+                "Snakes": snakes,
+                "Food": [{"X": 9, "Y": 9}],
+                "Hazards": [],
+            })
+        };
+        for turn in 0..=12 {
+            crate::models::turn::create_turn(&pool, game_id, turn, Some(frame(turn)))
+                .await
+                .unwrap();
+        }
+        // A NULL-frame turn row past the end (rolled-back shape): never a
+        // frame message on any path.
+        crate::models::turn::create_turn(&pool, game_id, 13, None)
+            .await
+            .unwrap();
+
+        // Beta's turn-5 shout is suppressed: both serve paths must strip
+        // it identically.
+        crate::models::shout_moderation::insert_suppressed_shout(
+            &pool,
+            game_id,
+            &gb_ids[1].0.to_string(),
+            "chunk-shout",
+            Some(0.97),
+            Some("test"),
+        )
+        .await
+        .unwrap();
+
+        let state = fx::archived_state(pool.clone(), store.clone());
+
+        // --- Phase 1: the chunked DB path (turns present, no pointer). ---
+        let ws_db = ws_messages(state.clone(), game_id, None).await;
+        let ws_db_sf = ws_messages(state.clone(), game_id, Some("startFrame=8")).await;
+        let info_db = body_json(
+            get_game_info(State(state.clone()), Path(game_id))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            store.get_count(),
+            0,
+            "the DB path never touched the object store"
+        );
+
+        // --- Phase 2: the REAL writer — the backup mark. Turns STAY in
+        // PG: 13 frames plus the NULL row. ---
+        crate::native_backup::archive_native_game(&state, game_id)
+            .await
+            .unwrap();
+        let turns_kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(turns_kept, 14, "13 frames + the NULL row, kept in PG");
+        assert_eq!(store.put_count(), 1, "the writer put exactly one object");
+
+        // --- Phase 3: the archive path, turns still in PG. ---
+        let ws_arch = ws_messages(state.clone(), game_id, None).await;
+        let ws_arch_sf = ws_messages(state.clone(), game_id, Some("startFrame=8")).await;
+        assert!(
+            store.get_count() >= 1,
+            "the archive actually served (finished rows load through the cache)"
+        );
+
+        // Parity: chunked DB == archive (== today's single pull, by
+        // DEV-3002's parity test).
+        assert_eq!(ws_db, ws_arch, "WS messages identical across paths");
+        assert_eq!(ws_db_sf, ws_arch_sf, "startFrame sequences identical");
+
+        // Non-vacuous content (on the DB captures; equality carries it
+        // to the archive ones): exactly one game_end per capture.
+        for (label, ws) in [("db", &ws_db), ("db-sf", &ws_db_sf), ("archive", &ws_arch)] {
+            let ends = ws.iter().filter(|m| m["Type"] == "game_end").count();
+            assert_eq!(ends, 1, "{label}: exactly one game_end");
+        }
+        // The turn-5 frame: Alpha's shout survives, Beta's is suppressed.
+        let turn5 = ws_db
+            .iter()
+            .find(|m| m["Type"] == "frame" && m["Data"]["Turn"] == 5)
+            .unwrap();
+        assert_eq!(turn5["Data"]["Snakes"][0]["Shout"], "hello");
+        assert_eq!(turn5["Data"]["Snakes"][1]["Shout"], "");
+        // Author fill ran on every frame of every snake.
+        for message in &ws_db {
+            if message["Type"] == "frame" {
+                assert_eq!(message["Data"]["Snakes"][0]["Author"], "Chunk One");
+                assert_eq!(message["Data"]["Snakes"][1]["Author"], "Chunk Two");
+            }
+        }
+        // Frame turns exactly 0..=12, in order — no drop, no dup, no
+        // reorder across the 4 pages — and the NULL row at 13 never
+        // produces a frame message.
+        let turns: Vec<i64> = ws_db
+            .iter()
+            .filter(|m| m["Type"] == "frame")
+            .map(|m| m["Data"]["Turn"].as_i64().unwrap())
+            .collect();
+        assert_eq!(turns, (0..=12).map(i64::from).collect::<Vec<_>>());
+        assert!(
+            !ws_db
+                .iter()
+                .any(|m| m["Type"] == "frame" && m["Data"]["Turn"] == 13),
+            "the NULL-frame row never produces a frame message"
+        );
+        // startFrame=8: exactly turns 8..=12, then game_end.
+        let turns_sf: Vec<i64> = ws_db_sf
+            .iter()
+            .filter(|m| m["Type"] == "frame")
+            .map(|m| m["Data"]["Turn"].as_i64().unwrap())
+            .collect();
+        assert_eq!(turns_sf, (8..=12).map(i64::from).collect::<Vec<_>>());
+        assert_eq!(ws_db_sf.last().unwrap()["Type"], "game_end");
+
+        assert_game_end(ws_db.last().unwrap(), game_id, &info_db["Game"]);
+        assert_game_end(ws_db_sf.last().unwrap(), game_id, &info_db["Game"]);
     }
 }
