@@ -2153,7 +2153,7 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
   background: #F4F1EB; border-radius: 8px; display: grid; place-items: center;
   font-size: 22px; color: #17141A; flex: none;
 }
-/* DEV-2869: the Season One completion badge, set apart. The chip text is
+/* DEV-2869: the season completion badge, set apart. The chip text is
    16px: the profile e2e asserts every visible text node is >= 16px. */
 .profile-achievement.season-complete {
   border-color: var(--pink); box-shadow: 0 0 0 1px var(--pink);
