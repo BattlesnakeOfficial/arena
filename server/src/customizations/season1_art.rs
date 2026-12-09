@@ -128,4 +128,34 @@ mod tests {
             }
         }
     }
+
+    /// No public asset's bytes may carry an unreleased name, slug,
+    /// description, tier name, reward name or art URL — a CSS or JS
+    /// comment counts. Everything in the manifest (`server/static/` and
+    /// the frontend bundles) is served ungated to signed-out visitors
+    /// at immutable URLs (DEV-3018: an `arena.css` comment named the
+    /// Season One completion set before its release).
+    #[test]
+    fn public_asset_manifest_carries_no_unreleased_needles() {
+        let before_first_drop =
+            crate::customizations::season1::RELEASE_JAN_01 - chrono::Duration::hours(1);
+        let needles = crate::routes::test_support::unreleased_needles(before_first_drop);
+        // Positive controls: the sweep can't pass vacuously.
+        assert!(needles.iter().any(|n| n == "Season One"), "{needles:?}");
+        let mut scanned_arena_css = false;
+        for asset in crate::arena_assets::MANIFEST.entries {
+            let Ok(text) = std::str::from_utf8(asset.bytes) else {
+                continue;
+            };
+            scanned_arena_css |= asset.logical_name == "arena.css";
+            for needle in &needles {
+                assert!(
+                    !text.contains(needle.as_str()),
+                    "public asset {} leaks unreleased needle {needle:?}",
+                    asset.logical_name
+                );
+            }
+        }
+        assert!(scanned_arena_css, "arena.css was not scanned");
+    }
 }
