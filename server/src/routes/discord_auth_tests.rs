@@ -517,7 +517,7 @@ async fn callback_when_the_discord_id_is_owned_by_another_user(pool: PgPool) {
     let fx = Fixture::signed_in(pool.clone(), &discord, "owner-a").await;
     let a = session_user_id(&pool, fx.session_id).await;
     let b = create_native_user(&pool, "owner-b").await;
-    insert_identity(&pool, b, MOCK_DISCORD_ID, "b-user");
+    insert_identity(&pool, b, MOCK_DISCORD_ID, "b-user").await;
 
     let state = prime_state(&fx).await;
     let (status, location) = fx.callback(&state).await;
@@ -547,7 +547,7 @@ async fn reconnecting_replaces_the_users_own_row(pool: PgPool) {
     .await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "reconnect-user").await;
     let uid = session_user_id(&pool, fx.session_id).await;
-    insert_identity(&pool, uid, 424_242_424_242_424_242, "old");
+    insert_identity(&pool, uid, 424_242_424_242_424_242, "old").await;
 
     // Same id, new username.
     let state = prime_state(&fx).await;
@@ -653,7 +653,7 @@ async fn disconnect_deletes_the_row(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "disconnect-user").await;
     let uid = session_user_id(&pool, fx.session_id).await;
-    insert_identity(&pool, uid, MOCK_DISCORD_ID, "mockuser");
+    insert_identity(&pool, uid, MOCK_DISCORD_ID, "mockuser").await;
 
     // /me shows the linked state, not the connect form.
     let response = fx.app.clone().oneshot(fx.get("/me")).await.unwrap();
@@ -743,7 +743,7 @@ async fn admin_token(pool: &PgPool, github_id: i64) -> String {
 async fn lookup_returns_linked_owners_only(pool: PgPool) {
     let linked = create_native_user(&pool, "linkeduser").await;
     let _unlinked = create_native_user(&pool, "unlinkeduser").await;
-    insert_identity(&pool, linked, MOCK_DISCORD_ID, "linked-discord");
+    insert_identity(&pool, linked, MOCK_DISCORD_ID, "linked-discord").await;
 
     let token = admin_token(&pool, 994_0001).await;
     let state = AppState::test_from_pool(pool.clone());
@@ -886,7 +886,7 @@ async fn lookup_validates_the_batch(pool: PgPool) {
 #[sqlx::test(migrations = "../migrations")]
 async fn lookup_omits_users_disconnected_after_linking(pool: PgPool) {
     let was_linked = create_native_user(&pool, "waslinked").await;
-    insert_identity(&pool, was_linked, MOCK_DISCORD_ID, "mockuser");
+    insert_identity(&pool, was_linked, MOCK_DISCORD_ID, "mockuser").await;
     let unlinked = crate::models::discord_identity::unlink(&pool, was_linked)
         .await
         .unwrap();

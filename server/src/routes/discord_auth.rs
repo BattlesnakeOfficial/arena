@@ -34,7 +34,6 @@ use super::auth::CurrentSession;
 pub async fn discord_connect_start(
     State(state): State<AppState>,
     CurrentSession { session, user }: CurrentSession,
-    _flasher: Flasher,
 ) -> ServerResult<Redirect, StatusCode> {
     let Some(config) = state.discord_oauth.clone() else {
         return Err(ServerError(
