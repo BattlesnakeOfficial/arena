@@ -289,22 +289,18 @@ pub(crate) fn serves_from_archive(record: &GameRow) -> bool {
 
 /// Load a row's archived game with the DEV-3002 cache rule: FAILED rows
 /// load uncached, every other row through the cache. A failed native
-/// game's object can be a partial prefix (the sweeper race) that a later
-/// re-archive overwrites at the SAME deterministic key
-/// (`native_backup::native_gcs_path`), and the cache cannot distinguish
-/// same-path bytes — so a failed-era fetch must never seed an entry that
-/// outlives the object it read. Finished rows cache with one narrow,
-/// accepted race (writer fix tracked as DEV-3005):
-/// `mark_game_finished_tx` clears the pointers on any failed→finished
-/// transition, so a finished row's `gcs_path` normally names the complete
-/// re-archive — but a failed-era `NativeBackupSingleGameJob` whose frame
-/// fetch raced the finish can `put` its partial prefix AFTER the
-/// finished-era job's complete put, at the same deterministic key (its
-/// status-guarded mark no-ops, so only the object is overwritten). The
-/// finished row then serves — and caches — that truncated prefix until
-/// the prune's content-confirm sees the frame-count mismatch, clears the
-/// pointer, and discovery re-archives the complete game. A pruned game's
-/// object is otherwise never rewritten (DEV-2178).
+/// game's object can be a partial prefix (the sweeper race) that a
+/// still-failed re-archive overwrites at the SAME failed-era key
+/// (DEV-3005: `native_backup::native_gcs_path` is deterministic per
+/// terminal era), and the cache cannot distinguish same-path bytes —
+/// so a failed-era fetch must never seed an entry that outlives the
+/// object it read. Finished rows are safe to cache: failed-era exports
+/// are written to a distinct `.failed` key (DEV-3005), so the canonical
+/// object a finished row's `gcs_path` names is only ever written by
+/// finished-era exports — complete frames, since turns are stable once
+/// finished. `mark_game_finished_tx` clears the pointers on any
+/// failed→finished transition so the row re-points at the canonical
+/// re-archive, and a pruned game's object is never rewritten (DEV-2178).
 /// Error mapping stays with the callers (HTTP 404/500, the WS error
 /// events, the shout job's retry, clips' eyre).
 pub(crate) async fn load_archive_for_row(
