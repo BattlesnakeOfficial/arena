@@ -267,22 +267,10 @@ impl AppState {
 
         // Optional: Discord OAuth account linking (DEV-3011). Both secrets
         // must be present, else the whole flow stays dark (routes 404, the
-        // Settings section hides).
-        let discord_oauth = secrets.and_then(|s| {
-            let client_id = s.discord_oauth_client_id.clone()?;
-            let client_secret = s.discord_oauth_client_secret.clone()?;
-            Some(DiscordOAuthConfig {
-                client_id,
-                client_secret,
-                redirect_uri: format!(
-                    "{}/settings/discord/callback",
-                    config.base_url.trim_end_matches('/')
-                ),
-                authorize_url: "https://discord.com/oauth2/authorize".to_string(),
-                token_url: "https://discord.com/api/oauth2/token".to_string(),
-                api_url: "https://discord.com/api/v10".to_string(),
-            })
-        });
+        // Settings section hides). Construction lives on
+        // DiscordOAuthConfig::from_app_secrets so the secret-to-config
+        // path is testable without booting full app state.
+        let discord_oauth = DiscordOAuthConfig::from_app_secrets(secrets, &config.base_url);
         if discord_oauth.is_some() {
             tracing::info!("Discord OAuth configured for account linking");
         } else {

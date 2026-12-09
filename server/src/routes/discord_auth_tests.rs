@@ -29,14 +29,31 @@ use crate::{
 
 const MOCK_DISCORD_ID: i64 = 424_242_424_242_424_242;
 
+/// The authorization code every callback request in these tests uses —
+/// and which the token-exchange mock therefore requires on the wire.
+const MOCK_CODE: &str = "mock_code";
+
+/// The access token the mock token endpoint mints — and which the
+/// `/users/@me` mock therefore requires as the Bearer credential.
+const MOCK_DISCORD_TOKEN: &str = "mock_discord_token";
+
+/// The redirect URI every configured fixture uses
+/// (`test_oauth_config`), in the exact form-encoded spelling reqwest puts
+/// on the wire: `form_urlencoded` percent-encodes `:` and `/`.
+const MOCK_REDIRECT_URI_ENCODED: &str =
+    "https%3A%2F%2Farena.example%2Fsettings%2Fdiscord%2Fcallback";
+
 /// Static Discord endpoints on a wiremock server: token exchange and
 /// `/users/@me`, answering with the given id/username. The token mock
-/// asserts `grant_type=authorization_code` in the form body.
+/// only matches a well-formed authorization-code request (see
+/// [`mount_token_exchange`]); `/users/@me` requires the Bearer token the
+/// exchange minted.
 async fn discord_mocks_with_user(id: &str, username: &str) -> MockServer {
     let server = MockServer::start().await;
-    mount_token_exchange(&server).await;
+    mount_token_exchange(&server, MOCK_CODE).await;
     Mock::given(matchers::method("GET"))
         .and(matchers::path("/users/@me"))
+        .and(matchers::bearer_token(MOCK_DISCORD_TOKEN))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "id": id,
             "username": username,
@@ -53,10 +70,11 @@ async fn discord_mocks_with_user(id: &str, username: &str) -> MockServer {
 /// mount order).
 async fn discord_mocks_two_users(first: (&str, &str), second: (&str, &str)) -> MockServer {
     let server = MockServer::start().await;
-    mount_token_exchange(&server).await;
+    mount_token_exchange(&server, MOCK_CODE).await;
     for ((id, username), one_shot) in [(first, true), (second, false)] {
         let mock = Mock::given(matchers::method("GET"))
             .and(matchers::path("/users/@me"))
+            .and(matchers::bearer_token(MOCK_DISCORD_TOKEN))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": id,
                 "username": username,
@@ -86,7 +104,7 @@ async fn discord_token_failure() -> MockServer {
 /// A server whose token exchange succeeds but `/users/@me` 500s.
 async fn discord_users_me_failure() -> MockServer {
     let server = MockServer::start().await;
-    mount_token_exchange(&server).await;
+    mount_token_exchange(&server, MOCK_CODE).await;
     Mock::given(matchers::method("GET"))
         .and(matchers::path("/users/@me"))
         .respond_with(ResponseTemplate::new(500).set_body_string("internal"))
@@ -95,14 +113,28 @@ async fn discord_users_me_failure() -> MockServer {
     server
 }
 
-async fn mount_token_exchange(server: &MockServer) {
+/// The token exchange, matching only a request Discord would accept: a
+/// form-urlencoded authorization-code grant carrying every field the
+/// handler must send — the fake setec client credentials
+/// (`discord-client`/`discord-secret`), the callback's code, and the
+/// configured redirect URI in its form-encoded spelling. A request that
+/// omits or misstates any field matches nothing on the server and 404s,
+/// so the happy-path tests fail (the exchange error path flashes) instead
+/// of passing vacuously against a mock that accepts anything.
+async fn mount_token_exchange(server: &MockServer, code: &str) {
     Mock::given(matchers::method("POST"))
         .and(matchers::path("/oauth2/token"))
         .and(matchers::body_string_contains(
             "grant_type=authorization_code",
         ))
+        .and(matchers::body_string_contains("client_id=discord-client"))
+        .and(matchers::body_string_contains(
+            "client_secret=discord-secret",
+        ))
+        .and(matchers::body_string_contains(format!("code={code}")))
+        .and(matchers::body_string_contains(MOCK_REDIRECT_URI_ENCODED))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": "mock_discord_token",
+            "access_token": MOCK_DISCORD_TOKEN,
             "token_type": "Bearer",
             "scope": "identify",
         })))
@@ -266,7 +298,7 @@ impl Fixture {
         let response = self
             .app
             .clone()
-            .oneshot(self.callback_request(&format!("code=mock_code&state={state}")))
+            .oneshot(self.callback_request(&format!("code={MOCK_CODE}&state={state}")))
             .await
             .unwrap();
         location_of(response)
@@ -688,6 +720,32 @@ async fn disconnect_deletes_the_row(pool: PgPool) {
     assert_eq!(location.as_deref(), Some("/me"));
     let flash = flash_of(&pool, fx.session_id).await.unwrap();
     assert!(flash.contains("isn't connected"), "flash: {flash}");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn disconnect_requires_sign_in(pool: PgPool) {
+    let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
+    let fx = Fixture::new(pool.clone(), &discord).await;
+
+    // A row that a signed-out disconnect must not touch: the guard
+    // resolves no user, so nobody is unlinked.
+    let other = create_native_user(&pool, "other-user").await;
+    insert_identity(&pool, other, MOCK_DISCORD_ID, "mockuser").await;
+
+    let response = fx
+        .app
+        .clone()
+        .oneshot(fx.post("/settings/discord/disconnect"))
+        .await
+        .unwrap();
+    let (status, location) = location_of(response);
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location.as_deref(), Some("/login"));
+    assert_eq!(
+        identity_of(&pool, other).await,
+        Some((MOCK_DISCORD_ID, "mockuser".to_string()))
+    );
+    assert_eq!(count_identities(&pool).await, 1);
 }
 
 /// The PR #273 shape: logout keeps the session id and only clears the user.
