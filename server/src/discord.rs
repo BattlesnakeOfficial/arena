@@ -251,8 +251,8 @@ pub async fn test_oauth_config(
     api_url: &str,
 ) -> DiscordOAuthConfig {
     let fake = cja_secret::FakeSetec::new([
-        (OAUTH_ID_SECRET, b"discord-client"),
-        (OAUTH_SECRET_SECRET, b"discord-secret"),
+        (OAUTH_ID_SECRET, b"discord-client".as_slice()),
+        (OAUTH_SECRET_SECRET, b"discord-secret".as_slice()),
     ]);
     let store = fake.store();
     let client_id = store

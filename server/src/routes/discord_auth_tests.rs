@@ -185,7 +185,7 @@ impl Fixture {
     /// Configured world, anonymous session.
     async fn new(pool: PgPool, discord: &MockServer) -> Self {
         let state = configured_state(pool.clone(), discord).await;
-        let session_id = session::create_session(&pool).await.unwrap();
+        let session_id = session::create_session(&pool).await.unwrap().session_id;
         let app = crate::routes::routes(state.clone())
             .expect("asset router")
             .into_router();
