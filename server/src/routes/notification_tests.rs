@@ -769,3 +769,99 @@ async fn current_preference_filters_every_surface(pool: PgPool) {
     .await;
     assert_eq!(fx.badge().await, 1);
 }
+
+/// DEV-2869: share-linked reward notifications get a Share it CTA in the
+/// drawer; legacy rows (the achievements-page link) and other kinds
+/// don't. The CTA is a second submit in the row's existing open form, so
+/// tapping it marks the row read and lands on the share page.
+#[sqlx::test(migrations = "../migrations")]
+async fn share_linked_reward_notifications_show_share_cta(pool: PgPool) {
+    let fx = Fixture::new(pool).await;
+    let share_link = format!("/challenges/survive_box/cleared/base/{}", fx.user_id);
+    let share_id = fx
+        .seed(
+            fx.user_id,
+            "Achievement unlocked: Survive the Box",
+            "achievement_earned",
+            true,
+            Some(&share_link),
+            now(),
+        )
+        .await;
+    let legacy_id = fx
+        .seed(
+            fx.user_id,
+            "Legacy achievement notification",
+            "achievement_earned",
+            true,
+            Some("/customizations/achievements"),
+            now() - chrono::Duration::hours(1),
+        )
+        .await;
+    let paused_id = fx
+        .seed(
+            fx.user_id,
+            "Sample alert",
+            "snake_matchmaking_paused",
+            true,
+            Some("/me"),
+            now() - chrono::Duration::hours(2),
+        )
+        .await;
+
+    for path in ["/notifications/drawer", "/notifications"] {
+        let html = fx.get_html(path).await;
+        // Exactly one CTA — the legacy row and the paused row contribute none.
+        assert_eq!(
+            html.matches("class=\"notification-share\"").count(),
+            1,
+            "{path}"
+        );
+        assert!(html.contains(">Share it<"), "{path}");
+        // The CTA sits inside the share-linked row's form, as a sibling
+        // AFTER the main item button.
+        let form = html
+            .split(&format!("action=\"/notifications/{share_id}/open\""))
+            .nth(1)
+            .unwrap()
+            .split("</form>")
+            .next()
+            .unwrap();
+        assert!(form.contains("notification-share"), "{path}");
+        let after_main = form.split("</button>").nth(1).unwrap();
+        assert!(after_main.contains("notification-share"), "{path}");
+        let legacy_form = html
+            .split(&format!("action=\"/notifications/{legacy_id}/open\""))
+            .nth(1)
+            .unwrap()
+            .split("</form>")
+            .next()
+            .unwrap();
+        assert!(!legacy_form.contains("notification-share"), "{path}");
+        let paused_form = html
+            .split(&format!("action=\"/notifications/{paused_id}/open\""))
+            .nth(1)
+            .unwrap()
+            .split("</form>")
+            .next()
+            .unwrap();
+        assert!(!paused_form.contains("notification-share"), "{path}");
+    }
+
+    // Clicking through: the CTA's submit lands on `open`, which marks
+    // the row read and redirects to the notification's link — the
+    // share page.
+    let response = fx
+        .request("POST", &format!("/notifications/{share_id}/open"), true, "")
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], share_link);
+    // The row was marked read by the tap-through.
+    let read_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT read_at FROM notifications WHERE notification_id = $1")
+            .bind(share_id)
+            .fetch_one(&fx.state.db)
+            .await
+            .unwrap();
+    assert!(read_at.is_some());
+}

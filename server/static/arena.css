@@ -2107,6 +2107,20 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .notification-item-body { color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
 .notification-item time { color: var(--muted); font-size: 16px; }
 .notification-unread-marker { font-size: 16px; font-weight: 800; color: var(--pink); text-transform: uppercase; }
+/* DEV-2869: Share it CTA on share-linked reward notifications. A second
+   submit in the item's open form (marks read + redirects to the share
+   page); 44px touch target, 16px text (mobile rules). */
+.notification-item button.notification-share {
+  display: block; width: fit-content; min-height: 44px;
+  margin: 0 24px 12px auto; padding: 10px 16px; box-sizing: border-box;
+  border: 1px solid var(--pink); border-radius: 9px;
+  background: transparent; color: var(--pink); text-align: center;
+  font: 600 16px var(--body);
+}
+.notification-item button.notification-share:hover,
+.notification-item button.notification-share:focus-visible {
+  background: var(--pink); color: var(--paper);
+}
 .notification-load-more, .notification-next { display: block; margin: 20px 24px; }
 @media (max-width: 640px) {
   #notification-drawer { width: 100vw; height: 100dvh; }
@@ -2129,6 +2143,27 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .profile-achievement-copy { display: flex; flex-direction: column; min-width: 0; font-size: 16px; }
 .profile-achievement-name { font-weight: 600; overflow-wrap: anywhere; }
 .profile-achievement-date { color: var(--muted); font-size: 16px; }
+/* DEV-2869: neutral tile for reward-less ladder steps — same box as the
+   art images so rows stay aligned, and the same fixed light tile the
+   art images use (snake art is dark line-work on transparent). The glyph
+   colour is a fixed dark ink to match the fixed light tile: var(--ink)
+   flips near-white in the dark theme and disappears on the #F4F1EB tile. */
+.profile-achievement-art .profile-badge-tile {
+  width: 44px; height: 44px; padding: 5px; box-sizing: border-box;
+  background: #F4F1EB; border-radius: 8px; display: grid; place-items: center;
+  font-size: 22px; color: #17141A; flex: none;
+}
+/* DEV-2869: the Season One completion badge, set apart. The chip text is
+   16px: the profile e2e asserts every visible text node is >= 16px. */
+.profile-achievement.season-complete {
+  border-color: var(--pink); box-shadow: 0 0 0 1px var(--pink);
+}
+.profile-achievement-season {
+  display: inline-block; align-self: flex-start; margin-top: 4px;
+  padding: 3px 10px; border-radius: 999px;
+  background: var(--pink); color: var(--paper);
+  font: 700 16px var(--body); text-transform: uppercase; letter-spacing: .04em;
+}
 
 /* --- page: challenges (DEV-2118) ------------------------------------------ */
 /* The ch- prefix exists to dodge cascade collisions with the cz-* rules the

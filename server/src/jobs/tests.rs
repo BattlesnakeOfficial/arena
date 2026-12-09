@@ -1653,6 +1653,7 @@ async fn achievement_email_uses_confirmed_player_address_and_one_layout(
             achievement_unlock(Achievement::CrowdPleaser, true, true)?,
         ],
         url,
+        None,
     );
     let receipt = crate::notifications::record(
         &pool,
