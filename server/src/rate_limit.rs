@@ -4,8 +4,11 @@
 //! * Anonymous clients are keyed by client IP; signed-in (session cookie)
 //!   and API-token clients are keyed by account and get
 //!   [`RateLimitPolicy::signed_in_multiplier`] times the anonymous limits.
-//! * Two token buckets per client: "expensive" routes (game replay
-//!   sockets, frame pages, leaderboard entry pages) and everything else.
+//! * Three token buckets per client: game replays (replay sockets and
+//!   frame pages), leaderboard entry pages, and everything else. Replays
+//!   of finished games are served from the GCS archive (DEV-3002), which a
+//!   12-09 prod load test put at ≲25ms CPU each, so they get a looser limit
+//!   than leaderboard entry pages (~1.4s each).
 //!   Static assets (`/assets/`, `/brand/`, favicon, robots.txt) and
 //!   health checks are exempt.
 //! * Replay sockets also hold a concurrency slot for the socket's whole
@@ -56,8 +59,11 @@ pub const POLICY_PATH: &str = "/rate-limits";
 /// value, so the page and the enforcement can't drift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimitPolicy {
-    /// Anonymous requests per minute per IP to expensive routes.
-    pub expensive_per_minute: u32,
+    /// Anonymous requests per minute per IP to game replay routes (the
+    /// replay WebSocket and frame pages).
+    pub replay_per_minute: u32,
+    /// Anonymous requests per minute per IP to leaderboard entry pages.
+    pub leaderboard_entry_per_minute: u32,
     /// Anonymous requests per minute per IP to every other limited route.
     pub general_per_minute: u32,
     /// Anonymous concurrent game replay sockets per IP.
@@ -68,9 +74,10 @@ pub struct RateLimitPolicy {
 }
 
 pub const POLICY: RateLimitPolicy = RateLimitPolicy {
-    expensive_per_minute: 20,
+    replay_per_minute: 60,
+    leaderboard_entry_per_minute: 20,
     general_per_minute: 120,
-    replay_sockets: 10,
+    replay_sockets: 20,
     signed_in_multiplier: 5,
 };
 
@@ -87,7 +94,8 @@ const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tier {
-    Expensive,
+    Replay,
+    LeaderboardEntry,
     General,
 }
 
@@ -122,17 +130,20 @@ pub fn classify(path: &str) -> RouteClass {
         None => (false, path.strip_prefix('/').unwrap_or(path)),
     };
     let segments: Vec<&str> = rest.split('/').collect();
-    let expensive = |replay_socket| RouteClass::Limited {
-        tier: Tier::Expensive,
+    let replay = |replay_socket| RouteClass::Limited {
+        tier: Tier::Replay,
         replay_socket,
     };
     match segments.as_slice() {
-        ["games", id, "events"] if !id.is_empty() => expensive(true),
-        ["games", id, "frames"] if !id.is_empty() => expensive(false),
+        ["games", id, "events"] if !id.is_empty() => replay(true),
+        ["games", id, "frames"] if !id.is_empty() => replay(false),
         // Site page only; the `/api` route of this shape is the owner's
         // DELETE (leave a leaderboard), which is cheap.
         ["leaderboards", id, "entries", entry] if !api && !id.is_empty() && !entry.is_empty() => {
-            expensive(false)
+            RouteClass::Limited {
+                tier: Tier::LeaderboardEntry,
+                replay_socket: false,
+            }
         }
         _ => RouteClass::Limited {
             tier: Tier::General,
@@ -298,7 +309,8 @@ impl RateLimiter {
         }
 
         let per_minute = match tier {
-            Tier::Expensive => POLICY.expensive_per_minute,
+            Tier::Replay => POLICY.replay_per_minute,
+            Tier::LeaderboardEntry => POLICY.leaderboard_entry_per_minute,
             Tier::General => POLICY.general_per_minute,
         } * multiplier;
         counters
