@@ -33,6 +33,19 @@ pub struct AppSecrets {
     /// boot.
     #[secret("arena/discord/highlights-webhook-url")]
     pub discord_highlights_webhook_url: Option<Secret<String>>,
+
+    /// Discord OAuth client id for account linking (DEV-3011). Absent (with
+    /// the secret below) means the Settings Discord section and routes stay
+    /// dark.
+    #[secret("arena/discord/oauth-client-id")]
+    pub discord_oauth_client_id: Option<Secret<String>>,
+
+    /// Discord OAuth client secret. Absent means linking stays dark. Read at
+    /// ceremony time, so a setec rotation takes effect without a restart; a
+    /// secret created after boot needs a redeploy (the refresher only tracks
+    /// names present at boot).
+    #[secret("arena/discord/oauth-client-secret")]
+    pub discord_oauth_client_secret: Option<Secret<String>>,
 }
 
 /// Loads [`AppSecrets`] from setec when `SETEC_SERVER` is set; `None` otherwise.
@@ -52,6 +65,8 @@ pub async fn load_from_env() -> cja::Result<Option<(AppSecrets, Refresher)>> {
         discord_webhook_url = presence(secrets.discord_webhook_url.as_ref()),
         eyes_token = presence(secrets.eyes_token.as_ref()),
         discord_highlights_webhook_url = presence(secrets.discord_highlights_webhook_url.as_ref()),
+        discord_oauth_client_id = presence(secrets.discord_oauth_client_id.as_ref()),
+        discord_oauth_client_secret = presence(secrets.discord_oauth_client_secret.as_ref()),
         "Arena secrets loaded from setec"
     );
     Ok(Some((secrets, refresher)))
@@ -142,5 +157,27 @@ mod tests {
         // boots fine with the field None, like eyes_token (the weekly post
         // is skipped and logged once per week).
         assert!(secrets.discord_highlights_webhook_url.is_none());
+
+        // The Discord OAuth pair follows the same optional pattern
+        // (DEV-3011): present loads Some, absent loads None so linking
+        // stays dark.
+        let (secrets, _refresher) = cja_secret::FakeSetec::new([
+            (EYES_TOKEN_KEY, "eyes_setec".as_bytes()),
+            ("arena/discord/oauth-client-id", b"discord-client"),
+            ("arena/discord/oauth-client-secret", b"discord-secret"),
+        ])
+        .store()
+        .load::<AppSecrets>()
+        .await
+        .unwrap();
+        assert!(secrets.discord_oauth_client_id.is_some());
+        assert!(secrets.discord_oauth_client_secret.is_some());
+        let (secrets, _refresher) = cja_secret::FakeSetec::default()
+            .store()
+            .load::<AppSecrets>()
+            .await
+            .unwrap();
+        assert!(secrets.discord_oauth_client_id.is_none());
+        assert!(secrets.discord_oauth_client_secret.is_none());
     }
 }

@@ -1,4 +1,5 @@
-//! Discord webhook notifications for community events.
+//! Discord webhook notifications for community events, plus the OAuth2
+//! config for account linking (DEV-3011).
 //!
 //! [`DiscordNotifier`] is a no-op when no webhook URL is configured
 //! (`arena/discord/webhook-url` absent from setec), mirroring the Mailer convention:
@@ -10,9 +11,59 @@
 //! Discord's default mention parsing. This prevents `@everyone`/`@here`
 //! injection from user-controlled identifiers (snake names, play
 //! usernames) that appear in message content.
+//!
+//! [`DiscordOAuthConfig`] (built from the `arena/discord/oauth-client-*`
+//! setec pair) drives the connect flow on Settings — `identify` scope only,
+//! tokens never stored, identity only. Absent secrets leave the whole flow
+//! dark.
 
 use cja_secret::Secret;
 use color_eyre::eyre::Context as _;
+use serde::Deserialize;
+
+// --- Account linking (DEV-3011) ---
+
+/// Discord OAuth2 config for account linking. Built from setec secrets in
+/// `AppState::from_config` (not env). URL fields are overridable so tests
+/// can point at a mock OAuth server, like GitHubOAuthConfig.
+#[derive(Clone, Debug)]
+pub struct DiscordOAuthConfig {
+    pub client_id: Secret<String>,
+    pub client_secret: Secret<String>,
+    /// Derived from the app's public base URL at boot:
+    /// `{base_url}/settings/discord/callback`.
+    pub redirect_uri: String,
+    pub authorize_url: String, // prod: https://discord.com/oauth2/authorize
+    pub token_url: String,     // prod: https://discord.com/api/oauth2/token
+    pub api_url: String,       // prod: https://discord.com/api/v10 (users/@me base)
+}
+
+/// Callback query params. All optional: `error` (user denied / Discord
+/// error) is handled before the code path.
+#[derive(Debug, Deserialize)]
+pub struct DiscordCallbackParams {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Token exchange response — only `access_token` is used; serde ignores the
+/// rest (no deny_unknown_fields).
+#[derive(Debug, Deserialize)]
+pub struct DiscordTokenResponse {
+    pub access_token: String,
+}
+
+/// `/users/@me` response. `id` is a string snowflake (Discord's
+/// convention); parse to i64 before storing.
+#[derive(Debug, Deserialize)]
+pub struct DiscordUser {
+    pub id: String,
+    pub username: String,
+}
 
 /// Posts community events to a Discord webhook, or silently drops them
 /// when no webhook URL is configured. Cloneable (the client is cheap to
@@ -173,6 +224,12 @@ fn snake_registered_message(snake_name: &str, username: &str) -> String {
 #[cfg(test)]
 const WEBHOOK_SECRET: &str = "arena/discord/webhook-url";
 
+#[cfg(test)]
+const OAUTH_ID_SECRET: &str = "arena/discord/oauth-client-id";
+
+#[cfg(test)]
+const OAUTH_SECRET_SECRET: &str = "arena/discord/oauth-client-secret";
+
 /// A webhook secret handle holding `url`, for tests that need an enabled
 /// notifier.
 #[cfg(test)]
@@ -182,6 +239,38 @@ pub async fn test_webhook_url(url: &str) -> Secret<String> {
         .declare::<String>(WEBHOOK_SECRET)
         .await
         .expect("fake webhook secret")
+}
+
+/// A Discord OAuth config for tests, backed by the fake setec pair
+/// (client id `discord-client`, secret `discord-secret`) and pointing at
+/// the given mock OAuth server.
+#[cfg(test)]
+pub async fn test_oauth_config(
+    authorize_url: &str,
+    token_url: &str,
+    api_url: &str,
+) -> DiscordOAuthConfig {
+    let fake = cja_secret::FakeSetec::new([
+        (OAUTH_ID_SECRET, b"discord-client"),
+        (OAUTH_SECRET_SECRET, b"discord-secret"),
+    ]);
+    let store = fake.store();
+    let client_id = store
+        .declare::<String>(OAUTH_ID_SECRET)
+        .await
+        .expect("fake oauth client id");
+    let client_secret = store
+        .declare::<String>(OAUTH_SECRET_SECRET)
+        .await
+        .expect("fake oauth client secret");
+    DiscordOAuthConfig {
+        client_id,
+        client_secret,
+        redirect_uri: "https://arena.example/settings/discord/callback".to_string(),
+        authorize_url: authorize_url.to_string(),
+        token_url: token_url.to_string(),
+        api_url: api_url.to_string(),
+    }
 }
 
 #[cfg(test)]

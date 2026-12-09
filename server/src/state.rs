@@ -6,7 +6,7 @@ use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
 use std::num::NonZeroUsize;
 
 use crate::config::AppConfig;
-use crate::discord::DiscordNotifier;
+use crate::discord::{DiscordNotifier, DiscordOAuthConfig};
 use crate::email::Mailer;
 use crate::watched_games::WatchedGames;
 
@@ -35,6 +35,11 @@ pub struct AppState {
     /// DEV-1993). Separate from `discord`, which posts to the community
     /// channel — highlights must never go there.
     pub discord_highlights: DiscordNotifier,
+    /// Discord OAuth config for account linking (None until both
+    /// `arena/discord/oauth-client-id` and `arena/discord/oauth-client-secret`
+    /// are in setec; DEV-3011). Routes 404 and the /me section hides while
+    /// None.
+    pub discord_oauth: Option<DiscordOAuthConfig>,
     /// Jev content-moderation judge (inert until TYPESAFE_API_KEY is
     /// configured; the offline hard-block list always runs)
     pub moderation: crate::moderation::ModerationJudge,
@@ -260,6 +265,30 @@ impl AppState {
             );
         }
 
+        // Optional: Discord OAuth account linking (DEV-3011). Both secrets
+        // must be present, else the whole flow stays dark (routes 404, the
+        // Settings section hides).
+        let discord_oauth = secrets.and_then(|s| {
+            let client_id = s.discord_oauth_client_id.clone()?;
+            let client_secret = s.discord_oauth_client_secret.clone()?;
+            Some(DiscordOAuthConfig {
+                client_id,
+                client_secret,
+                redirect_uri: format!(
+                    "{}/settings/discord/callback",
+                    config.base_url.trim_end_matches('/')
+                ),
+                authorize_url: "https://discord.com/oauth2/authorize".to_string(),
+                token_url: "https://discord.com/api/oauth2/token".to_string(),
+                api_url: "https://discord.com/api/v10".to_string(),
+            })
+        });
+        if discord_oauth.is_some() {
+            tracing::info!("Discord OAuth configured for account linking");
+        } else {
+            tracing::info!("Discord OAuth secrets absent, account linking stays dark");
+        }
+
         // Optional: Jev content moderation (disabled until configured).
         let moderation = crate::moderation::ModerationJudge::from_config(&config.moderation);
         if moderation.is_enabled() {
@@ -309,6 +338,7 @@ impl AppState {
             mailer,
             discord,
             discord_highlights,
+            discord_oauth,
             moderation,
             scoring: std::sync::Arc::new(scoring_registry),
             home_feed_cache,
@@ -352,6 +382,7 @@ impl AppState {
             mailer: crate::email::Mailer::disabled(),
             discord: crate::discord::DiscordNotifier::disabled(),
             discord_highlights: crate::discord::DiscordNotifier::disabled(),
+            discord_oauth: None,
             moderation: crate::moderation::ModerationJudge::disabled(),
             scoring: std::sync::Arc::new(crate::scoring::ScoringRegistry::new()),
             home_feed_cache: Arc::new(crate::cache::TtlCell::new(std::time::Duration::ZERO)),
