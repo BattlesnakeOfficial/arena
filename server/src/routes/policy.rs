@@ -301,21 +301,31 @@ fn rate_limits_content() -> Markup {
                 "users and API token clients are limited per account, at "
                 (m) "\u{00D7} the anonymous limits."
             }
-            h3 { "Game replays, frames, and leaderboard entries" }
-            p { "These load a whole game or a lot of history, so their limits are tighter:" }
+            h3 { "Game replays and frames" }
+            p { "These load a whole game, so their limits are tighter:" }
             ul {
                 li { code { "GET /games/{id}/events" } " (the replay WebSocket), on the API and engine hosts" }
                 li { code { "GET /games/{id}/frames" } ", on the API and engine hosts" }
-                li { code { "GET /leaderboards/{id}/entries/{entry_id}" } }
             }
             ul {
                 li {
-                    (POLICY.expensive_per_minute) " requests per minute per IP, or "
-                    (POLICY.expensive_per_minute * m) " per minute per account"
+                    (POLICY.replay_per_minute) " requests per minute per IP, or "
+                    (POLICY.replay_per_minute * m) " per minute per account"
                 }
                 li {
                     (POLICY.replay_sockets) " replay WebSockets open at once per IP, or "
                     (POLICY.replay_sockets * m) " per account"
+                }
+            }
+            h3 { "Leaderboard entries" }
+            p { "These pages load a snake's full leaderboard history, so they are the most limited:" }
+            ul {
+                li { code { "GET /leaderboards/{id}/entries/{entry_id}" } }
+            }
+            ul {
+                li {
+                    (POLICY.leaderboard_entry_per_minute) " requests per minute per IP, or "
+                    (POLICY.leaderboard_entry_per_minute * m) " per minute per account"
                 }
             }
             h3 { "Everything else" }
@@ -433,18 +443,20 @@ mod tests {
         assert_eq!(
             POLICY,
             crate::rate_limit::RateLimitPolicy {
-                expensive_per_minute: 20,
+                replay_per_minute: 60,
+                leaderboard_entry_per_minute: 20,
                 general_per_minute: 120,
-                replay_sockets: 10,
+                replay_sockets: 20,
                 signed_in_multiplier: 5,
             },
-            "the approved DEV-2972 numbers"
+            "the approved numbers (DEV-2972; replays raised 12-09 after DEV-3002)"
         );
         let html = rate_limits_content().into_string();
         for needle in [
             "API &amp; Rate Limits",
+            "60 requests per minute per IP, or 300 per minute per account",
+            "20 replay WebSockets open at once per IP, or 100 per account",
             "20 requests per minute per IP, or 100 per minute per account",
-            "10 replay WebSockets open at once per IP, or 50 per account",
             "120 requests per minute per IP, or 600 per minute per account",
             "429 Too Many Requests",
             "Retry-After",
