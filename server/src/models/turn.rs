@@ -18,7 +18,11 @@ pub struct Turn {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Get all turns for a game, ordered by turn number
+/// Get all turns for a game, ordered by turn number.
+///
+/// The websocket replay moved to chunked keyset loads
+/// (`get_turn_frames_after`, DEV-2989); this remains the full pull for
+/// the token-authed details endpoint and tests.
 pub async fn get_turns_by_game_id(pool: &PgPool, game_id: Uuid) -> cja::Result<Vec<Turn>> {
     let turns = sqlx::query_as::<_, Turn>(
         r#"
@@ -77,6 +81,74 @@ pub async fn get_turn_frames_page(
     .wrap_err("Failed to fetch turn frames page from database")?;
 
     Ok(turns)
+}
+
+/// Keyset page of renderable frames strictly after `after_turn`, ascending
+/// — the websocket replay's chunked DB load (DEV-2989). Same row selection
+/// as `get_turn_frames_page` (`frame_data IS NOT NULL`, turn order), but
+/// the cursor is `turn_number > $2` instead of OFFSET, so every page costs
+/// one indexed range read regardless of game size and pages can be sent as
+/// they load. The WS handler's first page starts at its `startFrame`-derived
+/// cursor (it loads only the turns the send guard would keep); tests walk
+/// from `-1`. Non-macro like its pagination siblings: keeps the offline
+/// clippy job (no DATABASE_URL, `.sqlx` cache only) free of new entries.
+pub async fn get_turn_frames_after(
+    pool: &PgPool,
+    game_id: Uuid,
+    after_turn: i32,
+    limit: i64,
+) -> cja::Result<Vec<Turn>> {
+    let turns = sqlx::query_as::<_, Turn>(
+        r#"
+        SELECT
+            turn_id,
+            game_id,
+            turn_number,
+            frame_data,
+            created_at
+        FROM turns
+        WHERE game_id = $1 AND frame_data IS NOT NULL AND turn_number > $2
+        ORDER BY turn_number ASC
+        LIMIT $3
+        "#,
+    )
+    .bind(game_id)
+    .bind(after_turn)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch turn frames page from database")?;
+
+    Ok(turns)
+}
+
+/// The `(turn_number, turn_id)` of a game's most recent renderable frame —
+/// the watched-game subscription's seed cursor (DEV-2989). Fetches no
+/// `frame_data` JSONB: the seed only needs the identity of the newest frame
+/// row, which is exactly what the handler's old full-pull seed derived via
+/// `existing_turns.iter().rev().find(|t| t.frame_data.is_some())`. The
+/// poller's status query re-reads the row at this turn number for its
+/// retry-regrowth Reset check, so both values must match that derivation.
+/// Non-macro like the pagination siblings (see `get_turn_frames_after`).
+pub async fn get_latest_frame_cursor(
+    pool: &PgPool,
+    game_id: Uuid,
+) -> cja::Result<Option<(i32, Uuid)>> {
+    let cursor = sqlx::query_as::<_, (i32, Uuid)>(
+        r#"
+        SELECT turn_number, turn_id
+        FROM turns
+        WHERE game_id = $1 AND frame_data IS NOT NULL
+        ORDER BY turn_number DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(game_id)
+    .fetch_optional(pool)
+    .await
+    .wrap_err("Failed to fetch latest frame cursor")?;
+
+    Ok(cursor)
 }
 
 /// The renderable frames whose turn falls in the inclusive range
@@ -669,6 +741,167 @@ mod tests {
 
         let stats = get_solo_game_stats(&pool, game_id).await?;
         assert_eq!(stats, None);
+        Ok(())
+    }
+
+    // --- Chunked replay loads (get_turn_frames_after / get_latest_frame_cursor, DEV-2989) ---
+
+    /// Fixture: renderable frames at the given turn numbers, NULL-frame
+    /// (rolled-back) rows at the others. Distinct turn numbers only.
+    async fn fixture_frames(
+        pool: &sqlx::PgPool,
+        game_id: Uuid,
+        frame_turns: &[i32],
+        null_turns: &[i32],
+    ) -> cja::Result<()> {
+        for turn in frame_turns {
+            fixture_turn(pool, game_id, *turn, Some(frame(*turn, None))).await?;
+        }
+        for turn in null_turns {
+            fixture_turn(pool, game_id, *turn, None).await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chunked_pages_match_single_pull(pool: sqlx::PgPool) -> cja::Result<()> {
+        // Frames with NULL-frame rows interleaved between them — the
+        // keyset cursor must skip NULLs so the walk never refetches them.
+        let game_id = fixture_solo_game(&pool).await?;
+        fixture_frames(&pool, game_id, &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11], &[4, 9]).await?;
+
+        let full_pull = get_turns_by_game_id(&pool, game_id).await?;
+        let expected: Vec<(i32, Uuid, Option<serde_json::Value>)> = full_pull
+            .iter()
+            .filter(|t| t.frame_data.is_some())
+            .map(|t| (t.turn_number, t.turn_id, t.frame_data.clone()))
+            .collect();
+
+        let mut walked: Vec<(i32, Uuid, Option<serde_json::Value>)> = Vec::new();
+        let mut after = -1;
+        let mut pages = 0;
+        loop {
+            let page = get_turn_frames_after(&pool, game_id, after, 3).await?;
+            if page.is_empty() {
+                break;
+            }
+            pages += 1;
+            let short = page.len() < 3;
+            if let Some(last) = page.last() {
+                after = last.turn_number;
+            }
+            walked.extend(
+                page.iter()
+                    .map(|t| (t.turn_number, t.turn_id, t.frame_data.clone())),
+            );
+            if short {
+                break;
+            }
+        }
+
+        assert_eq!(walked, expected, "chunked walk equals the single pull");
+        // 10 frames at limit 3: pages of 3, 3, 3, 1 — the last short.
+        assert_eq!(pages, 4);
+        assert_eq!(walked.last().unwrap().0, 11);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chunked_after_start_midgame(pool: sqlx::PgPool) -> cja::Result<()> {
+        let game_id = fixture_solo_game(&pool).await?;
+        fixture_frames(&pool, game_id, &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11], &[4, 9]).await?;
+
+        // The `startFrame`-derived cursor: the first page loads only the
+        // turns the send guard would keep.
+        let page = get_turn_frames_after(&pool, game_id, 6, 2).await?;
+        let turns: Vec<i32> = page.iter().map(|t| t.turn_number).collect();
+        assert_eq!(turns, vec![7, 8]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chunked_empty_for_zero_frame_game(pool: sqlx::PgPool) -> cja::Result<()> {
+        let game_id = fixture_solo_game(&pool).await?;
+        fixture_frames(&pool, game_id, &[], &[0, 1]).await?;
+
+        let page = get_turn_frames_after(&pool, game_id, -1, 3).await?;
+        assert!(page.is_empty(), "NULL-frame turns are never returned");
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn latest_frame_cursor_matches_full_pull_seed(pool: sqlx::PgPool) -> cja::Result<()> {
+        let game_id = fixture_solo_game(&pool).await?;
+        fixture_frames(&pool, game_id, &(0..=11).collect::<Vec<_>>(), &[12]).await?;
+
+        let full_pull = get_turns_by_game_id(&pool, game_id).await?;
+        let last = full_pull
+            .iter()
+            .rev()
+            .find(|t| t.frame_data.is_some())
+            .expect("fixture has frames");
+
+        let cursor = get_latest_frame_cursor(&pool, game_id).await?;
+        assert_eq!(
+            cursor,
+            Some((last.turn_number, last.turn_id)),
+            "cursor equals the full-pull seed derivation (turn 11, NULL at 12 ignored)"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn latest_frame_cursor_none_for_zero_frame_game(pool: sqlx::PgPool) -> cja::Result<()> {
+        let game_id = fixture_solo_game(&pool).await?;
+        fixture_frames(&pool, game_id, &[], &[0, 1]).await?;
+        assert_eq!(get_latest_frame_cursor(&pool, game_id).await?, None);
+
+        let empty_id = fixture_solo_game(&pool).await?;
+        assert_eq!(get_latest_frame_cursor(&pool, empty_id).await?, None);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn chunked_pages_match_single_pull_at_production_size(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        // The production chunk constant through the same code path the
+        // handler uses: 250 frames at limit 200 is 2 pages (200 + 50).
+        let game_id = fixture_solo_game(&pool).await?;
+        for turn in 0..250 {
+            fixture_turn(&pool, game_id, turn, Some(frame(turn, None))).await?;
+        }
+
+        let full_pull = get_turns_by_game_id(&pool, game_id).await?;
+        let expected: Vec<(i32, Uuid, Option<serde_json::Value>)> = full_pull
+            .iter()
+            .map(|t| (t.turn_number, t.turn_id, t.frame_data.clone()))
+            .collect();
+
+        let mut walked: Vec<(i32, Uuid, Option<serde_json::Value>)> = Vec::new();
+        let mut after = -1;
+        let mut pages = 0;
+        loop {
+            let page = get_turn_frames_after(&pool, game_id, after, 200).await?;
+            if page.is_empty() {
+                break;
+            }
+            pages += 1;
+            let short = page.len() < 200;
+            if let Some(last) = page.last() {
+                after = last.turn_number;
+            }
+            walked.extend(
+                page.iter()
+                    .map(|t| (t.turn_number, t.turn_id, t.frame_data.clone())),
+            );
+            if short {
+                break;
+            }
+        }
+
+        assert_eq!(walked, expected, "chunked walk equals the single pull");
+        assert_eq!(pages, 2, "200 + 50");
         Ok(())
     }
 }

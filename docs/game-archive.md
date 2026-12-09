@@ -32,6 +32,10 @@ serving and failure rules.
   (0 absent); arena no longer reads the engine DB.
 - DEV-1980's `native_backup.rs` writes through the
   `AppState.object_store` seam.
+- Since DEV-2989 the runner enqueues `NativeBackupSingleGameJob` in its
+  post-completion phase, so a finished native game is archived within
+  minutes of finish; hourly discovery remains the safety net (failed
+  flips, missed enqueues, retries) and still owns the backlog tier.
 
 ## Play history walk (DEV-1984) — historical
 
