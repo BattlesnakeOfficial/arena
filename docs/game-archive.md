@@ -15,7 +15,14 @@ serving and failure rules.
 - Native objects (DEV-1980): `native/YYYY/MM/DD/<arena-game-id>.json.zst` —
   `{archive_version, game_id, game, frames, exported_at}` where `game` is a
   `NativeGameHeader` (NOT `EngineGame`-shaped) and `frames` are raw
-  `turns.frame_data` values.
+  `turns.frame_data` values. Failed-era exports (the archiving job's
+  header read said `failed`) go to
+  `native/YYYY/MM/DD/<arena-game-id>.failed.json.zst` instead (DEV-3005:
+  a failed-era export — a partial prefix whenever the sweeper raced a
+  live runner — can never overwrite the finished-era object at the
+  canonical key; the era is frozen into the key before the put, so this
+  holds even for a put already in flight across a failed→finished
+  transition).
 
 ## Who writes
 
@@ -80,10 +87,12 @@ still in place.)
 - Decoded archives are cached in-process as raw JSON text, bounded by
   `ARCHIVE_CACHE_MAX_BYTES` (default 64 MiB; 0 disables caching). Failed
   rows are never cached (DEV-3002): a failed game's object can be a
-  partial prefix that a later re-archive overwrites at the same
-  deterministic key, and the cache cannot distinguish same-path bytes —
-  so failed rows fetch on every load, and every other archive-served row
-  caches as before. Same-game loads singleflight; decompression and page
+  partial prefix that a still-failed game's re-archive overwrites at the
+  same `.failed` key (DEV-3005), and the cache cannot distinguish
+  same-path bytes — so failed rows fetch on every load, and every other
+  archive-served row caches as before (a finished row's canonical key is
+  only ever written by finished-era exports, so its cached bytes are
+  stable). Same-game loads singleflight; decompression and page
   parsing run on the blocking pool under a 2-permit semaphore.
 
 ## Serving rule
@@ -103,8 +112,12 @@ sweeper race — archived mid-run, straggler turns after) serves that
 prefix for up to the 30-day retention window, self-healed by the
 prune's pointer clear + re-archive (and its loads are uncached, so the
 moment the re-archive lands every viewer fetches the complete object);
-and a GCS read failure or missing object now fails replays for every
-archived terminal game — see Failure semantics below.
+a finished row's canonical object can no longer be overwritten by a
+failed-era straggler put (DEV-3005: distinct keys, era frozen before the
+put — the only writers of a canonical key are finished-era exports,
+whose frames are complete); and a GCS read failure or missing object
+now fails replays for every archived terminal game — see Failure
+semantics below.
 
 ## Row-decides rule
 
@@ -174,8 +187,12 @@ undecodable, wrong-version, wrong-id, or content-diverged: those are
 retained (fail-closed — the turns are the only complete copy), logged at
 ERROR, re-enqueued hourly. Remedy for permanently stuck games: clear
 `archived_at`/`gcs_path`/`archive_version` so DEV-1980 discovery
-re-archives (the path is deterministic, so the re-archive overwrites the
-bad object). Enough stuck games (≥ the 2000/run cap) stall pruning
+re-archives (the path is deterministic per terminal era — DEV-3005:
+failed-era exports carry a `.failed` suffix — so the re-archive
+overwrites the bad object at that era's key; a failed-era object whose
+game later finished is superseded at the canonical key and stays behind
+unreferenced (the bucket has no delete; same posture as DEV-2344's
+retained v1 objects)). Enough stuck games (≥ the 2000/run cap) stall pruning
 entirely — visible as discovery candidates that never shrink. The one
 self-healing case: a frame-count mismatch where the DB holds MORE frames
 and the object is a confirmed strict PREFIX of them (the sweeper race —
@@ -226,3 +243,6 @@ transition-table materialization of the deleted rows.
   shape DEV-1979 accepted for the public frames endpoint); highlights
   admin previews of windows older than retention lose frame sections and
   faults.
+- Orphaned `.failed` objects accumulate only from sweeper-race-then-finish
+  games (rare by premise) and are harmless: unreferenced, since reads are
+  row-decides (`gcs_path` from the row — DEV-3005).

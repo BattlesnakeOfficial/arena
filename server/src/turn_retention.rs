@@ -47,9 +47,11 @@
 //!   remedy for permanently stuck games is clearing the archive pointers
 //!   (`UPDATE games SET archived_at = NULL, gcs_path = NULL,
 //!   archive_version = NULL WHERE game_id = …`) so DEV-1980 discovery
-//!   re-archives — `native_gcs_path` is deterministic, so the re-archive
-//!   overwrites the bad object at the same key. On a pruned game that
-//!   UPDATE is rejected by the `games_pruned_requires_archive_check`
+//!   re-archives — `native_gcs_path` is deterministic per terminal era
+//!   (DEV-3005: failed-era exports carry a `.failed` suffix), so the
+//!   re-archive overwrites the bad object at that era's key. On a pruned
+//!   game that UPDATE is rejected by the
+//!   `games_pruned_requires_archive_check`
 //!   CHECK (DEV-2178: pruned ⇒ archive pointers set) — correctly, since
 //!   those pointers name the game's only surviving frame copy. The one
 //!   self-healing exception: a prefix-confirmed count mismatch (stale

@@ -398,10 +398,11 @@ impl ArchiveReader {
 
     /// Load one game's decoded archive WITHOUT consulting or populating
     /// the cache — the FAILED-row rule (DEV-3002). A failed native
-    /// game's object can be a partial prefix that a later re-archive
-    /// overwrites at the SAME deterministic key, and the cache cannot
-    /// tell same-path bytes apart, so a failed-era fetch must never seed
-    /// an entry; the finished-era load then re-fetches the complete
+    /// game's object can be a partial prefix that a still-failed
+    /// re-archive overwrites at the SAME failed-era key (DEV-3005), and
+    /// the cache cannot tell same-path bytes apart, so a failed-era
+    /// fetch must never seed an entry; the finished-era load (at the
+    /// canonical key — a different path) then re-fetches the complete
     /// object. Fetch timeout, decode slot, and data-loss logging are
     /// identical to [`ArchiveReader::load`].
     pub async fn load_uncached(
@@ -957,16 +958,20 @@ mod tests {
 
     /// DEV-3002: failed rows load uncached. A failed native game's
     /// object can be a partial prefix that a later re-archive
-    /// overwrites at the SAME key, and the cache cannot tell
-    /// same-path bytes apart — so a failed-era fetch must never seed
-    /// an entry, and the finished-era load fetches fresh bytes.
+    /// overwrites at the SAME `.failed` key (the same-key overwrite
+    /// this test models is the still-failed re-archive — DEV-3005),
+    /// and the cache cannot tell same-path bytes apart — so a
+    /// failed-era fetch must never seed an entry, and the finished-era
+    /// load fetches fresh bytes.
     #[tokio::test]
     async fn uncached_load_never_seeds_the_cache() {
         let store = Arc::new(InMemoryObjectStore::default());
         let id = Uuid::new_v4();
         // Two objects whose headers differ in a visible way (Width): the
-        // failed-era prefix and the finished-era complete object, at the
-        // SAME key (native_gcs_path is deterministic across re-archives).
+        // partial prefix and the complete re-archive, at the SAME key —
+        // the still-failed re-archive (a `.failed` key is deterministic
+        // per era; a finished row's canonical key is a different path, so
+        // its bytes cannot go stale under it).
         let failed_era = fx::v1_archive("eeeeeeee-5555-5555-5555-555555555555");
         let finished_era = {
             let json = zstd::decode_all(failed_era.as_slice()).unwrap();
