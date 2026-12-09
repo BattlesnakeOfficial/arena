@@ -734,8 +734,12 @@ async fn score_game_in_tx(
     let mut stats = ChallengeScoreStats::default();
     let mut receipts = Vec::new();
     let mut events = Vec::new();
-    // Per challenge: (head, tail) newly granted by THIS game's clears.
-    let mut grants_by_slug: Vec<(&'static str, bool, bool)> = Vec::new();
+    // Per challenge: (head, tail) newly granted by THIS game's clears,
+    // plus the highest tier whose clear row landed in this game
+    // (DEV-2869: the tier the notification's share link points at —
+    // tracked at the clear, not the grant, because a hard row that
+    // grants nothing still earns the hard page).
+    let mut grants_by_slug: Vec<(&'static str, ChallengeTier, bool, bool)> = Vec::new();
 
     for (def, tier, tier_def) in to_evaluate {
         let outcome: Result<Option<i32>, String> =
@@ -827,6 +831,19 @@ async fn score_game_in_tx(
             continue;
         }
         stats.clears += 1;
+        // DEV-2869 (review r2): a newly landed clear row upgrades the
+        // def's link tier even when it grants nothing new (its items can
+        // already be owned) — the hard share page exists whenever a hard
+        // clear row landed in this game. Base runs first in
+        // `to_evaluate` (`ChallengeTier::ALL == [Base, Hard]`), so this
+        // only ever upgrades, never downgrades.
+        if tier == ChallengeTier::Hard
+            && let Some(entry) = grants_by_slug
+                .iter_mut()
+                .find(|(slug, _, _, _)| *slug == def.slug)
+        {
+            entry.1 = ChallengeTier::Hard;
+        }
         let Some(reward) = def.reward else {
             // No-reward set members clear silently: no grant, no
             // notification, no unlock line.
@@ -868,14 +885,17 @@ async fn score_game_in_tx(
             }
         }
         if head_granted || tail_granted {
+            // The entry's tier is maintained at the clear site above;
+            // a fresh push keeps this iteration's own tier (the highest
+            // when it is the first grant for the def in this game).
             if let Some(entry) = grants_by_slug
                 .iter_mut()
-                .find(|(slug, _, _)| *slug == def.slug)
+                .find(|(slug, _, _, _)| *slug == def.slug)
             {
-                entry.1 |= head_granted;
-                entry.2 |= tail_granted;
+                entry.2 |= head_granted;
+                entry.3 |= tail_granted;
             } else {
-                grants_by_slug.push((def.slug, head_granted, tail_granted));
+                grants_by_slug.push((def.slug, tier, head_granted, tail_granted));
             }
         }
     }
@@ -885,9 +905,13 @@ async fn score_game_in_tx(
     if !grants_by_slug.is_empty() {
         let mut unlocks = Vec::new();
         let mut lines = Vec::new();
+        // DEV-2869: the link follows the notification's FIRST body line
+        // (registry order — the same order the lines are built in).
+        let mut share_path: Option<String> = None;
         for def in registry {
-            let Some(&(_, head_granted, tail_granted)) =
-                grants_by_slug.iter().find(|(slug, _, _)| *slug == def.slug)
+            let Some(&(_slug, tier, head_granted, tail_granted)) = grants_by_slug
+                .iter()
+                .find(|(slug, _, _, _)| *slug == def.slug)
             else {
                 continue;
             };
@@ -901,13 +925,24 @@ async fn score_game_in_tx(
                 .join(", ");
             lines.push(format!("{}: {items}", unlock.name));
             unlocks.push(unlock);
+            if share_path.is_none() {
+                share_path = Some(crate::routes::clear_share::challenge_clear_page_path(
+                    def.slug,
+                    tier.key(),
+                    user_id,
+                ));
+            }
         }
         let body = lines.join("\n");
         let achievements_url = format!(
             "{}/customizations/achievements",
             base_url.trim_end_matches('/')
         );
-        let content = messages::achievement_earned(&unlocks, &achievements_url);
+        let share_url = share_path
+            .as_deref()
+            .map(|path| format!("{}{}", base_url.trim_end_matches('/'), path));
+        let content =
+            messages::achievement_earned(&unlocks, &achievements_url, share_url.as_deref());
         receipts.push(
             notifications::record_in_tx(
                 &mut *tx,
@@ -916,7 +951,7 @@ async fn score_game_in_tx(
                     kind: NotificationKind::AchievementEarned,
                     title: content.subject.clone(),
                     body,
-                    link: Some("/customizations/achievements".to_string()),
+                    link: share_path,
                     email: Some(NewEmail {
                         subject: Some(content.subject),
                         text: Some(content.text),
@@ -1123,6 +1158,73 @@ fn challenge_unlock(
         head,
         tail,
     })
+}
+
+/// One cleared challenge tier for the public profile (DEV-2869): the
+/// profile-read counterpart of `achievements::earned_for_profile`.
+/// Same gates as the share-page loader (`load_challenge_clear_view`):
+/// unknown slug, unreleased def, tier the def doesn't define — but
+/// none of the game/clip fields, which the profile never shows.
+#[derive(Debug, Clone)]
+pub struct ProfileChallengeClear<'a> {
+    pub def: &'a ChallengeDef,
+    pub tier: ChallengeTier,
+    pub cleared_at: chrono::DateTime<chrono::Utc>,
+    /// Hard rows: a base clear row exists for this (user, def) — the
+    /// same head-credit proxy the share pages use, deciding whether
+    /// the profile shows the head art alongside the tail.
+    pub base_clear: bool,
+}
+
+/// The user's cleared challenge tiers for their public profile,
+/// newest first, release-gated at `now`. Rows whose slug or tier no
+/// longer resolves to a live definition are skipped silently, so a
+/// stale row can never break a public page.
+pub async fn cleared_for_profile<'a>(
+    pool: &PgPool,
+    registry: &'a [ChallengeDef],
+    user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<Vec<ProfileChallengeClear<'a>>> {
+    let rows = sqlx::query!(
+        "SELECT challenge, tier, earned_at FROM challenge_clears
+         WHERE user_id = $1
+         ORDER BY earned_at DESC, challenge, tier",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to read challenge clears for profile")?;
+    // Hard rows render head art only when no base clear row exists —
+    // computable in-memory from the same query result (no extra
+    // EXISTS query). Owned set because rows borrow the slugs.
+    let base_slugs: HashSet<String> = rows
+        .iter()
+        .filter(|row| row.tier == "base")
+        .map(|row| row.challenge.clone())
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let def = registry.iter().find(|def| def.slug == row.challenge)?;
+            if !def.release.live(now) {
+                return None;
+            }
+            let tier = match row.tier.as_str() {
+                "base" => ChallengeTier::Base,
+                "hard" if def.hard.is_some() => ChallengeTier::Hard,
+                // Registry drift: a tier the def no longer defines.
+                _ => return None,
+            };
+            let base_clear = tier == ChallengeTier::Hard && base_slugs.contains(&row.challenge);
+            Some(ProfileChallengeClear {
+                def,
+                tier,
+                cleared_at: row.earned_at,
+                base_clear,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1797,8 +1899,65 @@ mod tests {
         .unwrap();
         assert_eq!(row.title, "Achievement unlocked: Survive the Box");
         assert_eq!(row.body, "Survive the Box: head turtle");
-        assert_eq!(row.link.as_deref(), Some("/customizations/achievements"));
-        assert!(row.text.unwrap().contains("set head to \"turtle\""));
+        assert_eq!(
+            row.link,
+            Some(format!("/challenges/survive_box/cleared/base/{owner}"))
+        );
+        let text = row.text.unwrap();
+        assert!(text.contains("set head to \"turtle\""));
+        // DEV-2869: the email's Share-it action carries the share page,
+        // absolute, in both bodies.
+        let share_url =
+            format!("https://arena.example/challenges/survive_box/cleared/base/{owner}");
+        assert!(text.contains(&format!("Share it: {share_url}")), "{text}");
+        let html_body: Option<String> = sqlx::query_scalar(
+            "SELECT e.html_body FROM notification_emails e JOIN notifications n USING (notification_id) \
+             WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(html_body.unwrap().contains(&share_url));
+        // Following the notification link as the owner returns 200: the
+        // clear row exists (the page 404s without one). Fixture defs
+        // aren't in `production_registry()`, so the real route would
+        // 404 — call the same inner function the route calls.
+        let state = crate::state::AppState::test_from_pool(pool.clone());
+        let factory = crate::components::page_factory::PageFactory {
+            flash: crate::components::flash::Flash {
+                message: None,
+                flash_type: None,
+            },
+            user: None,
+            path: "/challenges".to_string(),
+            base_url: "http://localhost:3000".to_string(),
+            unread_count: None,
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_static(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+            ),
+        );
+        assert_eq!(
+            crate::routes::test_support::resolved_response_status(
+                crate::routes::clear_share::challenge_clear_page_response(
+                    &state,
+                    None,
+                    &registry,
+                    chrono::Utc::now(),
+                    "survive_box",
+                    "base",
+                    &owner.to_string(),
+                    &headers,
+                    factory,
+                )
+                .await
+            ),
+            axum::http::StatusCode::OK
+        );
 
         let events = crate::test_capture::Capture::shared().events("challenge_attempt", owner);
         assert_eq!(events.len(), 2);
@@ -1893,6 +2052,18 @@ mod tests {
         .unwrap();
         assert_eq!(row.title, "Achievement unlocked: Occupy 4 Corners");
         assert_eq!(row.body, "Occupy 4 Corners: head rose, tail rose");
+        // DEV-2869: a hard clear with no base row links the hard page.
+        let link: Option<String> = sqlx::query_scalar(
+            "SELECT link FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            link,
+            Some(format!("/challenges/corners_frame/cleared/hard/{owner}"))
+        );
         let notifications: i64 = count(
             &pool,
             "SELECT COUNT(*) FROM notifications WHERE user_id = $1",
@@ -1953,6 +2124,132 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(row.body, "Survive the Box: head turtle, tail turtle");
+        // DEV-2869: base+hard cleared in one game — the notification
+        // links the hard page (the highest tier newly cleared).
+        let link: Option<String> = sqlx::query_scalar(
+            "SELECT link FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            link,
+            Some(format!("/challenges/survive_box/cleared/hard/{owner}"))
+        );
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn same_setup_hard_clear_with_preowned_tail_links_hard_page(pool: PgPool) {
+        let owner = user(&pool, 1671018).await;
+        let solo = snake(&pool, owner, "challenge reowned").await;
+        // Review r2: the tail is already owned from another source, so one
+        // game that clears base AND hard grants only the head — but the
+        // hard clear row still landed, and the notification link must
+        // follow the highest newly cleared tier, not the tier that
+        // granted an item.
+        sqlx::query(
+            "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, 'tail', 'turtle', 'achievement')",
+        )
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let game_id = solo_game(&pool, "7x7", Some(0)).await;
+        participant(&pool, game_id, solo).await;
+        dense_frames(&pool, game_id, 2500, 100).await;
+
+        let registry = [SURVIVE_BOX];
+        let stats = score_game(
+            &pool,
+            &registry,
+            &[],
+            game_id,
+            "https://arena.example",
+            "game",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            ChallengeScoreStats {
+                attempts: 2,
+                passed: 2,
+                errors: 0,
+                clears: 2,
+                grants: 1,
+            }
+        );
+
+        let tiers: Vec<String> = sqlx::query_scalar(
+            "SELECT tier FROM challenge_clears WHERE user_id = $1 ORDER BY tier",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(tiers, vec!["base".to_string(), "hard".to_string()]);
+
+        let grants: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT customization_type, slug, source FROM customization_grants WHERE user_id = $1 ORDER BY customization_type",
+        )
+        .bind(owner)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // The only tail row is the pre-seeded one (source 'achievement'):
+        // the hard clear granted nothing — the tail was already owned and
+        // the head insert hit the base tier's grant from this transaction.
+        assert_eq!(
+            grants,
+            vec![
+                (
+                    "head".to_string(),
+                    "turtle".to_string(),
+                    "challenge".to_string()
+                ),
+                (
+                    "tail".to_string(),
+                    "turtle".to_string(),
+                    "achievement".to_string()
+                ),
+            ]
+        );
+
+        let row = sqlx::query!(
+            "SELECT title, body FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+            owner,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.title, "Achievement unlocked: Survive the Box");
+        assert_eq!(row.body, "Survive the Box: head turtle");
+        // The hard clear row landed in this game, so the link — and the
+        // email's Share-it URL — point at the hard page even though only
+        // the base tier granted an item.
+        let link: Option<String> = sqlx::query_scalar(
+            "SELECT link FROM notifications WHERE user_id = $1 AND kind = 'achievement_earned'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            link,
+            Some(format!("/challenges/survive_box/cleared/hard/{owner}"))
+        );
+        let text: Option<String> = sqlx::query_scalar(
+            "SELECT e.text FROM notification_emails e JOIN notifications n USING (notification_id) \
+             WHERE n.user_id = $1 AND n.kind = 'achievement_earned'",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(text.unwrap().contains(&format!(
+            "Share it: https://arena.example/challenges/survive_box/cleared/hard/{owner}"
+        )));
     }
 
     #[sqlx::test(migrations = "../migrations")]

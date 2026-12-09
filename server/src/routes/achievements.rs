@@ -461,6 +461,13 @@ pub(crate) fn share_clip_path(slug: &str, user_id: Uuid) -> String {
     format!("/achievements/{slug}/{user_id}/clip.gif")
 }
 
+/// The public share page for one earned achievement
+/// (`/achievements/{slug}/{user_id}`), for the award path's
+/// notification link (DEV-2869).
+pub(crate) fn achievement_share_page_path(slug: &str, user_id: Uuid) -> String {
+    format!("/achievements/{slug}/{user_id}")
+}
+
 /// Up to three opponent names, then "and N more" for longer rosters.
 pub(crate) fn opponent_list(opponents: &[String]) -> String {
     match opponents.len() {
