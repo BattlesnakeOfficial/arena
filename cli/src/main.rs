@@ -1130,10 +1130,7 @@ async fn handle_game_clip(
         // No polling: a failed row stays failed without an explicit
         // --retry (a looping script re-fetches the failed status cheaply
         // instead of re-burning renders).
-        let attempts = clip["attempts"].as_i64().unwrap_or(0);
-        return Err(eyre!(
-            "Clip failed after {attempts} attempt(s); pass --retry to re-render"
-        ));
+        return Err(failed_clip_error(&clip));
     }
     if !wait {
         print_clip_status(&clip, output_format);
@@ -1149,10 +1146,7 @@ async fn handle_game_clip(
         .map_err(GameClipError::into_report)?;
     let status = clip["status"].as_str().unwrap_or_default().to_string();
     if status == "failed" {
-        let attempts = clip["attempts"].as_i64().unwrap_or(0);
-        return Err(eyre!(
-            "Clip failed after {attempts} attempt(s); pass --retry to re-render"
-        ));
+        return Err(failed_clip_error(&clip));
     }
     if output_format == OutputFormat::Json {
         println!("{}", serde_json::to_string_pretty(&clip)?);
@@ -1246,7 +1240,13 @@ impl GameClipError {
             }
             GameClipError::Status(status, body)
                 if status == reqwest::StatusCode::FORBIDDEN
-                    && body.contains("Admin access required") =>
+                    && (body.contains("Admin access required")
+                        // An ADMIN user whose token lacks the admin scope:
+                        // `AdminApiUser` answers `missing permission:
+                        // admin` — the most likely misconfiguration for
+                        // Byte's own token, and exactly what the mint
+                        // hint is for.
+                        || body.contains("missing permission: admin")) =>
             {
                 eyre!(
                     "Admin access required: the token needs the admin permission \
@@ -1261,6 +1261,14 @@ impl GameClipError {
             GameClipError::Transport(report) => report,
         }
     }
+}
+
+/// The failed-status error: no polling, the `--retry` hint. Shared by
+/// the immediate failed-status arm and the post-poll arm so both carry
+/// the same message (and so tests can pin it against a status JSON).
+fn failed_clip_error(clip: &serde_json::Value) -> color_eyre::Report {
+    let attempts = clip["attempts"].as_i64().unwrap_or(0);
+    eyre!("Clip failed after {attempts} attempt(s); pass --retry to re-render")
 }
 
 /// The --wait timeout message: the render keeps running server-side.
@@ -1855,7 +1863,10 @@ mod game_clip_tests {
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{GameClipError, download_game_clip, poll_game_clip, post_game_clip, timeout_hint};
+    use super::{
+        GameClipError, download_game_clip, failed_clip_error, poll_game_clip, post_game_clip,
+        timeout_hint,
+    };
 
     fn clip_status(status: &str) -> serde_json::Value {
         serde_json::json!({
@@ -2011,11 +2022,9 @@ mod game_clip_tests {
             "{text}"
         );
 
-        // The failed-status --retry hint is surfaced by the handler's
-        // error; the hint text itself is what tests can pin without a
-        // mock (see timeout_hint test below).
-        let hint = "Clip failed after 1 attempt(s); pass --retry to re-render";
-        assert!(hint.contains("--retry"));
+        // The failed-status error carries the --retry hint against a
+        // real status JSON (the helper backs BOTH handler arms — see
+        // `game_clip_failed_status_error_carries_the_retry_hint`).
 
         // A pending row against a tiny timeout → Timeout with the hint
         // (a sub-second timeout formats as 0s — the hint text is what
@@ -2068,6 +2077,53 @@ mod game_clip_tests {
             text.contains("auth token create --permission admin"),
             "a missing-admin-scope 403 must carry the mint hint, got: {text}"
         );
+    }
+
+    /// PR review round 1 (issue 7): the failed-status message is built
+    /// by a helper shared by BOTH handler arms (the immediate
+    /// failed-status check and the post-poll check) — pin it against a
+    /// real status JSON so the mapping is exercised, not a literal
+    /// checked against itself.
+    #[test]
+    fn game_clip_failed_status_error_carries_the_retry_hint() {
+        let report = failed_clip_error(&clip_status("failed"));
+        let text = report.to_string();
+        assert!(text.contains("pass --retry to re-render"), "{text}");
+        // The attempts count comes from the status JSON, not a literal.
+        assert!(text.contains("1 attempt(s)"), "{text}");
+        let report = failed_clip_error(&serde_json::json!({ "status": "failed", "attempts": 3 }));
+        let text = report.to_string();
+        assert!(text.contains("3 attempt(s)"), "{text}");
+    }
+
+    /// PR review round 1 (issue 7): a failed row ends the poll
+    /// immediately (no sleep) — the handler's post-poll arm then maps it
+    /// through `failed_clip_error`. This pins the poll-side wiring: a
+    /// failed status exits the loop, not just rendered.
+    #[tokio::test]
+    async fn game_clip_poll_returns_failed_without_sleeping() {
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::parse_str("4f0a3c2e-1111-4222-8333-444455556666").unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("failed")))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let started = std::time::Instant::now();
+        let clip = tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_game_clip(&server.uri(), "test-token", id, Duration::from_secs(30)),
+        )
+        .await
+        .expect("a failed row must end the poll immediately")
+        .unwrap();
+        assert_eq!(clip["status"], "failed");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // The handler-level mapping the CLI surfaces for that answer:
+        let text = failed_clip_error(&clip).to_string();
+        assert!(text.contains("pass --retry to re-render"), "{text}");
     }
 
     /// E5: the timeout hint names the resume path (pure — no mock).

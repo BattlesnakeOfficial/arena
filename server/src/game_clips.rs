@@ -3,12 +3,16 @@
 //! background through [`crate::video`] on the shared video-render
 //! budget, cached in the game-backups bucket under `videos/games/`.
 //! The request is the driver — there is no sweep. Render failures are
-//! terminal on their first attempt (`--retry` re-renders); dropped
-//! attempts (MAX_RUNTIME expiry, process death) auto-recover through
-//! cja's own retry budget, then through the request-time stale/liveness
-//! re-drive, bounded by [`GAME_CLIP_MAX_ATTEMPTS`]. Games resolve by
-//! arena id or legacy Play id, but every row, gate, path, and event
-//! uses the canonical arena id.
+//! terminal on their first attempt (`--retry` re-renders). A dropped
+//! attempt (process death, MAX_RUNTIME expiry) keeps its driver: the
+//! re-run is lease-refused and returns `Err`, so cja holds the job row
+//! and retries with backoff until the claim lease elapses, then
+//! re-renders; a pending row whose job row is gone entirely
+//! (dead-lettered, or an enqueue that failed after the write) is
+//! re-driven by the next request's liveness check, bounded by
+//! [`GAME_CLIP_MAX_ATTEMPTS`]. Games resolve by arena id or legacy
+//! Play id, but every row, gate, path, and event uses the canonical
+//! arena id.
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Context as _, eyre};
@@ -41,12 +45,10 @@ pub(crate) const GAME_CLIP_JOB_PRIORITY: i32 = -6;
 /// Claim lease: refuses duplicate claims while a render is in flight
 /// (up to the 2,400 s a 150-turn render legitimately needs). It does not
 /// pace render retries (failures are terminal); the retry-reset NULLs
-/// `last_attempt_at` to open it.
+/// `last_attempt_at` to open it, and a lease-refused re-run returns
+/// `Err` so cja's backoff paces its retries until the lease elapses
+/// (DEV-2870 uses 600 s for ~300 frames).
 pub(crate) const GAME_CLIP_ATTEMPT_LEASE_SECS: f64 = 2400.0;
-/// A pending row whose job went missing is re-driven by a new request
-/// after this long (the clips sweep's stale semantics, inlined — no
-/// cron). Stale > lease so a re-driven job can claim.
-pub(crate) const GAME_CLIP_STALE_AFTER_SECS: f64 = 2700.0;
 /// CPU-time budget for one render (4× DEV-2870's 600 s: the 150-turn
 /// clamp is ~1,342 frames vs a clear video's ~300). CPU time, not wall:
 /// the render thread runs at nice 19 and starves under load by design.
@@ -86,12 +88,17 @@ pub(crate) struct WindowRequest {
 /// `from`+`turns` combination is a 400.
 ///
 /// Rules:
-/// - `to` = given clamped to `[0, last]`, default `last`.
+/// - `to` = given clamped to `[0, last]`, default `last`. With only
+///   `from` given, `to = min(last, from + 149)` — the window extends
+///   FORWARD from the requested turn (the CLI's `--from` help says
+///   "first turn of the window", so the resolved window must contain
+///   it) instead of anchoring at the game's end.
 /// - `from` = given clamped to `[0, last]`, else `to - (width - 1)`
 ///   where `width = turns` (default 30) clamped to `[1, 150]`.
-/// - A window wider than [`GAME_CLIP_MAX_TURNS`] re-anchors
+/// - A given `from`+`to` wider than [`GAME_CLIP_MAX_TURNS`] re-anchors
 ///   `from = to - (GAME_CLIP_MAX_TURNS - 1)` (the end is the interesting
-///   end).
+///   end). Windows built from `from`-alone or `turns`-alone respect the
+///   width by construction, so the re-anchor never moves them.
 /// - `from` and `turns` together → `Err`.
 /// - A given `from > to` (both explicit) → `Err`.
 /// - A `from` past `last` clamps down to `last` (a degenerate 1-turn
@@ -104,7 +111,14 @@ pub(crate) fn resolve_game_clip_window(
         return Err("from and turns are mutually exclusive; give from/to or to/turns");
     }
     let last = last_turn.max(0);
-    let to = req.to.unwrap_or(last).clamp(0, last);
+    let to = match (req.to, req.from) {
+        (Some(to), _) => to.clamp(0, last),
+        // from alone: the window starts at `from` and runs forward up
+        // to the max width (or to the game's end, whichever comes
+        // first).
+        (None, Some(from)) => (from.clamp(0, last) + (GAME_CLIP_MAX_TURNS - 1)).min(last),
+        (None, None) => last,
+    };
     let from = match req.from {
         Some(from) => {
             // An inverted explicit window is a user error; out-of-range
@@ -126,7 +140,8 @@ pub(crate) fn resolve_game_clip_window(
             to - (width - 1)
         }
     };
-    // The width clamp: the end is the interesting end.
+    // The width clamp: the end is the interesting end (only a given
+    // from+to can be wider than the max).
     let from = if to - from + 1 > GAME_CLIP_MAX_TURNS {
         to - (GAME_CLIP_MAX_TURNS - 1)
     } else {
@@ -240,7 +255,7 @@ fn game_clip_roster(
 /// arena `record.game.game_id`. `retry` resets a failed row (`attempts`
 /// 0, `last_attempt_at` NULL — the NULL releases the claim lease);
 /// without it a failed row is returned as-is (no reset, no enqueue). A
-/// stale pending row with no live job is re-enqueued — unless it has
+/// pending row with no live job is re-enqueued — unless it has
 /// accumulated [`GAME_CLIP_MAX_ATTEMPTS`] dropped claims, in which case
 /// it is terminal-failed here (the cronless pipeline's re-drive bound).
 pub(crate) async fn request_game_clip(
@@ -328,28 +343,16 @@ pub(crate) async fn request_game_clip(
             enqueued: false,
         }),
         "pending" => {
-            // Stale (job went missing) or just waiting behind a render?
-            let stale: Option<bool> = sqlx::query_scalar!(
-                r#"SELECT (updated_at < NOW() - make_interval(secs => $1)) AS "stale!"
-                   FROM game_clips WHERE game_clip_id = $2"#,
-                GAME_CLIP_STALE_AFTER_SECS,
-                row.game_clip_id,
-            )
-            .fetch_optional(&state.db)
-            .await
-            .wrap_err("Failed to read game clip staleness")?;
-            if !stale.unwrap_or(false) {
-                // Fresh pending: a live render or queue wait — no second job.
-                return Ok(GameClipRequestOutcome::Row {
-                    row,
-                    enqueued: false,
-                });
-            }
-            // Job-liveness check first: a row in `jobs` IS a live driver
-            // (cja deletes a job row only on completion or dead-letter;
-            // a MAX_RUNTIME expiry is a retryable error that keeps its
-            // row). A long queue wait behind the shared video slot is
-            // NOT a lost job.
+            // Job liveness is the whole gate: a row in `jobs` IS a live
+            // driver — cja deletes a job row only on completion or
+            // dead-letter (a MAX_RUNTIME expiry is a retryable error
+            // that keeps its row, and a lease-refused re-run returns
+            // `Err`, which keeps it too). A pending row with NO job row
+            // is stranded whatever its age: an enqueue that failed
+            // after the insert/reset, a dead-lettered driver, or a lost
+            // row. The one benign case is the sub-second
+            // insert→enqueue gap of a concurrent request, and a double
+            // enqueue there is tolerated by the attempt claim.
             let live_jobs: i64 = sqlx::query_scalar!(
                 r#"SELECT COUNT(*) AS "count!" FROM jobs
                    WHERE name = 'RenderGameClipJob' AND payload->>'game_clip_id' = $1"#,
@@ -364,8 +367,8 @@ pub(crate) async fn request_game_clip(
                     enqueued: false,
                 });
             }
-            // The job went missing. One more gate before re-enqueueing:
-            // the dropped-attempt cap. A live job outranks the cap —
+            // No live driver. One more gate before re-enqueueing: the
+            // dropped-attempt cap. A live job outranks the cap —
             // a cja retry sitting in backoff is driving, not stranding.
             if row.attempts >= GAME_CLIP_MAX_ATTEMPTS {
                 let failed = sqlx::query_as!(
@@ -383,25 +386,31 @@ pub(crate) async fn request_game_clip(
                 .await
                 .wrap_err("Failed to terminally fail an exhausted game clip")?;
                 let row = match failed {
-                    Some(row) => row,
-                    // The row resolved under this request; return what it
-                    // now is.
+                    Some(row) => {
+                        // Emit only for the transition THIS request
+                        // performed — a `None` means the row resolved
+                        // under the request (a concurrent render or
+                        // reset), and Eyes must not record a failure
+                        // that never happened.
+                        emit_game_clip_event(GameClipEvent::from_row(
+                            &row,
+                            "failed",
+                            0,
+                            0,
+                            "Game clip failed: attempts exhausted",
+                        ));
+                        row
+                    }
                     None => reselect_game_clip_row(state, row.game_clip_id).await?,
                 };
-                emit_game_clip_event(GameClipEvent::from_row(
-                    &row,
-                    "failed",
-                    0,
-                    0,
-                    "Game clip failed: attempts exhausted",
-                ));
                 return Ok(GameClipRequestOutcome::Row {
                     row,
                     enqueued: false,
                 });
             }
-            // Under the cap: re-drive once. The updated_at bump means
-            // exactly one re-enqueue per stale window.
+            // Under the cap: re-drive once. The updated_at bump marks
+            // the re-drive; the new job row is what bounds further
+            // re-drives (its liveness answers the next request).
             let bumped = sqlx::query_as!(
                 GameClipRow,
                 r#"UPDATE game_clips
@@ -517,10 +526,12 @@ async fn enqueue_game_clip_render(state: &AppState, game_clip_id: Uuid) -> cja::
 /// failures are terminal on their first attempt), load the window's
 /// frames, build the spec, encode on the nice-19 thread, store, record.
 /// Idempotent: a rendered row no-ops; a failed row no-ops (terminal; a
-/// retry-POST resets); a duplicate or leased run is refused by the
-/// claim. A render failure TERMINAL-FAILS the row and returns Ok — the
-/// job row is then deleted by cja and `--retry` is the only re-render
-/// driver; only bookkeeping errors propagate as Err.
+/// retry-POST resets). A render failure TERMINAL-FAILS the row and
+/// returns Ok — the job row is then deleted by cja and `--retry` is the
+/// only re-render driver. A LEASE-REFUSED re-run (a duplicate, or a
+/// re-run after process death) returns Err instead, so cja keeps the
+/// job row as the driver and retries with backoff until the claim
+/// lease elapses; only bookkeeping errors propagate as Err otherwise.
 pub(crate) async fn render_game_clip(state: &AppState, game_clip_id: Uuid) -> cja::Result<()> {
     let Some(row) = get_game_clip_row(state, game_clip_id).await? else {
         return Ok(());
@@ -589,8 +600,21 @@ pub(crate) async fn render_game_clip(state: &AppState, game_clip_id: Uuid) -> cj
     .await
     .wrap_err("Failed to claim game clip attempt")?;
     if claimed.is_none() {
-        // Duplicate or leased run: no-op.
-        return Ok(());
+        // Lease-held: either another render is in flight right now (a
+        // double-enqueued duplicate), or the process that claimed died
+        // mid-render and cja's reclaim re-runs this job. Returning Ok
+        // here would DELETE the only driver (cja drops the job row on
+        // Ok) and strand the row pending with no re-render path — so
+        // return Err: cja keeps the job row and backs off
+        // (`2^(error_count+1)` seconds; the cumulative backoff passes the
+        // 2,400 s lease in ~11 retries, well inside the 20-retry
+        // budget), the retry claims once the lease elapses, and a true
+        // duplicate exits with Ok as soon as the winner resolves the
+        // row to rendered/failed.
+        return Err(eyre!(
+            "Game clip {game_clip_id} attempt lease is held; a prior render attempt \
+             may still be in flight — keeping the job for retry"
+        ));
     }
 
     match render_and_store(state, game_clip_id, &row, &record, variant).await {
@@ -1124,40 +1148,6 @@ mod tests {
         f(&mut guard)
     }
 
-    /// Backdate `updated_at` on one clip row, working around the trigger
-    /// that would overwrite it: disable, set, assert the backdate took,
-    /// re-enable (the clips helper shape). Backdates past
-    /// GAME_CLIP_STALE_AFTER_SECS so the row reads as stale.
-    async fn backdate_updated_at(pool: &PgPool, game_clip_id: Uuid) {
-        sqlx::query("ALTER TABLE game_clips DISABLE TRIGGER update_game_clips_updated_at")
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE game_clips SET updated_at = NOW() - make_interval(secs => $1) WHERE game_clip_id = $2",
-        )
-        .bind(GAME_CLIP_STALE_AFTER_SECS + 60.0)
-        .bind(game_clip_id)
-        .execute(pool)
-        .await
-        .unwrap();
-        let updated: chrono::DateTime<chrono::Utc> =
-            sqlx::query_scalar("SELECT updated_at FROM game_clips WHERE game_clip_id = $1")
-                .bind(game_clip_id)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        assert!(
-            updated
-                < chrono::Utc::now() - chrono::Duration::seconds(GAME_CLIP_STALE_AFTER_SECS as i64),
-            "backdate must take (trigger disabled)"
-        );
-        sqlx::query("ALTER TABLE game_clips ENABLE TRIGGER update_game_clips_updated_at")
-            .execute(pool)
-            .await
-            .unwrap();
-    }
-
     fn default_window() -> WindowRequest {
         WindowRequest::default()
     }
@@ -1199,13 +1189,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (833, 862));
-        // from below zero clamps to 0, then the width clamp re-anchors at
-        // the end (0..862 is wider than 150).
+        // from below zero clamps to 0; the window then extends forward
+        // from it (0..149).
         let req = WindowRequest {
             from: Some(-5),
             ..Default::default()
         };
-        assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (713, 862));
+        assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (0, 149));
         // from past the last turn clamps down to a degenerate 1-turn
         // window — out-of-range is clamped, not an error.
         let req = WindowRequest {
@@ -1220,6 +1210,31 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (862, 862));
+    }
+
+    #[test]
+    fn resolve_window_from_alone_extends_forward() {
+        // PR review round 1: `--from` means "a window starting at this
+        // turn" — the resolved window must CONTAIN the requested turn,
+        // not re-anchor at the game's end (the old behavior resolved
+        // from=100 alone to (713, 862), a window that drops turn 100).
+        let req = WindowRequest {
+            from: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (100, 249));
+        // Near the end: the window runs to the game's last turn.
+        let req = WindowRequest {
+            from: Some(800),
+            ..Default::default()
+        };
+        assert_eq!(resolve_game_clip_window(&req, 862).unwrap(), (800, 862));
+        // A small game: the whole game from `from`.
+        let req = WindowRequest {
+            from: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(resolve_game_clip_window(&req, 5).unwrap(), (2, 5));
     }
 
     #[test]
@@ -1578,16 +1593,17 @@ mod tests {
         assert_eq!(count, 1, "one row for one key");
     }
 
-    // ---- B5: stale pending re-enqueues only when no live job ----
+    // ---- B5: a pending row re-enqueues only when no live job ----
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn stale_pending_re_enqueues_only_when_no_live_job(pool: PgPool) {
+    async fn pending_row_re_enqueues_only_when_no_live_job(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
         let game_id = seeded_game(&pool, 30).await;
 
         // (a) The job row still sits unclaimed: a long queue wait is NOT
-        // a lost job.
+        // a lost job (liveness is the whole gate — staleness never
+        // enters it, so the row's age is irrelevant).
         let GameClipRequestOutcome::Row { row, .. } = request_game_clip(
             &state,
             game_id,
@@ -1599,7 +1615,6 @@ mod tests {
         .unwrap() else {
             panic!("expected a row");
         };
-        backdate_updated_at(&pool, row.game_clip_id).await;
         let outcome = request_game_clip(
             &state,
             game_id,
@@ -1612,10 +1627,11 @@ mod tests {
         let GameClipRequestOutcome::Row { enqueued, .. } = outcome else {
             panic!("expected a row");
         };
-        assert!(!enqueued, "a live job outranks staleness");
+        assert!(!enqueued, "a live job is a driver, whatever the row's age");
         assert_eq!(clip_jobs(&pool, row.game_clip_id).await.len(), 1);
 
-        // (b) The job went missing: re-enqueue exactly once.
+        // (b) The job went missing (dead-lettered, lost, or an enqueue
+        // that failed after the insert): re-enqueue exactly once.
         sqlx::query(
             "DELETE FROM jobs WHERE name = 'RenderGameClipJob' AND payload->>'game_clip_id' = $1",
         )
@@ -1623,7 +1639,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        backdate_updated_at(&pool, row.game_clip_id).await;
         let outcome = request_game_clip(
             &state,
             game_id,
@@ -1638,7 +1653,8 @@ mod tests {
         };
         assert!(enqueued, "a missing job re-drives");
         assert_eq!(clip_jobs(&pool, row.game_clip_id).await.len(), 1);
-        // A third immediate request does not enqueue again.
+        // A third immediate request does not enqueue again (the
+        // re-enqueued job row answers the liveness check).
         let outcome = request_game_clip(
             &state,
             game_id,
@@ -1700,6 +1716,10 @@ mod tests {
         assert!(object.is_none());
 
         // A repeat POST without retry: the failed status is the answer.
+        // (The job row from the original request is still in `jobs` — a
+        // direct render call bypasses cja's worker, which is what deletes
+        // it on Ok — so the honest assertion is "no NEW job".)
+        let jobs_before = clip_jobs(&pool, id).await.len();
         let outcome = request_game_clip(
             &state,
             game_id,
@@ -1715,7 +1735,11 @@ mod tests {
         assert!(!enqueued);
         assert_eq!(row.status, "failed");
         assert_eq!(row.attempts, 1, "attempts unchanged");
-        assert_eq!(clip_jobs(&pool, id).await.len(), 0, "no silent re-burn");
+        assert_eq!(
+            clip_jobs(&pool, id).await.len(),
+            jobs_before,
+            "no silent re-burn"
+        );
 
         // Retry: reset and enqueue; the reset NULLs last_attempt_at (the
         // load-bearing lease release).
@@ -2055,10 +2079,17 @@ mod tests {
         };
     }
 
-    // ---- B10: missing game at render fails terminally ----
+    // ---- B10: a game deleted between request and render ----
 
+    /// Two facts: (a) the FK cascade deletes the pending clip row with
+    /// the game (nothing strands — the row-lookup no-ops); (b) a row
+    /// whose game vanished WITHOUT the cascade (the delete ran with the
+    /// games-side FK trigger disabled — hand-mangled state) is
+    /// terminal-failed at render with one `game_clip_rendered`
+    /// result=failed event (the plan's "game row gone → terminal fail"
+    /// arm, defense-in-depth).
     #[sqlx::test(migrations = "../migrations")]
-    async fn missing_game_at_render_fails_terminally(pool: PgPool) {
+    async fn deleted_game_cascades_the_row_or_fails_it_at_render(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
         let game_id = seeded_game(&pool, 30).await;
@@ -2073,17 +2104,54 @@ mod tests {
         .unwrap() else {
             panic!("expected a row");
         };
+        let id = row.game_clip_id;
+
+        // (a) The normal path: deleting the game cascades the clip row.
         sqlx::query("DELETE FROM games WHERE game_id = $1")
             .bind(game_id)
             .execute(&pool)
             .await
             .unwrap();
-        render_game_clip(&state, row.game_clip_id).await.unwrap();
-        assert_eq!(
-            row_state(&pool, row.game_clip_id).await.unwrap().status,
-            "failed"
+        assert!(
+            row_state(&pool, id).await.is_none(),
+            "the FK cascade took the clip row with the game"
         );
-        let events = clip_events(row.game_clip_id);
+        // The re-run no-ops: no row to fail, no event.
+        render_game_clip(&state, id).await.unwrap();
+        assert!(clip_events(id).is_empty());
+
+        // (b) Defense-in-depth: the game vanished without the cascade
+        // (the delete ran with the games-side FK trigger disabled, so
+        // the clip row survived) — the render terminal-fails it.
+        let game_id = seeded_game(&pool, 30).await;
+        let GameClipRequestOutcome::Row { row, .. } = request_game_clip(
+            &state,
+            game_id,
+            &default_window(),
+            VideoVariant::Square,
+            false,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a row");
+        };
+        let id = row.game_clip_id;
+        sqlx::query("ALTER TABLE games DISABLE TRIGGER ALL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM games WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE games ENABLE TRIGGER ALL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        render_game_clip(&state, id).await.unwrap();
+        assert_eq!(row_state(&pool, id).await.unwrap().status, "failed");
+        let events = clip_events(id);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].get("result").map(String::as_str), Some("failed"));
     }
@@ -2161,7 +2229,7 @@ mod tests {
     // ---- B14: the dropped-attempt cap at request time ----
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn stale_pending_beyond_dropped_attempt_cap_fails_at_request(pool: PgPool) {
+    async fn pending_row_beyond_dropped_attempt_cap_fails_at_request(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
         let game_id = seeded_game(&pool, 30).await;
@@ -2192,7 +2260,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        backdate_updated_at(&pool, id).await;
 
         let outcome = request_game_clip(
             &state,
@@ -2212,38 +2279,9 @@ mod tests {
         let events = clip_events(id);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].get("result").map(String::as_str), Some("failed"));
-        // The cap boundary is >=: attempts = 4 (under the cap) re-enqueues.
-        sqlx::query(
-            "UPDATE game_clips SET attempts = 4, status = 'pending' WHERE game_clip_id = $1",
-        )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "DELETE FROM jobs WHERE name = 'RenderGameClipJob' AND payload->>'game_clip_id' = $1",
-        )
-        .bind(id.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
-        backdate_updated_at(&pool, id).await;
-        let outcome = request_game_clip(
-            &state,
-            game_id,
-            &default_window(),
-            VideoVariant::Square,
-            false,
-        )
-        .await
-        .unwrap();
-        let GameClipRequestOutcome::Row { enqueued, .. } = outcome else {
-            panic!("expected a row");
-        };
-        assert!(enqueued, "attempts = 4 (under the cap of 5) re-enqueues");
 
         // The retry is the way out of the capped failure, and it claims
-        // immediately.
+        // immediately (the reset NULLs the claim lease).
         let outcome = request_game_clip(
             &state,
             game_id,
@@ -2266,6 +2304,117 @@ mod tests {
                 .await
                 .unwrap();
         assert!(last_attempt_at.is_none());
+        render_game_clip(&state, id).await.unwrap();
+        assert_eq!(row_state(&pool, id).await.unwrap().status, "rendered");
+
+        // The cap boundary is >=: the same shape with attempts = 4 (under
+        // the cap) re-enqueues instead of failing. A second row with a
+        // different window, so the rendered row above stays the
+        // cache-hit key.
+        let under_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO game_clips (game_clip_id, game_id, from_turn, to_turn, variant, render_version, status, attempts)
+             VALUES ($1, $2, 1, 29, 'square', 1, 'pending', 4)",
+        )
+        .bind(under_id)
+        .bind(game_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let window = WindowRequest {
+            from: Some(1),
+            to: Some(29),
+            turns: None,
+        };
+        let outcome = request_game_clip(&state, game_id, &window, VideoVariant::Square, false)
+            .await
+            .unwrap();
+        let GameClipRequestOutcome::Row { row, enqueued } = outcome else {
+            panic!("expected a row");
+        };
+        assert!(enqueued, "attempts = 4 (under the cap of 5) re-enqueues");
+        assert_eq!(row.game_clip_id, under_id);
+    }
+
+    // ---- B17 (PR review round 1): a lease-held pending row keeps its
+    // driver — the process-death recovery path ----
+
+    /// The MAJOR round-1 finding: a render claimed by a process that
+    /// died mid-render (deploy, OOM, recycle) is re-run by cja's
+    /// reclaim within minutes. The old code returned Ok from the
+    /// lease-refused claim, so cja DELETED the job row — the only
+    /// driver — leaving the row pending for ~45 min with no re-render
+    /// path (the CLI's `--wait` polls pending into its timeout and the
+    /// retry flag only acts on failed rows). The re-run must return Err
+    /// so the job row survives cja's backoff and retries until the
+    /// claim lease elapses.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn lease_held_pending_row_keeps_its_driver_and_reclaims_after_the_lease(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let (state, _store) = clip_state(&pool).await;
+        let game_id = seeded_game(&pool, 30).await;
+        let GameClipRequestOutcome::Row { row, .. } = request_game_clip(
+            &state,
+            game_id,
+            &default_window(),
+            VideoVariant::Square,
+            false,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a row");
+        };
+        let id = row.game_clip_id;
+
+        // The process-death shape: an attempt claimed the row (the lease
+        // is held from NOW) and its process died mid-render. cja's
+        // reclaim re-runs the job — the re-run hits the lease.
+        sqlx::query(
+            "UPDATE game_clips SET attempts = 1, last_attempt_at = NOW() WHERE game_clip_id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let result = render_game_clip(&state, id).await;
+        assert!(
+            result.is_err(),
+            "a lease-refused re-run must return Err (cja keeps the job row and \
+             retries after backoff) — returning Ok deletes the only driver"
+        );
+        // The row is untouched: pending, still one claimed attempt, no
+        // failure event for a deferred attempt.
+        let state_after = row_state(&pool, id).await.unwrap();
+        assert_eq!(state_after.status, "pending");
+        assert_eq!(state_after.attempts, 1);
+        assert!(clip_events(id).is_empty());
+
+        // While the re-run's job row is alive (in cja's backoff), a
+        // request sees a live driver and does not enqueue a second one.
+        let outcome = request_game_clip(
+            &state,
+            game_id,
+            &default_window(),
+            VideoVariant::Square,
+            false,
+        )
+        .await
+        .unwrap();
+        let GameClipRequestOutcome::Row { enqueued, .. } = outcome else {
+            panic!("expected a row");
+        };
+        assert!(!enqueued);
+        assert_eq!(clip_jobs(&pool, id).await.len(), 1);
+
+        // After the lease elapses, the re-run claims and renders.
+        sqlx::query(
+            "UPDATE game_clips SET last_attempt_at = NOW() - make_interval(secs => $1) WHERE game_clip_id = $2",
+        )
+        .bind(GAME_CLIP_ATTEMPT_LEASE_SECS + 1.0)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
         render_game_clip(&state, id).await.unwrap();
         assert_eq!(row_state(&pool, id).await.unwrap().status, "rendered");
     }
@@ -2296,6 +2445,18 @@ mod tests {
             )
             .await
             .unwrap();
+        // The backup mark (what NativeGameBackupJob records ~1h after
+        // finish — the game-api fixture tests do the same UPDATE):
+        // serves_from_archive needs the row's gcs_path, and the fixture
+        // inserts the game WITHOUT archive pointers.
+        sqlx::query(
+            "UPDATE games SET archived_at = NOW(), gcs_path = $1, archive_version = 2 WHERE game_id = $2",
+        )
+        .bind(&native_path)
+        .bind(game_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let turns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE game_id = $1")
             .bind(game_id)
             .fetch_one(&pool)

@@ -595,11 +595,15 @@ impl Job<AppState> for RenderClearVideoJob {
 }
 
 /// Render one game_clips row's MP4 (DEV-2886). Enqueued by the admin
-/// game-clips route at GAME_CLIP_JOB_PRIORITY; idempotent (the attempt
-/// claim refuses duplicates). Shares the one video-render budget with
-/// RenderClearVideoJob; the encode runs on a dedicated nice-19 thread
-/// (see [`crate::video`]) so live games always win the CPU on the
-/// 1-vCPU box.
+/// game-clips route at GAME_CLIP_JOB_PRIORITY; idempotent (a rendered
+/// or failed row no-ops). A lease-refused re-run — a double-enqueued
+/// duplicate, or cja's re-run after the claiming process died
+/// mid-render — returns `Err` so the job row survives as the row's
+/// driver and cja retries with backoff until the claim lease elapses
+/// (see [`crate::game_clips::render_game_clip`]). Shares the one
+/// video-render budget with RenderClearVideoJob; the encode runs on a
+/// dedicated nice-19 thread (see [`crate::video`]) so live games always
+/// win the CPU on the 1-vCPU box.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RenderGameClipJob {
     pub game_clip_id: Uuid,

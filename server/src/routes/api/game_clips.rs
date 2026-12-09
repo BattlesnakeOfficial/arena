@@ -109,10 +109,9 @@ pub async fn create(
         turns: body.turns,
     };
     match game_clips::request_game_clip(&state, body.game_id, &window, variant, body.retry).await {
-        Ok(game_clips::GameClipRequestOutcome::Row { row, enqueued: _ }) => json_status(
-            StatusCode::OK,
-            serde_json::to_value(GameClipStatus::from(row)).unwrap(),
-        ),
+        Ok(game_clips::GameClipRequestOutcome::Row { row, enqueued: _ }) => {
+            (StatusCode::OK, Json(GameClipStatus::from(row))).into_response()
+        }
         Ok(game_clips::GameClipRequestOutcome::UnknownGame) => {
             error_status(StatusCode::NOT_FOUND, "unknown game")
         }
@@ -142,10 +141,7 @@ pub async fn show(
     Path(id): Path<Uuid>,
 ) -> Response {
     match game_clips::get_game_clip_row(&state, id).await {
-        Ok(Some(row)) => json_status(
-            StatusCode::OK,
-            serde_json::to_value(GameClipStatus::from(row)).unwrap(),
-        ),
+        Ok(Some(row)) => (StatusCode::OK, Json(GameClipStatus::from(row))).into_response(),
         Ok(None) => error_status(StatusCode::NOT_FOUND, "unknown game clip"),
         Err(report) => {
             tracing::error!("Failed to read game clip: {report:#}");
@@ -178,10 +174,16 @@ pub async fn file(
             serde_json::json!({ "error": "clip is not rendered", "status": row.status }),
         );
     }
-    if crate::routes::achievements::game_is_hidden(&state.db, row.game_id)
-        .await
-        .unwrap_or(true)
-    {
+    let hidden = match crate::routes::achievements::game_is_hidden(&state.db, row.game_id).await {
+        Ok(hidden) => hidden,
+        Err(report) => {
+            // A DB error is a logged 500, not a silent 403 — failing
+            // closed on the ANSWER, not on the question failing.
+            tracing::error!("Failed to check game visibility for clip file: {report:#}");
+            return error_status(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    if hidden {
         return error_status(StatusCode::FORBIDDEN, "game is not public");
     }
     let variant = match VideoVariant::from_key(&row.variant) {
@@ -672,10 +674,15 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         // A rendered row with a missing object → 404 (loud, not empty).
+        // The hand-seeded rows use their own windows so their unique
+        // keys (game, window, variant, version) never collide with the
+        // row the POST created (0-29-square) or with each other — the
+        // file path is computed from the row's own columns, so the
+        // distinct window only changes the (missing) object's path.
         let missing_row = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO game_clips (game_clip_id, game_id, from_turn, to_turn, variant, render_version, status, byte_size, render_ms, rendered_at)
-             VALUES ($1, $2, 0, 29, 'square', 1, 'rendered', 8, 1, NOW())",
+             VALUES ($1, $2, 1, 29, 'square', 1, 'rendered', 8, 1, NOW())",
         )
         .bind(missing_row)
         .bind(game_id)
@@ -694,7 +701,7 @@ mod tests {
         let failed_row = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO game_clips (game_clip_id, game_id, from_turn, to_turn, variant, render_version, status)
-             VALUES ($1, $2, 0, 29, 'square', 1, 'failed')",
+             VALUES ($1, $2, 2, 29, 'square', 1, 'failed')",
         )
         .bind(failed_row)
         .bind(game_id)

@@ -132,7 +132,8 @@ where
             | Some("share_action")
             | Some("share_cta_click")
             | Some("clip_rendered")
-            | Some("video_rendered") => {
+            | Some("video_rendered")
+            | Some("game_clip_rendered") => {
                 self.events.lock().unwrap().push(fields.0);
             }
             _ => {
