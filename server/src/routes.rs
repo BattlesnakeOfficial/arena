@@ -151,6 +151,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             post(api::challenges::start_challenge),
         )
         .route("/admin/stats", get(admin::stats_json))
+        // On-demand game window clips (DEV-2886) — admin only
+        .route("/admin/game-clips", post(api::game_clips::create))
+        .route("/admin/game-clips/{id}", get(api::game_clips::show))
+        .route("/admin/game-clips/{id}/file", get(api::game_clips::file))
         .route("/stats", get(stats::stats_json))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))

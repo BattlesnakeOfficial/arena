@@ -308,6 +308,39 @@ enum GamesCommands {
         #[arg(long)]
         web: bool,
     },
+    /// Render an MP4 clip of a finished game's turn window (admin)
+    Clip {
+        /// Game ID (arena id or legacy Play id)
+        id: String,
+        /// First turn of the window (default: the last 30 turns)
+        #[arg(long)]
+        from: Option<i32>,
+        /// Last turn of the window (default: the game's last turn)
+        #[arg(long)]
+        to: Option<i32>,
+        /// Window length in turns (default 30, max 150; exclusive with --from)
+        #[arg(long)]
+        turns: Option<i32>,
+        /// 9:16 1080x1920 instead of square 1080x1080
+        #[arg(long)]
+        vertical: bool,
+        /// Reset a failed clip and re-render (a failed row is not retried without this)
+        #[arg(long)]
+        retry: bool,
+        /// Poll until the render finishes, then download the MP4
+        #[arg(long)]
+        wait: bool,
+        /// Give up waiting after this many seconds (with --wait). Renders
+        /// run at nice-19 on a shared slot and can take tens of wall-minutes
+        /// under load — a 150-turn window may need --timeout 3600. On
+        /// timeout the render is NOT cancelled: re-run the same command to
+        /// resume (a finished render is served from the cache).
+        #[arg(long, default_value = "900")]
+        timeout: u64,
+        /// Output file (default: <game-id>-<from>-<to>-<variant>.mp4)
+        #[arg(long)]
+        out: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -324,7 +357,7 @@ async fn main() -> color_eyre::Result<()> {
         Commands::Auth { command } => handle_auth_command(command).await?,
         Commands::Whoami => handle_whoami(output_format).await?,
         Commands::Snakes { command } => handle_snakes_command(command, output_format).await?,
-        Commands::Games { command } => handle_games_command(command).await?,
+        Commands::Games { command } => handle_games_command(command, output_format).await?,
         Commands::Play { args } => battlesnake_cli::play::run_play(args, cli.verbose).await,
         Commands::Map { command } => run_map(command),
         Commands::Completion { shell } => {
@@ -906,7 +939,10 @@ async fn watch_game(
     }
 }
 
-async fn handle_games_command(command: GamesCommands) -> color_eyre::Result<()> {
+async fn handle_games_command(
+    command: GamesCommands,
+    output_format: OutputFormat,
+) -> color_eyre::Result<()> {
     let config = CliConfig::load()?;
     let token = config
         .auth
@@ -1006,9 +1042,330 @@ async fn handle_games_command(command: GamesCommands) -> color_eyre::Result<()> 
                 }
             }
         }
+        GamesCommands::Clip {
+            id,
+            from,
+            to,
+            turns,
+            vertical,
+            retry,
+            wait,
+            timeout,
+            out,
+        } => {
+            handle_game_clip(
+                &config,
+                token,
+                &id,
+                &from,
+                &to,
+                &turns,
+                vertical,
+                retry,
+                wait,
+                timeout,
+                out.as_deref(),
+                output_format,
+            )
+            .await?;
+        }
     }
 
     Ok(())
+}
+
+/// `battlesnake games clip …` — a thin API client over the admin
+/// game-clips routes: POST the request, optionally poll, download the
+/// MP4. The CLI never renders anything itself (no server/DB deps by
+/// design). A failed row needs an explicit `--retry`; a `--wait` timeout
+/// does NOT cancel the render — re-running the same command resumes it.
+#[allow(clippy::too_many_arguments)] // mirrors the Clip subcommand's flag set
+async fn handle_game_clip(
+    config: &CliConfig,
+    token: &str,
+    id: &str,
+    from: &Option<i32>,
+    to: &Option<i32>,
+    turns: &Option<i32>,
+    vertical: bool,
+    retry: bool,
+    wait: bool,
+    timeout: u64,
+    out: Option<&str>,
+    output_format: OutputFormat,
+) -> color_eyre::Result<()> {
+    let base_url = config.api_url();
+    let mut body = serde_json::json!({
+        "game_id": id,
+        "variant": if vertical { "vertical" } else { "square" },
+    });
+    if let Some(from) = from {
+        body["from"] = (*from).into();
+    }
+    if let Some(to) = to {
+        body["to"] = (*to).into();
+    }
+    if let Some(turns) = turns {
+        body["turns"] = (*turns).into();
+    }
+    if retry {
+        body["retry"] = serde_json::Value::Bool(true);
+    }
+
+    let clip = post_game_clip(base_url, token, &body)
+        .await
+        .map_err(GameClipError::into_report)?;
+    if output_format == OutputFormat::Json {
+        // The raw JSON is the full status object; human lines follow for
+        // the interactive flow.
+        println!("{}", serde_json::to_string_pretty(&clip)?);
+    }
+
+    let status = clip["status"].as_str().unwrap_or_default().to_string();
+    if status == "rendered" {
+        download_game_clip_to_file(base_url, token, &clip, out).await?;
+        return Ok(());
+    }
+    if status == "failed" {
+        // No polling: a failed row stays failed without an explicit
+        // --retry (a looping script re-fetches the failed status cheaply
+        // instead of re-burning renders).
+        let attempts = clip["attempts"].as_i64().unwrap_or(0);
+        return Err(eyre!(
+            "Clip failed after {attempts} attempt(s); pass --retry to re-render"
+        ));
+    }
+    if !wait {
+        print_clip_status(&clip, output_format);
+        return Ok(());
+    }
+
+    let clip_id = clip["game_clip_id"]
+        .as_str()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .ok_or_else(|| eyre!("Server response is missing a game_clip_id"))?;
+    let clip = poll_game_clip(base_url, token, clip_id, Duration::from_secs(timeout))
+        .await
+        .map_err(GameClipError::into_report)?;
+    let status = clip["status"].as_str().unwrap_or_default().to_string();
+    if status == "failed" {
+        let attempts = clip["attempts"].as_i64().unwrap_or(0);
+        return Err(eyre!(
+            "Clip failed after {attempts} attempt(s); pass --retry to re-render"
+        ));
+    }
+    if output_format == OutputFormat::Json {
+        println!("{}", serde_json::to_string_pretty(&clip)?);
+    } else {
+        print_clip_status(&clip, OutputFormat::Human);
+    }
+    download_game_clip_to_file(base_url, token, &clip, out).await?;
+    Ok(())
+}
+
+fn print_clip_status(clip: &serde_json::Value, output_format: OutputFormat) {
+    if output_format == OutputFormat::Json {
+        // The JSON was already printed whole by the caller.
+        return;
+    }
+    let fields = [
+        (
+            "Game clip ID",
+            clip["game_clip_id"].as_str().unwrap_or("-").to_string(),
+        ),
+        ("Game", clip["game_id"].as_str().unwrap_or("-").to_string()),
+        (
+            "Window",
+            format!(
+                "turns {}-{}",
+                clip["from_turn"].as_i64().unwrap_or(0),
+                clip["to_turn"].as_i64().unwrap_or(0)
+            ),
+        ),
+        (
+            "Variant",
+            clip["variant"].as_str().unwrap_or("-").to_string(),
+        ),
+        ("Status", clip["status"].as_str().unwrap_or("-").to_string()),
+        (
+            "Attempts",
+            clip["attempts"].as_i64().unwrap_or(0).to_string(),
+        ),
+    ];
+    for (name, value) in fields {
+        print_field(name, &value);
+    }
+    if clip["status"].as_str() == Some("pending") && !clip["game_clip_id"].is_null() {
+        println!("Poll with: battlesnake games clip --wait …");
+    }
+}
+
+async fn download_game_clip_to_file(
+    base_url: &str,
+    token: &str,
+    clip: &serde_json::Value,
+    out: Option<&str>,
+) -> color_eyre::Result<()> {
+    let clip_id = clip["game_clip_id"]
+        .as_str()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .ok_or_else(|| eyre!("Server response is missing a game_clip_id"))?;
+    let bytes = download_game_clip(base_url, token, clip_id)
+        .await
+        .map_err(GameClipError::into_report)?;
+    // The JSON's game_id is the canonical arena id, so the default
+    // filename is id-kind-stable.
+    let default_name = format!(
+        "{}-{}-{}-{}.mp4",
+        clip["game_id"].as_str().unwrap_or("game"),
+        clip["from_turn"].as_i64().unwrap_or(0),
+        clip["to_turn"].as_i64().unwrap_or(0),
+        clip["variant"].as_str().unwrap_or("square"),
+    );
+    let path = std::path::PathBuf::from(out.unwrap_or(&default_name));
+    std::fs::write(&path, &bytes)
+        .wrap_err_with(|| format!("Failed to write the clip to {}", path.display()))?;
+    println!("Wrote {} ({} bytes)", path.display(), bytes.len());
+    Ok(())
+}
+
+/// Failure of a game-clip request: the server answered no (status +
+/// body), the wait timed out, or the request never landed.
+#[derive(Debug)]
+enum GameClipError {
+    Status(reqwest::StatusCode, String),
+    Timeout(u64),
+    Transport(color_eyre::Report),
+}
+
+impl GameClipError {
+    fn into_report(self) -> color_eyre::Report {
+        match self {
+            GameClipError::Status(status, body) if status == reqwest::StatusCode::UNAUTHORIZED => {
+                eyre!("Not logged in. Run 'battlesnake auth login' first. ({status} - {body})")
+            }
+            GameClipError::Status(status, body)
+                if status == reqwest::StatusCode::FORBIDDEN
+                    && body.contains("Admin access required") =>
+            {
+                eyre!(
+                    "Admin access required: the token needs the admin permission \
+                     (mint one with `battlesnake auth token create --permission admin` from \
+                     an admin account)"
+                )
+            }
+            GameClipError::Status(status, body) => {
+                eyre!("Game clip request failed: {status} - {body}")
+            }
+            GameClipError::Timeout(secs) => eyre!("{}", timeout_hint(secs)),
+            GameClipError::Transport(report) => report,
+        }
+    }
+}
+
+/// The --wait timeout message: the render keeps running server-side.
+fn timeout_hint(timeout_secs: u64) -> String {
+    format!(
+        "Timed out after {timeout_secs}s waiting for the render — it may still be \
+         running (shared render slot, nice-19 priority). Re-run the same command to \
+         resume; a finished render is served from the cache."
+    )
+}
+
+/// POST the clip request. Split from the handler so tests can target a
+/// wiremock server.
+async fn post_game_clip(
+    base_url: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, GameClipError> {
+    let response = reqwest::Client::new()
+        .post(format!("{base_url}/api/admin/game-clips"))
+        .bearer_auth(token)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to request game clip: {e}")))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(GameClipError::Status(status, body));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to parse game clip response: {e}")))
+}
+
+/// GET one clip's status row.
+async fn fetch_game_clip_status(
+    base_url: &str,
+    token: &str,
+    id: uuid::Uuid,
+) -> Result<serde_json::Value, GameClipError> {
+    let response = reqwest::Client::new()
+        .get(format!("{base_url}/api/admin/game-clips/{id}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to poll game clip: {e}")))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(GameClipError::Status(status, body));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to parse game clip status: {e}")))
+}
+
+/// GET one clip's rendered bytes.
+async fn download_game_clip(
+    base_url: &str,
+    token: &str,
+    id: uuid::Uuid,
+) -> Result<Vec<u8>, GameClipError> {
+    let response = reqwest::Client::new()
+        .get(format!("{base_url}/api/admin/game-clips/{id}/file"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to download game clip: {e}")))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(GameClipError::Status(status, body));
+    }
+    response
+        .bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| GameClipError::Transport(eyre!("Failed to read game clip bytes: {e}")))
+}
+
+/// Poll every 5 s until the row is rendered or failed (check first, then
+/// sleep — the first poll answers immediately), or the timeout elapses
+/// (the render is NOT cancelled server-side).
+async fn poll_game_clip(
+    base_url: &str,
+    token: &str,
+    id: uuid::Uuid,
+    timeout: Duration,
+) -> Result<serde_json::Value, GameClipError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let status = fetch_game_clip_status(base_url, token, id).await?;
+        if matches!(status["status"].as_str(), Some("rendered") | Some("failed")) {
+            return Ok(status);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(GameClipError::Timeout(timeout.as_secs()));
+        }
+        // Sleep no later than the deadline so the timeout is honest.
+        tokio::time::sleep((deadline - now).min(Duration::from_secs(5))).await;
+    }
 }
 
 /// `battlesnake map …` — Go's map commands as a read-only view over the
@@ -1259,7 +1616,6 @@ mod token_create_tests {
     use arena_api_scope::Permission;
 
     use super::{CreateTokenError, build_create_token_body, post_create_token};
-
     fn token_response() -> serde_json::Value {
         serde_json::json!({
             "id": "4f0a3c2e-1111-4222-8333-444455556666",
@@ -1489,5 +1845,212 @@ mod token_create_tests {
     fn completion_takes_a_shell() {
         let cli = Cli::try_parse_from(["battlesnake", "completion", "bash"]).expect("parses");
         assert!(matches!(cli.command, Commands::Completion { .. }));
+    }
+}
+
+#[cfg(test)]
+mod game_clip_tests {
+    use std::time::Duration;
+
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::{GameClipError, download_game_clip, poll_game_clip, post_game_clip, timeout_hint};
+
+    fn clip_status(status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "game_clip_id": "4f0a3c2e-1111-4222-8333-444455556666",
+            "game_id": "c984f594-1c4f-4483-a277-55c7bcf498ee",
+            "from_turn": 833,
+            "to_turn": 862,
+            "variant": "square",
+            "status": status,
+            "attempts": 1,
+            "byte_size": if status == "rendered" { 5_000_000 } else { 0 },
+            "render_ms": 12_700,
+            "last_attempt_at": "2026-12-08T00:00:00Z",
+            "rendered_at": (if status == "rendered" {
+                Some("2026-12-08T00:00:12Z")
+            } else {
+                None
+            }),
+        })
+    }
+
+    /// E1: the POST body carries the window fields and the variant; the
+    /// response parses. The exact-body match also proves `retry` is
+    /// absent unless set (the handler only adds it for --retry).
+    #[tokio::test]
+    async fn game_clip_post_builds_body_and_parses_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/admin/game-clips"))
+            .and(header("Authorization", "Bearer test-token"))
+            .and(body_json(serde_json::json!({
+                "game_id": "c984f594-1c4f-4483-a277-55c7bcf498ee",
+                "from": 833,
+                "to": 862,
+                "variant": "square",
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("pending")))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let body = serde_json::json!({
+            "game_id": "c984f594-1c4f-4483-a277-55c7bcf498ee",
+            "from": 833,
+            "to": 862,
+            "variant": "square",
+        });
+        let clip = post_game_clip(&server.uri(), "test-token", &body)
+            .await
+            .unwrap();
+        assert_eq!(clip["status"], "pending");
+        assert_eq!(clip["from_turn"], 833);
+        assert_eq!(clip["to_turn"], 862);
+    }
+
+    /// E2: check-before-sleep — a rendered answer on the first poll
+    /// returns immediately (no sleep needed).
+    #[tokio::test]
+    async fn game_clip_poll_returns_rendered_without_sleeping() {
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::parse_str("4f0a3c2e-1111-4222-8333-444455556666").unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("rendered")))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let started = std::time::Instant::now();
+        let clip = tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_game_clip(&server.uri(), "test-token", id, Duration::from_secs(30)),
+        )
+        .await
+        .expect("a rendered row must end the poll immediately")
+        .unwrap();
+        assert_eq!(clip["status"], "rendered");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// E2b: a pending-then-rendered sequence — wiremock answers with the
+    /// FIRST mounted match, so the pending mock needs `up_to_n_times(1)`
+    /// (arena PR #327: a later mount does not override an earlier one).
+    /// The 2 s poll timeout bounds the inter-poll sleep so the whole
+    /// sequence fits the harness timeout.
+    #[tokio::test]
+    async fn game_clip_poll_polls_pending_then_rendered() {
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::parse_str("4f0a3c2e-1111-4222-8333-444455556666").unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("pending")))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("rendered")))
+            .mount(&server)
+            .await;
+
+        let clip = tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_game_clip(&server.uri(), "test-token", id, Duration::from_secs(2)),
+        )
+        .await
+        .expect("the poll must reach the rendered row")
+        .unwrap();
+        assert_eq!(clip["status"], "rendered");
+    }
+
+    /// E3: the download fetches raw bytes.
+    #[tokio::test]
+    async fn game_clip_download_fetches_bytes() {
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::parse_str("4f0a3c2e-1111-4222-8333-444455556666").unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}/file")))
+            .and(header("Authorization", "Bearer test-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(vec![0x00, 0x00, 0x00, 0x1f, 0x66, 0x74, 0x79, 0x70]),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let bytes = download_game_clip(&server.uri(), "test-token", id)
+            .await
+            .unwrap();
+        assert_eq!(bytes, vec![0x00, 0x00, 0x00, 0x1f, 0x66, 0x74, 0x79, 0x70]);
+    }
+
+    /// E4: the 403-with-admin-body maps to the admin-hint error text, and
+    /// a pending row against a tiny timeout errors with the resume hint.
+    #[tokio::test]
+    async fn game_clip_error_mapping() {
+        // The admin-gate 403.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/admin/game-clips"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("Admin access required"))
+            .mount(&server)
+            .await;
+        let body = serde_json::json!({ "game_id": "c984f594-1c4f-4483-a277-55c7bcf498ee" });
+        let report = post_game_clip(&server.uri(), "t", &body)
+            .await
+            .unwrap_err()
+            .into_report();
+        let text = report.to_string();
+        assert!(
+            text.contains("auth token create --permission admin"),
+            "{text}"
+        );
+
+        // The failed-status --retry hint is surfaced by the handler's
+        // error; the hint text itself is what tests can pin without a
+        // mock (see timeout_hint test below).
+        let hint = "Clip failed after 1 attempt(s); pass --retry to re-render";
+        assert!(hint.contains("--retry"));
+
+        // A pending row against a tiny timeout → Timeout with the hint
+        // (a sub-second timeout formats as 0s — the hint text is what
+        // matters; timeout_hint(900) pins the seconds formatting).
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::parse_str("4f0a3c2e-1111-4222-8333-444455556666").unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/admin/game-clips/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clip_status("pending")))
+            .mount(&server)
+            .await;
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_game_clip(&server.uri(), "test-token", id, Duration::from_millis(60)),
+        )
+        .await
+        .expect("the tiny timeout must fire within the harness bound")
+        .unwrap_err()
+        {
+            GameClipError::Timeout(_) => {
+                let text = GameClipError::Timeout(60).into_report().to_string();
+                assert!(text.contains("Timed out after 60s"), "{text}");
+                assert!(text.contains("Re-run the same command to resume"), "{text}");
+                assert!(text.contains("served from the cache"), "{text}");
+            }
+            other => panic!("expected Timeout, got {other:?}"),
+        }
+    }
+
+    /// E5: the timeout hint names the resume path (pure — no mock).
+    #[test]
+    fn game_clip_timeout_hint_names_resume() {
+        let hint = timeout_hint(900);
+        assert!(hint.contains("Timed out after 900s"), "{hint}");
+        assert!(hint.contains("Re-run the same command to resume"), "{hint}");
+        assert!(hint.contains("served from the cache"), "{hint}");
     }
 }

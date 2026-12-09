@@ -29,6 +29,7 @@ mod engine;
 mod engine_models;
 mod errors;
 mod flasher;
+mod game_clips;
 mod game_progress;
 mod game_runner;
 mod github;

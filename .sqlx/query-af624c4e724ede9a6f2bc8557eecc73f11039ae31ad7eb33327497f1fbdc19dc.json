@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE game_clips\n           SET status = 'failed', updated_at = NOW()\n           WHERE game_clip_id = $1 AND status = 'pending'\n           RETURNING game_clip_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_clip_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "game_clip_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "af624c4e724ede9a6f2bc8557eecc73f11039ae31ad7eb33327497f1fbdc19dc"
+}

@@ -8,10 +8,11 @@
 //!
 //! A render is minutes of CPU on arena's one vCPU, so the paint/encode
 //! runs on a dedicated OS thread at nice 19 (see
-//! [`encode_on_low_priority_thread`]) — the game engine always wins the
-//! CPU; cja's job priority only orders claims, and
-//! `RenderClearVideoJob::CONCURRENCY = PerProcess(1)` caps concurrency
-//! at one video render per process (the DEV-2817 OOM guard).
+//! [`crate::video::encode_on_low_priority_thread`]) — the game engine
+//! always wins the CPU; cja's job priority only orders claims, and
+//! `RenderClearVideoJob::CONCURRENCY` (the shared `video-render` budget,
+//! DEV-2886) caps concurrency at one video render per process across
+//! clear AND game clips (the DEV-2817 OOM guard).
 
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Context as _, bail, eyre};
@@ -22,7 +23,10 @@ use cja::jobs::Job as _;
 use crate::engine_models::EngineGameFrame;
 use crate::models::game::GameRow;
 use crate::state::AppState;
-use crate::video::{FramePlan, MAX_RENDER_CPU_SECS, VideoContent, VideoSpec, VideoVariant};
+use crate::video::{
+    ClearCardContent, FramePlan, MAX_RENDER_CPU_SECS, VideoContent, VideoSpec, VideoVariant,
+    encode_on_low_priority_thread,
+};
 
 /// Render attempts before a video is terminally failed.
 const CLEAR_VIDEO_MAX_ATTEMPTS: i32 = 3;
@@ -43,10 +47,6 @@ const CLEAR_VIDEO_SWEEP_BATCH: i64 = 2;
 /// Bounds queue depth only — renders serialize per process through the
 /// single RenderClearVideoJob's PerProcess(1), enforced at claim.
 const CLEAR_VIDEO_MAX_PENDING: i64 = 4;
-/// The render thread's nice value: minutes of paint/encode must not
-/// compete with game runners at equal priority on the shared vCPU (the
-/// studio worker's accepted posture — best effort, never unsafe).
-const CLEAR_VIDEO_RENDER_NICE: i32 = 19;
 
 /// One video's subject: the clear whose branded video this is. Object
 /// paths and Eyes event id fields derive from the variant.
@@ -705,7 +705,7 @@ fn challenge_content(
         },
         None => (None, "default".to_string(), "default".to_string()),
     };
-    VideoContent {
+    VideoContent::Clear(ClearCardContent {
         kicker: "CHALLENGE CLEARED".to_string(),
         title: def.name.to_string(),
         tier_name: crate::routes::clear_share::challenge_tier_name(def, tier).to_string(),
@@ -716,7 +716,7 @@ fn challenge_content(
             .unwrap_or_else(crate::og::canvas::palette::pink),
         head_slug,
         tail_slug,
-    }
+    })
 }
 
 /// The intro/end-card content for one moment clear.
@@ -752,7 +752,7 @@ fn moment_content(
         },
         None => (None, "default".to_string(), "default".to_string()),
     };
-    VideoContent {
+    VideoContent::Clear(ClearCardContent {
         kicker: "MOMENT CLEARED".to_string(),
         title: def.name.to_string(),
         tier_name: crate::routes::clear_share::moment_tier_name(def, tier).to_string(),
@@ -763,7 +763,7 @@ fn moment_content(
             .unwrap_or_else(crate::og::canvas::palette::pink),
         head_slug,
         tail_slug,
-    }
+    })
 }
 
 /// Paint + encode + store. Returns (bytes, render_ms), where render_ms
@@ -920,80 +920,6 @@ fn log_subject_render_failure(
             "Clear video render failed"
         ),
     }
-}
-
-// ---------------------------------------------------------------------------
-// The render thread: dedicated, nice 19, dies with its value
-// ---------------------------------------------------------------------------
-
-/// Read this thread's nice value. `getpriority` legitimately returns -1
-/// (nice -1), so errno must be cleared and checked — glibc returns the
-/// plain nice value directly (not the kernel's +20 form). Test-only
-/// caller (the no-leak proof), hence the cfg.
-#[cfg(all(test, target_os = "linux"))]
-fn current_nice() -> std::io::Result<i32> {
-    let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
-    // SAFETY: errno is thread-local; clearing it before the call lets a
-    // -1 return distinguish "nice -1" from a real error.
-    unsafe {
-        *libc::__errno_location() = 0;
-    }
-    let raw = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid) };
-    if raw == -1 {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error().is_some() {
-            return Err(err);
-        }
-    }
-    Ok(raw)
-}
-
-/// Run one render closure on a dedicated OS thread at nice 19 and join
-/// it: minutes of CPU must not compete with game runners at equal
-/// priority. A dedicated thread, never a blocking-pool thread — nice can
-/// be raised unprivileged but not lowered back (no `CAP_SYS_NICE`), so
-/// the thread must die with its value instead of being reused. The pool
-/// thread parks on join (sleeping, not burning CPU at its own
-/// priority). A panic in the closure surfaces as a render failure
-/// through the join result.
-#[cfg(target_os = "linux")]
-fn encode_on_low_priority_thread<F, R>(render: F) -> cja::Result<R>
-where
-    F: FnOnce() -> cja::Result<R> + Send + 'static,
-    R: Send + 'static,
-{
-    let handle = std::thread::Builder::new()
-        .name("clear-video-render".to_string())
-        .spawn(move || {
-            // Nice is per-thread on Linux: raise THIS thread by its
-            // TID. Best effort, like the studio worker — a render at
-            // normal priority is slower for the games, not unsafe.
-            let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
-            let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, CLEAR_VIDEO_RENDER_NICE) };
-            if rc != 0 {
-                tracing::debug!(
-                    error = %std::io::Error::last_os_error(),
-                    "setpriority failed; rendering at the inherited priority"
-                );
-            }
-            render()
-        })
-        .wrap_err("Failed to spawn the clear video render thread")?;
-    match handle.join() {
-        Ok(result) => result,
-        Err(panic) => Err(eyre!("Clear video render thread panicked: {panic:?}")),
-    }
-}
-
-/// The non-Linux twin runs the closure inline: prod, CI and the dev VM
-/// are all Linux, and macOS nice is process-wide, so it must not be
-/// raised there.
-#[cfg(not(target_os = "linux"))]
-fn encode_on_low_priority_thread<F, R>(render: F) -> cja::Result<R>
-where
-    F: FnOnce() -> cja::Result<R>,
-{
-    render()
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,20 +1237,6 @@ mod tests {
             .unwrap();
     }
 
-    /// The render-thread priority proof: the dedicated thread runs at
-    /// nice 19, and the CALLING thread's nice is unchanged before-vs-
-    /// after (nice is per-thread on Linux; a pool thread that leaked
-    /// the raised value would fail this).
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn render_thread_runs_at_nice_19_and_the_calling_thread_keeps_its_own() {
-        let before = current_nice().unwrap();
-        let nice = encode_on_low_priority_thread(|| Ok(current_nice()?)).unwrap();
-        assert_eq!(nice, CLEAR_VIDEO_RENDER_NICE);
-        let after = current_nice().unwrap();
-        assert_eq!(before, after, "the calling thread's nice must be unchanged");
-    }
-
     #[test]
     fn challenge_content_matches_tier_and_reward() {
         use crate::customizations::challenges::ChallengeTier;
@@ -1335,7 +1247,10 @@ mod tests {
         assert!(avoid.reward.is_none());
 
         // Base: head only.
-        let base = challenge_content(survive, ChallengeTier::Base, None);
+        let VideoContent::Clear(base) = challenge_content(survive, ChallengeTier::Base, None)
+        else {
+            panic!("challenge content is the Clear arm");
+        };
         assert_eq!(base.kicker, "CHALLENGE CLEARED");
         assert_eq!(base.title, survive.name);
         assert_eq!(
@@ -1348,7 +1263,10 @@ mod tests {
         assert_eq!(base.snake_color, crate::og::canvas::palette::pink());
 
         // Hard: head and tail.
-        let hard = challenge_content(survive, ChallengeTier::Hard, None);
+        let VideoContent::Clear(hard) = challenge_content(survive, ChallengeTier::Hard, None)
+        else {
+            panic!("challenge content is the Clear arm");
+        };
         assert!(
             hard.reward_line
                 .as_deref()
@@ -1358,7 +1276,10 @@ mod tests {
         assert_ne!(hard.tail_slug, "default");
 
         // Reward-less: no reward line, default outfit.
-        let rewardless = challenge_content(avoid, ChallengeTier::Base, None);
+        let VideoContent::Clear(rewardless) = challenge_content(avoid, ChallengeTier::Base, None)
+        else {
+            panic!("challenge content is the Clear arm");
+        };
         assert_eq!(rewardless.reward_line, None);
         assert_eq!(
             (rewardless.head_slug.as_str(), rewardless.tail_slug.as_str()),
@@ -2312,11 +2233,13 @@ mod tests {
             .iter()
             .find(|d| d.slug == "avoid_walls")
             .unwrap();
-        let content = challenge_content(
+        let VideoContent::Clear(content) = challenge_content(
             avoid,
             crate::customizations::challenges::ChallengeTier::Base,
             None,
-        );
+        ) else {
+            panic!("challenge content is the Clear arm");
+        };
         assert_eq!(content.reward_line, None);
         assert_eq!(content.head_slug, "default");
     }

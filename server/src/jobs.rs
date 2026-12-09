@@ -30,6 +30,19 @@ const BACKUP_ARCHIVE_CONCURRENCY: Concurrency = Concurrency::PerProcessShared {
 /// it happens at claim, outside the attempt.
 const BACKUP_ARCHIVE_MAX_RUNTIME: Duration = Duration::from_secs(5 * 60);
 
+/// One video render at a time per process, across BOTH video render job
+/// types (`RenderClearVideoJob`, `RenderGameClipJob`) via cja's
+/// `Concurrency::PerProcessShared` (cja #97 / DEV-2432 pattern). The
+/// BACKUP_SLOT lesson: two `PerProcess(1)` types would be 2 concurrent
+/// renders. Both types MUST reference this same const — cja fails worker
+/// startup on conflicting limits for one key, but same-limit-different-
+/// key is silent.
+const VIDEO_RENDER_CONCURRENCY_KEY: &str = "video-render";
+const VIDEO_RENDER_CONCURRENCY: Concurrency = Concurrency::PerProcessShared {
+    key: VIDEO_RENDER_CONCURRENCY_KEY,
+    limit: NonZeroUsize::MIN,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SendNotificationEmailJob {
     pub notification_id: Uuid,
@@ -555,10 +568,12 @@ impl Job<AppState> for ClearVideosSweepJob {
 /// Render one clear_videos row's branded MP4. Enqueued by the sweep at
 /// CLEAR_VIDEO_JOB_PRIORITY; idempotent (the attempt claim refuses
 /// duplicates). One video render at a time per process across all
-/// sources and variants — `Concurrency::PerProcess(1)`, enforced at
-/// claim (DEV-2427), the DEV-2817 OOM guard; the encode itself runs on
-/// a dedicated nice-19 thread (see [`crate::clear_videos`]) so live
-/// games always win the CPU on the 1-vCPU box.
+/// sources and variants — the shared `video-render` budget
+/// (DEV-2886 switched this from `PerProcess(1)` so game clips and clear
+/// videos cannot render concurrently), enforced at claim (DEV-2427), the
+/// DEV-2817 OOM guard; the encode itself runs on a dedicated nice-19
+/// thread (see [`crate::video`]) so live games always win the CPU on the
+/// 1-vCPU box.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RenderClearVideoJob {
     pub clear_video_id: Uuid,
@@ -567,7 +582,7 @@ pub struct RenderClearVideoJob {
 #[async_trait::async_trait]
 impl Job<AppState> for RenderClearVideoJob {
     const NAME: &'static str = "RenderClearVideoJob";
-    const CONCURRENCY: Concurrency = Concurrency::PerProcess(NonZeroUsize::MIN);
+    const CONCURRENCY: Concurrency = VIDEO_RENDER_CONCURRENCY;
     /// The cja default (15 min), stated: a nice-19 render starved by
     /// game runners can outlive it in wall time while staying far
     /// under the CPU deadline — see [`crate::video::MAX_RENDER_CPU_SECS`]
@@ -576,6 +591,33 @@ impl Job<AppState> for RenderClearVideoJob {
 
     async fn run(&self, app_state: AppState) -> cja::Result<()> {
         crate::clear_videos::render_clear_video(&app_state, self.clear_video_id).await
+    }
+}
+
+/// Render one game_clips row's MP4 (DEV-2886). Enqueued by the admin
+/// game-clips route at GAME_CLIP_JOB_PRIORITY; idempotent (the attempt
+/// claim refuses duplicates). Shares the one video-render budget with
+/// RenderClearVideoJob; the encode runs on a dedicated nice-19 thread
+/// (see [`crate::video`]) so live games always win the CPU on the
+/// 1-vCPU box.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RenderGameClipJob {
+    pub game_clip_id: Uuid,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for RenderGameClipJob {
+    const NAME: &'static str = "RenderGameClipJob";
+    const CONCURRENCY: Concurrency = VIDEO_RENDER_CONCURRENCY;
+    /// 60 min, not cja's 15-min default: a 150-turn window is ~4.5× a
+    /// clear video's frames, and at nice 19 a legitimately starved render
+    /// can outlive 15 min of wall while staying far under the CPU deadline
+    /// (see [`crate::game_clips::GAME_CLIP_MAX_RENDER_CPU_SECS`] for what
+    /// actually reclaims a wedged render).
+    const MAX_RUNTIME: Duration = Duration::from_secs(60 * 60);
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::game_clips::render_game_clip(&app_state, self.game_clip_id).await
     }
 }
 
@@ -935,6 +977,7 @@ cja::impl_job_registry!(
     RenderClipJob,
     ClearVideosSweepJob,
     RenderClearVideoJob,
+    RenderGameClipJob,
     NativeGameBackupJob,
     NativeBackupSingleGameJob,
     TurnRetentionJob,

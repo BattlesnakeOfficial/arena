@@ -586,6 +586,66 @@ impl ArchiveReader {
         .wrap_err("Archive clip-frames task panicked")?
     }
 
+    /// The explicit-window twin of [`Self::frames_for_clip`]: one pass
+    /// parses every raw frame as a Value, then parses the in-window
+    /// frames as EngineGameFrames — bailing on any failure (the window
+    /// filter never silently drops a malformed frame). Used by DEV-2886's
+    /// game clips.
+    pub async fn frames_for_window(
+        &self,
+        archived: Arc<ArchivedGame>,
+        from_turn: i32,
+        to_turn: i32,
+    ) -> cja::Result<Vec<crate::engine_models::EngineGameFrame>> {
+        let permit = ARCHIVE_DECODE_SLOT
+            .acquire()
+            .await
+            .wrap_err("Archive decode slot closed")?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            // One pass: parse every raw frame as a Value, then parse the
+            // in-window frames as EngineGameFrames — bailing on any
+            // failure. Duplicating `frames_for_clip`'s ~25-line parse
+            // loop rather than refactoring just-merged code (DEV-2886
+            // accepted duplication: `frames_for_clip` is byte-frozen for
+            // DEV-2870).
+            let mut parsed: Vec<serde_json::Value> = Vec::with_capacity(archived.frames().len());
+            for raw in archived.frames() {
+                let frame: serde_json::Value =
+                    serde_json::from_str(raw.get()).wrap_err("Failed to parse archived frame")?;
+                // A missing or non-numeric Turn fails the whole call, on
+                // the same path as a parse failure: the window filter
+                // below must never silently drop a turn from the clip.
+                let _turn = frame
+                    .get("Turn")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| {
+                        cja::color_eyre::eyre::eyre!("Archived frame lacks a numeric Turn")
+                    })?;
+                parsed.push(frame);
+            }
+            parsed
+                .into_iter()
+                // Every frame carries a numeric Turn (checked above), so
+                // this filter selects without ever dropping a malformed one.
+                .filter(|frame| {
+                    frame
+                        .get("Turn")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some_and(|turn| {
+                            turn >= i64::from(from_turn) && turn <= i64::from(to_turn)
+                        })
+                })
+                .map(|frame| {
+                    serde_json::from_value(frame)
+                        .wrap_err("Failed to parse archived clip frame as an engine frame")
+                })
+                .collect()
+        })
+        .await
+        .wrap_err("Archive clip-frames task panicked")?
+    }
+
     /// Find the archived frame whose `Turn` field equals `turn`, parsed as a
     /// `Value` (DEV-1981: move-request fallback for pruned games). Frames are
     /// in ascending turn order, so the scan stops past `turn`. Parsing runs

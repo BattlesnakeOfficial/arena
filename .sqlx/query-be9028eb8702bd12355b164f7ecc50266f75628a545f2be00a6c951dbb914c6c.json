@@ -1,0 +1,164 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT game_clip_id, game_id, from_turn, to_turn, variant, render_version,\n                  status, attempts, byte_size, render_ms, last_attempt_at, rendered_at\n           FROM game_clips\n           WHERE game_id = $1 AND from_turn = $2 AND to_turn = $3\n             AND variant = $4 AND render_version = $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_clip_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "game_clip_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "game_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "game_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "from_turn",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "from_turn"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "to_turn",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "to_turn"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "variant",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "variant"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "render_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "render_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "byte_size",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "byte_size"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "render_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "render_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "last_attempt_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "last_attempt_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "rendered_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "rendered_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "be9028eb8702bd12355b164f7ecc50266f75628a545f2be00a6c951dbb914c6c"
+}
