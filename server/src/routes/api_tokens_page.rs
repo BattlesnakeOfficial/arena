@@ -353,25 +353,15 @@ fn create_form(csrf: &str, snakes: &[Battlesnake]) -> Markup {
                     @for permission in READ_PERMISSIONS { (permission_checkbox(permission)) }
                 }
             }
-            details class="perm-group" {
-                summary class="perm-group-summary" {
-                    "Write permissions"
-                    span class="help" { "optional" }
-                }
-                fieldset style="border: 0; padding: 0; margin: 0;" {
-                    legend class="visually-hidden" { "Write" }
-                    ul style=(list_style) {
-                        @for permission in WRITE_PERMISSIONS { (permission_checkbox(permission)) }
-                    }
+            fieldset style="border: 0; padding: 0; margin: 0;" {
+                legend style=(LEGEND_STYLE) { "Write permissions" }
+                ul style=(list_style) {
+                    @for permission in WRITE_PERMISSIONS { (permission_checkbox(permission)) }
                 }
             }
-            details class="perm-group" {
-                summary class="perm-group-summary" {
-                    "Snake permissions"
-                    span class="help" { "optional" }
-                }
+            div {
                 fieldset style="border: 0; padding: 0; margin: 0;" {
-                    legend class="visually-hidden" { "Snake permissions" }
+                    legend style=(LEGEND_STYLE) { "Snake permissions" }
                     ul style=(list_style) {
                         @for permission in PER_SNAKE_PERMISSIONS { (permission_checkbox(permission)) }
                     }
