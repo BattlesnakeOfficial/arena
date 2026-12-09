@@ -12,6 +12,7 @@ pub struct Session {
     pub session_id: Uuid,
     pub user_id: Option<Uuid>,
     pub github_oauth_state: Option<String>,
+    pub discord_oauth_state: Option<String>,
     pub flash_message: Option<String>,
     pub flash_type: Option<String>,
     pub is_cli_auth: bool,
@@ -67,6 +68,7 @@ pub async fn create_session(pool: &PgPool) -> cja::Result<Session> {
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -96,6 +98,7 @@ pub async fn get_active_session_by_id(
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -136,6 +139,7 @@ pub async fn set_flash_message(
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -416,6 +420,7 @@ pub async fn clear_flash_message(pool: &PgPool, session_id: Uuid) -> cja::Result
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -444,6 +449,7 @@ pub async fn get_session_with_user(
             s.session_id,
             s.user_id,
             s.github_oauth_state,
+            s.discord_oauth_state,
             s.flash_message,
             s.flash_type,
             s.is_cli_auth,
@@ -482,6 +488,7 @@ pub async fn get_session_with_user(
                 session_id: row.session_id,
                 user_id: row.user_id,
                 github_oauth_state: row.github_oauth_state,
+                discord_oauth_state: row.discord_oauth_state,
                 flash_message: row.flash_message,
                 flash_type: row.flash_type,
                 is_cli_auth: row.is_cli_auth,
@@ -548,6 +555,7 @@ pub async fn set_github_oauth_state_with_cli(
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -588,6 +596,7 @@ pub async fn set_github_oauth_state_for_link(
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -621,6 +630,7 @@ pub async fn clear_github_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::R
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
@@ -634,6 +644,75 @@ pub async fn clear_github_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::R
     .fetch_one(pool)
     .await
     .wrap_err("Failed to clear GitHub OAuth state for session")?;
+
+    Ok(session)
+}
+
+/// Set the CSRF state for a Discord connect ceremony (DEV-3011). The
+/// ceremony is always a link ceremony (attach to the signed-in user), so
+/// there is no intent bit: the callback requires a signed-in session.
+pub async fn set_discord_oauth_state(
+    pool: &PgPool,
+    session_id: Uuid,
+    oauth_state: String,
+) -> cja::Result<Session> {
+    let session = sqlx::query_as!(
+        Session,
+        r#"
+        UPDATE sessions
+        SET
+            discord_oauth_state = $2
+        WHERE session_id = $1
+        RETURNING
+            session_id,
+            user_id,
+            github_oauth_state,
+            discord_oauth_state,
+            flash_message,
+            flash_type,
+            is_cli_auth,
+            github_link_intent,
+            created_at,
+            updated_at,
+            expires_at
+        "#,
+        session_id,
+        oauth_state
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to set Discord OAuth state for session")?;
+
+    Ok(session)
+}
+
+/// Clear the Discord OAuth state (single use).
+pub async fn clear_discord_oauth_state(pool: &PgPool, session_id: Uuid) -> cja::Result<Session> {
+    let session = sqlx::query_as!(
+        Session,
+        r#"
+        UPDATE sessions
+        SET
+            discord_oauth_state = NULL
+        WHERE session_id = $1
+        RETURNING
+            session_id,
+            user_id,
+            github_oauth_state,
+            discord_oauth_state,
+            flash_message,
+            flash_type,
+            is_cli_auth,
+            github_link_intent,
+            created_at,
+            updated_at,
+            expires_at
+        "#,
+        session_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to clear Discord OAuth state for session")?;
 
     Ok(session)
 }
@@ -678,7 +757,8 @@ pub async fn rotate_session(
         INSERT INTO sessions (user_id, post_login_redirect, expires_at)
         VALUES ($1, $2, NOW() + make_interval(secs => $3))
         RETURNING
-            session_id, user_id, github_oauth_state, flash_message, flash_type,
+            session_id, user_id, github_oauth_state, discord_oauth_state,
+            flash_message, flash_type,
             is_cli_auth, github_link_intent, created_at, updated_at, expires_at
         "#,
         user_id,
@@ -712,6 +792,7 @@ pub async fn disassociate_user_from_session(
         SET
             user_id = NULL,
             github_oauth_state = NULL,
+            discord_oauth_state = NULL,
             pending_form_data = NULL,
             pending_github_signup = NULL,
             pending_recovery = NULL,
@@ -724,6 +805,7 @@ pub async fn disassociate_user_from_session(
             session_id,
             user_id,
             github_oauth_state,
+            discord_oauth_state,
             flash_message,
             flash_type,
             is_cli_auth,
