@@ -358,6 +358,37 @@ async fn status(
         .status()
 }
 
+/// Sends to `path` until the first 429 and returns the 429. Asserts the
+/// client got at least `per_minute` requests (the full burst) and at most
+/// that plus whatever the bucket refilled while the loop ran. Exact
+/// budgets are pinned by the injected-clock unit tests; router tests
+/// prove keying and must not assume the runner is fast enough that
+/// request `per_minute + 1` lands before any refill.
+async fn drain_bucket(
+    app: &Router,
+    path: &str,
+    per_minute: usize,
+    headers: impl Fn(usize) -> Vec<(&'static str, String)>,
+) -> axum::response::Response {
+    let started = Instant::now();
+    for admitted in 0..per_minute * 3 {
+        let owned = headers(admitted);
+        let borrowed: Vec<(&'static str, &str)> =
+            owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let response = send_with_host(app, "GET", path, "localhost", &borrowed).await;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            let elapsed_ms = started.elapsed().as_millis();
+            let refill = usize::try_from(elapsed_ms * per_minute as u128 / 60_000).unwrap() + 1;
+            assert!(
+                (per_minute..=per_minute + refill).contains(&admitted),
+                "{admitted} admitted before the first 429; budget {per_minute}, refill allowance {refill}"
+            );
+            return response;
+        }
+    }
+    panic!("no 429 after {} requests to {path}", per_minute * 3);
+}
+
 /// Sends until the first 429 (capped at 1000) and returns how many were
 /// admitted before it, plus the 429 response.
 async fn send_until_429(
@@ -379,31 +410,18 @@ async fn send_until_429(
 async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
-    // Leaderboard entry tier (20/min, one token per 3s): a slow runner
-    // can't refill it mid-loop the way the replay tier's 1/s can.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    for i in 0..20 {
-        // Rotating the client-supplied part of the header changes nothing.
-        let spoofed = format!("10.0.0.{i}, {}", from("203.0.113.7"));
-        let got = status(&app, &path, "localhost", &[("x-forwarded-for", &spoofed)]).await;
-        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
-    }
-    let response = send_with_host(
-        &app,
-        "GET",
-        &path,
-        "localhost",
-        &[(
+    // A frames 404 is the cheapest limited request: fast requests keep the
+    // drain well ahead of the bucket's refill.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    // Rotating the client-supplied part of the header changes nothing: one
+    // bucket, keyed on the entry the load balancer appended.
+    let response = drain_bucket(&app, &path, 60, |i| {
+        vec![(
             "x-forwarded-for",
-            &format!("10.9.9.9, {}", from("203.0.113.7")),
-        )],
-    )
+            format!("10.0.{}.{}, {}", i / 250, i % 250, from("203.0.113.7")),
+        )]
+    })
     .await;
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     let retry: u64 = response.headers()[header::RETRY_AFTER]
         .to_str()
         .unwrap()
@@ -568,37 +586,19 @@ async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
         crate::models::session::SESSION_COOKIE_NAME,
         signed_session_cookie(&state, session_id)
     );
-    // Leaderboard entry tier: its slow refill (100/min per account) can't
-    // top the bucket up mid-loop on a slow runner the way the replay tier's
-    // 5/s can. Exact per-tier budgets are covered by the unit tests above.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    for i in 0..100 {
-        // A different IP each time: the account is the key.
-        let client = from(&format!("198.51.100.{}", i % 200));
-        let got = status(
-            &app,
-            &path,
-            "localhost",
-            &[("x-forwarded-for", &client), ("cookie", &cookie)],
-        )
-        .await;
-        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
-    }
+    // A frames 404 is the cheapest limited request (replay tier). Exact
+    // per-tier budgets are covered by the unit tests above.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    // A different IP each time: the account is the key. Per-IP keying would
+    // give each of the 200 IPs its own 60 and never reach a 429 this soon.
+    drain_bucket(&app, &path, 300, |i| {
+        vec![
+            ("x-forwarded-for", from(&format!("198.51.100.{}", i % 200))),
+            ("cookie", cookie.clone()),
+        ]
+    })
+    .await;
     let client = from("198.51.100.250");
-    assert_eq!(
-        status(
-            &app,
-            &path,
-            "localhost",
-            &[("x-forwarded-for", &client), ("cookie", &cookie)]
-        )
-        .await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
     // The same IP without the cookie has its own anonymous budget.
     assert_ne!(
         status(&app, &path, "localhost", &[("x-forwarded-for", &client)]).await,
@@ -623,34 +623,17 @@ async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     .unwrap();
     let bearer = format!("Bearer {}", token.secret);
     let client = from("198.51.100.77");
-    // Leaderboard entry tier: its slow refill (100/min per account) can't
-    // top the bucket up mid-loop on a slow runner the way the replay tier's
-    // 5/s can. Exact per-tier budgets are covered by the unit tests above.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    for i in 0..100 {
-        let got = status(
-            &app,
-            &path,
-            "localhost",
-            &[("x-forwarded-for", &client), ("authorization", &bearer)],
-        )
-        .await;
-        assert_ne!(got, StatusCode::TOO_MANY_REQUESTS, "request {i}");
-    }
-    assert_eq!(
-        status(
-            &app,
-            &path,
-            "localhost",
-            &[("x-forwarded-for", &client), ("authorization", &bearer)]
-        )
-        .await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    // A frames 404 is the cheapest limited request (replay tier). Exact
+    // per-tier budgets are covered by the unit tests above.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    // 300, not the anonymous 60: the token's account is the key.
+    drain_bucket(&app, &path, 300, |_| {
+        vec![
+            ("x-forwarded-for", client.clone()),
+            ("authorization", bearer.clone()),
+        ]
+    })
+    .await;
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -668,39 +651,25 @@ async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
         signed_session_cookie(&state, anonymous_session)
     );
     let client = from("198.51.100.88");
-    // Leaderboard entry tier (20/min, one token per 3s): a slow runner
-    // can't refill it mid-loop the way the replay tier's 1/s can.
-    let path = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    for i in 0..20 {
-        // Fresh fake tokens and a session with no user don't buy new buckets.
-        let bearer = format!("Bearer fake-{i}");
-        let headers: &[(&'static str, &str)] = if i % 2 == 0 {
-            &[("x-forwarded-for", &client), ("authorization", &bearer)]
-        } else {
-            &[("x-forwarded-for", &client), ("cookie", &cookie)]
-        };
-        assert_ne!(
-            status(&app, &path, "localhost", headers).await,
-            StatusCode::TOO_MANY_REQUESTS
-        );
-    }
-    assert_eq!(
-        status(
-            &app,
-            &path,
-            "localhost",
-            &[
-                ("x-forwarded-for", &client),
-                ("authorization", "Bearer fake-x")
+    // A frames 404 is the cheapest limited request: fast requests keep the
+    // drain well ahead of the bucket's refill.
+    let path = format!("/api/games/{}/frames", Uuid::new_v4());
+    // Fresh fake tokens and a session with no user don't buy new buckets:
+    // all of them share the IP's anonymous 60.
+    drain_bucket(&app, &path, 60, |i| {
+        if i % 2 == 0 {
+            vec![
+                ("x-forwarded-for", client.clone()),
+                ("authorization", format!("Bearer fake-{i}")),
             ]
-        )
-        .await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+        } else {
+            vec![
+                ("x-forwarded-for", client.clone()),
+                ("cookie", cookie.clone()),
+            ]
+        }
+    })
+    .await;
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -870,15 +839,13 @@ async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
     .unwrap();
     tx.commit().await.unwrap();
     let bearer = format!("Bearer {}", token.secret);
-    // The normal account budget. Leaderboard entry tier (100 per account):
-    // its slow refill keeps the count exact on a slow runner.
-    let entry = format!(
-        "/leaderboards/{}/entries/{}",
-        Uuid::new_v4(),
-        Uuid::new_v4()
-    );
-    assert_eq!(
-        count_limited(&app, &entry, 110, ("authorization", &bearer)).await,
-        10
-    );
+    // The normal account budget (replay tier, 300 per account).
+    let entry = format!("/api/games/{}/frames", Uuid::new_v4());
+    drain_bucket(&app, &entry, 300, |_| {
+        vec![
+            ("x-forwarded-for", from("198.51.100.99")),
+            ("authorization", bearer.clone()),
+        ]
+    })
+    .await;
 }
