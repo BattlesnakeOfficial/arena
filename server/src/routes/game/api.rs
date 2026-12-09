@@ -292,7 +292,7 @@ pub(crate) fn serves_from_archive(record: &GameRow) -> bool {
 /// (`native_backup::native_gcs_path`), and the cache cannot distinguish
 /// same-path bytes — so a failed-era fetch must never seed an entry that
 /// outlives the object it read. Finished rows cache with one narrow,
-/// accepted race (writer fix tracked as a separate follow-up):
+/// accepted race (writer fix tracked as DEV-3005):
 /// `mark_game_finished_tx` clears the pointers on any failed→finished
 /// transition, so a finished row's `gcs_path` normally names the complete
 /// re-archive — but a failed-era `NativeBackupSingleGameJob` whose frame
