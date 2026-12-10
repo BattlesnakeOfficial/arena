@@ -1,0 +1,114 @@
+//! Route-level tests for the scoring guide page: the static
+//! `/leaderboards/scoring` route resolves as itself (never shadowed by
+//! `/leaderboards/{id}`), and the guide link is one click from every
+//! leaderboard page and the global rankings (DEV-3021's acceptance
+//! criterion).
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use sqlx::PgPool;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use crate::state::AppState;
+
+async fn get(pool: &PgPool, path: &str) -> (StatusCode, String) {
+    let app = crate::routes::routes(AppState::test_from_pool(pool.clone()))
+        .expect("asset router")
+        .into_router();
+    let mut builder = Request::builder().uri(path);
+    if path.starts_with("/api/") {
+        builder = builder.header(header::ORIGIN, "https://example.com");
+    }
+    let response = app
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The `owner` helper from `owner_name_route_tests`, INSERT SQL copied
+/// byte-identically so the offline `.sqlx` cache entry is shared.
+async fn owner(pool: &PgPool, login: &str, display_name: Option<&str>) -> Uuid {
+    sqlx::query_scalar!(
+        "INSERT INTO users (username, display_name)
+             VALUES ($1, $2) RETURNING user_id",
+        login,
+        display_name
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A fresh entry for a new snake: the `owner_name_route_tests` entry
+/// helper's INSERT, copied byte-identically for the same reason, then
+/// `get_or_create_entry` (which initializes every algorithm's row).
+async fn entry(pool: &PgPool, leaderboard_id: Uuid, user_id: Uuid, name: &str) -> Uuid {
+    let battlesnake_id = sqlx::query_scalar!(
+        "INSERT INTO battlesnakes (user_id, name, url)
+             VALUES ($1, $2, 'http://snake') RETURNING battlesnake_id",
+        user_id,
+        name
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    crate::models::leaderboard::get_or_create_entry(pool, leaderboard_id, battlesnake_id)
+        .await
+        .unwrap()
+        .expect("live snake joins")
+        .leaderboard_entry_id
+}
+
+/// Every leaderboard page (list, detail, entry) and the global rankings
+/// carry the guide link.
+#[sqlx::test(migrations = "../migrations")]
+async fn scoring_guide_is_one_click_from_leaderboards_and_rankings(pool: PgPool) {
+    const GUIDE_LINK: &str = r#"href="/leaderboards/scoring""#;
+
+    let (status, body) = get(&pool, "/leaderboards").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(GUIDE_LINK), "list page links the guide");
+
+    let leaderboard_id = crate::models::leaderboard::get_active_leaderboards(&pool)
+        .await
+        .unwrap()
+        .first()
+        .expect("migrations seed an active leaderboard")
+        .leaderboard_id;
+
+    let (status, body) = get(&pool, &format!("/leaderboards/{leaderboard_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(GUIDE_LINK), "detail page links the guide");
+
+    let user_id = owner(&pool, "guide-owner", Some("Guide Owner")).await;
+    let entry_id = entry(&pool, leaderboard_id, user_id, "guide-snake").await;
+
+    let entry_path = format!("/leaderboards/{leaderboard_id}/entries/{entry_id}");
+    let (status, body) = get(&pool, &entry_path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(GUIDE_LINK), "entry page links the guide");
+
+    // An empty test DB renders the zero-player state, sub-header included.
+    let (status, body) = get(&pool, "/rankings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(GUIDE_LINK), "rankings page links the guide");
+}
+
+/// The static route resolves as the guide, and a non-UUID `{id}` still
+/// 404s — the static segment must not shadow the param route's behavior.
+#[sqlx::test(migrations = "../migrations")]
+async fn scoring_guide_route_resolves_as_itself(pool: PgPool) {
+    let (status, body) = get(&pool, "/leaderboards/scoring").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("How scoring works"));
+    assert!(body.contains("μ - 3σ"));
+
+    let (status, _body) = get(&pool, "/leaderboards/not-a-uuid").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

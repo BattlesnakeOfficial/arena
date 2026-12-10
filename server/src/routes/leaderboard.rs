@@ -30,6 +30,7 @@ use crate::{
         private_leaderboard, tag, user,
     },
     routes::auth::{CurrentUser, OptionalUser},
+    routes::scoring_guide::SCORING_GUIDE_PATH,
     routes::{UuidPath, UuidPath2},
     scoring::EntryScore,
     state::AppState,
@@ -63,7 +64,8 @@ pub async fn list_leaderboards(
             div class="page-head" {
                 h1 { "Leaderboards" }
                 div class="sub" {
-                    "Ranked ladders, one per game mode. Join with one of your snakes and the matchmaker takes it from there."
+                    "Ranked ladders, one per game mode. Join with one of your snakes and the matchmaker takes it from there. "
+                    a href=(SCORING_GUIDE_PATH) style="color:var(--pink)" { "How scoring works" }
                 }
             }
 
@@ -367,7 +369,8 @@ pub async fn show_leaderboard(
                         "joining takes an invite code. "
                     }
                     "Ranked play — register a snake, join the ladder, and the "
-                    "matchmaker starts new games every few minutes."
+                    "matchmaker starts new games every few minutes. "
+                    a href=(SCORING_GUIDE_PATH) style="color:var(--pink)" { "How scoring works" }
                 }
             }
 
@@ -979,6 +982,8 @@ pub async fn show_leaderboard_entry(
                         }
                         " on "
                         a href={"/leaderboards/"(leaderboard_id)} { (lb.name) }
+                        " · "
+                        a href=(SCORING_GUIDE_PATH) style="color:var(--pink)" { "How scoring works" }
                     }
                 }
                 div class="spacer" {}
