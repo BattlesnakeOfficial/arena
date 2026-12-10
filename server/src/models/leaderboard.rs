@@ -15,11 +15,13 @@ pub const MIN_MATCH_SIZE: usize = 2;
 pub const MIN_GAMES_FOR_RANKING: i32 = 10;
 
 /// Trailing window (days) for the smoothed public-ranking score. Bound into
-/// `update_smoothed_score` as a query parameter; the backfill procedure's
-/// literal (migrations/20261210050002) must equal it — pinned by the
-/// `recompute_procedure_matches_rust_writer` test. The /leaderboards scoring
-/// guide (DEV-3021) publishes this number from this constant. Not config:
-/// no env var, no setting.
+/// `update_smoothed_score` as a query parameter; the transient backfill
+/// procedure that once shared this window was dropped with migration
+/// 20261210050601 (its `interval '7 days'` literal had to match this
+/// constant while it existed). The writer's window semantics are pinned by
+/// the `smoothed_score_is_the_trailing_window_mean` test. The /leaderboards
+/// scoring guide (DEV-3021) publishes this number from this constant. Not
+/// config: no env var, no setting.
 pub(crate) const SMOOTHED_SCORE_WINDOW_DAYS: i32 = 7;
 
 // Leaderboard model
@@ -99,7 +101,11 @@ pub struct RankedEntry {
     /// flow to enforce per-user caps) — not exposed in API responses.
     #[serde(skip)]
     pub user_id: Uuid,
+    /// Live Weng-Lin display score (μ−3σ) — the matchmaking input.
     pub display_score: f64,
+    /// The public ranking score: the smoothed 7-day mean of the display
+    /// score. Ranked queries order by this.
+    pub smoothed_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
     pub non_first_finishes: i32,
@@ -524,6 +530,7 @@ pub async fn get_ranked_entries(
                     le.battlesnake_id,
                     b.user_id,
                     le.display_score,
+                    le.smoothed_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
@@ -546,7 +553,7 @@ pub async fn get_ranked_entries(
                    AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
                         OR lr.disabled_at IS NULL)
                    AND le.games_played >= $3
-                 ORDER BY le.display_score DESC
+                 ORDER BY le.smoothed_score DESC
                  LIMIT 100"#,
                 leaderboard_id,
                 season_id,
@@ -563,6 +570,7 @@ pub async fn get_ranked_entries(
                     le.battlesnake_id,
                     b.user_id,
                     le.display_score,
+                    le.smoothed_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
@@ -614,6 +622,7 @@ pub async fn get_placement_entries(
             le.battlesnake_id,
             b.user_id,
             le.display_score,
+            le.smoothed_score,
             le.games_played,
             le.first_place_finishes,
             le.non_first_finishes,
@@ -835,8 +844,9 @@ pub struct UserLeagueMembership {
     /// `None` when the snake has no entry for the active season yet (a gap,
     /// or joined while paused).
     pub leaderboard_entry_id: Option<Uuid>,
-    /// Active-season score; 0 without an entry.
-    pub display_score: f64,
+    /// Active-season public ranking score (the smoothed score); 0 without
+    /// an entry.
+    pub smoothed_score: f64,
     /// Active-season games; 0 without an entry.
     pub games_played: i32,
 }
@@ -856,7 +866,7 @@ pub async fn get_user_memberships(
             r.disabled_at,
             r.disabled_reason,
             le.leaderboard_entry_id AS "leaderboard_entry_id?",
-            COALESCE(le.display_score, 0.0) AS "display_score!",
+            COALESCE(le.smoothed_score, 0.0) AS "smoothed_score!",
             COALESCE(le.games_played, 0) AS "games_played!"
          FROM leaderboard_registrations r
          JOIN battlesnakes b ON b.battlesnake_id = r.battlesnake_id
@@ -867,7 +877,7 @@ pub async fn get_user_memberships(
          LEFT JOIN leaderboard_entries le
            ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id
          WHERE r.leaderboard_id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL
-         ORDER BY le.display_score DESC NULLS LAST"#,
+         ORDER BY le.smoothed_score DESC NULLS LAST"#,
         leaderboard_id,
         user_id
     )
@@ -1014,6 +1024,7 @@ pub async fn get_ranked_entries_paginated(
                     le.battlesnake_id,
                     b.user_id,
                     le.display_score,
+                    le.smoothed_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
@@ -1036,7 +1047,7 @@ pub async fn get_ranked_entries_paginated(
                    AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
                         OR lr.disabled_at IS NULL)
                    AND le.games_played >= $3
-                 ORDER BY le.display_score DESC
+                 ORDER BY le.smoothed_score DESC
                  LIMIT $4 OFFSET $5"#,
                 leaderboard_id,
                 season_id,
@@ -1055,6 +1066,7 @@ pub async fn get_ranked_entries_paginated(
                     le.battlesnake_id,
                     b.user_id,
                     le.display_score,
+                    le.smoothed_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
@@ -1410,7 +1422,9 @@ pub struct BattlesnakeLeaderboardSummary {
     pub leaderboard_id: Uuid,
     pub leaderboard_name: String,
     pub leaderboard_visibility: Visibility,
-    pub display_score: Option<f64>,
+    /// The public ranking score (smoothed); `None` exactly when
+    /// `leaderboard_entry_id` is.
+    pub smoothed_score: Option<f64>,
     pub games_played: Option<i32>,
     pub first_place_finishes: Option<i32>,
     pub non_first_finishes: Option<i32>,
@@ -1439,7 +1453,7 @@ pub async fn get_entries_for_battlesnake(
             r.leaderboard_id,
             l.name as leaderboard_name,
             l.visibility as "leaderboard_visibility: Visibility",
-            le.display_score AS "display_score?",
+            le.smoothed_score AS "smoothed_score?",
             le.games_played AS "games_played?",
             le.first_place_finishes AS "first_place_finishes?",
             le.non_first_finishes AS "non_first_finishes?",
@@ -1455,7 +1469,7 @@ pub async fn get_entries_for_battlesnake(
            ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id
          WHERE r.battlesnake_id = $1
            AND (l.visibility = 'public' OR $2 OR leaderboard_member(l.leaderboard_id, $3))
-         ORDER BY le.display_score DESC NULLS LAST"#,
+         ORDER BY le.smoothed_score DESC NULLS LAST"#,
         battlesnake_id,
         viewer_is_admin,
         viewer_id as Option<Uuid>
@@ -1467,11 +1481,12 @@ pub async fn get_entries_for_battlesnake(
     Ok(entries)
 }
 
-/// Get competition rank for a specific entry (count of entries with higher score + 1)
+/// Get competition rank for a specific entry (count of entries with higher
+/// score + 1)
 pub async fn get_rank_for_entry(
     pool: &PgPool,
     season_id: Uuid,
-    display_score: f64,
+    smoothed_score: f64,
     games_played: i32,
 ) -> cja::Result<Option<i64>> {
     if games_played < MIN_GAMES_FOR_RANKING {
@@ -1487,10 +1502,10 @@ pub async fn get_rank_for_entry(
            AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
                 OR lr.disabled_at IS NULL)
            AND le.games_played >= $2
-           AND le.display_score > $3"#,
+           AND le.smoothed_score > $3"#,
         season_id,
         MIN_GAMES_FOR_RANKING,
-        display_score
+        smoothed_score
     )
     .fetch_one(pool)
     .await
@@ -2034,8 +2049,8 @@ mod tests {
             };
             let entry_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO leaderboard_entries
-                     (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-                 VALUES ($1, $2, $3, $4, $5) RETURNING leaderboard_entry_id",
+                     (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+                 VALUES ($1, $2, $3, $4, $5, $5) RETURNING leaderboard_entry_id",
             )
             .bind(leaderboard_id)
             .bind(season_id)
@@ -2207,7 +2222,7 @@ mod tests {
                 .expect("live snake joins")
                 .leaderboard_entry_id;
             sqlx::query(
-                "UPDATE leaderboard_entries SET games_played = $2, display_score = $3
+                "UPDATE leaderboard_entries SET games_played = $2, display_score = $3, smoothed_score = $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry_id)
@@ -2266,7 +2281,7 @@ mod tests {
             .expect("live snake joins the live season")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = 10, display_score = 45
+            "UPDATE leaderboard_entries SET games_played = 10, display_score = 45, smoothed_score = 45
              WHERE leaderboard_entry_id = $1",
         )
         .bind(cy_entry)
@@ -2964,92 +2979,90 @@ mod tests {
         Ok(())
     }
 
-    /// The backfill procedure and the Rust writer compute the same value,
-    /// which pins the procedure's `interval '7 days'` literal to
-    /// SMOOTHED_SCORE_WINDOW_DAYS: if either changes alone, the two values
-    /// disagree and this fails. Ships with the expand layer; deleted
-    /// together with the procedure-drop migration in the switch layer.
+    /// A single bad game moves rank far less than the raw score (DEV-3020
+    /// acceptance): A's raw score flips below B's after one bad game, but
+    /// the trailing-window mean keeps A above B in the ranked standings.
     #[sqlx::test(migrations = "../migrations")]
-    async fn recompute_procedure_matches_rust_writer(pool: PgPool) -> cja::Result<()> {
+    async fn one_bad_game_moves_rank_far_less_than_the_raw_score(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboards (name) VALUES ('smoothed-proc-pin') RETURNING leaderboard_id",
+            "INSERT INTO leaderboards (name) VALUES ('bad-game-board') RETURNING leaderboard_id",
         )
         .fetch_one(&pool)
         .await?;
         let season_id = preseason_id(&pool, leaderboard_id).await?;
         let user_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO users (username) VALUES ('smoothed-proc-owner') RETURNING user_id",
+            "INSERT INTO users (username) VALUES ('bad-game-owner') RETURNING user_id",
         )
         .fetch_one(&pool)
         .await?;
-        let snake: Uuid = sqlx::query_scalar(
-            "INSERT INTO battlesnakes (user_id, name, url)
-             VALUES ($1, 'smoothed-proc-snake', 'http://snake') RETURNING battlesnake_id",
-        )
-        .bind(user_id)
-        .fetch_one(&pool)
-        .await?;
-        let entry = get_or_create_entry(&pool, leaderboard_id, snake)
-            .await?
-            .expect("live snake joins");
-
-        // History spanning the window boundary: several rows aged out, plus
-        // fresh rows — the latest created now, so the writer's NOW-anchored
-        // window and the procedure's last-game-anchored window coincide.
-        for _ in 0..3 {
-            result_row(
-                &pool,
-                leaderboard_id,
-                season_id,
-                entry.leaderboard_entry_id,
-                40.0,
-                8,
+        let mut entries = Vec::new();
+        for name in ["bad-game-a", "bad-game-b"] {
+            let snake: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'http://snake') RETURNING battlesnake_id",
             )
+            .bind(user_id)
+            .bind(name)
+            .fetch_one(&pool)
             .await?;
+            entries.push(
+                get_or_create_entry(&pool, leaderboard_id, snake)
+                    .await?
+                    .expect("live snake joins")
+                    .leaderboard_entry_id,
+            );
         }
-        for display in [41.0, 42.0, 43.0] {
-            result_row(
-                &pool,
-                leaderboard_id,
-                season_id,
-                entry.leaderboard_entry_id,
-                display,
-                0,
+        let (a, b) = (entries[0], entries[1]);
+
+        // A: forty games at 30.0, then one bad game at 28.0 — the raw score
+        // after the bad game is 28.0. B: forty-one steady games at 29.0.
+        for _ in 0..40 {
+            result_row(&pool, leaderboard_id, season_id, a, 30.0, 0).await?;
+        }
+        result_row(&pool, leaderboard_id, season_id, a, 28.0, 0).await?;
+        for _ in 0..41 {
+            result_row(&pool, leaderboard_id, season_id, b, 29.0, 0).await?;
+        }
+        for (entry_id, display) in [(a, 28.0), (b, 29.0)] {
+            sqlx::query(
+                "UPDATE leaderboard_entries SET games_played = 41, display_score = $2
+                 WHERE leaderboard_entry_id = $1",
             )
-            .await?;
-        }
-
-        update_smoothed_score(&pool, entry.leaderboard_entry_id).await?;
-        let from_writer: f64 = sqlx::query_scalar(
-            "SELECT smoothed_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
-        )
-        .bind(entry.leaderboard_entry_id)
-        .fetch_one(&pool)
-        .await?;
-
-        // Force the procedure to actually write, then run it. A
-        // #[sqlx::test] pool is in autocommit mode, so the procedure's
-        // per-batch COMMITs are legal.
-        sqlx::query(
-            "UPDATE leaderboard_entries SET smoothed_score = -999
-             WHERE leaderboard_entry_id = $1",
-        )
-        .bind(entry.leaderboard_entry_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query("CALL recompute_smoothed_scores()")
+            .bind(entry_id)
+            .bind(display)
             .execute(&pool)
             .await?;
-        let from_procedure: f64 = sqlx::query_scalar(
-            "SELECT smoothed_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
-        )
-        .bind(entry.leaderboard_entry_id)
-        .fetch_one(&pool)
-        .await?;
+        }
+
+        update_smoothed_score(&pool, a).await?;
+        update_smoothed_score(&pool, b).await?;
+
+        async fn scores_of(pool: &PgPool, entry_id: Uuid) -> cja::Result<(f64, f64)> {
+            let row: (f64, f64) = sqlx::query_as(
+                "SELECT display_score, smoothed_score FROM leaderboard_entries
+                 WHERE leaderboard_entry_id = $1",
+            )
+            .bind(entry_id)
+            .fetch_one(pool)
+            .await?;
+            Ok(row)
+        }
+        let (raw_a, smoothed_a) = scores_of(&pool, a).await?;
+        let (raw_b, smoothed_b) = scores_of(&pool, b).await?;
+        // The raw flip actually happened — before the bad game A's raw
+        // 30.0 led B's 29.0:
+        assert!(raw_a < raw_b, "raw order must invert: {raw_a} vs {raw_b}");
+        // The mean absorbed the bad game…
         assert!(
-            (from_procedure - from_writer).abs() < 1e-9,
-            "writer computed {from_writer}, procedure computed {from_procedure}"
+            (smoothed_a - (40.0 * 30.0 + 28.0) / 41.0).abs() < 1e-9,
+            "{smoothed_a}"
         );
+        assert!((smoothed_b - 29.0).abs() < 1e-9, "{smoothed_b}");
+        // …and the ranked standings keep A above B.
+        let ranked =
+            get_ranked_entries(&pool, leaderboard_id, season_id, LeaderboardSort::Rating).await?;
+        let order: Vec<Uuid> = ranked.iter().map(|e| e.leaderboard_entry_id).collect();
+        assert_eq!(order, vec![a, b]);
         Ok(())
     }
 }

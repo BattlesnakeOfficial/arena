@@ -651,7 +651,7 @@ pub async fn show_leaderboard(
                                         }
                                     }
                                     div class="mstats" {
-                                        "score " (format!("{:.1}", entry.display_score))
+                                        "score " (format!("{:.1}", entry.smoothed_score))
                                         " · games " (entry.games_played)
                                     }
                                 }
@@ -824,7 +824,7 @@ pub async fn show_leaderboard_entry(
     let rank = leaderboard::get_rank_for_entry(
         &state.db,
         entry.season_id,
-        entry.display_score,
+        entry.smoothed_score,
         entry.games_played,
     )
     .await
@@ -939,7 +939,7 @@ pub async fn show_leaderboard_entry(
 
     let description = format!(
         "{} by {} on the {} leaderboard — rating {:.1}, {} games played.",
-        snake.name, owner_name, lb.name, entry.display_score, entry.games_played
+        snake.name, owner_name, lb.name, entry.smoothed_score, entry.games_played
     );
     let social_alt = format!(
         "{} by {} on the {} leaderboard",
@@ -988,7 +988,7 @@ pub async fn show_leaderboard_entry(
             div class="stats" {
                 div class="stat" {
                     div class="label" { "Rating" }
-                    div class="value" { (format!("{:.1}", entry.display_score)) }
+                    div class="value" { (format!("{:.1}", entry.smoothed_score)) }
                 }
                 div class="stat" {
                     div class="label" { "Rank" }
@@ -2063,7 +2063,7 @@ mod tombstone_route_tests {
         // Rank order: the live snake leads the frozen standings.
         for (entry_id, score) in [(live, 50.0), (ghost_ranked, 40.0)] {
             sqlx::query(
-                "UPDATE leaderboard_entries SET display_score = $2
+                "UPDATE leaderboard_entries SET display_score = $2, smoothed_score = $2
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry_id)
@@ -2299,6 +2299,42 @@ mod column_route_tests {
             assert_eq!(body.contains("Food Eaten"), has_food, "{name} entry scores");
             assert!(body.contains("Win Rate"), "{name} entry scores");
         }
+    }
+
+    /// The entry page shows both numbers (DEV-3020): the big "Rating" stat
+    /// is the smoothed ranking score (matching the rank shown next to it),
+    /// and the Weng-Lin details row carries the raw live rating.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_page_shows_smoothed_stat_and_raw_live_rating(pool: PgPool) {
+        let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
+        sqlx::query(
+            "UPDATE leaderboard_entries SET display_score = 30.0, smoothed_score = 39.1
+             WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE weng_lin_ratings SET display_score = 30.0
+             WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let body = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
+        )
+        .await;
+        // Big stat = the smoothed ranking score, not the raw one: the raw
+        // 30.0 must not own the `value` div that the 39.1 stat renders into.
+        assert!(body.contains(r#"class="value">39.1<"#), "{body}");
+        assert!(!body.contains(r#"class="value">30.0<"#), "{body}");
+        // Weng-Lin details row carries the raw live rating.
+        assert!(body.contains("live rating 30.0"), "{body}");
     }
 }
 

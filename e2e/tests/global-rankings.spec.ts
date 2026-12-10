@@ -44,8 +44,8 @@ test('rankings, profile and committed score changes are public', async ({ authen
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await query(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15)`, [board.leaderboard_id, snake.battlesnake_id],
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15, 15)`, [board.leaderboard_id, snake.battlesnake_id],
     );
     await registerFixtureEntries();
     await page.goto(profile);
@@ -69,7 +69,7 @@ test('rankings, profile and committed score changes are public', async ({ authen
     await expect(row.locator('td.rating .avg')).toHaveText(`avg ${oldRating}`);
 
     await query(
-      `UPDATE leaderboard_entries SET display_score = 20
+      `UPDATE leaderboard_entries SET display_score = 20, smoothed_score = 20
        WHERE battlesnake_id = $1 AND leaderboard_id = $2`,
       [snake.battlesnake_id, board.leaderboard_id],
     );
@@ -118,8 +118,8 @@ test('rankings pages past fifty rows', async ({ page }) => {
          SELECT user_id, username, 'https://example.com' FROM inserted_users
          RETURNING battlesnake_id
        )
-       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-       SELECT $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $2), battlesnake_id, 10, 100
+       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+       SELECT $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $2), battlesnake_id, 10, 100, 100
        FROM inserted_snakes`,
       [prefix, board.leaderboard_id, longLogin, longDisplayName],
     );
@@ -181,8 +181,8 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
       [owner.user_id, `Ranking Flag Snake ${stamp}`],
     );
     await query(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15)`,
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15, 15)`,
       [board.leaderboard_id, snake.battlesnake_id],
     );
     await registerFixtureEntries();

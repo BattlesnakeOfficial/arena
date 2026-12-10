@@ -174,8 +174,8 @@ mod tests {
     ) -> cja::Result<(Uuid, Uuid)> {
         let snake_id = snake_for(pool, user_id).await?;
         let entry_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, games_played)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, $3, $4) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, smoothed_score, games_played)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, $3, $3, $4) RETURNING leaderboard_entry_id",
         )
         .bind(board_id).bind(snake_id).bind(score).bind(games)
         .fetch_one(pool).await?;
@@ -266,8 +266,8 @@ mod tests {
         games: i32,
     ) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, games_played)
-             VALUES ($1, $2, $3, $4, $5) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, smoothed_score, games_played)
+             VALUES ($1, $2, $3, $4, $4, $5) RETURNING leaderboard_entry_id",
         )
         .bind(leaderboard_id)
         .bind(season_id)
@@ -549,6 +549,18 @@ mod tests {
             .await?;
         super::super::leaderboard::update_rating(&mut *tx, second_entry, 27.0, 5.0, 12.0, false)
             .await?;
+        // The public global score is the smoothed one; the raw write-through
+        // alone does not move it, so carry the change on as the pipeline does.
+        for (entry_id, score) in [(first_entry, 15.0_f64), (second_entry, 12.0_f64)] {
+            sqlx::query(
+                "UPDATE leaderboard_entries SET smoothed_score = $2
+                 WHERE leaderboard_entry_id = $1",
+            )
+            .bind(entry_id)
+            .bind(score)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         assert_eq!(
             get_global_player_score(&pool, first)

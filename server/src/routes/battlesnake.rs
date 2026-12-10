@@ -1582,7 +1582,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                         }
                                         @let games_played = entry.games_played.unwrap_or(0);
                                         td class="r num" {
-                                            @if let Some(score) = entry.display_score {
+                                            @if let Some(score) = entry.smoothed_score {
                                                 (format!("{score:.1}"))
                                             } @else {
                                                 "—"
