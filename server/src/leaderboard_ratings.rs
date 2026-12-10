@@ -550,6 +550,128 @@ mod tests {
         Ok(())
     }
 
+    /// The rating pipeline writes the smoothed public-ranking score inside
+    /// the rating transaction (DEV-3020): after a game it equals the mean of
+    /// the entry's `leaderboard_game_results` rows, a re-run of the same
+    /// game changes nothing (the DEV-2174 rollback path never commits a
+    /// partial recompute), and a second game with the opposite outcome moves
+    /// the smoothed score exactly half as far as the raw score — the lag
+    /// property, by construction, with no Weng-Lin sequence tuning.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn pipeline_writes_smoothed_score_idempotently_and_lags(pool: PgPool) -> cja::Result<()> {
+        let user_id = create_user(&pool, 30200).await?;
+        let snake_a = create_snake(&pool, user_id, "smoothed-a").await?;
+        let snake_b = create_snake(&pool, user_id, "smoothed-b").await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "INSERT INTO leaderboards (name) VALUES ($1) RETURNING leaderboard_id",
+            "Smoothed Board",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let mut scoring = ScoringRegistry::new();
+        scoring.register(Box::new(WengLinScoring));
+        scoring.register(Box::new(WinRateScoring));
+        scoring.register(Box::new(FoodEatenScoring));
+        state.scoring = std::sync::Arc::new(scoring);
+        let a = leaderboard::get_or_create_entry(&pool, leaderboard_id, snake_a)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+        let b = leaderboard::get_or_create_entry(&pool, leaderboard_id, snake_b)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+
+        let first = finished_game(&pool, leaderboard_id, &[(a, 1), (b, 2)]).await?;
+        update_ratings(&state, first).await?;
+
+        // The pipeline wrote the mean of each entry's result rows (the
+        // trailing window contains exactly this game's row).
+        for id in [a, b] {
+            let smoothed: f64 = sqlx::query_scalar(
+                "SELECT smoothed_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            let mean: f64 = sqlx::query_scalar(
+                "SELECT AVG(mu_after - 3.0 * sigma_after)
+                 FROM leaderboard_game_results WHERE leaderboard_entry_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            assert!(
+                (smoothed - mean).abs() < 1e-9,
+                "entry {id}: {smoothed} vs {mean}"
+            );
+        }
+
+        // Re-run the same game: the idempotent skip writes nothing.
+        let before: Vec<(Uuid, f64)> = sqlx::query_as(
+            "SELECT leaderboard_entry_id, smoothed_score FROM leaderboard_entries
+             WHERE leaderboard_entry_id = ANY($1) ORDER BY leaderboard_entry_id",
+        )
+        .bind(&[a, b][..])
+        .fetch_all(&pool)
+        .await?;
+        update_ratings(&state, first).await?;
+        let after: Vec<(Uuid, f64)> = sqlx::query_as(
+            "SELECT leaderboard_entry_id, smoothed_score FROM leaderboard_entries
+             WHERE leaderboard_entry_id = ANY($1) ORDER BY leaderboard_entry_id",
+        )
+        .bind(&[a, b][..])
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(before, after);
+
+        // A second duel with the opposite outcome: the smoothed score is
+        // exactly the midpoint of the two rows' display values — half the
+        // raw move — while the raw display score tracks the latest row.
+        let second = finished_game(&pool, leaderboard_id, &[(a, 2), (b, 1)]).await?;
+        update_ratings(&state, second).await?;
+        for id in [a, b] {
+            let xs: Vec<f64> = sqlx::query_scalar(
+                "SELECT mu_after - 3.0 * sigma_after FROM leaderboard_game_results
+                 WHERE leaderboard_entry_id = $1 ORDER BY created_at",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(xs.len(), 2, "entry {id} rated exactly twice");
+            let smoothed: f64 = sqlx::query_scalar(
+                "SELECT smoothed_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            assert!(
+                (smoothed - (xs[0] + xs[1]) / 2.0).abs() < 1e-9,
+                "entry {id}"
+            );
+            let raw_second: f64 = sqlx::query_scalar(
+                "SELECT mu_after - 3.0 * sigma_after FROM leaderboard_game_results
+                 WHERE leaderboard_entry_id = $1 AND leaderboard_game_id = $2",
+            )
+            .bind(id)
+            .bind(second)
+            .fetch_one(&pool)
+            .await?;
+            let display: f64 = sqlx::query_scalar(
+                "SELECT display_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            assert!(
+                (display - raw_second).abs() < 1e-9,
+                "raw tracks the latest row"
+            );
+        }
+        Ok(())
+    }
+
     /// Food scoring credits exactly the count the game runner recorded on
     /// `game_battlesnakes`, and nothing for a snake with no recorded count.
     #[sqlx::test(migrations = "../migrations")]

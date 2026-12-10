@@ -178,6 +178,9 @@ impl ScoringAlgorithm for WengLinScoring {
                 mu,
                 sigma,
                 display_score: mu - 3.0 * sigma,
+                // Not read by calculate_rating_updates; keeps the struct
+                // coherent with its display_score sibling.
+                smoothed_score: mu - 3.0 * sigma,
                 // These fields are not used by calculate_rating_updates
                 games_played: 0,
                 first_place_finishes: 0,
@@ -247,6 +250,15 @@ impl ScoringAlgorithm for WengLinScoring {
             if result.is_none() {
                 return Ok(false);
             }
+
+            // Recompute the smoothed public-ranking score inside the same
+            // transaction (the result row above is in the window). Propagate
+            // the error: a silently-skipped recompute is an invisible stale
+            // ranking score. The entry row is already locked FOR UPDATE by
+            // the orchestrator, so this adds no new lock ordering.
+            leaderboard::update_smoothed_score(&mut *conn, update.leaderboard_entry_id)
+                .await
+                .wrap_err("Failed to update smoothed score")?;
         }
 
         Ok(true)
@@ -317,6 +329,7 @@ mod tests {
             mu,
             sigma,
             display_score: mu - 3.0 * sigma,
+            smoothed_score: mu - 3.0 * sigma,
             games_played: 5,
             first_place_finishes: 2,
             non_first_finishes: 3,
