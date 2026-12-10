@@ -435,7 +435,7 @@ async fn private_leaderboards_are_unlisted(pool: PgPool) {
         .expect("live snake joins")
         .leaderboard_entry_id;
     sqlx::query!(
-        "UPDATE leaderboard_entries SET games_played = $2, display_score = 40
+        "UPDATE leaderboard_entries SET games_played = $2, display_score = 40, smoothed_score = 40
          WHERE leaderboard_entry_id = $1",
         entry_id,
         MIN_GAMES_FOR_RANKING

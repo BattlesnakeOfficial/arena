@@ -48,7 +48,12 @@ pub struct RankingEntry {
     /// The snake is soft-deleted: identity fields above are null, but the
     /// row and its rank stay (ended-season standings only).
     pub deleted: bool,
+    /// Live Weng-Lin display score (μ−3σ) — the matchmaking input. Kept by
+    /// API contract; the ranking score is `smoothed_score`.
     pub display_score: f64,
+    /// The public ranking score the response ranks by (rank field and
+    /// array order).
+    pub smoothed_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
     pub non_first_finishes: i32,
@@ -245,6 +250,7 @@ pub async fn get_rankings(
                     owner_name: e.owner_name,
                     deleted: e.deleted,
                     display_score: e.display_score,
+                    smoothed_score: e.smoothed_score,
                     games_played: e.games_played,
                     first_place_finishes: e.first_place_finishes,
                     non_first_finishes: e.non_first_finishes,
@@ -642,5 +648,76 @@ mod scoped_token_tests {
             .unwrap();
         let (status, _) = send_api(&app, "POST", &path, Some(&token.secret), body).await;
         assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// The rankings API ranks by the smoothed score (DEV-3020): order, rank
+    /// fields, and the per-algorithm `scores` map follow `smoothed_score`,
+    /// while `display_score` keeps carrying the raw live value.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn rankings_rank_by_smoothed_score(db: PgPool) {
+        use crate::models::leaderboard;
+        use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
+
+        let mut state = AppState::test_from_pool(db.clone());
+        let mut scoring = ScoringRegistry::new();
+        scoring.register(Box::new(WengLinScoring));
+        state.scoring = std::sync::Arc::new(scoring);
+        let app = api_app(&state);
+
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('smoothed-api') RETURNING leaderboard_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 30202, false).await;
+        // A: raw 50 but smoothed 30; B: raw 40 but smoothed 35 — the ranked
+        // order must follow smoothed (B first), not raw (A first).
+        let a = make_snake(&db, user, "smoothed-api-a").await;
+        let b = make_snake(&db, user, "smoothed-api-b").await;
+        for (snake, display, smoothed) in [(a, 50.0_f64, 30.0_f64), (b, 40.0_f64, 35.0_f64)] {
+            let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
+                .await
+                .unwrap()
+                .expect("live snake joins");
+            sqlx::query(
+                "UPDATE leaderboard_entries SET games_played = 10, display_score = $2, smoothed_score = $3
+                 WHERE leaderboard_entry_id = $1",
+            )
+            .bind(entry.leaderboard_entry_id)
+            .bind(display)
+            .bind(smoothed)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/rankings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let ranked = json["ranked"].as_array().unwrap();
+        assert_eq!(ranked.len(), 2);
+        // Order and rank fields follow smoothed_score: B (35) above A (30).
+        assert_eq!(ranked[0]["snake_name"], "smoothed-api-b");
+        assert_eq!(ranked[0]["rank"], 1);
+        assert_eq!(ranked[1]["snake_name"], "smoothed-api-a");
+        assert_eq!(ranked[1]["rank"], 2);
+        // Both numbers are present: smoothed is the ranking score, display
+        // keeps the raw live value.
+        assert_eq!(ranked[0]["smoothed_score"], 35.0);
+        assert_eq!(ranked[0]["display_score"], 40.0);
+        assert_eq!(ranked[1]["smoothed_score"], 30.0);
+        assert_eq!(ranked[1]["display_score"], 50.0);
+        // The per-algorithm scores map carries the smoothed score (it comes
+        // from WengLinScoring::get_scores, now smoothed).
+        assert_eq!(ranked[0]["scores"]["weng_lin"], 35.0);
+        assert_eq!(ranked[1]["scores"]["weng_lin"], 30.0);
     }
 }

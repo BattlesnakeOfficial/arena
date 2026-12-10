@@ -265,10 +265,16 @@ impl ScoringAlgorithm for WengLinScoring {
     }
 
     async fn get_scores(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<Vec<EntryScore>> {
+        // The score the public sees for this algorithm is the smoothed
+        // ranking score (leaderboard_entries.smoothed_score); the raw
+        // live rating rides along as a details entry. The INNER JOIN can't
+        // drop rows: weng_lin_ratings.leaderboard_entry_id is NOT NULL with
+        // ON DELETE CASCADE, so a rating row can't outlive its entry.
         let rows = sqlx::query!(
-            "SELECT leaderboard_entry_id, display_score, mu, sigma \
-             FROM weng_lin_ratings \
-             WHERE leaderboard_entry_id = ANY($1)",
+            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
+             FROM weng_lin_ratings wlr \
+             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
+             WHERE wlr.leaderboard_entry_id = ANY($1)",
             entry_ids as &[Uuid],
         )
         .fetch_all(pool)
@@ -279,10 +285,11 @@ impl ScoringAlgorithm for WengLinScoring {
             .into_iter()
             .map(|r| EntryScore {
                 leaderboard_entry_id: r.leaderboard_entry_id,
-                score: r.display_score,
+                score: r.smoothed_score,
                 details: vec![
                     ("mu".to_string(), format!("{:.2}", r.mu)),
                     ("sigma".to_string(), format!("{:.2}", r.sigma)),
+                    ("live rating".to_string(), format!("{:.1}", r.display_score)),
                 ],
             })
             .collect())
@@ -293,10 +300,12 @@ impl ScoringAlgorithm for WengLinScoring {
         pool: &PgPool,
         leaderboard_entry_id: Uuid,
     ) -> cja::Result<Option<EntryScore>> {
+        // See get_scores: the public score is the smoothed ranking score.
         let row = sqlx::query!(
-            "SELECT leaderboard_entry_id, display_score, mu, sigma \
-             FROM weng_lin_ratings \
-             WHERE leaderboard_entry_id = $1",
+            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
+             FROM weng_lin_ratings wlr \
+             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
+             WHERE wlr.leaderboard_entry_id = $1",
             leaderboard_entry_id,
         )
         .fetch_optional(pool)
@@ -305,10 +314,11 @@ impl ScoringAlgorithm for WengLinScoring {
 
         Ok(row.map(|r| EntryScore {
             leaderboard_entry_id: r.leaderboard_entry_id,
-            score: r.display_score,
+            score: r.smoothed_score,
             details: vec![
                 ("mu".to_string(), format!("{:.2}", r.mu)),
                 ("sigma".to_string(), format!("{:.2}", r.sigma)),
+                ("live rating".to_string(), format!("{:.1}", r.display_score)),
             ],
         }))
     }
@@ -399,16 +409,18 @@ mod tests {
             details: vec![
                 ("mu".to_string(), "30.00".to_string()),
                 ("sigma".to_string(), "6.00".to_string()),
+                ("live rating".to_string(), "12.0".to_string()),
             ],
         };
 
         assert_eq!(
             score.details.len(),
-            2,
-            "WengLin should provide mu and sigma details"
+            3,
+            "WengLin should provide mu, sigma, and the raw live rating details"
         );
         assert_eq!(score.details[0].0, "mu");
         assert_eq!(score.details[1].0, "sigma");
+        assert_eq!(score.details[2].0, "live rating");
     }
 
     #[test]

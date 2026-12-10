@@ -303,7 +303,7 @@ async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
         assert_eq!(memberships.len(), 2);
         for m in &memberships {
             assert_eq!(m.leaderboard_entry_id, None);
-            assert_eq!(m.display_score, 0.0);
+            assert_eq!(m.smoothed_score, 0.0);
             assert_eq!(m.games_played, 0);
             assert!(m.disabled_at.is_none());
         }
@@ -889,7 +889,7 @@ async fn private_membership_holds_during_a_gap(pool: PgPool) {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].leaderboard_id, lb);
     assert_eq!(listed[0].leaderboard_entry_id, None);
-    assert_eq!(listed[0].display_score, None);
+    assert_eq!(listed[0].smoothed_score, None);
     assert!(listed[0].disabled_at.is_none());
     // Public surfaces still don't list the private league.
     assert!(
