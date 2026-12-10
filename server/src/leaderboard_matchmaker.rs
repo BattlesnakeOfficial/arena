@@ -710,6 +710,9 @@ mod tests {
                 mu: 25.0,
                 sigma: 8.333,
                 display_score,
+                // Not read by select_round (matchmaking sorts raw); keeps
+                // the struct literal compiling.
+                smoothed_score: 25.0 - 3.0 * 8.333,
                 games_played: 0,
                 first_place_finishes: 0,
                 non_first_finishes: 0,
