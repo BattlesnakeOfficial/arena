@@ -41,7 +41,11 @@ jobs:
             ~/.cargo/git
             ~/.cargo/bin
             target
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+          # Cargo.toml is in the key because profile changes (e.g. the
+          # [profile.test] debuginfo setting) invalidate every cached artifact;
+          # an exact key hit never re-saves, so a Cargo.lock-only key kept
+          # restoring a target dir built with the old profile.
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-
             ${{ runner.os }}-cargo-
@@ -54,7 +58,31 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
 
+      # The `arena` package compiles two ~230k-line crates under `cargo test`:
+      # the bin's unit-test target AND the plain bin (needed by server/tests/*).
+      # Neither depends on the other, so cargo runs both rustc processes at
+      # once, and together they outgrow the 16 GB hosted runner: the VM goes
+      # unresponsive and the job dies with "The runner has received a shutdown
+      # signal" / exit 143 a few minutes after the last crate starts compiling.
+      # Building the integration-test targets first (which pulls in the plain
+      # bin) leaves only the unit-test targets for the second command, so the
+      # two big rustc processes never overlap. Both invocations resolve the
+      # same units (same features, same profile), so nothing compiles twice.
+      #
+      # The background sampler prints memory every 30s so the next runner
+      # death shows how close to the ceiling it was.
       - name: Run tests
-        run: cargo test --workspace
+        run: |
+          (
+            while sleep 30; do
+              echo "[mem] $(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/{printf "used=%sM avail=%sM", $3, $7} /^Swap:/{printf " swap=%sM/%sM", $3, $2}') top: $(ps -eo rss=,comm= --sort=-rss | head -3 | awk '{printf "%s=%dM ", $2, $1/1024}')"
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          free -m
+          cargo test --workspace --no-run --test '*'
+          cargo test --workspace
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+          CARGO_INCREMENTAL: "0"
