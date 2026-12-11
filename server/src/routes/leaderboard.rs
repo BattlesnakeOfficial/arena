@@ -844,7 +844,7 @@ pub async fn show_leaderboard_entry(
     };
 
     // Compute SVG chart data
-    let (points_str, grid_y_positions, y_labels) = if rating_points.len() >= 2 {
+    let (points_str, grid_y_positions, y_labels, x_labels) = if rating_points.len() >= 2 {
         let min_score = rating_points
             .iter()
             .map(|p| p.display_score_after)
@@ -906,9 +906,20 @@ pub async fn show_leaderboard_entry(
             })
             .collect();
 
-        (points_str, grid_y, labels)
+        // The chart only covers the most recent games (the query is
+        // capped), so label the x axis with the span it actually shows.
+        let x_labels = TrajectoryXLabels {
+            start: format_chart_time(rating_points.first().unwrap().game_created_at),
+            end: format_chart_time(rating_points.last().unwrap().game_created_at),
+            games: format!(
+                "last {} games",
+                crate::routes::game::view::comma_separate(rating_points.len() as i64)
+            ),
+        };
+
+        (points_str, grid_y, labels, Some(x_labels))
     } else {
-        (String::new(), vec![], vec![])
+        (String::new(), vec![], vec![], None)
     };
 
     // Recent form: always the 5 most recent games (independent of current page)
@@ -1034,13 +1045,18 @@ pub async fn show_leaderboard_entry(
                 h2 { "Rating Trajectory" }
                 div class="rating-chart-container" {
                     @if rating_points.len() >= 2 {
-                        svg class="rating-chart" width="100%" viewBox="0 0 620 220" {
+                        svg class="rating-chart" width="100%" viewBox="0 0 620 236" {
                             @for y_line in &grid_y_positions {
                                 line class="grid" x1="40" y1=(y_line) x2="600" y2=(y_line) stroke-width="1" {}
                             }
                             polyline class="line" points=(points_str) fill="none" stroke-width="2" {}
                             @for (label, y_pos) in &y_labels {
                                 text class="lbl" x="35" y=(y_pos) text-anchor="end" { (label) }
+                            }
+                            @if let Some(x) = &x_labels {
+                                text class="lbl" x="40" y="230" text-anchor="start" { (x.start) }
+                                text class="lbl" x="320" y="230" text-anchor="middle" { (x.games) }
+                                text class="lbl" x="600" y="230" text-anchor="end" { (x.end) }
                             }
                         }
                     } @else {
@@ -1455,6 +1471,20 @@ fn season_notice(
 }
 
 /// Compact relative time for rail feeds ("2m ago"), where HumanTime is too wordy.
+/// X-axis labels for the entry page's rating chart: when its first and last
+/// plotted games were played, and how many games it spans.
+struct TrajectoryXLabels {
+    start: String,
+    end: String,
+    games: String,
+}
+
+/// Chart axis timestamp, in the same UTC "Dec 9 14:05" style the game
+/// history tables use.
+fn format_chart_time(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%b %-d %H:%M").to_string()
+}
+
 fn fmt_ago(t: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - t).num_seconds().max(0);
     match secs {
@@ -2335,6 +2365,71 @@ mod column_route_tests {
         assert!(!body.contains(r#"class="value">30.0<"#), "{body}");
         // Weng-Lin details row carries the raw live rating.
         assert!(body.contains("live rating 30.0"), "{body}");
+    }
+
+    /// The trajectory chart covers only the most recent games, so its x axis
+    /// says when the first and last plotted games were played and how many
+    /// games it spans.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_page_labels_rating_trajectory_time_range(pool: PgPool) {
+        let (leaderboard_id, entry_id) = ranked_entry(&pool, 30202, "Standard 11x11").await;
+        let season_id: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for (created_at, mu) in [
+            ("2026-12-05 08:15:00+00", 25.0),
+            ("2026-12-07 12:00:00+00", 26.0),
+            ("2026-12-09 14:05:00+00", 27.0),
+        ] {
+            let game_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO games (board_size, game_type, status)
+                 VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let leaderboard_game_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+                 VALUES ($1, $2, $3, $4::timestamptz) RETURNING leaderboard_game_id",
+            )
+            .bind(leaderboard_id)
+            .bind(game_id)
+            .bind(season_id)
+            .bind(created_at)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO leaderboard_game_results
+                     (leaderboard_game_id, leaderboard_entry_id, placement,
+                      mu_before, mu_after, sigma_before, sigma_after, display_score_change)
+                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0)",
+            )
+            .bind(leaderboard_game_id)
+            .bind(entry_id)
+            .bind(mu)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let body = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
+        )
+        .await;
+        let chart = body
+            .split(r#"class="rating-chart""#)
+            .nth(1)
+            .and_then(|rest| rest.split("</svg>").next())
+            .expect("rating chart renders");
+        assert!(chart.contains(">Dec 5 08:15<"), "{chart}");
+        assert!(chart.contains(">Dec 9 14:05<"), "{chart}");
+        assert!(chart.contains(">last 3 games<"), "{chart}");
     }
 }
 
