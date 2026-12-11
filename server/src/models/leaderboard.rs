@@ -1214,7 +1214,13 @@ pub async fn count_game_results_for_entry(
 /// Rating point for chart visualization
 #[derive(Debug, FromRow)]
 pub struct RatingPoint {
+    /// Raw Weng-Lin display score (μ−3σ) right after this game.
     pub display_score_after: f64,
+    /// The smoothed ranking score as of this game: the mean of the display
+    /// scores from the trailing `SMOOTHED_SCORE_WINDOW_DAYS` of results,
+    /// this one included. Same window as `update_smoothed_score`, so the
+    /// newest point equals the stored `smoothed_score`.
+    pub smoothed_score_after: f64,
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1226,12 +1232,22 @@ pub async fn get_rating_history_for_entry(
     // Cap at 500 most recent points to avoid unbounded result sets for
     // snakes with thousands of games. We use a subquery so the outer
     // ORDER is ascending (needed for the SVG polyline) while still
-    // keeping only the latest 500.
+    // keeping only the latest 500. The smoothed window runs over the full
+    // history before the cap, so the oldest plotted points still average
+    // the games just before them.
     let points = sqlx::query_as!(
         RatingPoint,
-        r#"SELECT display_score_after as "display_score_after!", game_created_at as "game_created_at!" FROM (
+        r#"SELECT
+             display_score_after as "display_score_after!",
+             smoothed_score_after as "smoothed_score_after!",
+             game_created_at as "game_created_at!"
+         FROM (
             SELECT
                 (lgr.mu_after - 3.0 * lgr.sigma_after) as display_score_after,
+                AVG(lgr.mu_after - 3.0 * lgr.sigma_after) OVER (
+                    ORDER BY lgr.created_at
+                    RANGE BETWEEN make_interval(days => $2) PRECEDING AND CURRENT ROW
+                ) as smoothed_score_after,
                 lg.created_at as game_created_at
             FROM leaderboard_game_results lgr
             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
@@ -1240,7 +1256,8 @@ pub async fn get_rating_history_for_entry(
             LIMIT 500
          ) recent
          ORDER BY game_created_at ASC"#,
-        leaderboard_entry_id
+        leaderboard_entry_id,
+        SMOOTHED_SCORE_WINDOW_DAYS,
     )
     .fetch_all(pool)
     .await

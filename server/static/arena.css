@@ -577,6 +577,11 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-chart { border: 1px solid var(--hairline); border-radius: 8px; display: block; }
 .rating-chart .grid { stroke: var(--hairline); }
 .rating-chart .line { stroke: var(--pink); }
+.rating-chart .line.raw { stroke: var(--muted); opacity: .55; }
+.rating-chart-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.rating-chart-legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.rating-chart-legend .swatch { display: inline-block; width: 16px; height: 2px; background: var(--pink); }
+.rating-chart-legend .swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
 .rating-chart .lbl { fill: var(--muted); font-family: var(--mono); font-size: 11px; }
 
 /* Leaderboard entry page */
