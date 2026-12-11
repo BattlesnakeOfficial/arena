@@ -50,9 +50,10 @@ jobs:
             ${{ runner.os }}-cargo-test-
             ${{ runner.os }}-cargo-
 
-      # Headroom for the arena bin-test rustc, which peaks within a few
-      # hundred MB of the runner's 16 GB RAM + 3 GB swap. Extra swap turns a
-      # near-miss into a slower compile instead of a dead runner.
+      # Headroom for the arena bin-test rustc, which peaks at ~14.5 GB RSS
+      # (2026-12-11, debug = 0 or not) and exhausted the runner's stock 3 GB
+      # swap. Extra swap turns that into a slower compile instead of a dead
+      # runner. Remove once the arena crate is split.
       - name: Add swap
         run: |
           # /mnt is the scratch disk on most hosted images; fall back to /.

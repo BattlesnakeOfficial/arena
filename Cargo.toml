@@ -82,8 +82,10 @@ opt-level = 3
 # line-tables-only was not enough: on 2026-12-11 the CI memory sampler
 # measured that one rustc at 14.7 GB RSS with all 3 GB of runner swap in use,
 # and rust-tests lost its runner on 3 consecutive main attempts. debug = 0
-# drops the rest (measured ~7.2 GB locally on an earlier tree). Panic
-# messages keep their file:line (that comes from `Location`, not DWARF); only
-# RUST_BACKTRACE frames lose source lines, and CI doesn't set it.
+# only trimmed that to 14.3 GB (the crate's size, not debuginfo, is what
+# costs memory now), so rust-tests.yml also adds 8 GB of swap; the real fix
+# is splitting the crate. debug = 0 is kept for the small win: panic
+# messages keep their file:line (that comes from `Location`, not DWARF), and
+# only RUST_BACKTRACE frames lose source lines, which CI doesn't set.
 [profile.test]
 debug = 0
