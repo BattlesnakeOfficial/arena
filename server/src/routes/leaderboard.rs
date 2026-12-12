@@ -2531,6 +2531,75 @@ mod column_route_tests {
         assert!(body.contains("7-day average (ranks by this)"), "{body}");
         assert!(body.contains("Live rating after each game"), "{body}");
     }
+
+    /// The chart keeps only the 500 most recent games, and the smoothed
+    /// window's input is bounded to start one window before the oldest of
+    /// them. The oldest plotted points must still average the games just
+    /// before the cap, exactly as an unbounded window would.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn rating_history_smooths_across_the_500_game_cap(pool: PgPool) {
+        let (leaderboard_id, entry_id) = ranked_entry(&pool, 30204, "Standard 11x11").await;
+        let season_id: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // 503 games, one an hour. Game i scores exactly i (μ = i, σ = 0).
+        sqlx::query(
+            "WITH g AS (
+                 INSERT INTO games (board_size, game_type, status)
+                 SELECT '11x11', 'Standard', 'finished' FROM generate_series(1, 503)
+                 RETURNING game_id
+             ), numbered AS (
+                 SELECT game_id, row_number() OVER (ORDER BY game_id) AS i FROM g
+             ), lg AS (
+                 INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+                 SELECT $1, game_id, $2,
+                        TIMESTAMPTZ '2026-12-01 00:00:00+00' + make_interval(hours => i::int)
+                 FROM numbered
+                 RETURNING leaderboard_game_id, created_at
+             )
+             INSERT INTO leaderboard_game_results
+                 (leaderboard_game_id, leaderboard_entry_id, placement,
+                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+                  created_at)
+             SELECT leaderboard_game_id, $3, 1,
+                    0.0,
+                    (EXTRACT(EPOCH FROM created_at - TIMESTAMPTZ '2026-12-01 00:00:00+00')
+                        / 3600)::float8,
+                    0.0, 0.0, 0.0, created_at
+             FROM lg",
+        )
+        .bind(leaderboard_id)
+        .bind(season_id)
+        .bind(entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let points = leaderboard::get_rating_history_for_entry(&pool, entry_id)
+            .await
+            .unwrap();
+        assert_eq!(points.len(), 500);
+        let window_hours = i64::from(leaderboard::SMOOTHED_SCORE_WINDOW_DAYS) * 24;
+        for (idx, point) in points.iter().enumerate() {
+            // Games 1-3 fall outside the cap, so the first plotted game is 4.
+            let i = idx as i64 + 4;
+            assert_eq!(point.display_score_after, i as f64, "game {i}");
+            // The trailing window holds the consecutive scores lo..=i, whose
+            // mean is (lo + i) / 2.
+            let lo = (i - window_hours).max(1);
+            assert_eq!(
+                point.smoothed_score_after,
+                (lo + i) as f64 / 2.0,
+                "game {i}"
+            );
+        }
+        // Spelled out: the oldest plotted game still averages games 1-3.
+        assert_eq!(points[0].smoothed_score_after, 2.5);
+    }
 }
 
 #[cfg(test)]
