@@ -107,6 +107,7 @@ async fn anonymous_public_pages_carry_no_arena(db: PgPool) {
         "/conduct",
         "/privacy",
         "/terms",
+        "/docs/api",
         "/_/version",
         "/settings/notification-email/confirm?token=sample",
     ];
