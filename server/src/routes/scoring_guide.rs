@@ -33,7 +33,7 @@ pub async fn scoring_guide_page(page_factory: PageFactory) -> impl IntoResponse 
             Box::new(scoring_guide_content()),
         )
         .with_description(
-            "How Battlesnake arena ratings work: the skill estimate, the \
+            "How Battlesnake ratings work: the skill estimate, the \
              uncertainty, and the smoothed score every ladder ranks by.",
         )
 }
@@ -57,7 +57,7 @@ fn scoring_guide_content() -> Markup {
             div class="page-head" {
                 h1 { "How scoring works" }
                 div class="sub" {
-                    "How Battlesnake Arena rates snakes, matches games, and ranks players \
+                    "How Battlesnake rates snakes, matches games, and ranks players \
                      across ladders."
                 }
             }
@@ -77,7 +77,7 @@ fn scoring_guide_content() -> Markup {
             section #rating-model class="guide-section" aria-labelledby="guide-rating-model" {
                 h2 #guide-rating-model { "The rating model" }
                 p {
-                    "Battlesnake Arena uses Weng-Lin, a Bayesian rating model related to "
+                    "Battlesnake uses Weng-Lin, a Bayesian rating model related to "
                     "TrueSkill. Each ladder (leaderboard) rates its snakes separately, so a "
                     "snake entered on two ladders has two separate ratings."
                 }
@@ -362,6 +362,12 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
+        // Red-first by inspection: before the DEV-1751 name fix, the sub and
+        // the first paragraph rendered "Battlesnake Arena", so this failed.
+        assert!(
+            !html.contains("Arena"),
+            "DEV-1751: the product is \"Battlesnake\", never \"Battlesnake Arena\""
+        );
     }
 
     #[test]
