@@ -1214,7 +1214,13 @@ pub async fn count_game_results_for_entry(
 /// Rating point for chart visualization
 #[derive(Debug, FromRow)]
 pub struct RatingPoint {
+    /// Raw Weng-Lin display score (μ−3σ) right after this game.
     pub display_score_after: f64,
+    /// The smoothed ranking score as of this game: the mean of the display
+    /// scores from the trailing `SMOOTHED_SCORE_WINDOW_DAYS` of results,
+    /// this one included. Same window as `update_smoothed_score`, so the
+    /// newest point equals the stored `smoothed_score`.
+    pub smoothed_score_after: f64,
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1226,21 +1232,47 @@ pub async fn get_rating_history_for_entry(
     // Cap at 500 most recent points to avoid unbounded result sets for
     // snakes with thousands of games. We use a subquery so the outer
     // ORDER is ascending (needed for the SVG polyline) while still
-    // keeping only the latest 500.
+    // keeping only the latest 500. The smoothed window has to see the games
+    // just before the oldest plotted point, so its input starts one window
+    // before that point instead of at the snake's first game. Without that
+    // bound the window runs over the whole history, and float8 AVG has no
+    // inverse transition, so every frame is re-summed from scratch: about
+    // 1.4 s extra for a 35k-game entry in prod (December 2026).
     let points = sqlx::query_as!(
         RatingPoint,
-        r#"SELECT display_score_after as "display_score_after!", game_created_at as "game_created_at!" FROM (
+        r#"SELECT
+             display_score_after as "display_score_after!",
+             smoothed_score_after as "smoothed_score_after!",
+             game_created_at as "game_created_at!"
+         FROM (
             SELECT
                 (lgr.mu_after - 3.0 * lgr.sigma_after) as display_score_after,
+                AVG(lgr.mu_after - 3.0 * lgr.sigma_after) OVER (
+                    ORDER BY lgr.created_at
+                    RANGE BETWEEN make_interval(days => $2) PRECEDING AND CURRENT ROW
+                ) as smoothed_score_after,
                 lg.created_at as game_created_at
             FROM leaderboard_game_results lgr
             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
             WHERE lgr.leaderboard_entry_id = $1
+              AND lgr.created_at >= (
+                  SELECT MIN(plotted.created_at) - make_interval(days => $2)
+                  FROM (
+                      SELECT lgr2.created_at
+                      FROM leaderboard_game_results lgr2
+                      JOIN leaderboard_games lg2
+                          ON lgr2.leaderboard_game_id = lg2.leaderboard_game_id
+                      WHERE lgr2.leaderboard_entry_id = $1
+                      ORDER BY lg2.created_at DESC
+                      LIMIT 500
+                  ) plotted
+              )
             ORDER BY lg.created_at DESC
             LIMIT 500
          ) recent
          ORDER BY game_created_at ASC"#,
-        leaderboard_entry_id
+        leaderboard_entry_id,
+        SMOOTHED_SCORE_WINDOW_DAYS,
     )
     .fetch_all(pool)
     .await
