@@ -508,6 +508,7 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 /* rail: user snake rows + join form */
 .rail .mine { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .rail .mine .mname { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .mine a.mname:hover { color: var(--pink-deep); }
 .rail .mine form { display: inline; }
 .rail .mstats { font-family: var(--mono); font-size: 12px; color: var(--muted); margin: 4px 0 0 44px; }
 .rail .railp { font-size: 14px; color: var(--muted); margin-top: 10px; }
