@@ -100,6 +100,7 @@ mod components {
     pub mod flash;
     pub mod latency_chart;
     pub mod live_refresh;
+    pub mod local_time;
     pub mod page;
     pub mod page_factory;
     pub mod share;

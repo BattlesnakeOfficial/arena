@@ -1,5 +1,4 @@
 pub mod flash;
-pub mod local_time;
 pub mod page;
 pub mod page_factory;
 
