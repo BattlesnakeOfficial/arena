@@ -1570,16 +1570,16 @@ mod tests {
         }
 
         // DB path: join order (created_at ASC) puts Alive first, then
-        // After, Before, Exact, and the no-frame-entry row last.
+        // After, Before, Exact. Four rows keep the roster under the
+        // 4 + "…" cap, so every line is a real snake.
         let db = vec![
             db_snake_with_id(alive_id, 4, "Alive", "#10b981"),
             db_snake_with_id(after_id, 3, "After", "#1c7ed6"),
             db_snake_with_id(before_id, 2, "Before", "#a1e5ff"),
             db_snake_with_id(exact_id, 1, "Exact", "#d0c4b1"),
-            db_snake_with_id(no_frame_id, 0, "No Frame Entry", "#88ff88"),
         ];
         let roster = game_clip_roster(&db, Some(&frame), 5);
-        assert_eq!(roster.len(), 5);
+        assert_eq!(roster.len(), 4);
         assert_eq!(roster[0].name, "Alive");
         assert_eq!(roster[0].out, None);
         assert_eq!(roster[1].name, "After");
@@ -1595,9 +1595,19 @@ mod tests {
             Some(5),
             "death on the first turn is pre-window"
         );
-        assert_eq!(roster[4].name, "No Frame Entry");
+
+        // A DB row with no matching frame snake (data inconsistency),
+        // kept to two rows so the cap's "…" line can't displace it.
+        let no_frame_db = vec![
+            db_snake_with_id(before_id, 1, "Before", "#a1e5ff"),
+            db_snake_with_id(no_frame_id, 0, "No Frame Entry", "#88ff88"),
+        ];
+        let no_frame_roster = game_clip_roster(&no_frame_db, Some(&frame), 5);
+        assert_eq!(no_frame_roster.len(), 2);
+        assert_eq!(no_frame_roster[0].out, Some(4));
+        assert_eq!(no_frame_roster[1].name, "No Frame Entry");
         assert_eq!(
-            roster[4].out, None,
+            no_frame_roster[1].out, None,
             "a db row with no frame snake is not-out"
         );
 
