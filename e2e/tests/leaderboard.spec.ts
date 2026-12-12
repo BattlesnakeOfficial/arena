@@ -308,6 +308,36 @@ test.describe('Leaderboard Pages', () => {
     // Games remaining should be 10 (MIN_GAMES_FOR_RANKING - 0 games played)
     await expect(authenticatedPage.getByRole('cell', { name: '10', exact: true })).toBeVisible();
   });
+
+  test('the scoring guide is one click from the leaderboard pages', async ({ authenticatedPage }) => {
+    const guideLink = authenticatedPage.getByRole('link', { name: 'How scoring works' });
+    const h1 = authenticatedPage.getByRole('heading', { level: 1, name: 'How scoring works' });
+
+    await authenticatedPage.goto('/leaderboards');
+    await guideLink.click();
+    await expect(h1).toBeVisible();
+    await expect(authenticatedPage).toHaveTitle(/How scoring works/);
+    // Scope text assertions to the guide container: "μ - 3σ" appears in several
+    // paragraphs of the copy, so a page-level getByText would strict-mode-fail.
+    const guide = authenticatedPage.getByTestId('scoring-guide');
+    await expect(guide).toContainText('μ - 3σ');
+    await expect(guide).toContainText('Weng-Lin');
+
+    const [leaderboard] = await query<{ leaderboard_id: string }>(
+      "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'"
+    );
+    await authenticatedPage.goto(`/leaderboards/${leaderboard.leaderboard_id}`);
+    await guideLink.click();
+    await expect(h1).toBeVisible();
+
+    await authenticatedPage.goto('/rankings');
+    await guideLink.click();
+    await expect(h1).toBeVisible();
+
+    await authenticatedPage.getByRole('link', { name: 'See the leaderboards' }).click();
+    await expect(authenticatedPage).toHaveURL('/leaderboards');
+    await expect(authenticatedPage.getByRole('heading', { name: 'Leaderboards' })).toBeVisible();
+  });
 });
 
 test.describe('Leaderboard API', () => {

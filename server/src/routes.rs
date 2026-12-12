@@ -97,6 +97,9 @@ pub mod redirects;
 #[cfg(test)]
 mod release_leak_tests;
 pub mod saved_games;
+pub mod scoring_guide;
+#[cfg(test)]
+mod scoring_guide_tests;
 pub mod security;
 #[cfg(test)]
 mod security_tests;
@@ -586,6 +589,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Leaderboard routes
         .route("/leaderboards", get(leaderboard::list_leaderboards))
+        .route(
+            scoring_guide::SCORING_GUIDE_PATH,
+            get(scoring_guide::scoring_guide_page),
+        )
         .route("/leaderboards/{id}", get(leaderboard::show_leaderboard))
         .route(
             "/leaderboards/{id}/join",

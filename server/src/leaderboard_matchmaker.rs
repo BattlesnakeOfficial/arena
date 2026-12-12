@@ -450,9 +450,9 @@ fn should_warn_held(game_id: uuid::Uuid, now: std::time::Instant) -> bool {
 }
 
 // Bounded rank jitter keeps groups local while varying opponents between ticks.
-const RANK_JITTER: f64 = 4.0;
+pub(crate) const RANK_JITTER: f64 = 4.0;
 // Duels need a wider band to expose edge-ranked snakes to enough opponents.
-const DUEL_RANK_JITTER: f64 = 5.0;
+pub(crate) const DUEL_RANK_JITTER: f64 = 5.0;
 
 /// A selected round plus the pool snakes deferred because no same-owner-free
 /// game could take them (they retry next matchmaker tick).
