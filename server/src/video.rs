@@ -20,7 +20,7 @@
 use color_eyre::eyre::{Context as _, bail, eyre};
 
 use crate::engine_models::EngineGameFrame;
-use crate::og::canvas::{Canvas, palette};
+use crate::og::canvas::{Canvas, palette, with_alpha};
 use crate::og::text::{Font, TextStyle};
 
 /// Video frame rate — every target platform's happy number.
@@ -176,12 +176,17 @@ pub(crate) struct ClearCardContent {
     pub(crate) tail_slug: String,
 }
 
-/// One roster line on a game clip's intro card (DEV-2886): the snake's
+/// One roster line on a game clip's cards (DEV-2886): the snake's
 /// name in its own colour, so viewers match names to board snakes.
 #[derive(Debug, Clone)]
 pub(crate) struct RosterSnake {
     pub(crate) name: String,
     pub(crate) color: tiny_skia::Color,
+    /// DEV-3052: the elimination turn for snakes already out when the
+    /// window starts (`Death.Turn` <= the window's first rendered
+    /// turn): the line renders dimmed with a muted "out @{turn}"
+    /// suffix. None = in the game at the window's start.
+    pub(crate) out: Option<i32>,
 }
 
 /// A game-window clip's cards (DEV-2886): game facts only, by
@@ -193,13 +198,13 @@ pub(crate) struct GameCardContent {
     /// Intro title: the game type's display name (`GameType::as_str()`,
     /// e.g. "Standard", "Royale", "Snail Mode").
     pub(crate) title: String,
-    /// Intro roster lines, at most 4 (arena games are 1–4 snakes; a
-    /// longer list truncates with a final "…" line, built by
-    /// `game_clips::cap_roster`). May be empty: the intro card then
-    /// paints kicker + title + wordmark only. Carries the snakes alive
-    /// at the window's first turn — for a late-game window that's the
-    /// finalists (eliminated snakes are not in the video, so they are
-    /// not on the card).
+    /// Intro + replay roster lines, at most 4 (arena games are 1–4
+    /// snakes; a longer list truncates with a final "…" line, built by
+    /// `game_clips::cap_roster`). Carries every snake in the game
+    /// (DEV-3052): pre-window eliminations are marked out
+    /// (`RosterSnake::out`), in-window deaths are live participants of
+    /// the clip and render unmarked. May be empty: the intro card then
+    /// paints kicker + title + wordmark only.
     pub(crate) roster: Vec<RosterSnake>,
     /// End card URL: `arena.battlesnake.com/games/{game_id}` — the
     /// public game page (`/games/{id}`), so a viewer can watch the
@@ -228,6 +233,11 @@ pub(crate) struct VideoSpec<'a> {
     /// clear pipeline; `None` (no deadline) or `Some(0)` (immediate
     /// bail) for tests.
     pub(crate) cpu_deadline_secs: Option<u64>,
+    /// DEV-3052: the game clip window's first rendered turn. Snakes
+    /// with `Death.Turn` at or before it are not painted on the board
+    /// (see [`clip_board_frame`]). `None` for clear videos (paint every
+    /// frame snake, byte-stable DEV-2870 output).
+    pub(crate) game_clip_first_turn: Option<i32>,
 }
 
 /// This thread's accumulated CPU time in seconds
@@ -455,6 +465,15 @@ struct Layout {
     board_x: f32,
     board_y: f32,
     board_side: f32,
+    /// DEV-3052 game-clip replay board (square shrinks to fit the
+    /// roster footer; vertical matches the shared board).
+    game_board_x: f32,
+    game_board_y: f32,
+    game_board_side: f32,
+    /// DEV-3052: first baseline of the replay roster lines (square:
+    /// footer band under the board; vertical: header band above the
+    /// board).
+    game_roster_y: f32,
     /// The replay's stacked pieces — None for the square variant
     /// (board-only); Some for the vertical variant's title-above /
     /// URL-below framing.
@@ -481,6 +500,15 @@ impl VideoVariant {
                 board_x: 40.0,
                 board_y: 40.0,
                 board_side: 1000.0,
+                // The game replay shrinks the board to 820 px and
+                // centers it higher, leaving a footer band for the
+                // persistent roster (DEV-3052): baselines 900/944/
+                // 988/1032 at 44 px line height, cap tops ≈ 872 (clear
+                // of the panel bottom 860), descenders ≈ 1042.
+                game_board_x: 130.0,
+                game_board_y: 40.0,
+                game_board_side: 820.0,
+                game_roster_y: 900.0,
                 replay_stack: None,
                 end_board_x: 340.0,
                 end_board_y: 100.0,
@@ -500,6 +528,14 @@ impl VideoVariant {
                 board_x: 40.0,
                 board_y: 460.0,
                 board_side: 1000.0,
+                // The game replay matches the shared board; the roster
+                // takes the header band above it (DEV-3052): baselines
+                // 310/354/398/442, cap tops ≈ 282 (below the replay
+                // stack title's ~239 descenders), board panel at 460.
+                game_board_x: 40.0,
+                game_board_y: 460.0,
+                game_board_side: 1000.0,
+                game_roster_y: 310.0,
                 // The stacked replay pieces (title above, URL below) —
                 // the bands sit outside the board panel's glow
                 // (radius 620 around the board centre, y 340..1580).
@@ -541,6 +577,82 @@ enum Scene<'a> {
 fn draw_centered(canvas: &mut Canvas, line: &crate::og::text::Line, width: f32, baseline: f32) {
     let x = ((width - line.width) / 2.0).max(0.0);
     canvas.draw(line, x, baseline);
+}
+
+/// DEV-3052: line height of the replay's roster lines.
+const GAME_ROSTER_LINE_HEIGHT: f32 = 44.0;
+
+/// The board frame as a game clip paints it (DEV-3052): snakes
+/// eliminated at or before the window's first rendered turn are
+/// dropped entirely — a late-window clip otherwise paints their frozen
+/// bodies as clutter for its whole duration. Snakes eliminated during
+/// the window keep the normal faded treatment. `None` returns the
+/// frame verbatim (clear videos).
+fn clip_board_frame<'a>(
+    frame: &'a EngineGameFrame,
+    first_turn: Option<i32>,
+) -> std::borrow::Cow<'a, EngineGameFrame> {
+    let Some(first) = first_turn else {
+        return std::borrow::Cow::Borrowed(frame);
+    };
+    let pre_window =
+        |s: &crate::engine_models::EngineSnake| s.death.as_ref().is_some_and(|d| d.turn <= first);
+    if !frame.snakes.iter().any(pre_window) {
+        return std::borrow::Cow::Borrowed(frame);
+    }
+    let mut filtered = frame.clone();
+    filtered.snakes.retain(|s| !pre_window(s));
+    std::borrow::Cow::Owned(filtered)
+}
+
+/// One roster line (DEV-3052): the snake's name in its own colour —
+/// dimmed to 45% when it was already out when the window started —
+/// plus a muted "· out @{turn}" suffix for those snakes. Name and
+/// suffix are shaped separately so each keeps its own colour; the
+/// pair is centred as one line; the NAME ellipsizes first if the pair
+/// overflows `margin` (the turn number never drops).
+fn draw_game_roster_line(
+    canvas: &mut Canvas,
+    snake: &RosterSnake,
+    width: f32,
+    baseline: f32,
+    margin: f32,
+    size: f32,
+) {
+    let color = if snake.out.is_some() {
+        with_alpha(snake.color, 0.45)
+    } else {
+        snake.color
+    };
+    let name_style = TextStyle::new(Font::Strong, size, color);
+    let Some(turn) = snake.out else {
+        let name = canvas.ellipsize(&snake.name, name_style, margin);
+        draw_centered(canvas, &name, width, baseline);
+        return;
+    };
+    let suffix_style = TextStyle::new(Font::Strong, size, palette::muted());
+    let suffix = canvas.shape(&format!(" · out @{turn}"), suffix_style);
+    let budget = (margin - suffix.width).max(0.0);
+    let name = canvas.ellipsize(&snake.name, name_style, budget);
+    let total = name.width + suffix.width;
+    let x = ((width - total) / 2.0).max(0.0);
+    canvas.draw(&name, x, baseline);
+    canvas.draw(&suffix, x + name.width, baseline);
+}
+
+/// DEV-3052: the persistent replay roster — every snake's name (with
+/// out markers) beside the board for the whole replay, not just the
+/// 1.5 s intro. Square: footer band under the shrunk board; vertical:
+/// header band above the board.
+fn paint_game_replay_roster(canvas: &mut Canvas, variant: VideoVariant, content: &GameCardContent) {
+    let layout = variant.layout();
+    let width = variant.dimensions().0 as f32;
+    let margin = width - 160.0;
+    let mut baseline = layout.game_roster_y;
+    for snake in &content.roster {
+        draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0);
+        baseline += GAME_ROSTER_LINE_HEIGHT;
+    }
 }
 
 /// The dark wordmark, horizontally centred (ink height `ink_height`).
@@ -615,7 +727,8 @@ fn paint_clear_intro(
 
 /// DEV-2886's game intro card: kicker, the game type, the roster
 /// (each name in its own colour, so viewers match names to board
-/// snakes), and the wordmark. Game facts only — never an achievement,
+/// snakes — pre-window eliminations dimmed and marked out, DEV-3052),
+/// and the wordmark. Game facts only — never an achievement,
 /// challenge, or moment name. An empty roster paints no lines (kicker +
 /// title + wordmark carry the card).
 fn paint_game_intro(
@@ -636,12 +749,12 @@ fn paint_game_intro(
     draw_centered(canvas, &line, width, layout.intro_title_y);
 
     // Roster lines stacked under the title (56 px line height, capped
-    // at 4 + "…" by the builder — `game_clips::cap_roster`).
+    // at 4 + "…" by the builder — `game_clips::cap_roster`), through
+    // the shared roster painter (DEV-3052: out markers render here
+    // too).
     let mut baseline = layout.intro_tier_y;
     for snake in &content.roster {
-        let style = TextStyle::new(Font::Strong, 44.0, snake.color);
-        let line = canvas.ellipsize(&snake.name, style, margin);
-        draw_centered(canvas, &line, width, baseline);
+        draw_game_roster_line(canvas, snake, width, baseline, margin, 44.0);
         baseline += 56.0;
     }
 
@@ -740,7 +853,13 @@ fn paint_game_end_card(
 ) -> cja::Result<()> {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
-    let margin = width - 160.0;
+    // The URL line gets the replay stack's wider budget (DEV-3052):
+    // the game URL is always exactly 64 mono chars (1382.4 px at Mono
+    // 36), and fit_line's 24 px floor overflows the old 920 px margin
+    // by 1.6 px — the ellipsis Corey saw on BOTH variants' end cards
+    // (the shared code path). At 960 the rescale lands at exactly
+    // 25.0 px, matching the already-shipped replay-stack URL.
+    let margin = width - 120.0;
 
     let height = variant.dimensions().1 as f32;
     draw_wordmark_centered(canvas, width, height / 4.0, 120.0)?;
@@ -831,6 +950,7 @@ fn paint_scene(
     board_width: i32,
     board_height: i32,
     scene: Scene<'_>,
+    game_clip_first_turn: Option<i32>,
 ) -> cja::Result<Vec<u8>> {
     let (w, h) = variant.dimensions();
     let mut canvas = Canvas::with_dimensions(w, h)?;
@@ -838,8 +958,26 @@ fn paint_scene(
         Scene::Intro => paint_intro(&mut canvas, variant, content)?,
         Scene::Board { frame, cleared } => {
             let layout = variant.layout();
-            let art = crate::routes::og::board(board_width, board_height, Some(frame), true);
-            canvas.board(&art, layout.board_x, layout.board_y, layout.board_side);
+            // DEV-3052: game clips drop pre-window eliminations from
+            // the board; clear videos paint every frame snake
+            // (unchanged).
+            let frame = clip_board_frame(frame, game_clip_first_turn);
+            let art = crate::routes::og::board(board_width, board_height, Some(&frame), true);
+            // Game replays use their own board geometry (square shrinks
+            // for the roster footer); clear replays keep the DEV-2870
+            // geometry, byte-stable.
+            let (bx, by, side) = match content {
+                VideoContent::Clear(_) => (layout.board_x, layout.board_y, layout.board_side),
+                VideoContent::Game(_) => (
+                    layout.game_board_x,
+                    layout.game_board_y,
+                    layout.game_board_side,
+                ),
+            };
+            canvas.board(&art, bx, by, side);
+            if let VideoContent::Game(game) = content {
+                paint_game_replay_roster(&mut canvas, variant, game);
+            }
             if cleared {
                 paint_cleared_pill(&mut canvas, variant);
             }
@@ -956,6 +1094,7 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
             spec.board_width,
             spec.board_height,
             scene,
+            spec.game_clip_first_turn,
         )?;
         let yuv = openh264::formats::YUVBuffer::from_rgba8_source(
             openh264::formats::RgbaSliceU8::new(&rgba, (w as usize, h as usize)),
@@ -1547,6 +1686,140 @@ mod tests {
         }
     }
 
+    // ---- DEV-3052: the late-window fixtures ----
+
+    /// The prod game's late-window shape as a fixture — turns 5..=10,
+    /// four snakes: one alive throughout, one that dies at turn 8
+    /// (in-window), two already dead before the window (frozen bodies
+    /// + `Death.Turn` 1 and 2 in every frame).
+    fn late_window_frames() -> Vec<EngineGameFrame> {
+        (5..=10).map(late_window_frame).collect()
+    }
+
+    fn late_window_snake(
+        id: &str,
+        name: &str,
+        color: &str,
+        body: Vec<Point>,
+        death: Option<i32>,
+    ) -> EngineSnake {
+        EngineSnake {
+            id: id.into(),
+            name: name.into(),
+            url: None,
+            body,
+            health: 100,
+            death: death.map(|turn| crate::engine_models::Death {
+                cause: "snake-on-snake".into(),
+                turn,
+                eliminated_by: None,
+            }),
+            color: Some(color.into()),
+            head_type: Some("default".into()),
+            tail_type: Some("default".into()),
+            latency: None,
+            shout: None,
+            squad: None,
+            team: None,
+            api_version: None,
+            author: None,
+            status_code: None,
+            error: None,
+            timing_micros: HashMap::new(),
+            is_bot: None,
+            is_environment: None,
+            proxy_url: None,
+        }
+    }
+
+    fn late_window_frame(turn: i32) -> EngineGameFrame {
+        // ZeroEntropy grows through the window; LostNeurons grows
+        // until its turn-8 death, then its body freezes (the engine
+        // keeps dead snakes in every later frame); the two pre-window
+        // eliminations carry frozen bodies and their old deaths in
+        // every frame. Bodies stay in 0..=10 and off the food
+        // formula's cells.
+        let lost_len = (turn - 5 + 1).min(4);
+        EngineGameFrame {
+            turn,
+            snakes: vec![
+                late_window_snake(
+                    "zero-entropy",
+                    "ZeroEntropy",
+                    "#10b981",
+                    (0..=(turn - 5)).map(|i| Point { x: 5, y: 5 - i }).collect(),
+                    None,
+                ),
+                late_window_snake(
+                    "lost-neurons",
+                    "LostNeurons",
+                    "#1c7ed6",
+                    (0..lost_len).map(|i| Point { x: 8, y: 10 - i }).collect(),
+                    (turn >= 8).then_some(8),
+                ),
+                late_window_snake(
+                    "tired-snake",
+                    "tired-snake",
+                    "#a1e5ff",
+                    vec![
+                        Point { x: 10, y: 0 },
+                        Point { x: 10, y: 1 },
+                        Point { x: 10, y: 2 },
+                    ],
+                    Some(2),
+                ),
+                late_window_snake(
+                    "shai-hulud",
+                    "Shai-Hulud",
+                    "#d0c4b1",
+                    vec![
+                        Point { x: 0, y: 9 },
+                        Point { x: 1, y: 9 },
+                        Point { x: 2, y: 9 },
+                    ],
+                    Some(1),
+                ),
+            ],
+            food: vec![Point {
+                x: (turn * 3).rem_euclid(11),
+                y: (turn * 7).rem_euclid(11),
+            }],
+            hazards: vec![],
+            game_state: HashMap::new(),
+            point_state: vec![],
+        }
+    }
+
+    fn late_window_content() -> GameCardContent {
+        GameCardContent {
+            kicker: "TURNS 5-10".into(),
+            title: "Standard".into(),
+            roster: vec![
+                RosterSnake {
+                    name: "ZeroEntropy".into(),
+                    color: crate::og::canvas::snake_color("#10b981"),
+                    out: None,
+                },
+                RosterSnake {
+                    name: "LostNeurons".into(),
+                    color: crate::og::canvas::snake_color("#1c7ed6"),
+                    out: None,
+                },
+                RosterSnake {
+                    name: "tired-snake".into(),
+                    color: crate::og::canvas::snake_color("#a1e5ff"),
+                    out: Some(2),
+                },
+                RosterSnake {
+                    name: "Shai-Hulud".into(),
+                    color: crate::og::canvas::snake_color("#d0c4b1"),
+                    out: Some(1),
+                },
+            ],
+            url: "arena.battlesnake.com/games/2f764ee7-1247-4d41-b1b5-c121daa20ba0".into(),
+        }
+    }
+
     fn game_content(turns: usize) -> GameCardContent {
         GameCardContent {
             kicker: format!("TURNS 0-{}", turns - 1),
@@ -1555,10 +1828,12 @@ mod tests {
                 RosterSnake {
                     name: "Rufus".into(),
                     color: crate::og::canvas::snake_color("#ff3d8a"),
+                    out: None,
                 },
                 RosterSnake {
                     name: "Bluebird".into(),
                     color: crate::og::canvas::snake_color("#38bdf8"),
+                    out: None,
                 },
             ],
             url: "arena.battlesnake.com/games/c984f594-1c4f-4483-a277-55c7bcf498ee".into(),
@@ -1580,6 +1855,7 @@ mod tests {
             frames,
             clear_index: frames.len().saturating_sub(1),
             cpu_deadline_secs: None,
+            game_clip_first_turn: Some(frames.first().map_or(0, |f| f.turn)),
         }
     }
 
@@ -1598,6 +1874,7 @@ mod tests {
             frames,
             clear_index: 20,
             cpu_deadline_secs: None,
+            game_clip_first_turn: None,
         }
     }
 
@@ -1795,7 +2072,7 @@ mod tests {
             frame: &frames[5],
             cleared: true,
         };
-        let stacked = paint_scene(VideoVariant::Vertical, &content, 11, 11, scene).unwrap();
+        let stacked = paint_scene(VideoVariant::Vertical, &content, 11, 11, scene, None).unwrap();
         let (w, h) = VideoVariant::Vertical.dimensions();
         let blank = Canvas::with_dimensions(w, h).unwrap().into_rgba();
         assert_eq!(stacked.len(), blank.len(), "same 1080×1920 RGBA");
@@ -2331,6 +2608,376 @@ mod tests {
         assert!(VideoVariant::from_key("nope").is_err());
     }
 
+    // ---- DEV-3052: board filter, replay roster, end-card URL fit ----
+
+    /// The board filter, byte-exact on raw `paint_scene` output (no
+    /// cell-to-pixel mapping, no codec): snakes eliminated at or
+    /// before the window's first rendered turn (5) have no pixels;
+    /// in-window eliminations keep the faded treatment.
+    ///
+    /// A (both variants, every frame): `Some(5)` paints byte-identically
+    /// to the hand-filtered frame set painted with `None` — the filter
+    /// drops exactly the pre-window snakes and nothing else (roster,
+    /// geometry, and stack painting are unaffected by the parameter).
+    /// The hand filter keeps the turn-8 death, so over-filtering fails
+    /// A; a missed pre-window snake fails A too.
+    /// B (turn 7): `Some(5)` differs from `None` — the pre-window bodies
+    /// paint faded today, so filtering nothing fails B.
+    /// E (turn 8): at `Some(5)`, the frame with the dying snake differs
+    /// from the same frame without it — the in-window death still
+    /// contributes (faded) pixels.
+    #[test]
+    fn game_clip_hides_pre_window_eliminated_snakes() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let frames = late_window_frames();
+            let content = VideoContent::Game(late_window_content());
+            let hand_filtered: Vec<EngineGameFrame> = frames
+                .iter()
+                .map(|f| {
+                    let mut f = f.clone();
+                    f.snakes
+                        .retain(|s| !s.death.as_ref().is_some_and(|d| d.turn <= 5));
+                    f
+                })
+                .collect();
+            for (raw, filtered) in frames.iter().zip(&hand_filtered) {
+                let painted = paint_scene(
+                    variant,
+                    &content,
+                    11,
+                    11,
+                    Scene::Board {
+                        frame: raw,
+                        cleared: false,
+                    },
+                    Some(5),
+                )
+                .unwrap();
+                let filtered_out = paint_scene(
+                    variant,
+                    &content,
+                    11,
+                    11,
+                    Scene::Board {
+                        frame: filtered,
+                        cleared: false,
+                    },
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    painted, filtered_out,
+                    "{variant:?} turn {}: the filter must drop exactly the pre-window snakes",
+                    raw.turn
+                );
+            }
+
+            // B (negative contrast): turn 7 with the filter differs from
+            // turn 7 without it — the pre-window faded bodies vanish.
+            let unfiltered = paint_scene(
+                variant,
+                &content,
+                11,
+                11,
+                Scene::Board {
+                    frame: &frames[2],
+                    cleared: false,
+                },
+                None,
+            )
+            .unwrap();
+            let filtered = paint_scene(
+                variant,
+                &content,
+                11,
+                11,
+                Scene::Board {
+                    frame: &frames[2],
+                    cleared: false,
+                },
+                Some(5),
+            )
+            .unwrap();
+            assert_ne!(
+                filtered, unfiltered,
+                "{variant:?}: the pre-window bodies must vanish from the board"
+            );
+
+            // E (in-window elimination survives): turn 8's frame at
+            // Some(5) differs from the same frame with lost-neurons
+            // removed. (The direct Some/None contrast on this frame
+            // would differ via the pre-window snakes anyway — hence the
+            // snake-removed contrast.)
+            let mut no_lost = frames[3].clone();
+            no_lost.snakes.retain(|s| s.id != "lost-neurons");
+            let with_dying = paint_scene(
+                variant,
+                &content,
+                11,
+                11,
+                Scene::Board {
+                    frame: &frames[3],
+                    cleared: false,
+                },
+                Some(5),
+            )
+            .unwrap();
+            let without_dying = paint_scene(
+                variant,
+                &content,
+                11,
+                11,
+                Scene::Board {
+                    frame: &no_lost,
+                    cleared: false,
+                },
+                Some(5),
+            )
+            .unwrap();
+            assert_ne!(
+                with_dying, without_dying,
+                "{variant:?}: an in-window elimination keeps its faded pixels"
+            );
+        }
+    }
+
+    /// The end card's game URL fits without an ellipsis on BOTH
+    /// variants (the vertical end card had the identical truncation:
+    /// the shared `paint_game_end_card` used the 920 px margin). Line
+    /// oracle through `Line`'s public fields, plus a decoded
+    /// bright-pixel smoke over the URL band.
+    #[test]
+    fn game_clip_end_card_url_fits_without_ellipsis() {
+        let url = "arena.battlesnake.com/games/c984f594-1c4f-4483-a277-55c7bcf498ee";
+        assert_eq!(url.len(), 64, "the game URL is always 64 mono chars");
+
+        // Line oracle: at the end card's new 960 px margin the full URL
+        // fits — the fit_line result equals the full text shaped at the
+        // same style, the 24 px floor is respected, and the rescale
+        // lands at exactly 25.0 px (the replay stack's shipped size).
+        let canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+        let style = TextStyle::new(Font::Mono, 36.0, palette::muted());
+        let line = canvas.fit_line(url, style, 960.0, 24.0);
+        let full = canvas.shape(url, line.style);
+        assert!(
+            (full.width - line.width).abs() < 0.5,
+            "no ellipsis: the line is the full URL ({} vs {})",
+            line.width,
+            full.width
+        );
+        assert!(line.width <= 960.0 + 0.5);
+        assert!(line.style.size >= 24.0, "the floor is respected");
+
+        // The old bug, documented: at the old 920 px margin the 24 px
+        // floor overflows by 1.6 px and fit_line ellipsizes (strictly
+        // narrower than the full text at the same style).
+        let tight = canvas.fit_line(url, style, 920.0, 24.0);
+        let tight_full = canvas.shape(url, tight.style);
+        assert!(
+            (tight_full.width - tight.width).abs() > 0.5,
+            "the old margin ellipsized ({} vs {})",
+            tight.width,
+            tight_full.width
+        );
+
+        // Pixel smoke (decoded, both variants): the URL band paints.
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let frames = game_frames(6);
+            let content = game_content(6);
+            assert_eq!(content.url, url);
+            let plan = FramePlan::short();
+            let spec = fixture_game_spec(variant, content, &frames, plan);
+            let bytes = encode_video(&spec).unwrap();
+            let last = plan.total_frames(frames.len()) as usize - 1;
+            let scenes = decode_samples(&bytes, &[last]);
+            let end_card = &scenes[0];
+            // end_url_y: 750 (square) / 1450 (vertical).
+            let band = match variant {
+                VideoVariant::Square => rect(40, 700, 1040, 780),
+                VideoVariant::Vertical => rect(40, 1400, 1040, 1480),
+            };
+            let bright = bright_pixels(end_card, &band);
+            assert!(
+                bright >= 150,
+                "{variant:?}: the end-card URL band must paint ({bright} bright pixels)"
+            );
+        }
+    }
+
+    /// The roster renders on the replay frames of BOTH variants
+    /// (square: footer band under the shrunk board; vertical: header
+    /// band above the board) and on the intro card, and the out marker
+    /// paints (differential). Container sanity: the short plan over 6
+    /// frames is 21 samples.
+    #[test]
+    fn game_clip_roster_renders_on_replay_and_intro() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let frames = late_window_frames();
+            let content = late_window_content();
+            let plan = FramePlan::short();
+            let spec = fixture_game_spec(variant, content, &frames, plan);
+            let bytes = encode_video(&spec).unwrap();
+            let parsed = parse_mp4(&bytes);
+            assert_eq!(
+                parsed.tracks[0].sample_count, 21,
+                "{variant:?}: 3 + 3 + 5 + 5×2"
+            );
+
+            // Sample indices from the plan (never hand-arithmetic):
+            // the intro first, a mid-replay board frame (index 2), the
+            // end card last.
+            let mid = plan.intro_frames as usize + 2 * plan.board_frame_repeat as usize;
+            let last = plan.total_frames(frames.len()) as usize - 1;
+            let scenes = decode_samples(&bytes, &[0, mid, last]);
+            let (intro, replay, _end_card) = (&scenes[0], &scenes[1], &scenes[2]);
+
+            // Replay bands: square footer (baselines 900–1032), vertical
+            // header (baselines 310–442; the game replay stack paints no
+            // tier line, so nothing else lands in the band).
+            let (band, min) = match variant {
+                VideoVariant::Square => (rect(40, 865, 1040, 1050), 300),
+                VideoVariant::Vertical => (rect(40, 280, 1040, 455), 300),
+            };
+            let bright = bright_pixels(replay, &band);
+            assert!(
+                bright >= min,
+                "{variant:?}: the replay roster band must paint ({bright} bright pixels)"
+            );
+
+            // Intro bands: the roster at intro_tier_y (560 square / 900
+            // vertical), 4 lines at 56 px line height.
+            let (band, min) = match variant {
+                VideoVariant::Square => (rect(40, 525, 1040, 760), 400),
+                VideoVariant::Vertical => (rect(40, 865, 1040, 1090), 400),
+            };
+            let bright = bright_pixels(intro, &band);
+            assert!(
+                bright >= min,
+                "{variant:?}: the intro roster band must paint ({bright} bright pixels)"
+            );
+        }
+
+        // Out-marker differential: the dimming + "out @N" suffix
+        // render — tired-snake's line differs between out: Some(2) and
+        // out: None. Band presence plus this differential is the
+        // CI-level proof; legibility is the post-deploy eyeball.
+        let frames = late_window_frames();
+        let content = VideoContent::Game(late_window_content());
+        let marked = paint_scene(
+            VideoVariant::Square,
+            &content,
+            11,
+            11,
+            Scene::Board {
+                frame: &frames[2],
+                cleared: false,
+            },
+            Some(5),
+        )
+        .unwrap();
+        let mut unmarked_content = late_window_content();
+        for snake in &mut unmarked_content.roster {
+            if snake.name == "tired-snake" {
+                snake.out = None;
+            }
+        }
+        let plain = paint_scene(
+            VideoVariant::Square,
+            &VideoContent::Game(unmarked_content),
+            11,
+            11,
+            Scene::Board {
+                frame: &frames[2],
+                cleared: false,
+            },
+            Some(5),
+        )
+        .unwrap();
+        assert_ne!(marked, plain, "the out marker must render");
+    }
+
+    /// The square game board shrinks to make room for the roster
+    /// footer — a raw `paint_scene` geometry pin (exact bytes, no
+    /// codec, no cell mapping). The board panel's glow (side × 0.62
+    /// centred on the panel) sets the painted extent: the game
+    /// geometry (130, 40, 820) reaches ≈ 1048; the clear/old geometry
+    /// (40, 40, 1000) reaches 1160, clamped to the canvas edge 1079.
+    /// Every row in 100..800 is scanned (single-row sampling is the
+    /// classic false-green); the roster footer (y ≥ 872) stays outside
+    /// the scan. If the panel glow math ever changes, this test and
+    /// the Layout both need a look.
+    #[test]
+    fn game_clip_square_board_shrinks_for_the_roster_footer() {
+        let frames = late_window_frames();
+        let content = VideoContent::Game(late_window_content());
+        let painted = paint_scene(
+            VideoVariant::Square,
+            &content,
+            11,
+            11,
+            Scene::Board {
+                frame: &frames[2],
+                cleared: false,
+            },
+            Some(5),
+        )
+        .unwrap();
+        let blank = Canvas::with_dimensions(1080, 1080).unwrap().into_rgba();
+        assert_eq!(painted.len(), blank.len(), "same 1080×1080 RGBA");
+
+        let w = 1080usize;
+        let mut rightmost = 0usize;
+        for row in 100..800 {
+            let base = row * w * 4;
+            for x in (0..w).rev() {
+                let at = base + x * 4;
+                if painted[at..at + 4] != blank[at..at + 4] {
+                    rightmost = rightmost.max(x);
+                    break;
+                }
+            }
+        }
+        assert!(
+            rightmost < 1060,
+            "the shrunk board's painted extent must end before 1060 ({rightmost})"
+        );
+        assert!(
+            rightmost > 940,
+            "the board panel itself must still paint past 940 ({rightmost})"
+        );
+    }
+
+    /// The Clear-side dispatch guard, byte-exact: a Clear Board scene
+    /// paints through the OLD geometry with the frame verbatim (the
+    /// `None` path of `clip_board_frame` borrows, never filters) —
+    /// equal to a hand-painted reconstruction of the pre-DEV-3052
+    /// Board arm. If the content match arms ever route Clear through
+    /// the game geometry, the bytes differ. (The DEV-2870 decode tests
+    /// are the other half of the guard.)
+    #[test]
+    fn clear_board_scene_bytes_unchanged_by_game_geometry() {
+        let frames = fixture_frames();
+        let content = fixture_content();
+        let painted = paint_scene(
+            VideoVariant::Square,
+            &content,
+            11,
+            11,
+            Scene::Board {
+                frame: &frames[5],
+                cleared: false,
+            },
+            None,
+        )
+        .unwrap();
+        let mut canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+        let art = crate::routes::og::board(11, 11, Some(&frames[5]), true);
+        let layout = VideoVariant::Square.layout();
+        canvas.board(&art, layout.board_x, layout.board_y, layout.board_side);
+        let reconstructed = canvas.into_rgba();
+        assert_eq!(painted, reconstructed);
+    }
+
     /// The render-thread priority proof (moved from clear_videos with
     /// the thread helpers): the dedicated thread runs at nice 19, and the
     /// CALLING thread's nice is unchanged before-vs-after.
@@ -2438,5 +3085,97 @@ mod tests {
     #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
     fn render_sample_game_clip_150_square() {
         write_game_sample(VideoVariant::Square, 150, "sample-game-150-square.mp4");
+    }
+
+    /// DEV-3052's late-window sample: the prod game's shape (four
+    /// snakes, two pre-window eliminations marked out) as a fixture
+    /// render.
+    fn write_late_window_sample(variant: VideoVariant, filename: &str) {
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR")
+            .expect("set ARENA_VIDEO_SAMPLES_DIR to the output directory");
+        let frames = late_window_frames();
+        let spec = fixture_game_spec(variant, late_window_content(), &frames, FramePlan::game());
+        let started = std::time::Instant::now();
+        let bytes = encode_video(&spec).unwrap();
+        // It parses as a faststart MP4 before it lands anywhere.
+        let parsed = parse_mp4(&bytes);
+        assert_eq!(parsed.top_level.first().map(String::as_str), Some("ftyp"));
+        let moov_at = parsed.top_level.iter().position(|b| b == "moov").unwrap();
+        let mdat_at = parsed.top_level.iter().position(|b| b == "mdat").unwrap();
+        assert!(moov_at < mdat_at);
+        let path = std::path::Path::new(&dir).join(filename);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        println!(
+            "{filename}: {} bytes, {} frames, {:?}",
+            bytes.len(),
+            parsed.tracks[0].sample_count,
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual: writes a sample MP4 for review; set ARENA_VIDEO_SAMPLES_DIR and run with --ignored"]
+    fn render_sample_game_clip_late_window_square() {
+        write_late_window_sample(VideoVariant::Square, "sample-game-late-window-square.mp4");
+    }
+
+    /// DEV-3052: the real prod window Corey reviewed (game
+    /// 2f764ee7-…, turns 867-896), rendered locally with the new code
+    /// for the before/after PR frames. Set ARENA_PROD_WINDOW_FRAMES to
+    /// the jsonb_agg dump of the window's turns and
+    /// ARENA_VIDEO_SAMPLES_DIR to the output directory.
+    #[test]
+    #[ignore = "manual: renders the prod window; needs ARENA_PROD_WINDOW_FRAMES + ARENA_VIDEO_SAMPLES_DIR"]
+    fn render_prod_window_samples() {
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR").expect("set ARENA_VIDEO_SAMPLES_DIR");
+        let frames_path =
+            std::env::var("ARENA_PROD_WINDOW_FRAMES").expect("set ARENA_PROD_WINDOW_FRAMES");
+        let raw = std::fs::read_to_string(&frames_path).unwrap();
+        let frames: Vec<EngineGameFrame> =
+            serde_json::from_str(&raw).expect("prod window frames parse");
+        assert_eq!(frames.first().map(|f| f.turn), Some(867));
+        assert_eq!(frames.last().map(|f| f.turn), Some(896));
+        // The prod roster (join order): ZeroEntropy v5.10 alive,
+        // LostNeurons died 896 (in-window), tired-snake died 223,
+        // Shai-Hulud died 176 (both pre-window).
+        let content = GameCardContent {
+            kicker: "TURNS 867-896".into(),
+            title: "Standard".into(),
+            roster: vec![
+                RosterSnake {
+                    name: "ZeroEntropy v5.10".into(),
+                    color: crate::og::canvas::snake_color("#10b981"),
+                    out: None,
+                },
+                RosterSnake {
+                    name: "LostNeurons".into(),
+                    color: crate::og::canvas::snake_color("#1c7ed6"),
+                    out: None,
+                },
+                RosterSnake {
+                    name: "tired-snake".into(),
+                    color: crate::og::canvas::snake_color("#a1e5ff"),
+                    out: Some(223),
+                },
+                RosterSnake {
+                    name: "Shai-Hulud \u{1FAB1}".into(),
+                    color: crate::og::canvas::snake_color("#d0c4b1"),
+                    out: Some(176),
+                },
+            ],
+            url: "arena.battlesnake.com/games/2f764ee7-1247-4d41-b1b5-c121daa20ba0".into(),
+        };
+        for (variant, name) in [
+            (VideoVariant::Square, "prod-window-square.mp4"),
+            (VideoVariant::Vertical, "prod-window-vertical.mp4"),
+        ] {
+            let spec = fixture_game_spec(variant, content.clone(), &frames, FramePlan::game());
+            let bytes = encode_video(&spec).unwrap();
+            let parsed = parse_mp4(&bytes);
+            assert!(parsed.top_level.first().map(String::as_str) == Some("ftyp"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join(name), &bytes).unwrap();
+        }
     }
 }

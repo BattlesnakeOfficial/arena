@@ -680,9 +680,16 @@ mod tests {
         let response = get_file(&app, &token, clip_id).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
 
-        // Seed the rendered row + a known object, then serve.
-        let path =
-            crate::game_clips::game_clip_object_path(game_id, 0, 29, VideoVariant::Square, 1);
+        // Seed the rendered row + a known object, then serve. The row
+        // was created through the API's create() — it lives at the
+        // const's version, so the object goes at the const's path.
+        let path = crate::game_clips::game_clip_object_path(
+            game_id,
+            0,
+            29,
+            VideoVariant::Square,
+            crate::game_clips::GAME_CLIP_RENDER_VERSION,
+        );
         let known: Vec<u8> = vec![0x00, 0x00, 0x00, 0x1f, b'f', b't', b'y', b'p'];
         store.put(&path, known.clone()).await.unwrap();
         sqlx::query(

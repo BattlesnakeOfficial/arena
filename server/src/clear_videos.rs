@@ -820,6 +820,7 @@ async fn render_and_store(
                 board_height,
                 frames: &frames,
                 clear_index,
+                game_clip_first_turn: None,
             };
             crate::video::encode_video(&spec)
         })
