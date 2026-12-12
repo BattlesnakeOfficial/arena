@@ -623,7 +623,11 @@ pub async fn show_leaderboard(
                                 @if let Some(snake) = user_snakes.iter().find(|s| s.battlesnake_id == entry.battlesnake_id) {
                                     div class="mine" {
                                         (snake_avatar(&snake.head, &snake.tail, &snake.color, crate::customizations::challenges::production_registry(), chrono::Utc::now()))
-                                        span class="mname" { (snake.name) }
+                                        @if let Some(entry_id) = entry.leaderboard_entry_id {
+                                            a class="mname" href={"/leaderboards/"(leaderboard_id)"/entries/"(entry_id)} { (snake.name) }
+                                        } @else {
+                                            span class="mname" { (snake.name) }
+                                        }
                                         @if snake.retired_at.is_some() {
                                             span class="badge" { "Retired" }
                                         }
@@ -2780,5 +2784,86 @@ mod cosmetics_route_tests {
             .expect("alligator in catalog")
             .d;
         assert!(body.contains(head_d), "home ladder avatar missing");
+    }
+}
+
+#[cfg(test)]
+mod your_snakes_rail_tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use sqlx::PgPool;
+    use tower::ServiceExt as _;
+    use uuid::Uuid;
+
+    use crate::models::leaderboard;
+    use crate::routes::test_support::signed_session_cookie;
+    use crate::state::AppState;
+
+    /// The signed-in "Your Snakes" rail links each snake with an
+    /// active-season entry to that entry's page (rating trajectory).
+    #[sqlx::test(migrations = "../migrations")]
+    async fn your_snakes_rail_links_to_entry_page(pool: PgPool) {
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username) VALUES ('rail-owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let battlesnake_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url)
+             VALUES ($1, 'Rail Snake', 'http://snake') RETURNING battlesnake_id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let entry_id = leaderboard::get_or_create_entry(&pool, leaderboard_id, battlesnake_id)
+            .await
+            .unwrap()
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+
+        let state = AppState::test_from_pool(pool.clone());
+        let session_id: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session_id)
+        );
+        let app = crate::routes::routes(state)
+            .expect("asset router")
+            .into_router();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/leaderboards/{leaderboard_id}"))
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+
+        let rail = &body[body.find("Your Snakes").expect("rail rendered")..];
+        let link = format!(
+            r#"<a class="mname" href="/leaderboards/{leaderboard_id}/entries/{entry_id}">Rail Snake</a>"#
+        );
+        assert!(rail.contains(&link), "rail snake not linked to its entry");
     }
 }
