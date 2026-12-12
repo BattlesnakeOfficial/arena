@@ -852,7 +852,7 @@ pub async fn show_leaderboard_entry(
 
     // Two series share one y axis: the smoothed ranking score (what the
     // "Rating" stat and rank use) and the raw live rating it averages.
-    let (smoothed_points_str, raw_points_str, grid_y_positions, y_labels, x_labels) =
+    let (smoothed_points_str, raw_points_str, grid_y_positions, y_labels, x_labels, hover_columns) =
         if rating_points.len() >= 2 {
             let scores = || {
                 rating_points
@@ -878,12 +878,17 @@ pub async fn show_leaderboard_entry(
                 last_ts - first_ts
             };
 
+            let xs: Vec<f64> = rating_points
+                .iter()
+                .map(|p| {
+                    40.0 + (p.game_created_at.timestamp() as f64 - first_ts) / ts_range * 560.0
+                })
+                .collect();
             let polyline = |score: fn(&leaderboard::RatingPoint) -> f64| {
                 rating_points
                     .iter()
-                    .map(|p| {
-                        let x = 40.0
-                            + (p.game_created_at.timestamp() as f64 - first_ts) / ts_range * 560.0;
+                    .zip(&xs)
+                    .map(|(p, x)| {
                         let y = 210.0 - (score(p) - y_min) / (y_max - y_min) * 200.0;
                         format!("{x:.0},{y:.0}")
                     })
@@ -892,6 +897,7 @@ pub async fn show_leaderboard_entry(
             };
             let smoothed_points_str = polyline(|p| p.smoothed_score_after);
             let raw_points_str = polyline(|p| p.display_score_after);
+            let hover_columns = trajectory_hover_columns(&rating_points, &xs, window_days);
 
             let grid_count = 4;
             let grid_y: Vec<String> = (0..=grid_count)
@@ -941,9 +947,10 @@ pub async fn show_leaderboard_entry(
                 grid_y,
                 labels,
                 Some(x_labels),
+                hover_columns,
             )
         } else {
-            (String::new(), String::new(), vec![], vec![], None)
+            (String::new(), String::new(), vec![], vec![], None, vec![])
         };
 
     // Recent form: always the 5 most recent games (independent of current page)
@@ -1084,6 +1091,14 @@ pub async fn show_leaderboard_entry(
                                 text class="lbl" x="40" y="230" text-anchor="start" data-local-time=(x.start_iso) data-local-style="short" { (x.start) }
                                 text class="lbl" x="320" y="230" text-anchor="middle" { (x.games) }
                                 text class="lbl" x="600" y="230" text-anchor="end" data-local-time=(x.end_iso) data-local-style="short" { (x.end) }
+                            }
+                            // Last so they sit on top: hovering anywhere in a
+                            // game's column shows when it was played and the
+                            // scores after it.
+                            @for col in &hover_columns {
+                                rect class="hit" x=(col.x) y="10" width=(col.width) height="200" {
+                                    title { (col.title) }
+                                }
                             }
                         }
                         div class="rating-chart-legend" {
@@ -1513,6 +1528,52 @@ struct TrajectoryXLabels {
     games: String,
 }
 
+/// One invisible hover target on the rating chart: a full-height column
+/// around a plotted game, with a native tooltip naming the game's time and
+/// the scores after it.
+struct TrajectoryHoverColumn {
+    x: String,
+    width: String,
+    title: String,
+}
+
+/// Hover columns for the rating chart. Each game's column runs from the
+/// midpoint with its left neighbour to the midpoint with its right one (the
+/// plot edges for the first and last game), so the columns tile the plot
+/// without overlapping. Games played in the same second share a pixel; each
+/// still gets a column, just a zero-width one past the first.
+fn trajectory_hover_columns(
+    points: &[leaderboard::RatingPoint],
+    xs: &[f64],
+    window_days: i32,
+) -> Vec<TrajectoryHoverColumn> {
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let left = if i == 0 {
+                40.0
+            } else {
+                (xs[i - 1] + xs[i]) / 2.0
+            };
+            let right = if i + 1 == xs.len() {
+                600.0
+            } else {
+                (xs[i] + xs[i + 1]) / 2.0
+            };
+            TrajectoryHoverColumn {
+                x: format!("{left:.1}"),
+                width: format!("{:.1}", (right - left).max(0.0)),
+                title: format!(
+                    "{}\n{window_days}-day avg {:.2} · live {:.2}",
+                    local_time::utc_text(p.game_created_at, LocalTimeStyle::Short),
+                    p.smoothed_score_after,
+                    p.display_score_after,
+                ),
+            }
+        })
+        .collect()
+}
 fn fmt_ago(t: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - t).num_seconds().max(0);
     match secs {
@@ -2458,6 +2519,12 @@ mod column_route_tests {
         assert!(chart.contains(">Dec 5 08:15 UTC<"), "{chart}");
         assert!(chart.contains(">Dec 9 14:05 UTC<"), "{chart}");
         assert!(chart.contains(">last 3 games<"), "{chart}");
+        // Every plotted game gets a hover column whose tooltip names when it
+        // was played and the scores after it.
+        assert_eq!(chart.matches(r#"class="hit""#).count(), 3, "{chart}");
+        assert!(chart.contains("<title>Dec 5 08:15 UTC\n"), "{chart}");
+        assert!(chart.contains("<title>Dec 9 14:05 UTC\n"), "{chart}");
+        assert!(chart.contains("· live 27.00</title>"), "{chart}");
     }
 
     /// The trajectory chart draws the smoothed ranking score next to the raw

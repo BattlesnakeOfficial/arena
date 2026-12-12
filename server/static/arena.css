@@ -582,6 +582,8 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-chart-legend .key { display: inline-flex; align-items: center; gap: 6px; }
 .rating-chart-legend .swatch { display: inline-block; width: 16px; height: 2px; background: var(--pink); }
 .rating-chart-legend .swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
+.rating-chart .hit { fill: var(--pink); fill-opacity: 0; }
+.rating-chart .hit:hover { fill-opacity: .15; }
 .rating-chart .lbl { fill: var(--muted); font-family: var(--mono); font-size: 11px; }
 
 /* Leaderboard entry page */
