@@ -86,8 +86,8 @@ fn scoring_guide_content() -> Markup {
                     "estimated skill, and σ (sigma), the uncertainty in that estimate. After "
                     "every game, μ goes up if the snake placed better than the ratings "
                     "predicted and down if it placed worse. The more unexpected the result, "
-                    "the bigger the change. Each game a snake plays also lowers its σ, with "
-                    "the first games lowering it the most."
+                    "the bigger the change. A snake's σ drops as it plays, fastest over its "
+                    "first games, and then levels off."
                 }
                 p {
                     "A new snake on a ladder starts at μ = " (initial_mu) " and σ = "
@@ -351,6 +351,7 @@ mod tests {
             r#"href="/discord""#,
             r#"href="/rankings""#,
             "Weng-Lin",
+            "fastest over its first games, and then levels off",
             "Food column showing food eaten this season",
             "covers the current season only",
             "Rating Trajectory",
@@ -367,6 +368,14 @@ mod tests {
         assert!(
             !html.contains("Arena"),
             "DEV-1751: the product is \"Battlesnake\", never \"Battlesnake Arena\""
+        );
+        // Red-first by inspection: the old copy claimed every game lowers σ,
+        // but a veteran below the τ equilibrium σ grows after a game
+        // (weng_lin.rs test_dynamics_bump_and_audit_for_every_participant),
+        // so both this and the levels-off needle above failed on it.
+        assert!(
+            !html.contains("Each game a snake plays also lowers its σ"),
+            "each game lowering σ is false for veterans below the τ equilibrium"
         );
     }
 
