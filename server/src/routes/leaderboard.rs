@@ -15,6 +15,7 @@ use crate::{
     components::{
         avatar::user_avatar,
         live_refresh::{LiveRefreshConfig, live_page_refresh},
+        local_time::{self, LocalTimeStyle, local_time},
         page_factory::PageFactory,
         snake_avatar::snake_avatar,
         snake_tags::snake_tag_chips,
@@ -921,9 +922,13 @@ pub async fn show_leaderboard_entry(
 
             // The chart only covers the most recent games (the query is
             // capped), so label the x axis with the span it actually shows.
+            let first_at = rating_points.first().unwrap().game_created_at;
+            let last_at = rating_points.last().unwrap().game_created_at;
             let x_labels = TrajectoryXLabels {
-                start: format_chart_time(rating_points.first().unwrap().game_created_at),
-                end: format_chart_time(rating_points.last().unwrap().game_created_at),
+                start: local_time::utc_text(first_at, LocalTimeStyle::Short),
+                start_iso: local_time::iso(first_at),
+                end: local_time::utc_text(last_at, LocalTimeStyle::Short),
+                end_iso: local_time::iso(last_at),
                 games: format!(
                     "last {} games",
                     crate::routes::game::view::comma_separate(rating_points.len() as i64)
@@ -1076,9 +1081,9 @@ pub async fn show_leaderboard_entry(
                                 text class="lbl" x="35" y=(y_pos) text-anchor="end" { (label) }
                             }
                             @if let Some(x) = &x_labels {
-                                text class="lbl" x="40" y="230" text-anchor="start" { (x.start) }
+                                text class="lbl" x="40" y="230" text-anchor="start" data-local-time=(x.start_iso) data-local-style="short" { (x.start) }
                                 text class="lbl" x="320" y="230" text-anchor="middle" { (x.games) }
-                                text class="lbl" x="600" y="230" text-anchor="end" { (x.end) }
+                                text class="lbl" x="600" y="230" text-anchor="end" data-local-time=(x.end_iso) data-local-style="short" { (x.end) }
                             }
                         }
                         div class="rating-chart-legend" {
@@ -1149,7 +1154,7 @@ pub async fn show_leaderboard_entry(
                             tbody {
                                 @for game in &history {
                                     tr {
-                                        td { (game.game_created_at.format("%Y-%m-%d %H:%M")) }
+                                        td { (local_time(game.game_created_at, LocalTimeStyle::DateTime)) }
                                         td {
                                             @if let Some(opps) = opponents_map.get(&game.game_id) {
                                                 @for (j, opp) in opps.iter().enumerate() {
@@ -1500,15 +1505,12 @@ fn season_notice(
 /// X-axis labels for the entry page's rating chart: when its first and last
 /// plotted games were played, and how many games it spans.
 struct TrajectoryXLabels {
+    /// UTC fallback text; `local-time.js` rewrites it from the `_iso` instant.
     start: String,
+    start_iso: String,
     end: String,
+    end_iso: String,
     games: String,
-}
-
-/// Chart axis timestamp, in the same UTC "Dec 9 14:05" style the game
-/// history tables use.
-fn format_chart_time(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.format("%b %-d %H:%M").to_string()
 }
 
 fn fmt_ago(t: chrono::DateTime<chrono::Utc>) -> String {
@@ -2453,8 +2455,8 @@ mod column_route_tests {
             .nth(1)
             .and_then(|rest| rest.split("</svg>").next())
             .expect("rating chart renders");
-        assert!(chart.contains(">Dec 5 08:15<"), "{chart}");
-        assert!(chart.contains(">Dec 9 14:05<"), "{chart}");
+        assert!(chart.contains(">Dec 5 08:15 UTC<"), "{chart}");
+        assert!(chart.contains(">Dec 9 14:05 UTC<"), "{chart}");
         assert!(chart.contains(">last 3 games<"), "{chart}");
     }
 
