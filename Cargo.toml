@@ -77,13 +77,15 @@ opt-level = 3
 
 # DEV-3011 (PR #439 review): test binaries carry full DWARF by default
 # (profile.test inherits dev's debug = 2), and the arena bin's test target
-# is one giant crate — compiling it with full debug info peaked at ~13.4 GB
-# RSS (measured on the dev VM with the same profile CI uses), which does not
-# fit a 16 GB GitHub runner next to the postgres service container: the
-# rust-tests job froze the runner on 4/4 runs for this branch (main and #436
-# squeaked by). Line tables keep `panic!`/backtrace file:line information for
-# failing tests while dropping the type/variable DIEs that dominate rustc's
-# compile-time memory (the same build measured ~7.2 GB at debug = 0;
-# line-tables-only lands well under full DWARF).
+# is one giant crate. With full debug info its rustc peaked at ~13.4 GB RSS
+# on the dev VM, and the rust-tests job froze the 16 GB GitHub runner.
+# line-tables-only was not enough: on 2026-12-11 the CI memory sampler
+# measured that one rustc at 14.7 GB RSS with all 3 GB of runner swap in use,
+# and rust-tests lost its runner on 3 consecutive main attempts. debug = 0
+# only trimmed that to 14.3 GB (the crate's size, not debuginfo, is what
+# costs memory now), so rust-tests.yml also adds 8 GB of swap; the real fix
+# is splitting the crate. debug = 0 is kept for the small win: panic
+# messages keep their file:line (that comes from `Location`, not DWARF), and
+# only RUST_BACKTRACE frames lose source lines, which CI doesn't set.
 [profile.test]
-debug = "line-tables-only"
+debug = 0
