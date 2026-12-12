@@ -40,9 +40,7 @@ pub fn iso(t: DateTime<Utc>) -> String {
 pub fn utc_text(t: DateTime<Utc>, style: LocalTimeStyle) -> String {
     match style {
         LocalTimeStyle::DateTime => t.format("%Y-%m-%d %H:%M UTC").to_string(),
-        LocalTimeStyle::Short | LocalTimeStyle::Split => {
-            t.format("%b %-d %H:%M UTC").to_string()
-        }
+        LocalTimeStyle::Short | LocalTimeStyle::Split => t.format("%b %-d %H:%M UTC").to_string(),
     }
 }
 
@@ -74,8 +72,14 @@ mod tests {
     #[test]
     fn datetime_style_labels_utc_and_carries_the_instant() {
         let html = local_time(at(), LocalTimeStyle::DateTime).into_string();
-        assert!(html.contains(r#"datetime="2026-12-09T14:05:00Z""#), "{html}");
-        assert!(html.contains(r#"data-local-time="2026-12-09T14:05:00Z""#), "{html}");
+        assert!(
+            html.contains(r#"datetime="2026-12-09T14:05:00Z""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-local-time="2026-12-09T14:05:00Z""#),
+            "{html}"
+        );
         assert!(html.contains(r#"data-local-style="datetime""#), "{html}");
         assert!(html.contains(">2026-12-09 14:05 UTC<"), "{html}");
     }
@@ -84,7 +88,10 @@ mod tests {
     fn split_style_keeps_the_stacked_sub_span() {
         let html = local_time(at(), LocalTimeStyle::Split).into_string();
         assert!(html.contains(r#"data-local-style="split""#), "{html}");
-        assert!(html.contains(r#">Dec 9<span class="sub">14:05 UTC</span>"#), "{html}");
+        assert!(
+            html.contains(r#">Dec 9<span class="sub">14:05 UTC</span>"#),
+            "{html}"
+        );
     }
 
     #[test]
