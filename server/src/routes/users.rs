@@ -20,6 +20,7 @@ use crate::{
     },
     routes::auth::OptionalUser,
     routes::pagination::resolve_page,
+    routes::scoring_guide::SCORING_GUIDE_PATH,
     state::AppState,
 };
 
@@ -551,7 +552,11 @@ fn render_global_rankings(
     html! {
         div class="page-head" {
             h1 { "Global rankings" }
-            div class="sub" { "Each player's rating is the sum of their best snake score on every leaderboard, so a leaderboard they're not on counts as 0. The average covers only the leaderboards they play." }
+            div class="sub" {
+                "Each player's rating is the sum of their best snake score on every leaderboard, so a "
+                "leaderboard they're not on counts as 0. The average covers only the leaderboards they play. "
+                a href=(SCORING_GUIDE_PATH) style="color:var(--pink)" { "How scoring works" }
+            }
         }
         @if total == 0 {
             p class="empty" { "No players are ranked yet." }
