@@ -326,6 +326,7 @@ mod tests {
     use crate::models::game_battlesnake::GameBattlesnakeWithDetails;
     use engine_core::GameMode;
     use engine_core::move_response::MoveResult;
+    use rand_chacha::ChaCha8Rng;
     use rules::{Direction, StandardSettings};
 
     /// CYCLE-indexed walk: the same 2x2 square walk engine-core's own tests
@@ -391,14 +392,23 @@ mod tests {
         last_moves: HashMap<String, Direction>,
         snake_contexts: HashMap<String, SnakeContext>,
         snake_ids: Vec<Uuid>,
+        /// The seed's stream, continued past placement into every turn's
+        /// food spawn. With `thread_rng` food, the Snail Mode fixture failed
+        /// ~0.8% of runs (DEV-2862): seed 42's snake 0 leaves the board on
+        /// turn 6, and a random spawn on snake 1's turn-8 square doubles its
+        /// tail, so no pending trail is stored.
+        rng: ChaCha8Rng,
     }
 
     impl LiveRun {
-        /// Start a seeded game (same seed → same board), like engine-core's
-        /// own `play_scripted_game`.
+        /// Start a seeded game, like engine-core's own `play_scripted_game`:
+        /// same seed → same board, same food, same snake IDs, so a scripted
+        /// walk replays identically.
         fn start(mode: GameMode, seed: u64, snake_count: usize) -> (Self, Uuid) {
             let (mut rng, game_id) = engine_core::seeded_game(seed);
-            let snake_ids: Vec<Uuid> = (0..snake_count).map(|_| Uuid::new_v4()).collect();
+            let snake_ids: Vec<Uuid> = (0..snake_count)
+                .map(|i| Uuid::from_u64_pair(seed, i as u64 + 1))
+                .collect();
             let snakes: Vec<engine_core::InitialSnake> = snake_ids
                 .iter()
                 .enumerate()
@@ -417,6 +427,7 @@ mod tests {
                     last_moves: HashMap::new(),
                     snake_contexts: HashMap::new(),
                     snake_ids,
+                    rng,
                 },
                 game_id,
             )
@@ -467,6 +478,7 @@ mod tests {
                 &mut self.food_eaten,
                 &mut self.last_moves,
                 &mut self.snake_contexts,
+                &mut self.rng,
             )
             .expect("valid scripted turn");
         }
@@ -493,7 +505,9 @@ mod tests {
     }
 
     /// For Snail Mode: a fixed monotone direction per snake, center-directed
-    /// on the y axis so the walk has room for the whole test.
+    /// on the y axis. A head on the center row walks Down and only has
+    /// `height / 2` turns of room (seed 42's snake 0 leaves the board on
+    /// turn 6), so a K=8 test may finish with a single live snake.
     fn snail_monotone(run: &LiveRun) -> HashMap<String, Direction> {
         run.engine_game
             .board
@@ -661,6 +675,50 @@ mod tests {
         }
     }
 
+    /// The fixture is a pure function of (mode, seed): two runs driven to K
+    /// hold identical state, food spawns included. Guards DEV-2862, where
+    /// `thread_rng` food made the Snail Mode assertions flake.
+    #[test]
+    fn live_run_replays_identically() {
+        let play = |mode: GameMode, seed: u64| {
+            let (mut run, game_id) =
+                LiveRun::start(mode, seed, if mode == GameMode::Solo { 1 } else { 2 });
+            let monotone = match mode {
+                GameMode::SnailMode => snail_monotone(&run),
+                GameMode::Constrictor => constrictor_monotone(&run),
+                _ => HashMap::new(),
+            };
+            while run.engine_game.board.turn < turns_for(mode) {
+                let results = run.scripted_results(&monotone);
+                run.drive(&results);
+            }
+            (game_id, run)
+        };
+        for (mode, _) in MODES {
+            for seed in [7, 42] {
+                let (first_id, first) = play(mode, seed);
+                let (second_id, second) = play(mode, seed);
+                assert_eq!(first_id, second_id, "{mode:?} seed {seed}: game id");
+                assert_eq!(
+                    first.engine_game, second.engine_game,
+                    "{mode:?} seed {seed}: engine state"
+                );
+                assert_eq!(
+                    first.food_eaten, second.food_eaten,
+                    "{mode:?} seed {seed}: food_eaten"
+                );
+                assert_eq!(
+                    first.last_moves, second.last_moves,
+                    "{mode:?} seed {seed}: last_moves"
+                );
+                assert_eq!(
+                    first.snake_contexts, second.snake_contexts,
+                    "{mode:?} seed {seed}: snake_contexts"
+                );
+            }
+        }
+    }
+
     #[test]
     fn resumed_state_equals_uninterrupted_at_k() {
         for (mode, game_type) in MODES {
@@ -702,7 +760,7 @@ mod tests {
     /// position) — same-turn deaths keep roster order, like the parallel
     /// death list the frames used to carry.
     ///
-    /// Outcome by roster index (LiveRun mints fresh UUIDs per run):
+    /// Outcome by roster index, so the comparison never depends on snake IDs:
     /// placements, deaths as (index, turn, cause), and elimination order,
     /// plus whether the resume actually ran.
     type ConstrictorOutcome = (Vec<(usize, i32)>, Vec<(usize, i32, String)>, Vec<usize>);

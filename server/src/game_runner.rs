@@ -455,6 +455,7 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
             &mut food_eaten,
             &mut last_moves,
             &mut snake_contexts,
+            &mut rand::thread_rng(),
         )?;
 
         // Store the turn frame with latency info and notify subscribers
@@ -686,12 +687,18 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
 /// and record food eaten. Shared by run_game's turn loop and the resume
 /// test fixtures so the "interrupted run" the fixtures build cannot drift
 /// from the real loop.
+///
+/// `rng` drives the turn's food spawn. The live loop passes
+/// `rand::thread_rng()`; test fixtures pass a seeded RNG so a scripted
+/// game replays identically (DEV-2862: an unseeded spawn landing in a
+/// fixture snake's path flaked the resume tests).
 pub(crate) fn apply_turn_results(
     engine_game: &mut crate::engine::EngineGame,
     move_results: &[crate::snake_client::MoveResult],
     food_eaten: &mut HashMap<String, i32>,
     last_moves: &mut HashMap<String, Direction>,
     snake_contexts: &mut HashMap<String, wire::SnakeContext>,
+    rng: &mut impl rand::Rng,
 ) -> cja::Result<()> {
     // Store last moves for timeout fallback on next turn
     for result in move_results {
@@ -721,7 +728,7 @@ pub(crate) fn apply_turn_results(
         .iter()
         .map(|r| (r.snake_id.clone(), r.direction))
         .collect();
-    let fed = crate::engine::advance_turn(engine_game, &moves)?;
+    let fed = engine_core::advance_turn(engine_game, &moves, rng)?;
     for snake_id in fed {
         *food_eaten.entry(snake_id).or_default() += 1;
     }
@@ -2195,6 +2202,7 @@ mod tests {
                 &mut food_eaten,
                 &mut last_moves,
                 &mut snake_contexts,
+                &mut rand::thread_rng(),
             )?;
 
             let frame = game_to_frame(&engine_game, &results, &customizations);

@@ -437,6 +437,7 @@ mod tests {
                 &mut food_eaten,
                 &mut last_moves,
                 &mut snake_contexts,
+                &mut rand::thread_rng(),
             )
             .expect("valid turn");
         };
