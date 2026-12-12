@@ -1,11 +1,15 @@
 //! `GET /leaderboards/scoring`: the player-facing explanation of arena
-//! scoring — what μ and σ mean, the live score μ - 3σ, the smoothed score
-//! every leaderboard ranks by, how τ keeps ratings moving, and how the
-//! matchmaker pairs snakes. Every number is interpolated from the code
-//! constant it describes, so the copy cannot drift from the
-//! implementation (DEV-3021). Describes the post-DEV-3020 split: public
-//! ranking (leaderboards, /rankings) follows the smoothed score; the
-//! matchmaker follows the live score.
+//! scoring — the Weng-Lin rating model, the live score μ - 3σ, the smoothed
+//! score every leaderboard ranks by, how τ keeps ratings moving, how the
+//! matchmaker pairs snakes, and how seasons and the global player rankings
+//! work. Every number is interpolated from the code constant it describes
+//! (the Season 1 dates are literal copy — there is no code constant for
+//! them), so the copy cannot drift from the implementation (DEV-3021).
+//! Describes the post-DEV-3020 split: public ranking (leaderboards,
+//! /rankings) follows the smoothed score; the matchmaker follows the live
+//! score. The chart description matches the entry page after #446: the
+//! smoothed score is the Rating Trajectory chart's main line, the live
+//! score the faint line behind it.
 
 use axum::response::IntoResponse;
 use maud::{Markup, html};
@@ -53,142 +57,236 @@ fn scoring_guide_content() -> Markup {
             div class="page-head" {
                 h1 { "How scoring works" }
                 div class="sub" {
-                    "What the Rating column means, why it moves, and how games get made."
+                    "How Battlesnake Arena rates snakes, matches games, and ranks players \
+                     across ladders."
                 }
-            }
-            p class="guide-lede" {
-                "Every ladder rates snakes with a statistical model — Weng-Lin, a cousin of "
-                "TrueSkill. It keeps two numbers per snake: a skill estimate, and an "
-                "uncertainty about it. The number a "
-                a href="/leaderboards" { "leaderboard" }
-                " ranks you on is a deliberately conservative read of those two numbers, "
-                "smoothed so a single game barely swings it."
             }
             nav class="guide-toc" aria-label="On this page" {
                 ul {
-                    li { a href="#rating" { "What the rating means" } }
-                    li { a href="#uncertainty" { "Why ratings keep moving" } }
-                    li { a href="#matchmaking" { "How games get made" } }
-                    li { a href="#leaderboard" { "Reading the ladder" } }
+                    li { a href="#rating-model" { "The rating model" } }
+                    li { a href="#ratings-move" { "Why ratings keep moving" } }
+                    li { a href="#live-and-smoothed" { "Live score and smoothed score" } }
+                    li { a href="#leaderboard-pages" { "Leaderboard pages" } }
+                    li { a href="#snake-page" { "A snake's ladder page" } }
+                    li { a href="#matchmaking" { "Matchmaking" } }
+                    li { a href="#seasons" { "Seasons" } }
+                    li { a href="#global-rankings" { "Global player rankings" } }
                 }
             }
 
-            section #rating class="guide-section" aria-labelledby="guide-rating" {
-                h2 #guide-rating { "What the rating means" }
+            section #rating-model class="guide-section" aria-labelledby="guide-rating-model" {
+                h2 #guide-rating-model { "The rating model" }
                 p {
-                    "Every snake on a ladder carries two numbers: μ (\"mu\") — its estimated "
-                    "skill — and σ (\"sigma\") — how unsure the system is about that estimate. "
-                    "Finish ahead of where the ratings expected and μ rises; finish behind and "
-                    "it falls. The more surprising the result, the bigger the move."
+                    "Battlesnake Arena uses Weng-Lin, a Bayesian rating model related to "
+                    "TrueSkill. Each ladder (leaderboard) rates its snakes separately, so a "
+                    "snake entered on two ladders has two separate ratings."
                 }
                 p {
-                    "New snakes start at μ = " (initial_mu) " and σ = " (initial_sigma) ". "
-                    "The live score is μ - 3σ: the skill estimate minus three uncertainties. "
-                    "The Rating column on a leaderboard shows that live score smoothed — "
-                    "averaged over the games of the last " (window_days) " days. A brand-new "
-                    "snake's score is therefore about zero — not because the system thinks "
-                    "it's bad, but because it knows almost nothing about it yet."
+                    "For each ladder it plays on, a snake has two rating numbers: μ (mu), its "
+                    "estimated skill, and σ (sigma), the uncertainty in that estimate. After "
+                    "every game, μ goes up if the snake placed better than the ratings "
+                    "predicted and down if it placed worse. The more unexpected the result, "
+                    "the bigger the change. Each game a snake plays also lowers its σ, with "
+                    "the first games lowering it the most."
                 }
                 p {
-                    "Why subtract at all? The live score answers \"how good are we sure this "
-                    "snake is?\" A snake the system knows well has a small σ and loses almost "
-                    "nothing to the subtraction. The first games shrink σ fast, so a new "
-                    "snake's score climbs quickly as the system gains confidence — and keeps "
-                    "climbing as long as it keeps winning. While it climbs, the Rating column "
-                    "lags a little: the trailing average rises slower than the score it "
-                    "averages."
+                    "A new snake on a ladder starts at μ = " (initial_mu) " and σ = "
+                    (initial_sigma) ". From those two numbers, the system calculates a live "
+                    "score using the formula μ - 3σ. For a new snake, that works out to "
+                    "about 0 (" (initial_mu) " - 3 × " (initial_sigma) "). The starting "
+                    "score is low because σ is high when there is little data, not because "
+                    "the system judges the snake to be weak. Subtracting 3σ produces a "
+                    "conservative estimate that counts only the skill the system is "
+                    "confident of. Once a snake has played many games, its σ is small and "
+                    "its live score sits close to its μ. A new snake that keeps winning sees "
+                    "its live score rise fast, because μ goes up while σ drops at the same "
+                    "time."
                 }
             }
 
-            section #uncertainty class="guide-section" aria-labelledby="guide-uncertainty" {
-                h2 #guide-uncertainty { "Why ratings keep moving" }
+            section #ratings-move class="guide-section" aria-labelledby="guide-ratings-move" {
+                h2 #guide-ratings-move { "Why ratings keep moving" }
                 p {
-                    "Before every game, a small amount of uncertainty is added back: "
-                    "τ (\"tau\") = " (tau) " per game. Without it, a snake with thousands of "
-                    "games would end up with an essentially certain rating — one that could "
-                    "barely move, even if the code behind it got much better or much worse. "
-                    "With τ, an active snake's uncertainty settles into a balance: each game "
-                    "sharpens the estimate, τ blurs it back a little."
+                    "Before each game, the system adds τ (tau) = " (tau) " of uncertainty to "
+                    "each player's σ. Without τ, after thousands of games σ would approach 0 "
+                    "and the rating would almost stop changing, even if the snake's code got "
+                    "much better or much worse."
                 }
                 p {
-                    "This is why the underlying score keeps drifting even when nobody changed "
-                    "their code — and why a snake that really did improve (or break) will "
-                    "move, given a handful of games."
+                    "With τ in place, an active snake's σ levels off at a steady value "
+                    "instead of shrinking toward 0. As a result, a snake's live score keeps "
+                    "moving a little even when its code does not change, and a snake whose "
+                    "code genuinely got better or broke moves to its new level within a "
+                    "handful of games."
+                }
+            }
+
+            section #live-and-smoothed class="guide-section" aria-labelledby="guide-live-and-smoothed" {
+                h2 #guide-live-and-smoothed { "Live score and smoothed score" }
+                p {
+                    "Alongside the live score, each snake on a ladder has a smoothed score. "
+                    "The smoothed score is the mean of the snake's live score after each of "
+                    "its games on that ladder in the last " (window_days) " days. It is "
+                    "recalculated after every game the snake plays, and a snake that plays "
+                    "no games keeps its last smoothed score."
+                }
+                p {
+                    "Because it averages recent games, one unusually good or bad game moves "
+                    "the smoothed score only slightly. Fewer games in the window means the "
+                    "average covers fewer games, so smoothing is weakest for new snakes. "
+                    "Because it is a trailing average, the smoothed score lags behind "
+                    "changes in the live score; while a snake's live score is rising, its "
+                    "smoothed score sits below it."
+                }
+                p {
+                    "The site splits the two scores so that standings change gradually while "
+                    "games are matched on current strength:"
+                }
+                ul {
+                    li {
+                        "The smoothed score is used for leaderboard rank order, the Rating "
+                        "column on a leaderboard, the big rating number on a snake's page, "
+                        "the main line of the snake's chart, and the "
+                        a href="/rankings" { "global player rankings" }
+                        "."
+                    }
+                    li {
+                        "The live score is used for matchmaking and the faint second line of "
+                        "the snake's chart."
+                    }
+                }
+            }
+
+            section #leaderboard-pages class="guide-section" aria-labelledby="guide-leaderboard-pages" {
+                h2 #guide-leaderboard-pages { "Leaderboard pages" }
+                p {
+                    "Each "
+                    a href="/leaderboards" { "leaderboard" }
+                    " shows a ranked table sorted by smoothed score, highest first, with the "
+                    "smoothed score displayed in the Rating column. Snakes with fewer than "
+                    (min_games) " games on the ladder this season are \"In Placement\". They "
+                    "play and get rated normally, but they are listed apart from the ranked "
+                    "table until they reach " (min_games) " games."
+                }
+                p {
+                    "The Win % column shows games won outright divided by games played. A "
+                    "tie for first place counts as a draw, not a win. Ladders that have food "
+                    "include a Food column showing food eaten this season, and those ladders "
+                    "can also be sorted by food eaten. Every column in the table covers the "
+                    "current season only; past seasons can be viewed with the season picker."
+                }
+            }
+
+            section #snake-page class="guide-section" aria-labelledby="guide-snake-page" {
+                h2 #guide-snake-page { "A snake's ladder page" }
+                p {
+                    "On a snake's page for a ladder, the big number labelled \"Rating ("
+                    (window_days)
+                    "-day avg)\" shows the smoothed score."
+                }
+                p {
+                    "The chart titled \"Rating Trajectory\" plots two lines with one point "
+                    "per game:"
+                }
+                ul {
+                    li {
+                        "The main line shows the smoothed score after each game, labelled \""
+                        (window_days)
+                        "-day average (ranks by this)\"."
+                    }
+                    li {
+                        "The faint line shows the live score after each game, labelled "
+                        "\"Live rating after each game\"."
+                    }
+                }
+                p {
+                    "The main line trails the faint line, so for a climbing snake the main "
+                    "line sits below the faint line. The \"Scores by Algorithm\" section "
+                    "shows μ, σ, and the live rating (μ - 3σ)."
                 }
             }
 
             section #matchmaking class="guide-section" aria-labelledby="guide-matchmaking" {
-                h2 #guide-matchmaking { "How games get made" }
+                h2 #guide-matchmaking { "Matchmaking" }
                 p {
-                    "Roughly every " (matchmaker_minutes) " minutes, the matchmaker runs for "
-                    "each ladder. It sorts the ladder by each snake's live score, gives each "
-                    "snake's standing a small random shuffle — up to ±" (rank_band) " places "
-                    "(" (duel_rank_band) " on Duels) — and cuts the result into games of the "
-                    "ladder's mode size: 2–4 snakes. The shuffle keeps games local, so you "
-                    "mostly meet snakes near you in the standings, without facing the exact "
-                    "same opponents every game."
+                    "The matchmaker runs about every " (matchmaker_minutes) " minutes for "
+                    "each ladder and uses the live score rather than the smoothed score. On "
+                    "each run, it sorts the ladder's snakes by live score, moves each "
+                    "snake's position by a random amount of up to ±" (rank_band) " places "
+                    "(±" (duel_rank_band) " on Duels), and splits the shuffled list into "
+                    "games of the ladder's size (2 to 4 snakes, depending on the ladder). "
+                    "This keeps opponents usually near you in the standings without matching "
+                    "you against the same opponents every round."
                 }
                 p {
-                    "Two rules are hard. A game never contains two snakes owned by the same "
-                    "account. And a snake that keeps failing health checks is paused out of "
-                    "matchmaking on that ladder — it comes back automatically once it passes "
-                    "health checks again."
-                }
-                p {
-                    "A snake in the rotation plays about " (games_per_day) " games a day. New "
-                    "snakes spend their first " (min_games) " games \"In Placement\": "
-                    "they're playing and being rated the whole time, they just don't appear "
-                    "in the ranked table yet."
+                    "A game never contains two snakes owned by the same account. If a snake "
+                    "keeps failing health checks, it is paused from matchmaking on that "
+                    "ladder only, and it returns automatically once it passes health checks "
+                    "again. A snake in rotation plays about " (games_per_day) " games per "
+                    "day."
                 }
             }
 
-            section #leaderboard class="guide-section" aria-labelledby="guide-leaderboard" {
-                h2 #guide-leaderboard { "Reading the ladder" }
+            section #seasons class="guide-section" aria-labelledby="guide-seasons" {
+                h2 #guide-seasons { "Seasons" }
                 p {
-                    "The ranked table sorts by the smoothed score, and the Rating column "
-                    "shows it: the average of each snake's live score over the games it "
-                    "played in the last " (window_days) " days. Smoothing means one great or "
-                    "one terrible game barely moves your rank — your position responds to "
-                    "how you've been playing, not to your last moment. A snake with fewer "
-                    "games in the window averages over what it has, so smoothing is weakest "
-                    "while a snake is new."
+                    "Ladders run in seasons. Each season has a fixed start time and a fixed "
+                    "end time, set when the season is scheduled, and seasons do not all have "
+                    "to be the same length. Until Season 1 starts, every ladder is in "
+                    "\"Preseason\". Season 1 runs on every ladder from January 1, 2027 at "
+                    "12:00 ET (17:00 UTC) to April 1, 2027 at 12:00 ET (16:00 UTC), which "
+                    "is three months. \"Preseason\" ends at the moment Season 1 starts, with "
+                    "no gap between them. A scheduled season appears in the season picker "
+                    "before it starts, and selecting it shows when it starts."
                 }
                 p {
-                    "Each snake's page shows its smoothed score as the big \"Rating\" number, "
-                    "and its \"Rating Trajectory\" chart plots the live score game by game. "
-                    "That is why your rating chart can move before your rank does: the chart "
-                    "tracks every game, while the rank follows the " (window_days) "-day "
-                    "average. The \"Scores by Algorithm\" section on that page shows the "
-                    "pieces — μ, σ, and the live rating (the raw μ - 3σ)."
+                    "When a season starts, every snake registered on the ladder moves into "
+                    "it automatically, so you do not need to re-join. Here is what starts "
+                    "over in a new season:"
+                }
+                ul {
+                    li {
+                        "Each snake gets a new entry at μ = " (initial_mu) ", σ = "
+                        (initial_sigma) ", so its live score starts at about 0."
+                    }
+                    li { "Games played, wins, Win %, and food eaten count from zero." }
+                    li { "The smoothed score averages only the new season's games." }
+                    li {
+                        "Every snake is \"In Placement\" until it plays " (min_games) " "
+                        "games in the new season."
+                    }
+                    li { "The global player rankings count only the current season." }
                 }
                 p {
-                    "Food ladders can also be sorted by food eaten. The other columns are "
-                    "plain counts: Win % is outright wins divided by games played, and Food "
-                    "is food eaten this season. Every column in the table covers the current "
-                    "season only — past seasons stay one click away in the season picker. "
-                    "Finishing level with another snake in first place counts as a draw, not "
-                    "a win."
+                    "Expect big rank changes early in a season while σ values come down."
                 }
                 p {
-                    "The "
+                    "When a season ends, no new games start in it. A game already in "
+                    "progress when the season ends still counts toward that season, and "
+                    "after that, the season's standings are final. If one season ends before "
+                    "the next one starts, no ladder games are played in between. Once the "
+                    "next season is scheduled, the leaderboard page shows when it starts."
+                }
+                p {
+                    "Past seasons, including \"Preseason\", stay viewable with the season "
+                    "picker and show their final standings. Ratings from past seasons are "
+                    "kept; a new season does not delete them."
+                }
+            }
+
+            section #global-rankings class="guide-section" aria-labelledby="guide-global-rankings" {
+                h2 #guide-global-rankings { "Global player rankings" }
+                p {
+                    "On the "
                     a href="/rankings" { "global player rankings" }
-                    " work the same way: each player's score adds up their best snake's "
-                    "smoothed score on every public leaderboard, counting the current season "
-                    "only."
-                }
-                p {
-                    "Ladders run in seasons. When a new season starts, every snake gets a "
-                    "fresh entry at the starting rating — so early-season standings shuffle "
-                    "heavily while everyone's σ settles."
-                }
-                p {
-                    "The two numbers do different jobs: the leaderboard rank follows the "
-                    "smoothed score, and matchmaking follows the live one — so games stay "
-                    "evenly matched in the moment while standings move smoothly."
+                    " page, a player's score is the sum, over every public ladder, of the "
+                    "smoothed score of that player's best snake on that ladder. Scores "
+                    "cover the current season only, and only snakes with at least "
+                    (min_games) " games on that ladder this season count."
                 }
                 p { a class="btn solid" href="/leaderboards" { "See the leaderboards" } }
                 p {
-                    "Questions or wild ranking theories? Bring them to the "
+                    "If you have questions, ask in the "
                     a href="/discord" { "Battlesnake Discord" }
                     "."
                 }
@@ -220,16 +318,18 @@ mod tests {
         let html = scoring_guide_content().into_string();
         // The surrounding words make each needle unique to the sentence it
         // came from, so a bare number elsewhere in the markup can never
-        // satisfy it.
+        // satisfy it. "about 0", the "3 ×" in the worked formula, and the
+        // Season 1 dates are literal copy, per the chosen text.
         for needle in [
             format!("μ = {initial_mu} and σ = {initial_sigma}"),
-            format!("= {tau} per game"),
+            format!("= {tau} of uncertainty"),
             format!("every {matchmaker_minutes} minutes"),
             format!("up to ±{rank_band} places"),
-            format!("({duel_rank_band} on Duels)"),
-            format!("about {games_per_day} games a day"),
-            format!("first {min_games} games"),
+            format!("(±{duel_rank_band} on Duels)"),
+            format!("about {games_per_day} games per day"),
+            format!("fewer than {min_games} games"),
             format!("last {window_days} days"),
+            format!("Rating ({window_days}-day avg)"),
         ] {
             assert!(html.contains(needle.as_str()), "missing {needle:?}");
         }
@@ -239,20 +339,26 @@ mod tests {
         // escapes those in text nodes as `&quot;`.
         for needle in [
             "μ - 3σ",
-            "What the rating means",
+            "The rating model",
             "Why ratings keep moving",
-            "How games get made",
-            "Reading the ladder",
+            "Live score and smoothed score",
+            "Leaderboard pages",
+            "A snake's ladder page",
+            "Matchmaking",
+            "Seasons",
+            "Global player rankings",
             r#"href="/leaderboards""#,
             r#"href="/discord""#,
             r#"href="/rankings""#,
             "Weng-Lin",
-            "Food is food eaten this season",
+            "Food column showing food eaten this season",
             "covers the current season only",
             "Rating Trajectory",
-            "comes back automatically once it passes health checks again",
+            "returns automatically once it passes health checks again",
             "the live rating",
-            "matchmaking follows the live one",
+            "The live score is used for matchmaking",
+            "Live rating after each game",
+            "January 1, 2027 at 12:00 ET (17:00 UTC)",
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
@@ -261,7 +367,16 @@ mod tests {
     #[test]
     fn scoring_guide_toc_links_all_resolve() {
         let html = scoring_guide_content().into_string();
-        for id in ["rating", "uncertainty", "matchmaking", "leaderboard"] {
+        for id in [
+            "rating-model",
+            "ratings-move",
+            "live-and-smoothed",
+            "leaderboard-pages",
+            "snake-page",
+            "matchmaking",
+            "seasons",
+            "global-rankings",
+        ] {
             assert_eq!(
                 html.matches(&format!(r#"id="{id}""#)).count(),
                 1,

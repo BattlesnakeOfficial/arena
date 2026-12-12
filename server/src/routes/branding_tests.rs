@@ -17,22 +17,28 @@ use crate::state::AppState;
 
 /// Mirrors `git grep -w Arena` (and JS `\b`): case-sensitive, word-boundary.
 /// `_` counts as a word character, so "ArenaStatus" is allowed but a
-/// standalone "Arena" fails.
+/// standalone "Arena" fails. The full platform name "Battlesnake Arena" is
+/// allowed where copy deliberately uses it — first in the DEV-3021 scoring
+/// guide copy Corey chose on 2026-12-12; a standalone "Arena" (the old
+/// product name) is still banned everywhere, on every page.
 fn assert_no_arena(html: &str, path: &str) {
     for (idx, _) in html.match_indices("Arena") {
-        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-        let before = html[..idx].chars().next_back();
-        let after = html[idx + "Arena".len()..].chars().next();
-        if !(is_word(before) || is_word(after)) {
-            // Back off to a char boundary: the page HTML is full of
-            // multi-byte em dashes, and a mid-char slice would panic with
-            // "byte index is not a char boundary" instead of this message.
-            let mut from = idx.saturating_sub(60);
-            while !html.is_char_boundary(from) {
-                from -= 1;
+        if !html[..idx].ends_with("Battlesnake ") {
+            let is_word =
+                |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let before = html[..idx].chars().next_back();
+            let after = html[idx + "Arena".len()..].chars().next();
+            if !(is_word(before) || is_word(after)) {
+                // Back off to a char boundary: the page HTML is full of
+                // multi-byte em dashes, and a mid-char slice would panic with
+                // "byte index is not a char boundary" instead of this message.
+                let mut from = idx.saturating_sub(60);
+                while !html.is_char_boundary(from) {
+                    from -= 1;
+                }
+                let start = html[from..idx].lines().last().unwrap_or("");
+                panic!("{path} renders user-visible \"Arena\": …{start}Arena…");
             }
-            let start = html[from..idx].lines().last().unwrap_or("");
-            panic!("{path} renders user-visible \"Arena\": …{start}Arena…");
         }
     }
 }
