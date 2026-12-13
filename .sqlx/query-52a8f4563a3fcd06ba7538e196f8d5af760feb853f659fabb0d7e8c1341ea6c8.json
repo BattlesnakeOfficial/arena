@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH linked AS (\n            SELECT gb.game_battlesnake_id\n            FROM game_battlesnakes gb\n            WHERE gb.battlesnake_id = $1\n              AND EXISTS (SELECT 1 FROM leaderboard_games lg\n                          WHERE lg.game_id = gb.game_id\n                            AND lg.leaderboard_id = $2)\n            UNION ALL\n            SELECT gb.game_battlesnake_id\n            FROM leaderboard_entries le\n            JOIN game_battlesnakes gb\n              ON gb.leaderboard_entry_id = le.leaderboard_entry_id\n             AND gb.battlesnake_id IS NULL\n            WHERE le.battlesnake_id = $1\n              AND le.leaderboard_id = $2\n              AND EXISTS (SELECT 1 FROM leaderboard_games lg\n                          WHERE lg.game_id = gb.game_id\n                            AND lg.leaderboard_id = $2)\n        )\n        SELECT COUNT(*) AS \"total!\" FROM linked\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "52a8f4563a3fcd06ba7538e196f8d5af760feb853f659fabb0d7e8c1341ea6c8"
+}

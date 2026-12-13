@@ -395,9 +395,94 @@ pub async fn get_game_history_for_battlesnake_in_leaderboard(
     limit: i64,
     offset: i64,
 ) -> cja::Result<Vec<GameHistoryEntry>> {
-    // DEV-3074: stub for the red round; real query lands with the implementation.
-    let _ = (pool, battlesnake_id, leaderboard_id, limit, offset);
-    Ok(Vec::new())
+    let rows = sqlx::query!(
+        r#"
+        WITH linked AS (
+            (SELECT gb.game_battlesnake_id, gb.game_id, gb.placement,
+                    gb.created_at AS linked_at
+             FROM game_battlesnakes gb
+             WHERE gb.battlesnake_id = $1
+               AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                           WHERE lg.game_id = gb.game_id
+                             AND lg.leaderboard_id = $2)
+             ORDER BY gb.created_at DESC, gb.game_battlesnake_id DESC
+             LIMIT $3)
+            UNION ALL
+            SELECT lb.game_battlesnake_id, lb.game_id, lb.placement, lb.linked_at
+            FROM leaderboard_entries le
+            CROSS JOIN LATERAL (
+                SELECT gb.game_battlesnake_id, gb.game_id, gb.placement,
+                       gb.created_at AS linked_at
+                FROM game_battlesnakes gb
+                WHERE gb.leaderboard_entry_id = le.leaderboard_entry_id
+                  AND gb.battlesnake_id IS NULL
+                  AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                              WHERE lg.game_id = gb.game_id
+                                AND lg.leaderboard_id = $2)
+                ORDER BY gb.created_at DESC, gb.game_battlesnake_id DESC
+                LIMIT $3
+            ) lb
+            WHERE le.battlesnake_id = $1
+              AND le.leaderboard_id = $2
+        ), page AS (
+            SELECT * FROM linked
+            ORDER BY linked_at DESC, game_battlesnake_id DESC
+            LIMIT $4 OFFSET $5
+        )
+        SELECT g.game_id, g.board_size, g.game_type, g.status, p.placement,
+               (SELECT COUNT(*) FROM game_battlesnakes gb2
+                WHERE gb2.game_id = p.game_id) AS "snake_count!",
+               winner.name AS "winner_name?", g.created_at
+        FROM page p
+        JOIN games g ON g.game_id = p.game_id
+        LEFT JOIN LATERAL (
+            -- A shared first place is a draw: no winner.
+            SELECT MIN(b.name) AS name
+            FROM game_battlesnakes gb_winner
+            LEFT JOIN leaderboard_entries le_winner
+              ON le_winner.leaderboard_entry_id = gb_winner.leaderboard_entry_id
+            JOIN battlesnakes b
+              ON b.battlesnake_id = COALESCE(gb_winner.battlesnake_id,
+                                            le_winner.battlesnake_id)
+            WHERE gb_winner.game_id = p.game_id AND gb_winner.placement = 1
+            HAVING COUNT(*) = 1
+        ) winner ON TRUE
+        ORDER BY p.linked_at DESC, p.game_battlesnake_id DESC
+        "#,
+        battlesnake_id,
+        leaderboard_id,
+        offset + limit,
+        limit,
+        offset
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch filtered game history for battlesnake")?;
+
+    let entries = rows
+        .into_iter()
+        .map(|row| {
+            let board_size = GameBoardSize::from_str(&row.board_size)
+                .wrap_err_with(|| format!("Invalid board size: {}", row.board_size))?;
+            let game_type = GameType::from_str(&row.game_type)
+                .wrap_err_with(|| format!("Invalid game type: {}", row.game_type))?;
+            let status = GameStatus::from_str(&row.status)
+                .wrap_err_with(|| format!("Invalid game status: {}", row.status))?;
+
+            Ok(GameHistoryEntry {
+                game_id: row.game_id,
+                board_size,
+                game_type,
+                status,
+                placement: row.placement,
+                snake_count: row.snake_count,
+                winner_name: row.winner_name,
+                created_at: row.created_at,
+            })
+        })
+        .collect::<cja::Result<Vec<_>>>()?;
+
+    Ok(entries)
 }
 
 /// Count of profile-history rows in one league (both arms, no paging) —
@@ -411,9 +496,36 @@ pub async fn count_game_history_for_battlesnake_in_leaderboard(
     battlesnake_id: Uuid,
     leaderboard_id: Uuid,
 ) -> cja::Result<i64> {
-    // DEV-3074: stub for the red round; real query lands with the implementation.
-    let _ = (pool, battlesnake_id, leaderboard_id);
-    Ok(0)
+    let total = sqlx::query_scalar!(
+        r#"
+        WITH linked AS (
+            SELECT gb.game_battlesnake_id
+            FROM game_battlesnakes gb
+            WHERE gb.battlesnake_id = $1
+              AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                          WHERE lg.game_id = gb.game_id
+                            AND lg.leaderboard_id = $2)
+            UNION ALL
+            SELECT gb.game_battlesnake_id
+            FROM leaderboard_entries le
+            JOIN game_battlesnakes gb
+              ON gb.leaderboard_entry_id = le.leaderboard_entry_id
+             AND gb.battlesnake_id IS NULL
+            WHERE le.battlesnake_id = $1
+              AND le.leaderboard_id = $2
+              AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                          WHERE lg.game_id = gb.game_id
+                            AND lg.leaderboard_id = $2)
+        )
+        SELECT COUNT(*) AS "total!" FROM linked
+        "#,
+        battlesnake_id,
+        leaderboard_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count filtered game history for battlesnake")?;
+    Ok(total)
 }
 
 #[derive(Debug)]
