@@ -45,9 +45,16 @@ pub fn kind_dir(kind: AssetKind) -> &'static str {
     }
 }
 
+pub fn catalog_dir(kind: AssetKind) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/customizations/catalog_art")
+        .join(kind_dir(kind))
+}
+
 /// Inner markup of a vendored catalog SVG (between the root tags).
 pub fn catalog_inner(kind: AssetKind, slug: &str) -> String {
-    let raw = fixture(&format!("catalog/{}/{slug}.svg", kind_dir(kind)));
+    let raw =
+        std::fs::read(catalog_dir(kind).join(format!("{slug}.svg"))).expect("read catalog SVG");
     let text = String::from_utf8(raw).expect("catalog SVGs are UTF-8");
     let open = text.find("<svg").expect("has <svg");
     let body = open + text[open..].find('>').expect("root tag closes") + 1;

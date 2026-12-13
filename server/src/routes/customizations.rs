@@ -1886,7 +1886,7 @@ mod tests {
         )
         .into_string();
         assert!(!hidden.contains("head: antelope"), "unreleased head leaked");
-        assert!(!hidden.contains("snakes/heads/antelope.svg"));
+        assert!(!hidden.contains("/media/customizations/heads/antelope.svg"));
         assert!(
             hidden.contains("tail: antelope"),
             "the unrewarded tail stays visible"
@@ -1916,7 +1916,7 @@ mod tests {
             !holder_hidden.contains("head: antelope"),
             "unreleased head leaked to a grant holder"
         );
-        assert!(!holder_hidden.contains("snakes/heads/antelope.svg"));
+        assert!(!holder_hidden.contains("/media/customizations/heads/antelope.svg"));
         // The display name "Antelope" belongs to both the hidden head and
         // the visible unrewarded tail; only the tail's card may print it
         // (its title attribute and text node — two occurrences).
@@ -1938,7 +1938,8 @@ mod tests {
         )
         .into_string();
         assert!(shown.contains("head: antelope"));
-        assert!(shown.contains("media.battlesnake.com/snakes/heads/antelope.svg"));
+        assert!(!shown.contains("media.battlesnake.com"));
+        assert!(shown.contains("/media/customizations/heads/antelope.svg"));
         let antelope_card = shown
             .split("head: antelope")
             .next()
@@ -1964,7 +1965,7 @@ mod tests {
         )
         .into_string();
         assert!(!achievements_hidden.contains("head: antelope"));
-        assert!(!achievements_hidden.contains("snakes/heads/antelope.svg"));
+        assert!(!achievements_hidden.contains("/media/customizations/heads/antelope.svg"));
     }
 
     /// DEV-2887: the shared Coming-soon label — exact strings, one per
@@ -2025,7 +2026,7 @@ mod tests {
         assert!(page.contains(&crate::arena_assets::asset_url("achievement-teaser.js")));
         // The no-leak rule, scoped to the teaser section: nothing there
         // names, rules, or depicts the item. (The LIVE ladder's swatches
-        // legitimately carry media.battlesnake.com art URLs, so the
+        // carry live Arena art URLs, so the
         // forbidden-media assertion runs against the teaser section
         // only.) The teaser item's identifiers are also absent from the
         // whole page — nothing else on it names them.
@@ -2037,7 +2038,8 @@ mod tests {
             .next()
             .expect("teaser section end");
         assert!(!teaser_section.contains("<img"));
-        assert!(!teaser_section.contains("media.battlesnake.com"));
+        assert!(!teaser_section.contains("/media/customizations/"));
+        assert!(!page.contains("media.battlesnake.com"));
         for forbidden in [
             "Fixture Antelope",
             "fixture_antelope",
@@ -2171,8 +2173,8 @@ mod tests {
             "Test-only moment fixture rewarding antelope items.",
             "Antelope",
             "antelope",
-            "snakes/heads/antelope.svg",
-            "snakes/tails/antelope.svg",
+            "/media/customizations/heads/antelope.svg",
+            "/media/customizations/tails/antelope.svg",
             "head: antelope",
             "tail: antelope",
             "Moments",
@@ -2245,8 +2247,8 @@ mod tests {
         let section = moments_section(&page);
         assert!(section.contains("Fixture Moment"));
         assert!(section.contains("Test-only moment fixture rewarding antelope items."));
-        assert!(section.contains("snakes/heads/antelope.svg"));
-        assert!(section.contains("snakes/tails/antelope.svg"));
+        assert!(section.contains("/media/customizations/heads/antelope.svg"));
+        assert!(section.contains("/media/customizations/tails/antelope.svg"));
         assert_eq!(
             section
                 .matches("<span class=\"badge ok\">Unlocked</span>")
@@ -2285,11 +2287,11 @@ mod tests {
         let base = tier_slice(section, "15+", Some("20+"));
         let hard = tier_slice(section, "20+", None);
         assert!(base.contains("head: antelope"));
-        assert!(base.contains("snakes/heads/antelope.svg"));
+        assert!(base.contains("/media/customizations/heads/antelope.svg"));
         assert!(base.contains("<span class=\"badge\">Locked</span>"));
         assert!(!base.contains("Unlocked"));
         assert!(hard.contains("tail: antelope"));
-        assert!(hard.contains("snakes/tails/antelope.svg"));
+        assert!(hard.contains("/media/customizations/tails/antelope.svg"));
         assert!(hard.contains("<span class=\"badge\">Locked</span>"));
         assert!(!hard.contains("Unlocked"));
         assert!(!section.contains("/achievements/"));
@@ -2689,7 +2691,7 @@ mod tests {
     /// art path, code line, hyphenated slug, and display name, and to
     /// each not-yet-card-visible set's name, slug, and description, so
     /// the art-path leak checks survive the first moment going live
-    /// (Jan 8), when the blanket art-route needle must drop. The sweep
+    /// (Jan 8). The sweep
     /// runs against BOTH auth states at every instant (DEV-2864): the
     /// signed-in player carries base clears on members still unreleased
     /// at the early instants — a clear must never turn a placeholder or
@@ -2742,9 +2744,8 @@ mod tests {
         // forbidden until Jan 15) — every moment not yet live at `now`,
         // and every SET that is not card-visible (a visible set's
         // name/slug/description are the card's own copy from its
-        // reveal). Once any moment is live or any set card visible the
-        // blanket art-route needle must drop, so the per-item needles
-        // carry the art check instead: every Season 1 item still
+        // reveal). Live ladder swatches share the same route, so check
+        // each item individually. Every Season 1 item still
         // unreleased at `now` (`release > now`) forbids its art path,
         // its `"{kind}: {slug}"` code line, its bare hyphenated slug
         // (moment def slugs are snake_case, so the moment-name needles
@@ -2799,18 +2800,6 @@ mod tests {
                         forbidden.push(season1_display_name(kind, slug).to_string());
                     }
                 }
-            }
-            // The blanket fires only while no moment AND no card-visible
-            // set prints gated art (a released moment's or a fully-live
-            // set's reward swatch does; a visible-but-locked card
-            // prints none — but its sibling Starter card might be fully
-            // live, and fully-live ⊆ card-visible).
-            if !moments.iter().any(|def| def.release.live(now))
-                && !sets
-                    .iter()
-                    .any(|def| set_card_visible(def, challenges, moments, now))
-            {
-                forbidden.push("/media/customizations/".to_string());
             }
             forbidden
         };
@@ -3195,7 +3184,7 @@ mod tests {
             "Fixture season description.",
             "Antelope",
             "head: antelope",
-            "snakes/heads/antelope.svg",
+            "/media/customizations/heads/antelope.svg",
             "cz-set-progress",
             " cleared",
         ] {
@@ -3604,7 +3593,7 @@ mod tests {
         // The reward: the locked silhouette — no art, no code line.
         assert!(card.contains("Finish the set to earn a hidden reward."));
         assert!(!card.contains("head: antelope"));
-        assert!(!card.contains("snakes/heads/antelope.svg"));
+        assert!(!card.contains("/media/customizations/heads/antelope.svg"));
         // Guest count line: "still to come", no cleared count.
         assert!(card.contains("1 still to come"));
         assert!(!card.contains("of 2 cleared"));
@@ -3725,12 +3714,8 @@ mod tests {
             section.find("Fixture Set Member") < section.find("Fixture Set Moment"),
             "members render in registry order"
         );
-        // The reward: display name, media-host art URL (Antelope has no
-        // `image_override` — never a `/media/customizations/` path),
-        // and code line.
         assert!(section.contains("Antelope"));
-        assert!(section.contains("snakes/heads/antelope.svg"));
-        assert!(!section.contains("/media/customizations/heads/antelope.svg"));
+        assert!(section.contains("/media/customizations/heads/antelope.svg"));
         assert!(section.contains("head: antelope"));
         // Set-level badge: grant-based, so Locked without grants (the
         // `cz-step-state` prefix distinguishes it from member badges).
@@ -3785,7 +3770,7 @@ mod tests {
         );
         let tail_section = sets_section(&tail_page);
         assert!(tail_section.contains("tail: antelope"));
-        assert!(tail_section.contains("snakes/tails/antelope.svg"));
+        assert!(tail_section.contains("/media/customizations/tails/antelope.svg"));
     }
 
     /// Multiple seasons coexist: two live sets render independently (in
@@ -4494,7 +4479,7 @@ mod tests {
                 "cz-set",
                 "Antelope",
                 "head: antelope",
-                "snakes/heads/antelope.svg",
+                "/media/customizations/heads/antelope.svg",
             ] {
                 assert!(!page.contains(forbidden), "leaked {forbidden:?}");
             }
@@ -4564,7 +4549,7 @@ mod tests {
         assert!(member_row_html(section, "Fixture Set Member").contains("badge ok\">Unlocked"));
         assert!(member_row_html(section, "Fixture Set Moment").contains("badge\">Locked"));
         assert!(section.contains("head: antelope"));
-        assert!(section.contains("snakes/heads/antelope.svg"));
+        assert!(section.contains("/media/customizations/heads/antelope.svg"));
         assert!(section.contains("cz-step-state badge ok\">Unlocked"));
 
         // Guest: no count line, both member rows Locked, card present.
