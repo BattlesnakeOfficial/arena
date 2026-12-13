@@ -3841,37 +3841,35 @@ mod tests {
         .unwrap()
     }
 
-    fn check_health_row(
-        actual: &[u8],
-        variant: VideoVariant,
-        index: usize,
+    fn draw_expected_health_row(
+        expected: &mut Canvas,
         snake: &RosterSnake,
         reading: Option<i32>,
+        y: f32,
     ) {
-        let y = variant.layout().game_roster_y as usize + 44 * index;
-        let mut expected = Canvas::with_dimensions(1080, y as u32 + 10).unwrap();
         if let Some(value) = reading {
             let color = roster_name_color(snake.color);
             let name =
                 expected.ellipsize(&snake.name, TextStyle::new(Font::Strong, 40., color), 644.);
-            let right = 678. + name.width / 2.;
+            let left = (1080. - 276. - name.width) / 2.;
+            let right = 1080. - left;
             assert!(right <= 1000.);
-            expected.draw(&name, 1080. - right, y as f32);
+            expected.draw(&name, left, y);
             let (font, fill) = match value {
                 0..=15 => (Font::Display, crate::og::canvas::rgb(255, 69, 69)),
                 _ => (Font::Mono, color),
             };
             expected.rect(
-                right - 256.,
-                y as f32 - 20.,
+                left + name.width + 20.,
+                y - 20.,
                 160.,
                 12.,
                 with_alpha(palette::ink(), 0.2),
             );
             if value > 0 {
                 expected.rect(
-                    right - 256.,
-                    y as f32 - 20.,
+                    left + name.width + 20.,
+                    y - 20.,
                     (value * 160) as f32 / 100.,
                     12.,
                     fill,
@@ -3881,24 +3879,61 @@ mod tests {
                 &value.to_string(),
                 TextStyle::new(font, 38., palette::ink()),
             );
-            expected.draw(&digits, right - digits.width, y as f32);
+            expected.draw(&digits, right - digits.width, y);
         } else {
-            draw_game_roster_line(&mut expected, snake, 1080., y as f32, 920., 40., Some(0));
+            draw_game_roster_line(expected, snake, 1080., y, 920., 40., Some(0));
         }
+    }
+
+    fn check_health_rows(
+        actual: &[u8],
+        variant: VideoVariant,
+        game: &GameCardContent,
+        readings: &[Option<i32>],
+    ) {
+        assert_eq!(game.roster.len(), readings.len());
+        let (width, height) = variant.dimensions();
+        let mut expected = Canvas::with_dimensions(width, height).unwrap();
+        let layout = variant.layout();
+        // The panel glow extends into the roster, including behind translucent
+        // tracks and glyph edges. Timed deaths use a smaller square panel.
+        let timed = game
+            .roster
+            .iter()
+            .any(|s| s.death.as_ref().is_some_and(|d| d.frame_index.is_some()));
+        let (x, y, side) = if variant == VideoVariant::Square && timed {
+            (160., 100., 760.)
+        } else {
+            (
+                layout.game_board_x,
+                layout.game_board_y,
+                layout.game_board_side,
+            )
+        };
+        expected.panel(x, y, side).unwrap();
+
+        let top = layout.game_roster_y as usize - 34;
+        for (index, (snake, &reading)) in game.roster.iter().zip(readings).enumerate() {
+            let baseline = layout.game_roster_y + 44. * index as f32;
+            draw_expected_health_row(&mut expected, snake, reading, baseline);
+        }
+        // The fifth (ellipsis) row ends just beyond the square canvas.
+        let bottom = (top + 44 * readings.len()).min(height as usize);
+        let stride = width as usize * 4;
+        let band = top * stride..bottom * stride;
         let reference = expected.into_rgba();
-        let stride = 1080 * 4;
-        for line in 2..41 {
-            let start = (y - 34 + line) * stride;
-            if let Some(byte) = actual[start..start + stride]
-                .iter()
-                .zip(&reference[start..start + stride])
-                .position(|(a, b)| a != b)
-            {
-                panic!(
-                    "{variant:?} row {index} expected {reading:?}, mismatch at x={} line={line}",
-                    byte / 4
-                );
-            }
+        if let Some(byte) = actual[band.clone()]
+            .iter()
+            .zip(&reference[band])
+            .position(|(a, b)| a != b)
+        {
+            let row = byte / stride / 44;
+            panic!(
+                "{variant:?} row {row} expected {:?}, mismatch at x={} y={}",
+                readings[row],
+                byte % stride / 4,
+                top + byte / stride
+            );
         }
     }
 
@@ -3917,14 +3952,12 @@ mod tests {
             for health in [16, 15, 1, 0, -1, 101, 100] {
                 frames[0].snakes[1].health = health;
                 let image = health_scene(variant, &game, &frames[0], 0, 0);
-                check_health_row(
+                check_health_rows(
                     &image,
                     variant,
-                    0,
-                    &game.roster[0],
-                    Some(health.clamp(0, 100)),
+                    &game,
+                    &[Some(health.clamp(0, 100)), Some(50)],
                 );
-                check_health_row(&image, variant, 1, &game.roster[1], Some(50));
                 assert!(original[..row.start] == image[..row.start]);
                 assert!(original[row.end..] == image[row.end..]);
                 assert_eq!(original[row.clone()] == image[row.clone()], health >= 100);
@@ -3949,25 +3982,25 @@ mod tests {
             frame_index: Some(3),
         });
         let mut frames = late_window_frames();
+        // Turn 7 already carries turn 8's death. clip_board_frame must clear
+        // that future death so the meter stays visible through sample 23.
         frames[2].snakes[1].death = frames[3].snakes[1].death.clone();
         frames[2].snakes[1].health = 1;
         for variant in [VideoVariant::Square, VideoVariant::Vertical] {
             for sample in [23, 24, 31, 40] {
                 let image = health_scene(variant, &game, &frames[sample as usize / 8], sample, 5);
-                check_health_row(
+                check_health_rows(
                     &image,
                     variant,
-                    1,
-                    &game.roster[1],
-                    (sample < 24).then_some(1),
+                    &game,
+                    &[Some(100), (sample < 24).then_some(1), None, None],
                 );
-                for i in 2..4 {
-                    check_health_row(&image, variant, i, &game.roster[i], None);
-                }
             }
+            // With no roster death for LostNeurons, only the retained body's
+            // death in the frame can suppress its meter. The name stays.
             let untimed = late_window_content();
             let image = health_scene(variant, &untimed, &frames[3], 24, 5);
-            check_health_row(&image, variant, 1, &untimed.roster[1], None);
+            check_health_rows(&image, variant, &untimed, &[Some(100), None, None, None]);
         }
     }
 
@@ -3980,8 +4013,7 @@ mod tests {
             game.roster[1].id = id;
             for variant in [VideoVariant::Square, VideoVariant::Vertical] {
                 let image = health_scene(variant, &game, &frame, 0, 0);
-                check_health_row(&image, variant, 0, &game.roster[0], Some(100));
-                check_health_row(&image, variant, 1, &game.roster[1], None);
+                check_health_rows(&image, variant, &game, &[Some(100), None]);
             }
         }
         game.roster.resize(4, game.roster[1].clone());
@@ -3992,7 +4024,12 @@ mod tests {
             death: None,
         });
         let image = health_scene(VideoVariant::Square, &game, &frame, 0, 0);
-        check_health_row(&image, VideoVariant::Square, 4, &game.roster[4], None);
+        check_health_rows(
+            &image,
+            VideoVariant::Square,
+            &game,
+            &[Some(100), None, None, None, None],
+        );
     }
 
     /// The roster renders on the replay frames of BOTH variants
