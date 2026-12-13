@@ -332,9 +332,11 @@ fn snakes_section() -> Markup {
                         ("engine_region", "\"us-west1\" (default) | \"us-east4\" | \"europe-west4\"", "Region games run in"),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"name\":\"my-snake\",\"url\":\"https://my-snake.example\",\"is_public\":true}' \
-                         https://arena.battlesnake.com/api/snakes",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"name":"my-snake","url":"https://my-snake.example","is_public":true}' \
+    https://arena.battlesnake.com/api/snakes"#,
                         "// 201 — the created snake object, same shape as GET /api/snakes",
                     ))
                     p class="guide-muted" { "Errors: " code { "400" } " name/URL validation, " code { "403" } " email unverified, " code { "409" } " you already have a snake with that name." }
@@ -390,8 +392,11 @@ fn snakes_section() -> Markup {
                     ]))
                     p class="guide-muted" { "All fields optional; only provided fields change. An empty body needs " code { "snake.edit" } "." }
                     (example(
-                        "curl -s -X PUT -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"is_public\":false}' https://arena.battlesnake.com/api/snakes/9b2f6c1e-...",
+                        r#"curl -s -X PUT \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"is_public":false}' \
+    https://arena.battlesnake.com/api/snakes/9b2f6c1e-..."#,
                         "// 200 — the updated snake object",
                     ))
                     p class="guide-muted" { "Errors: " code { "400" } ", " code { "404" } ", " code { "409" } " (name taken)." }
@@ -411,8 +416,8 @@ fn snakes_section() -> Markup {
                         "). Empty body; responds " code { "204 No Content" } "."
                     }
                     (example(
-                        "curl -s -X PUT -H \"Authorization: Bearer $HOSTING_APP_TOKEN\" \
-                         https://arena.battlesnake.com/api/snakes/9b2f6c1e-.../hosting",
+                        r#"curl -s -X PUT -H "Authorization: Bearer $HOSTING_APP_TOKEN" \
+    https://arena.battlesnake.com/api/snakes/9b2f6c1e-.../hosting"#,
                         "204 No Content (empty body)",
                     ))
                     p class="guide-muted" { "Errors: " code { "409" } " if the snake is already hosted by another provider, or its URL changed since the request (retry)." }
@@ -465,8 +470,11 @@ fn games_section() -> Markup {
                         ("game_type", "\"standard\" (default) | \"royale\" | \"constrictor\" | \"snail\" | \"solo\"", "Game rules"),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"snakes\":[\"9b2f6c1e-...\",\"7c1e0a2b-...\"]}' https://arena.battlesnake.com/api/games",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"snakes":["9b2f6c1e-...","7c1e0a2b-..."]}' \
+    https://arena.battlesnake.com/api/games"#,
                         r#"{
   "id": "2f764ee7-1247-4d41-b1b5-c121daa20ba0",
   "status": "waiting"
@@ -482,10 +490,10 @@ fn games_section() -> Markup {
                 Some("games.read"),
                 html! {
                     p {
-                        "Lists the games your snakes played — this is the
-                         endpoint for \"which games did I play?\". There is no
-                         pagination yet; use " code { "limit" } " and a recent
-                        -first order."
+                        "Lists the games your snakes played, newest first: this is
+                         the endpoint for \"which games did I play?\". There is no
+                         pagination yet; use " code { "limit" } " to cap how
+                         many come back."
                     }
                     (params_table(&[
                         ("snake_id", "snake UUID", "Filter to games one of your snakes (or any public snake) played"),
@@ -560,8 +568,11 @@ fn games_section() -> Markup {
                         ("game_ids", "array of game UUIDs, max 500", "Which games to check"),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"game_ids\":[\"2f764ee7-...\"]}' https://arena.battlesnake.com/api/games/status",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"game_ids":["2f764ee7-..."]}' \
+    https://arena.battlesnake.com/api/games/status"#,
                         r#"[
   {
     "id": "2f764ee7-1247-4d41-b1b5-c121daa20ba0",
@@ -709,8 +720,11 @@ fn challenges_section() -> Markup {
                         ("tier", "\"base\" (default) | \"hard\"", "Difficulty tier"),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"snake\":\"9b2f6c1e-...\"}' https://arena.battlesnake.com/api/challenges/<slug>/start",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"snake":"9b2f6c1e-..."}' \
+    https://arena.battlesnake.com/api/challenges/<slug>/start"#,
                         r#"{
   "id": "2f764ee7-1247-4d41-b1b5-c121daa20ba0",
   "status": "waiting",
@@ -815,8 +829,11 @@ fn leaderboards_section() -> Markup {
                         ("invite_code", "optional", "Required to join a private leaderboard you're not a member of"),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"battlesnake_id\":\"9b2f6c1e-...\"}' https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"battlesnake_id":"9b2f6c1e-..."}' \
+    https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries"#,
                         r#"{
   "leaderboard_entry_id": "e4f9a7b2-0000-4a2b-8b9c-1e2f3a4b5c6d",
   "battlesnake_id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
@@ -841,8 +858,8 @@ fn leaderboards_section() -> Markup {
                         code { "204 No Content" } "."
                     }
                     (example(
-                        "curl -s -X DELETE -H \"Authorization: Bearer $TOKEN\" \
-                         https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries/9b2f6c1e-...",
+                        r#"curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+    https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries/9b2f6c1e-..."#,
                         "204 No Content (empty body)",
                     ))
                     p class="guide-muted" { "Errors: " code { "404" } " if not registered." }
@@ -874,9 +891,11 @@ fn tokens_section() -> Markup {
                         ("snake_ids", "array of your snake UUIDs", "Required when \"selected\", must be empty when \"all\""),
                     ]))
                     (example(
-                        "curl -s -X POST -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" \
-                         -d '{\"name\":\"CI\",\"permissions\":[\"games.read\",\"snakes.read\"],\"snake_access\":\"all\"}' \
-                         https://arena.battlesnake.com/api/tokens",
+                        r#"curl -s -X POST \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"name":"CI","permissions":["games.read","snakes.read"],"snake_access":"all"}' \
+    https://arena.battlesnake.com/api/tokens"#,
                         r#"{
   "id": "a5b6c7d8-0000-4a2b-8b9c-1e2f3a4b5c6d",
   "name": "CI",

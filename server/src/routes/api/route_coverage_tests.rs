@@ -488,7 +488,7 @@ fn router_api_routes() -> Vec<(&'static str, &'static str)> {
 /// `api_routes` builder in `routes.rs` — new routes fail here until added.
 #[test]
 fn table_covers_every_route_in_the_router() {
-    let router_routes = router_api_routes();
+    let mut router_routes = router_api_routes();
 
     let mut table_routes: Vec<(&str, &str)> =
         routes().iter().map(|row| (row.method, row.route)).collect();
