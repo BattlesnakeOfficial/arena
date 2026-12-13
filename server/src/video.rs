@@ -20,7 +20,7 @@
 use color_eyre::eyre::{Context as _, bail, eyre};
 
 use crate::engine_models::EngineGameFrame;
-use crate::og::canvas::{Canvas, palette, with_alpha};
+use crate::og::canvas::{Canvas, palette, snake_color, with_alpha};
 use crate::og::text::{Font, TextStyle};
 
 /// Video frame rate — every target platform's happy number.
@@ -605,12 +605,159 @@ fn clip_board_frame<'a>(
     std::borrow::Cow::Owned(filtered)
 }
 
+// ---------------------------------------------------------------------------
+// DEV-3066: distinguishable snake colours
+// ---------------------------------------------------------------------------
+
+/// Two snakes closer than this (CIE76 ΔE) read as the same colour on
+/// the board and the cards. Calibration: the observed failure pair
+/// (#1f6feb / #0066cc) is ΔE 13.1; the closest acceptable pair in the
+/// reference game 2f764ee7 (#a1e5ff / #d0c4b1) is ΔE 35.2. 20 splits
+/// them with ≥1.5× margin on both sides.
+const NEAR_DUPLICATE_DELTA_E: f32 = 20.0;
+
+/// How far a dark snake's roster name is blended toward ink, as a
+/// fraction. 0.65 lands the worst case (pure black) at 6.75:1 against
+/// paper — above the 4.5:1 target with margin.
+const DARK_NAME_TINT: f32 = 0.65;
+
+/// Replacements for near-duplicate snake colours (DEV-3066): fixed,
+/// high-saturation, never dark, ≥4.5:1 against the card, pairwise
+/// ≥ `FALLBACK_MIN_SPACING` (30) CIE76 ΔE apart — deliberately ABOVE
+/// the 20 trigger, so two fallback picks can never be near-duplicates
+/// of each other — and never near the board's food colour
+/// `palette::food()` (measured min ΔE 48.8), so a replaced snake
+/// never reads as a food cell. `FALLBACK_MIN_SPACING` (a test-local
+/// const) pins both properties; do not "harmonize" the two numbers.
+/// Order is the deterministic tie-break priority.
+const FALLBACK_PALETTE_HEX: [&str; 8] = [
+    "#FFD43B", "#FD7E14", "#63E6BE", "#E599F7", "#9775FA", "#4DABF7", "#15AABF", "#37B24D",
+];
+
+/// sRGB (tiny_skia's gamma-encoded f32 components) → CIE Lab, D65.
+/// The standard conversion: linearise, the sRGB D65 matrix, then
+/// f(t) = t^(1/3) above (6/29)³ else the linear tail.
+fn srgb_to_lab(color: tiny_skia::Color) -> (f32, f32, f32) {
+    let linear = |c: f32| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let r = linear(color.red());
+    let g = linear(color.green());
+    let b = linear(color.blue());
+    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+    let y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
+    let z = 0.0193339 * r + 0.119192 * g + 0.9503041 * b;
+    let xn = 0.95047;
+    let yn = 1.0;
+    let zn = 1.08883;
+    // (6/29)³ and 3·(6/29)² — the CIE Lab knee. The f32 suffix pins
+    // the powi receivers (a bare 6.0/29.0 is an ambiguous float).
+    let eps = (6.0f32 / 29.0).powi(3);
+    let kappa = 3.0 * (6.0f32 / 29.0).powi(2);
+    let f = |t: f32| {
+        if t > eps {
+            t.powf(1.0 / 3.0)
+        } else {
+            t / kappa + 4.0 / 29.0
+        }
+    };
+    let fx = f(x / xn);
+    let fy = f(y / yn);
+    let fz = f(z / zn);
+    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+}
+
+/// CIE76 colour difference: Euclidean distance in Lab.
+fn delta_e(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
+    let (l1, a1, b1) = srgb_to_lab(a);
+    let (l2, a2, b2) = srgb_to_lab(b);
+    ((l2 - l1).powi(2) + (a2 - a1).powi(2) + (b2 - b1).powi(2)).sqrt()
+}
+
+/// Resolve one clip's snake colours (DEV-3066), in roster order: the
+/// first snake always keeps its colour; a later snake within
+/// [`NEAR_DUPLICATE_DELTA_E`] of any earlier RESOLVED colour is
+/// replaced by the fallback entry with the largest minimum ΔE to all
+/// OTHER snakes (earlier resolved + later original colours; ties break
+/// to the earliest palette entry). Deterministic and pure — resolved
+/// once per clip by `game_clips::resolve_clip_colors` and applied
+/// everywhere (board body/head/tail, death fade, intro roster, replay
+/// roster), keyed by frame snake id. Game clips only; clear videos
+/// never call this.
+pub(crate) fn video_snake_colors(colors: &[tiny_skia::Color]) -> Vec<tiny_skia::Color> {
+    let mut resolved: Vec<tiny_skia::Color> = Vec::with_capacity(colors.len());
+    for (i, &color) in colors.iter().enumerate() {
+        // The first snake always keeps its colour.
+        if i == 0 {
+            resolved.push(color);
+            continue;
+        }
+        // Near-duplicate: within the threshold of any earlier
+        // RESOLVED colour (a fallback already handed out counts — an
+        // exact repeat of it has ΔE 0).
+        let near_duplicate = resolved[..i]
+            .iter()
+            .any(|&earlier| delta_e(earlier, color) < NEAR_DUPLICATE_DELTA_E);
+        if !near_duplicate {
+            resolved.push(color);
+            continue;
+        }
+        // The replacement: the fallback entry with the largest minimum
+        // ΔE to all OTHER snakes — earlier resolved + later ORIGINAL
+        // colours. `>`-strict so ties break to the earliest entry, and
+        // a fallback already handed out (min distance 0) never wins.
+        let mut best = None;
+        let mut best_min = f32::NEG_INFINITY;
+        for hex in FALLBACK_PALETTE_HEX {
+            let candidate = snake_color(hex);
+            let mut min = f32::INFINITY;
+            for &other in resolved[..i].iter().chain(colors[i + 1..].iter()) {
+                min = min.min(delta_e(candidate, other));
+            }
+            if best.is_none() || min > best_min {
+                best = Some(candidate);
+                best_min = min;
+            }
+        }
+        resolved.push(best.expect("the fallback palette is non-empty"));
+    }
+    resolved
+}
+
+/// The colour a roster line draws a snake's NAME in (DEV-3066): the
+/// snake's own colour, unless [`crate::og::board::is_dark`] — a dark
+/// name on the near-black card is unreadable (~1.2:1) — in which case
+/// the colour blended [`DARK_NAME_TINT`] toward ink (worst case 6.75:1
+/// vs paper). Non-dark colours pass through untouched. DEV-3053's
+/// callout and winner text should draw names through this too.
+pub(crate) fn roster_name_color(color: tiny_skia::Color) -> tiny_skia::Color {
+    if !crate::og::board::is_dark(color) {
+        return color;
+    }
+    let c = color.to_color_u8();
+    let ink = palette::ink().to_color_u8();
+    let blend = |c: u8, ink: u8| {
+        (f32::from(c) + (f32::from(ink) - f32::from(c)) * DARK_NAME_TINT).round() as u8
+    };
+    crate::og::canvas::rgb(
+        blend(c.red(), ink.red()),
+        blend(c.green(), ink.green()),
+        blend(c.blue(), ink.blue()),
+    )
+}
+
 /// One roster line (DEV-3052): the snake's name in its own colour —
-/// dimmed to 45% when it was already out when the window started —
-/// plus a muted "· out @{turn}" suffix for those snakes. Name and
-/// suffix are shaped separately so each keeps its own colour; the
-/// pair is centred as one line; the NAME ellipsizes first if the pair
-/// overflows `margin` (the turn number never drops).
+/// lightened first when the colour is dark (DEV-3066: a dark name on
+/// the near-black card is unreadable at ~1.2:1) — dimmed to 45% when
+/// it was already out when the window started — plus a muted "·
+/// out @{turn}" suffix for those snakes. Name and suffix are shaped
+/// separately so each keeps its own colour; the pair is centred as one
+/// line; the NAME ellipsizes first if the pair overflows `margin`
+/// (the turn number never drops).
 fn draw_game_roster_line(
     canvas: &mut Canvas,
     snake: &RosterSnake,
@@ -619,10 +766,14 @@ fn draw_game_roster_line(
     margin: f32,
     size: f32,
 ) {
+    // DEV-3066: a dark snake's name is unreadable on the near-black card
+    // (~1.2:1) — draw it in a lightened tint of its colour; the out-dim
+    // still applies on top of the tint.
+    let name_color = roster_name_color(snake.color);
     let color = if snake.out.is_some() {
-        with_alpha(snake.color, 0.45)
+        with_alpha(name_color, 0.45)
     } else {
-        snake.color
+        name_color
     };
     let name_style = TextStyle::new(Font::Strong, size, color);
     let Some(turn) = snake.out else {
@@ -2944,6 +3095,252 @@ mod tests {
         assert!(
             rightmost > 940,
             "the board panel itself must still paint past 940 ({rightmost})"
+        );
+    }
+
+    // ---- DEV-3066: distinguishable snake colours ----
+
+    /// WCAG relative luminance: the same sRGB linearisation
+    /// `srgb_to_lab` uses, over the gamma-encoded f32 components.
+    fn wcag_luminance(color: tiny_skia::Color) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.red())
+            + 0.7152 * linear(color.green())
+            + 0.0722 * linear(color.blue())
+    }
+
+    /// WCAG contrast ratio: (max + 0.05) / (min + 0.05).
+    fn wcag_contrast(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
+        let (la, lb) = (wcag_luminance(a), wcag_luminance(b));
+        let (max, min) = (la.max(lb), la.min(lb));
+        (max + 0.05) / (min + 0.05)
+    }
+
+    #[test]
+    fn cie76_matches_the_calibration_pairs() {
+        // Pins the Lab conversion against the measured calibration:
+        // a wrong matrix or threshold semantics fails HERE, not in
+        // the resolver tests.
+        let cases = [
+            ("#1f6feb", "#0066cc", 13.1),
+            ("#a1e5ff", "#d0c4b1", 35.2),
+            ("#10b981", "#1c7ed6", 92.0),
+            ("#1c7ed6", "#a1e5ff", 52.7),
+        ];
+        for (a, b, expected) in cases {
+            let got = delta_e(
+                crate::og::canvas::snake_color(a),
+                crate::og::canvas::snake_color(b),
+            );
+            assert!(
+                (got - expected).abs() <= 0.5,
+                "delta_e({a}, {b}) = {got}, expected ≈ {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn video_snake_colors_splits_the_prod_duel_blues() {
+        let input = [
+            crate::og::canvas::snake_color("#1f6feb"),
+            crate::og::canvas::snake_color("#0066cc"),
+        ];
+        let out = video_snake_colors(&input);
+        assert_eq!(out[0], input[0]);
+        assert_ne!(out[1], input[1]);
+        assert!(
+            delta_e(out[0], out[1]) >= NEAR_DUPLICATE_DELTA_E,
+            "the split pair must be at or above the threshold ({})",
+            delta_e(out[0], out[1])
+        );
+    }
+
+    #[test]
+    fn video_snake_colors_keeps_the_reference_quartet() {
+        // The 2f764ee7 reference game's four colours — the closest
+        // pair (#a1e5ff/#d0c4b1) is ΔE 35.2, comfortably above the
+        // threshold; none of them should change.
+        let input: Vec<_> = ["#10b981", "#1c7ed6", "#a1e5ff", "#d0c4b1"]
+            .iter()
+            .map(|h| crate::og::canvas::snake_color(h))
+            .collect();
+        assert_eq!(video_snake_colors(&input), input);
+    }
+
+    #[test]
+    fn video_snake_colors_is_deterministic_and_keeps_the_first_snake() {
+        let duel: Vec<_> = ["#1f6feb", "#0066cc"]
+            .iter()
+            .map(|h| crate::og::canvas::snake_color(h))
+            .collect();
+        let four_blues: Vec<_> = ["#1f6feb", "#0066cc", "#274ecc", "#0b5fce"]
+            .iter()
+            .map(|h| crate::og::canvas::snake_color(h))
+            .collect();
+        for input in [duel.clone(), four_blues.clone()] {
+            assert_eq!(video_snake_colors(&input), video_snake_colors(&input));
+            assert_eq!(video_snake_colors(&input)[0], input[0]);
+        }
+        // Four near-duplicate blues resolve to four distinct colours:
+        // every pairwise distance at or above the threshold.
+        let out = video_snake_colors(&four_blues);
+        for (i, &a) in out.iter().enumerate() {
+            for (j, &b) in out.iter().enumerate().skip(i + 1) {
+                assert!(
+                    delta_e(a, b) >= NEAR_DUPLICATE_DELTA_E,
+                    "pair {i}/{j} below the threshold"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn video_snake_colors_replaces_exact_duplicates() {
+        let input = [
+            crate::og::canvas::snake_color("#ff0000"),
+            crate::og::canvas::snake_color("#ff0000"),
+        ];
+        let out = video_snake_colors(&input);
+        assert_eq!(out[0], input[0]);
+        assert_ne!(out[1], input[1]);
+        assert!(delta_e(out[0], out[1]) >= NEAR_DUPLICATE_DELTA_E);
+    }
+
+    #[test]
+    fn video_snake_colors_handles_empty_and_single_snakes() {
+        assert!(video_snake_colors(&[]).is_empty());
+        let single = [crate::og::canvas::snake_color("#25272b")];
+        assert_eq!(video_snake_colors(&single), single.to_vec());
+    }
+
+    #[test]
+    fn fallback_palette_is_vivid_spread_and_readable() {
+        // Deliberately ABOVE the 20 trigger threshold (see
+        // FALLBACK_PALETTE_HEX's doc): two fallback-replaced snakes can
+        // never be near-duplicates of each other, and no fallback ever
+        // lands near the board's food colour.
+        const FALLBACK_MIN_SPACING: f32 = 30.0;
+        for hex in FALLBACK_PALETTE_HEX {
+            let entry = crate::og::canvas::snake_color(hex);
+            assert!(!crate::og::board::is_dark(entry), "{hex} is dark");
+            assert!(
+                wcag_contrast(entry, palette::paper()) >= 4.5,
+                "{hex} is unreadable on the card"
+            );
+            assert!(
+                delta_e(entry, palette::food()) >= FALLBACK_MIN_SPACING,
+                "{hex} reads as a food cell on the board"
+            );
+        }
+        let entries: Vec<_> = FALLBACK_PALETTE_HEX
+            .iter()
+            .map(|h| crate::og::canvas::snake_color(h))
+            .collect();
+        for (i, &a) in entries.iter().enumerate() {
+            for (j, &b) in entries.iter().enumerate().skip(i + 1) {
+                assert!(
+                    delta_e(a, b) >= FALLBACK_MIN_SPACING,
+                    "{} and {} are too close",
+                    FALLBACK_PALETTE_HEX[i],
+                    FALLBACK_PALETTE_HEX[j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dark_roster_names_reach_wcag_aa_on_the_card() {
+        for hex in ["#25272b", "#000000"] {
+            let tinted = roster_name_color(crate::og::canvas::snake_color(hex));
+            assert!(
+                wcag_contrast(tinted, palette::paper()) >= 4.5,
+                "{hex} tints below WCAG AA on the card"
+            );
+        }
+        // A non-dark colour passes through untouched.
+        let bright = crate::og::canvas::snake_color("#ff3d8a");
+        assert_eq!(roster_name_color(bright), bright);
+    }
+
+    /// DEV-3066, pixel-level: a dark snake's roster name paints bright
+    /// pixels on BOTH cards that draw it — the intro roster band and
+    /// the square replay footer band (raw `paint_scene` RGBA, no
+    /// codec). Pre-fix the name renders ~#25272b over #171117 (max
+    /// channel 43, avg ~40), so the >= 100 predicate counts ZERO
+    /// pixels by construction; post-fix the tinted name renders
+    /// ~#aca9a7 (avg ~169). A 44 px-strong name paints thousands of
+    /// pixels, so the 150 floor tolerates anti-aliasing without
+    /// approaching a false pass. The one-line roster isolates the
+    /// band (no bright second line to pollute it); the bands sit
+    /// below the title's ~502 descenders / the board panel's 860 and
+    /// above the wordmark — the board glow reaching ~958 paints
+    /// board-palette darks (avg <= 41), which the predicate ignores.
+    #[test]
+    fn dark_roster_name_paints_bright_pixels_on_intro_and_replay() {
+        let content = VideoContent::Game(GameCardContent {
+            kicker: "TURNS 0-25".into(),
+            title: "Standard".into(),
+            roster: vec![RosterSnake {
+                name: "Bwukinator".into(),
+                color: crate::og::canvas::snake_color("#25272b"),
+                out: None,
+            }],
+            url: "arena.battlesnake.com/games/50b4aa61".into(),
+        });
+        let bright = |painted: &[u8], y0: usize, y1: usize| {
+            let w = 1080usize;
+            let mut count = 0usize;
+            for row in y0..y1 {
+                let base = row * w * 4;
+                for x in 40..1040 {
+                    let at = base + x * 4;
+                    let (r, g, b) = (painted[at], painted[at + 1], painted[at + 2]);
+                    if (u32::from(r) + u32::from(g) + u32::from(b)) / 3 >= 100 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+
+        let intro = paint_scene(
+            VideoVariant::Square,
+            &content,
+            11,
+            11,
+            Scene::Intro,
+            Some(0),
+        )
+        .unwrap();
+        let intro_bright = bright(&intro, 515, 660);
+        assert!(
+            intro_bright >= 150,
+            "the tinted name must paint bright pixels on the intro card ({intro_bright})"
+        );
+
+        let frames = game_frames(3);
+        let replay = paint_scene(
+            VideoVariant::Square,
+            &content,
+            11,
+            11,
+            Scene::Board {
+                frame: &frames[2],
+                cleared: false,
+            },
+            Some(0),
+        )
+        .unwrap();
+        let replay_bright = bright(&replay, 865, 950);
+        assert!(
+            replay_bright >= 150,
+            "the tinted name must paint bright pixels on the replay footer ({replay_bright})"
         );
     }
 
