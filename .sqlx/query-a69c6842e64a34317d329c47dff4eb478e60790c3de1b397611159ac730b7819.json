@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.game_id, g.status, g.board_size, g.game_type,\n                g.created_at, g.updated_at, g.finished_at\n         FROM leaderboard_games lg\n         JOIN games g ON g.game_id = lg.game_id\n         WHERE lg.leaderboard_id = $1\n           AND lg.season_id = $2\n           AND g.status <> 'failed'\n           AND ($3::text IS NULL OR g.status = $3)\n           AND ($4::uuid IS NULL OR EXISTS (\n               SELECT 1\n               FROM game_battlesnakes gb\n               LEFT JOIN leaderboard_entries le\n                 ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n               WHERE gb.game_id = g.game_id\n                 AND COALESCE(gb.battlesnake_id, le.battlesnake_id) = $4\n           ))\n         ORDER BY g.created_at DESC, g.game_id\n         LIMIT $5",
+  "query": "SELECT g.game_id, g.status, g.board_size, g.game_type,\n                    g.created_at, g.updated_at, g.finished_at\n             FROM leaderboard_games lg\n             JOIN games g ON g.game_id = lg.game_id\n             WHERE lg.leaderboard_id = $1\n               AND lg.season_id = $2\n               AND g.status <> 'failed'\n               AND ($3::text IS NULL OR g.status = $3)\n             ORDER BY g.created_at DESC, g.game_id\n             LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -86,7 +86,6 @@
         "Uuid",
         "Uuid",
         "Text",
-        "Uuid",
         "Int8"
       ]
     },
@@ -100,5 +99,5 @@
       true
     ]
   },
-  "hash": "78c8de8478e236a461bc77cc0da47aa2366ea45f132db6fd779d7f0495770ec0"
+  "hash": "a69c6842e64a34317d329c47dff4eb478e60790c3de1b397611159ac730b7819"
 }
