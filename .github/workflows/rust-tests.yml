@@ -105,3 +105,25 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
           CARGO_INCREMENTAL: "0"
+
+      - name: Verify oversized upload rejection (DEV-3122)
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ENGINE_PROXY_GO_TARGET
+          run_exact() {
+            local name=$1
+            shift
+            cargo test "$@" "$name" -- --exact 2>&1 | tee "$RUNNER_TEMP/dev-3122.log"
+            grep -Fx "test $name ... ok" "$RUNNER_TEMP/dev-3122.log"
+            grep -F "test result: ok. 1 passed; 0 failed;" "$RUNNER_TEMP/dev-3122.log"
+          }
+          run_exact snake_client_contract_tests::early_upload_close_recognizes_only_peer_disconnects -p arena --bin arena
+          run_exact oversized_request_body_rejected_413 -p engine-proxy --test proxy_contract
+          for i in {1..50}; do
+            run_exact snake_client_contract_tests::oversized_request_body_rejected -p arena --bin arena
+            echo "Passed iteration $i/50"
+          done
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+          CARGO_INCREMENTAL: "0"
