@@ -3746,6 +3746,178 @@ mod tests {
         }
     }
 
+    fn health_scene(
+        variant: VideoVariant,
+        game: &GameCardContent,
+        frame: &EngineGameFrame,
+        sample: u32,
+        first: i32,
+    ) -> Vec<u8> {
+        paint_scene(
+            variant,
+            &VideoContent::Game(game.clone()),
+            11,
+            11,
+            Scene::Board {
+                frame,
+                cleared: false,
+                sample,
+                board_frame_repeat: 8,
+            },
+            Some(first),
+        )
+        .unwrap()
+    }
+
+    fn check_health_row(
+        actual: &[u8],
+        variant: VideoVariant,
+        index: usize,
+        snake: &RosterSnake,
+        reading: Option<i32>,
+    ) {
+        let y = variant.layout().game_roster_y as usize + 44 * index;
+        let mut expected = Canvas::with_dimensions(1080, 44).unwrap();
+        if let Some(value) = reading {
+            let color = roster_name_color(snake.color);
+            let name =
+                expected.ellipsize(&snake.name, TextStyle::new(Font::Strong, 40., color), 644.);
+            let right = 678. + name.width / 2.;
+            assert!(right <= 1000.);
+            expected.draw(&name, 1080. - right, 34.);
+            let (font, fill) = match value {
+                0..=15 => (Font::Display, crate::og::canvas::rgb(255, 69, 69)),
+                _ => (Font::Mono, color),
+            };
+            expected.rect(
+                right - 256.,
+                14.,
+                160.,
+                12.,
+                with_alpha(palette::ink(), 0.2),
+            );
+            if value > 0 {
+                expected.rect(right - 256., 14., (value * 160) as f32 / 100., 12., fill);
+            }
+            let digits = expected.shape(
+                &value.to_string(),
+                TextStyle::new(font, 38., palette::ink()),
+            );
+            expected.draw(&digits, right - digits.width, 34.);
+        } else {
+            draw_game_roster_line(&mut expected, snake, 1080., 34., 920., 40., Some(0));
+        }
+        let reference = expected.into_rgba();
+        let stride = 1080 * 4;
+        for line in 2..41 {
+            let start = (y - 34 + line) * stride;
+            let offset = line * stride;
+            if let Some(byte) = actual[start..start + stride]
+                .iter()
+                .zip(&reference[offset..offset + stride])
+                .position(|(a, b)| a != b)
+            {
+                panic!(
+                    "{variant:?} row {index} expected {reading:?}, mismatch at x={} line={line}",
+                    byte / 4
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replay_health_tracks_ids_warning_digits_and_refills() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let game = game_content(2);
+            let mut frames = game_frames(2);
+            for frame in &mut frames {
+                frame.snakes.reverse();
+                frame.snakes[0].health = 50;
+            }
+            let original = health_scene(variant, &game, &frames[0], 0, 0);
+            let y = variant.layout().game_roster_y as usize;
+            let row = (y - 34) * 4320..(y + 10) * 4320;
+            for health in [16, 15, 1, 0, -1, 101, 100] {
+                frames[0].snakes[1].health = health;
+                let image = health_scene(variant, &game, &frames[0], 0, 0);
+                check_health_row(
+                    &image,
+                    variant,
+                    0,
+                    &game.roster[0],
+                    Some(health.clamp(0, 100)),
+                );
+                check_health_row(&image, variant, 1, &game.roster[1], Some(50));
+                assert!(original[..row.start] == image[..row.start]);
+                assert!(original[row.end..] == image[row.end..]);
+                assert_eq!(original[row.clone()] == image[row.clone()], health >= 100);
+            }
+            frames[0].snakes[1].health = 15;
+            let low = health_scene(variant, &game, &frames[0], 0, 0);
+            assert!(
+                low[row.clone()] == health_scene(variant, &game, &frames[0], 7, 0)[row.clone()]
+            );
+            let refill = health_scene(variant, &game, &frames[1], 8, 0);
+            assert!(refill[row.clone()] == original[row]);
+        }
+    }
+
+    #[test]
+    fn replay_health_stops_at_death_even_on_retained_bodies() {
+        let mut game = late_window_content();
+        game.roster[1].death = Some(ClipDeath {
+            opponent: None,
+            cause: String::new(),
+            turn: 8,
+            frame_index: Some(3),
+        });
+        let mut frames = late_window_frames();
+        frames[2].snakes[1].death = frames[3].snakes[1].death.clone();
+        frames[2].snakes[1].health = 1;
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            for sample in [23, 24, 31, 40] {
+                let image = health_scene(variant, &game, &frames[sample as usize / 8], sample, 5);
+                check_health_row(
+                    &image,
+                    variant,
+                    1,
+                    &game.roster[1],
+                    (sample < 24).then_some(1),
+                );
+                for i in 2..4 {
+                    check_health_row(&image, variant, i, &game.roster[i], None);
+                }
+            }
+            let untimed = late_window_content();
+            let image = health_scene(variant, &untimed, &frames[3], 24, 5);
+            check_health_row(&image, variant, 1, &untimed.roster[1], None);
+        }
+    }
+
+    #[test]
+    fn replay_health_bounds_long_names_and_skips_unknown_ids() {
+        let mut game = game_content(2);
+        let frame = game_frame(0);
+        game.roster[0].name = "Rufus".repeat(40);
+        for id in [None, Some(String::new()), Some("unknown".into())] {
+            game.roster[1].id = id;
+            for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+                let image = health_scene(variant, &game, &frame, 0, 0);
+                check_health_row(&image, variant, 0, &game.roster[0], Some(100));
+                check_health_row(&image, variant, 1, &game.roster[1], None);
+            }
+        }
+        game.roster.resize(4, game.roster[1].clone());
+        game.roster.push(RosterSnake {
+            name: "…".into(),
+            color: palette::muted(),
+            id: None,
+            death: None,
+        });
+        let image = health_scene(VideoVariant::Square, &game, &frame, 0, 0);
+        check_health_row(&image, VideoVariant::Square, 4, &game.roster[4], None);
+    }
+
     /// The roster renders on the replay frames of BOTH variants
     /// (square: footer band under the shrunk board; vertical: header
     /// band above the board) and on the intro card, and the out marker
