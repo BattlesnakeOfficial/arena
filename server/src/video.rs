@@ -80,6 +80,160 @@ impl VideoVariant {
     }
 }
 
+const CALLOUT_SAMPLES: u32 = 45;
+const FADE_SAMPLES: u32 = 45;
+const FADE_STEP_SAMPLES: u32 = 8;
+
+#[derive(Debug, Clone)]
+pub(crate) enum GameClipResult {
+    Winner(String),
+    Draw,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClipDeath {
+    pub(crate) turn: i32,
+    pub(crate) cause: String,
+    /// First displayed position showing this death, or None for the intro snapshot.
+    pub(crate) frame_index: Option<usize>,
+}
+
+impl ClipDeath {
+    fn start(&self, repeat: u32) -> cja::Result<Option<u32>> {
+        self.frame_index
+            .map(|i| {
+                u32::try_from(i)?
+                    .checked_mul(repeat)
+                    .ok_or_else(|| eyre!("death sample overflow"))
+            })
+            .transpose()
+    }
+    fn phrase(&self) -> &'static str {
+        match self.cause.trim() {
+            "out-of-health" => "starved",
+            "wall-collision" => "hit a wall",
+            "self-collision" | "snake-self-collision" => "hit itself",
+            "snake-collision" | "snake-on-snake" => "hit a snake",
+            "head-collision" => "lost head-to-head",
+            "hazard" => "hit a hazard",
+            "" => "OUT",
+            _ => "was eliminated",
+        }
+    }
+}
+
+fn replay_cuts(game: &GameCardContent, repeat: u32, end: u32) -> cja::Result<Vec<u32>> {
+    let mut cuts = Vec::new();
+    for death in game.roster.iter().filter_map(|s| s.death.as_ref()) {
+        let Some(start) = death.start(repeat)? else {
+            continue;
+        };
+        let fade = CALLOUT_SAMPLES + FADE_SAMPLES;
+        for offset in std::iter::once(0)
+            .chain((CALLOUT_SAMPLES..fade).step_by(FADE_STEP_SAMPLES as usize))
+            .chain([fade])
+        {
+            let cut = start
+                .checked_add(offset)
+                .ok_or_else(|| eyre!("fade sample overflow"))?;
+            if cut < end {
+                cuts.push(cut)
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    Ok(cuts)
+}
+
+// Age is absent for both future and pre-window deaths. Only the latter
+// have a permanent intro marker.
+type ReplayRow<'a> = (&'a RosterSnake, Option<u32>);
+
+fn ghost_opacity(age: u32) -> f32 {
+    ((CALLOUT_SAMPLES + FADE_SAMPLES).saturating_sub(age) as f32 / FADE_SAMPLES as f32).min(1.0)
+}
+
+fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) {
+    let active: Vec<_> = rows
+        .iter()
+        .filter_map(|(s, age)| {
+            if age.is_some_and(|a| a < CALLOUT_SAMPLES) {
+                Some((*s, s.death.as_ref()?))
+            } else {
+                None
+            }
+        })
+        .take(4)
+        .collect();
+    let count = active.len();
+    if count == 0 {
+        return;
+    }
+    let (top, height, single, lines) = match variant {
+        VideoVariant::Square => (0., 100., 67., [38., 86.]),
+        VideoVariant::Vertical => (1460., 140., 1545., [1520., 1580.]),
+    };
+    canvas.round_rect(20., top, 1040., height, 16., palette::card());
+    for (i, (snake, death)) in active.into_iter().enumerate() {
+        let narrow = count == 4 || (count == 3 && i < 2);
+        let center = if narrow { [290., 790.][i % 2] } else { 540. };
+        let y = if count == 1 {
+            single
+        } else {
+            lines[if count > 2 { i / 2 } else { i }]
+        };
+        let mut phrase = death.phrase();
+        if narrow && phrase == "lost head-to-head" {
+            phrase = "lost a duel"
+        }
+        paint_named_line(
+            canvas,
+            snake,
+            phrase,
+            (center, y),
+            if narrow { 460. } else { 960. },
+            if count == 1 { 54. } else { 40. },
+            Font::Strong,
+        );
+    }
+}
+
+/// Reserve the complete verb before truncating a name. Ink bounds omit spaces.
+fn paint_named_line(
+    canvas: &mut Canvas,
+    snake: &RosterSnake,
+    verb: &str,
+    (cx, y): (f32, f32),
+    budget: f32,
+    mut size: f32,
+    font: Font,
+) {
+    let floor = if matches!(font, Font::Display) {
+        44.
+    } else {
+        40.
+    };
+    let mut color = roster_name_color(snake.color);
+    if matches!(font, Font::Strong) {
+        // The callout backing is lighter than the roster and end card.
+        color = readable_on(color, palette::card());
+    }
+    loop {
+        let style = TextStyle::new(font, size, color);
+        let tail = canvas.shape(verb, style);
+        let gap = size * 0.3;
+        let room = budget - tail.width - gap;
+        if size <= floor || canvas.shape(&snake.name, style).width <= room {
+            let name = canvas.ellipsize(&snake.name, style, room);
+            let x = cx - (name.width + gap + tail.width) / 2.;
+            canvas.draw(&name, x, y);
+            canvas.draw(&tail, x + name.width + gap, y);
+            break;
+        }
+        size -= 2.;
+    }
+}
 /// How many output frames each phase gets. Production: 1.5 s intro,
 /// 200 ms per board frame (the GIF's pacing), 1.0 s cleared hold,
 /// 2.5 s end card. Tests: [`FramePlan::short`] keeps pipeline tests
@@ -182,11 +336,8 @@ pub(crate) struct ClearCardContent {
 pub(crate) struct RosterSnake {
     pub(crate) name: String,
     pub(crate) color: tiny_skia::Color,
-    /// DEV-3052: the elimination turn for snakes already out when the
-    /// window starts (`Death.Turn` <= the window's first rendered
-    /// turn): the line renders dimmed with a muted "out @{turn}"
-    /// suffix. None = in the game at the window's start.
-    pub(crate) out: Option<i32>,
+    pub(crate) id: Option<String>,
+    pub(crate) death: Option<ClipDeath>,
 }
 
 /// A game-window clip's cards (DEV-2886): game facts only, by
@@ -198,13 +349,9 @@ pub(crate) struct GameCardContent {
     /// Intro title: the game type's display name (`GameType::as_str()`,
     /// e.g. "Standard", "Royale", "Snail Mode").
     pub(crate) title: String,
-    /// Intro + replay roster lines, at most 4 (arena games are 1–4
-    /// snakes; a longer list truncates with a final "…" line, built by
-    /// `game_clips::cap_roster`). Carries every snake in the game
-    /// (DEV-3052): pre-window eliminations are marked out
-    /// (`RosterSnake::out`), in-window deaths are live participants of
-    /// the clip and render unmarked. May be empty: the intro card then
-    /// paints kicker + title + wordmark only.
+    /// Only confirmed finishes have a result.
+    pub(crate) result: Option<(i32, GameClipResult)>,
+    /// The replay roster tracks deaths by game snake ID.
     pub(crate) roster: Vec<RosterSnake>,
     /// End card URL: `arena.battlesnake.com/games/{game_id}` — the
     /// public game page (`/games/{id}`), so a viewer can watch the
@@ -500,7 +647,9 @@ impl VideoVariant {
                 board_x: 40.0,
                 board_y: 40.0,
                 board_side: 1000.0,
-                // The game replay shrinks the board to 820 px and
+                // Without timed deaths the game board is 820 px. With
+                // callouts it is 760 px at y=100. Both layouts end at
+                // y=860. The default layout
                 // centers it higher, leaving a footer band for the
                 // persistent roster (DEV-3052): baselines 900/944/
                 // 988/1032 at 44 px line height, cap tops ≈ 872 (clear
@@ -564,6 +713,8 @@ enum Scene<'a> {
     Intro,
     Board {
         frame: &'a EngineGameFrame,
+        sample: u32,
+        board_frame_repeat: u32,
         /// The hold frame: the board frame carries the CLEARED pill
         /// (clear videos only — a game clip's hold frame is the bare
         /// final board position).
@@ -597,11 +748,19 @@ fn clip_board_frame<'a>(
     };
     let pre_window =
         |s: &crate::engine_models::EngineSnake| s.death.as_ref().is_some_and(|d| d.turn <= first);
-    if !frame.snakes.iter().any(pre_window) {
+    let future = |s: &crate::engine_models::EngineSnake| {
+        s.death.as_ref().is_some_and(|d| d.turn > frame.turn)
+    };
+    if !frame.snakes.iter().any(|s| pre_window(s) || future(s)) {
         return std::borrow::Cow::Borrowed(frame);
     }
     let mut filtered = frame.clone();
     filtered.snakes.retain(|s| !pre_window(s));
+    for snake in &mut filtered.snakes {
+        if future(snake) {
+            snake.death = None;
+        }
+    }
     std::borrow::Cow::Owned(filtered)
 }
 
@@ -896,8 +1055,12 @@ pub(crate) fn roster_name_color(color: tiny_skia::Color) -> tiny_skia::Color {
         let l2 = DARK_NAME_L_FLOOR + DARK_NAME_L_SCALE * l;
         return lab_to_color_fitted(l2, DARK_NAME_CHROMA_BOOST * a, DARK_NAME_CHROMA_BOOST * b);
     }
-    // (b) already readable on the card.
-    if wcag_contrast(color, palette::paper()) >= NAME_MIN_CONTRAST {
+    readable_on(color, palette::paper())
+}
+
+fn readable_on(color: tiny_skia::Color, background: tiny_skia::Color) -> tiny_skia::Color {
+    // (b) already readable on the background.
+    if wcag_contrast(color, background) >= NAME_MIN_CONTRAST {
         return color;
     }
     // (c) minimal lift: raise lightness only, and only as far as
@@ -907,9 +1070,8 @@ pub(crate) fn roster_name_color(color: tiny_skia::Color) -> tiny_skia::Color {
     // L, which measured below it — never does. Returning at `hi`
     // guarantees AA after the u8 rounding.
     let (l, a, b) = srgb_to_lab(color);
-    let fits = |l2: f32| {
-        wcag_contrast(lab_to_color_fitted(l2, a, b), palette::paper()) >= NAME_MIN_CONTRAST
-    };
+    let fits =
+        |l2: f32| wcag_contrast(lab_to_color_fitted(l2, a, b), background) >= NAME_MIN_CONTRAST;
     let (mut lo, mut hi) = (l, 100.0f32);
     for _ in 0..20 {
         let mid = (lo + hi) / 2.0;
@@ -922,15 +1084,7 @@ pub(crate) fn roster_name_color(color: tiny_skia::Color) -> tiny_skia::Color {
     lab_to_color_fitted(hi, a, b)
 }
 
-/// One roster line (DEV-3052): the snake's name in its own colour —
-/// lifted to card-readable contrast first (DEV-3066: dark and
-/// saturated mid/dark names are unreadable on the near-black card) —
-/// dimmed to 45% when it was already out when the window started —
-/// plus a muted "·
-/// out @{turn}" suffix for those snakes. Name and suffix are shaped
-/// separately so each keeps its own colour; the pair is centred as one
-/// line; the NAME ellipsizes first if the pair overflows `margin`
-/// (the turn number never drops).
+/// Dim eliminated names but keep the cause and turn readable.
 fn draw_game_roster_line(
     canvas: &mut Canvas,
     snake: &RosterSnake,
@@ -938,43 +1092,55 @@ fn draw_game_roster_line(
     baseline: f32,
     margin: f32,
     size: f32,
+    age: Option<u32>,
 ) {
+    let visible = snake
+        .death
+        .as_ref()
+        .filter(|d| d.frame_index.is_none() || age.is_some());
     // DEV-3066: a name below card-readable contrast (dark, or a
     // saturated mid/dark colour) is lifted by `roster_name_color`;
     // the out-dim still applies on top of the lift.
     let name_color = roster_name_color(snake.color);
-    let color = if snake.out.is_some() {
+    let color = if visible.is_some() {
         with_alpha(name_color, 0.45)
     } else {
         name_color
     };
     let name_style = TextStyle::new(Font::Strong, size, color);
-    let Some(turn) = snake.out else {
+    let Some(death) = visible else {
         let name = canvas.ellipsize(&snake.name, name_style, margin);
         draw_centered(canvas, &name, width, baseline);
         return;
     };
-    let suffix_style = TextStyle::new(Font::Strong, size, palette::muted());
-    let suffix = canvas.shape(&format!(" · out @{turn}"), suffix_style);
-    let budget = (margin - suffix.width).max(0.0);
+    let suffix_style = TextStyle::new(Font::Strong, size, name_color);
+    let gap = 0.3 * size;
+    let mut suffix = canvas.shape(
+        &format!("· {} · T{}", death.phrase(), death.turn),
+        suffix_style,
+    );
+    if margin - gap - suffix.width < 160. {
+        suffix = canvas.shape(&format!("· out turn {}", death.turn), suffix_style);
+    }
+    let budget = (margin - gap - suffix.width).max(0.);
     let name = canvas.ellipsize(&snake.name, name_style, budget);
-    let total = name.width + suffix.width;
+    let total = name.width + gap + suffix.width;
     let x = ((width - total) / 2.0).max(0.0);
     canvas.draw(&name, x, baseline);
-    canvas.draw(&suffix, x + name.width, baseline);
+    canvas.draw(&suffix, x + name.width + gap, baseline);
 }
 
 /// DEV-3052: the persistent replay roster — every snake's name (with
 /// out markers) beside the board for the whole replay, not just the
 /// 1.5 s intro. Square: footer band under the shrunk board; vertical:
 /// header band above the board.
-fn paint_game_replay_roster(canvas: &mut Canvas, variant: VideoVariant, content: &GameCardContent) {
+fn paint_game_replay_roster(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
     let mut baseline = layout.game_roster_y;
-    for snake in &content.roster {
-        draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0);
+    for &(snake, age) in rows {
+        draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0, age);
         baseline += GAME_ROSTER_LINE_HEIGHT;
     }
 }
@@ -1078,7 +1244,7 @@ fn paint_game_intro(
     // too).
     let mut baseline = layout.intro_tier_y;
     for snake in &content.roster {
-        draw_game_roster_line(canvas, snake, width, baseline, margin, 44.0);
+        draw_game_roster_line(canvas, snake, width, baseline, margin, 44.0, None);
         baseline += 56.0;
     }
 
@@ -1188,6 +1354,39 @@ fn paint_game_end_card(
     let height = variant.dimensions().1 as f32;
     draw_wordmark_centered(canvas, width, height / 4.0, 120.0)?;
 
+    if let Some((turn, result)) = &content.result {
+        let y = height / 2.;
+        let show = match result {
+            GameClipResult::Winner(id) => {
+                if let Some(s) = content.roster.iter().find(|s| s.id.as_ref() == Some(id)) {
+                    paint_named_line(
+                        canvas,
+                        s,
+                        "wins",
+                        (width / 2., y),
+                        margin,
+                        88.,
+                        Font::Display,
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
+            GameClipResult::Draw => {
+                let line = canvas.shape("Draw", TextStyle::new(Font::Display, 88., palette::ink()));
+                draw_centered(canvas, &line, width, y);
+                true
+            }
+        };
+        if show {
+            let line = canvas.shape(
+                &format!("Turn {turn}"),
+                TextStyle::new(Font::Mono, 36., palette::muted()),
+            );
+            draw_centered(canvas, &line, width, y + 72.);
+        }
+    }
     let url = TextStyle::new(Font::Mono, 36.0, palette::muted());
     let line = canvas.fit_line(&content.url, url, margin, 24.0);
     draw_centered(canvas, &line, width, layout.end_url_y);
@@ -1280,7 +1479,12 @@ fn paint_scene(
     let mut canvas = Canvas::with_dimensions(w, h)?;
     match scene {
         Scene::Intro => paint_intro(&mut canvas, variant, content)?,
-        Scene::Board { frame, cleared } => {
+        Scene::Board {
+            frame,
+            cleared,
+            sample,
+            board_frame_repeat,
+        } => {
             let layout = variant.layout();
             // DEV-3052: game clips drop pre-window eliminations from
             // the board; clear videos paint every frame snake
@@ -1292,15 +1496,48 @@ fn paint_scene(
             // geometry, byte-stable.
             let (bx, by, side) = match content {
                 VideoContent::Clear(_) => (layout.board_x, layout.board_y, layout.board_side),
+                VideoContent::Game(game)
+                    if matches!(variant, VideoVariant::Square)
+                        && game
+                            .roster
+                            .iter()
+                            .any(|s| s.death.as_ref().is_some_and(|d| d.frame_index.is_some())) =>
+                {
+                    (160., 100., 760.)
+                }
                 VideoContent::Game(_) => (
                     layout.game_board_x,
                     layout.game_board_y,
                     layout.game_board_side,
                 ),
             };
-            canvas.board(&art, bx, by, side);
             if let VideoContent::Game(game) = content {
-                paint_game_replay_roster(&mut canvas, variant, game);
+                let rows = game
+                    .roster
+                    .iter()
+                    .map(|s| {
+                        let start = match &s.death {
+                            Some(d) => d.start(board_frame_repeat)?,
+                            None => None,
+                        };
+                        Ok((s, start.and_then(|t| sample.checked_sub(t))))
+                    })
+                    .collect::<cja::Result<Vec<_>>>()?;
+                let opacity = frame
+                    .snakes
+                    .iter()
+                    .map(|snake| {
+                        rows.iter()
+                            .find(|(s, _)| s.id.as_deref() == Some(snake.id.as_str()))
+                            .and_then(|(_, age)| *age)
+                            .map_or(1., ghost_opacity)
+                    })
+                    .collect::<Vec<_>>();
+                canvas.paint_board(&art, bx, by, side, &opacity);
+                paint_game_replay_roster(&mut canvas, variant, &rows);
+                paint_callouts(&mut canvas, variant, &rows);
+            } else {
+                canvas.board(&art, bx, by, side);
             }
             if cleared {
                 paint_cleared_pill(&mut canvas, variant);
@@ -1375,30 +1612,46 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
     // (with the pill), board frames after the clear, end card.
     let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(spec.frames.len() + 2);
     scenes.push((Scene::Intro, spec.frame_plan.intro_frames));
+    let board_frame_repeat = spec.frame_plan.board_frame_repeat;
+    let cuts = if let VideoContent::Game(game) = &spec.content {
+        let end = u32::try_from(spec.frames.len() - 1)?
+            .checked_mul(board_frame_repeat)
+            .and_then(|n| n.checked_add(spec.frame_plan.cleared_hold_frames))
+            .ok_or_else(|| eyre!("replay length overflow"))?;
+        replay_cuts(game, board_frame_repeat, end)?
+    } else {
+        Vec::new()
+    };
+    let mut sample = 0u32;
     for (i, frame) in spec.frames.iter().enumerate() {
-        if i == clear_index {
-            continue;
+        let hold = i == clear_index;
+        let length = if hold {
+            spec.frame_plan.cleared_hold_frames
+        } else {
+            board_frame_repeat
+        };
+        let start = sample;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| eyre!("board sample overflow"))?;
+        for next in cuts
+            .iter()
+            .copied()
+            .filter(|&c| start < c && c < end)
+            .chain([end])
+        {
+            scenes.push((
+                Scene::Board {
+                    frame,
+                    sample,
+                    board_frame_repeat,
+                    cleared: hold && matches!(spec.content, VideoContent::Clear(_)),
+                },
+                next - sample,
+            ));
+            sample = next;
         }
-        scenes.push((
-            Scene::Board {
-                frame,
-                cleared: false,
-            },
-            spec.frame_plan.board_frame_repeat,
-        ));
     }
-    scenes.insert(
-        clear_index + 1,
-        (
-            Scene::Board {
-                frame: &spec.frames[clear_index],
-                // DEV-2886: the CLEARED pill is clear-video-only; a game
-                // clip's hold frame is the bare final board position.
-                cleared: matches!(spec.content, VideoContent::Clear(_)),
-            },
-            spec.frame_plan.cleared_hold_frames,
-        ),
-    );
     scenes.push((Scene::EndCard, spec.frame_plan.end_frames));
 
     let cpu_start = thread_cpu_secs();
@@ -2116,28 +2369,41 @@ mod tests {
 
     fn late_window_content() -> GameCardContent {
         GameCardContent {
+            result: None,
             kicker: "TURNS 5-10".into(),
             title: "Standard".into(),
             roster: vec![
                 RosterSnake {
                     name: "ZeroEntropy".into(),
                     color: crate::og::canvas::snake_color("#10b981"),
-                    out: None,
+                    id: Some("zero-entropy".into()),
+                    death: None,
                 },
                 RosterSnake {
                     name: "LostNeurons".into(),
                     color: crate::og::canvas::snake_color("#1c7ed6"),
-                    out: None,
+                    id: Some("lost-neurons".into()),
+                    death: None,
                 },
                 RosterSnake {
                     name: "tired-snake".into(),
                     color: crate::og::canvas::snake_color("#a1e5ff"),
-                    out: Some(2),
+                    id: Some("tired-snake".into()),
+                    death: Some(ClipDeath {
+                        cause: String::new(),
+                        turn: 2,
+                        frame_index: None,
+                    }),
                 },
                 RosterSnake {
                     name: "Shai-Hulud".into(),
                     color: crate::og::canvas::snake_color("#d0c4b1"),
-                    out: Some(1),
+                    id: Some("shai-hulud".into()),
+                    death: Some(ClipDeath {
+                        cause: String::new(),
+                        turn: 1,
+                        frame_index: None,
+                    }),
                 },
             ],
             url: "arena.battlesnake.com/games/2f764ee7-1247-4d41-b1b5-c121daa20ba0".into(),
@@ -2146,18 +2412,21 @@ mod tests {
 
     fn game_content(turns: usize) -> GameCardContent {
         GameCardContent {
+            result: None,
             kicker: format!("TURNS 0-{}", turns - 1),
             title: "Standard".into(),
             roster: vec![
                 RosterSnake {
                     name: "Rufus".into(),
                     color: crate::og::canvas::snake_color("#ff3d8a"),
-                    out: None,
+                    id: Some("rufus".into()),
+                    death: None,
                 },
                 RosterSnake {
                     name: "Bluebird".into(),
                     color: crate::og::canvas::snake_color("#38bdf8"),
-                    out: None,
+                    id: Some("bluebird".into()),
+                    death: None,
                 },
             ],
             url: "arena.battlesnake.com/games/c984f594-1c4f-4483-a277-55c7bcf498ee".into(),
@@ -2393,6 +2662,8 @@ mod tests {
         let frames = fixture_frames();
         let content = fixture_content();
         let scene = Scene::Board {
+            sample: 0,
+            board_frame_repeat: 8,
             frame: &frames[5],
             cleared: true,
         };
@@ -2971,6 +3242,8 @@ mod tests {
                     11,
                     11,
                     Scene::Board {
+                        sample: 0,
+                        board_frame_repeat: 8,
                         frame: raw,
                         cleared: false,
                     },
@@ -2983,6 +3256,8 @@ mod tests {
                     11,
                     11,
                     Scene::Board {
+                        sample: 0,
+                        board_frame_repeat: 8,
                         frame: filtered,
                         cleared: false,
                     },
@@ -3004,6 +3279,8 @@ mod tests {
                 11,
                 11,
                 Scene::Board {
+                    sample: 0,
+                    board_frame_repeat: 8,
                     frame: &frames[2],
                     cleared: false,
                 },
@@ -3016,6 +3293,8 @@ mod tests {
                 11,
                 11,
                 Scene::Board {
+                    sample: 0,
+                    board_frame_repeat: 8,
                     frame: &frames[2],
                     cleared: false,
                 },
@@ -3040,6 +3319,8 @@ mod tests {
                 11,
                 11,
                 Scene::Board {
+                    sample: 0,
+                    board_frame_repeat: 8,
                     frame: &frames[3],
                     cleared: false,
                 },
@@ -3052,6 +3333,8 @@ mod tests {
                 11,
                 11,
                 Scene::Board {
+                    sample: 0,
+                    board_frame_repeat: 8,
                     frame: &no_lost,
                     cleared: false,
                 },
@@ -3181,9 +3464,8 @@ mod tests {
             );
         }
 
-        // Out-marker differential: the dimming + "out @N" suffix
-        // render — tired-snake's line differs between out: Some(2) and
-        // out: None. Band presence plus this differential is the
+        // Out-marker differential: the dimming and cause suffix
+        // change tired-snake’s line. Band presence plus this differential is the
         // CI-level proof; legibility is the post-deploy eyeball.
         let frames = late_window_frames();
         let content = VideoContent::Game(late_window_content());
@@ -3193,6 +3475,8 @@ mod tests {
             11,
             11,
             Scene::Board {
+                sample: 0,
+                board_frame_repeat: 8,
                 frame: &frames[2],
                 cleared: false,
             },
@@ -3202,7 +3486,7 @@ mod tests {
         let mut unmarked_content = late_window_content();
         for snake in &mut unmarked_content.roster {
             if snake.name == "tired-snake" {
-                snake.out = None;
+                snake.death = None;
             }
         }
         let plain = paint_scene(
@@ -3211,6 +3495,8 @@ mod tests {
             11,
             11,
             Scene::Board {
+                sample: 0,
+                board_frame_repeat: 8,
                 frame: &frames[2],
                 cleared: false,
             },
@@ -3240,6 +3526,8 @@ mod tests {
             11,
             11,
             Scene::Board {
+                sample: 0,
+                board_frame_repeat: 8,
                 frame: &frames[2],
                 cleared: false,
             },
@@ -3538,12 +3826,14 @@ mod tests {
     #[test]
     fn dark_roster_name_paints_bright_pixels_on_intro_and_replay() {
         let content = VideoContent::Game(GameCardContent {
+            result: None,
             kicker: "TURNS 0-25".into(),
             title: "Standard".into(),
             roster: vec![RosterSnake {
                 name: "Bwukinator".into(),
                 color: crate::og::canvas::snake_color("#25272b"),
-                out: None,
+                id: Some("bwukinator".into()),
+                death: None,
             }],
             url: "arena.battlesnake.com/games/50b4aa61".into(),
         });
@@ -3585,6 +3875,8 @@ mod tests {
             11,
             11,
             Scene::Board {
+                sample: 0,
+                board_frame_repeat: 8,
                 frame: &frames[2],
                 cleared: false,
             },
@@ -3615,6 +3907,8 @@ mod tests {
             11,
             11,
             Scene::Board {
+                sample: 0,
+                board_frame_repeat: 8,
                 frame: &frames[5],
                 cleared: false,
             },
@@ -3771,11 +4065,7 @@ mod tests {
         write_late_window_sample(VideoVariant::Square, "sample-game-late-window-square.mp4");
     }
 
-    /// DEV-3052: the real prod window Corey reviewed (game
-    /// 2f764ee7-…, turns 867-896), rendered locally with the new code
-    /// for the before/after PR frames. Set ARENA_PROD_WINDOW_FRAMES to
-    /// the jsonb_agg dump of the window's turns and
-    /// ARENA_VIDEO_SAMPLES_DIR to the output directory.
+    /// Render a public board API slice for the clip evidence workflow.
     #[test]
     #[ignore = "manual: renders the prod window; needs ARENA_PROD_WINDOW_FRAMES + ARENA_VIDEO_SAMPLES_DIR"]
     fn render_prod_window_samples() {
@@ -3783,50 +4073,290 @@ mod tests {
         let frames_path =
             std::env::var("ARENA_PROD_WINDOW_FRAMES").expect("set ARENA_PROD_WINDOW_FRAMES");
         let raw = std::fs::read_to_string(&frames_path).unwrap();
-        let frames: Vec<EngineGameFrame> =
-            serde_json::from_str(&raw).expect("prod window frames parse");
-        assert_eq!(frames.first().map(|f| f.turn), Some(867));
-        assert_eq!(frames.last().map(|f| f.turn), Some(896));
-        // The prod roster (join order): ZeroEntropy v5.10 alive,
-        // LostNeurons died 896 (in-window), tired-snake died 223,
-        // Shai-Hulud died 176 (both pre-window).
+        let mut frames: Vec<EngineGameFrame> = serde_json::from_str(&raw).unwrap();
+        let env = |key: &str| std::env::var(key).unwrap();
+        let kind = env("ARENA_GAME_TYPE")
+            .parse::<crate::models::game::GameType>()
+            .unwrap();
+        assert_eq!(env("ARENA_GAME_TITLE"), kind.as_str());
+        let first = frames[0].turn;
+        let roster = crate::game_clips::resolve_clip_colors(&[], &mut frames, first);
+        let last = frames.last().unwrap();
         let content = GameCardContent {
-            kicker: "TURNS 867-896".into(),
-            title: "Standard".into(),
-            roster: vec![
-                RosterSnake {
-                    name: "ZeroEntropy v5.10".into(),
-                    color: crate::og::canvas::snake_color("#10b981"),
-                    out: None,
-                },
-                RosterSnake {
-                    name: "LostNeurons".into(),
-                    color: crate::og::canvas::snake_color("#1c7ed6"),
-                    out: None,
-                },
-                RosterSnake {
-                    name: "tired-snake".into(),
-                    color: crate::og::canvas::snake_color("#a1e5ff"),
-                    out: Some(223),
-                },
-                RosterSnake {
-                    name: "Shai-Hulud \u{1FAB1}".into(),
-                    color: crate::og::canvas::snake_color("#d0c4b1"),
-                    out: Some(176),
-                },
-            ],
-            url: "arena.battlesnake.com/games/2f764ee7-1247-4d41-b1b5-c121daa20ba0".into(),
+            result: crate::game_clips::clip_result(
+                &kind,
+                Some(env("ARENA_LAST_TURN").parse().unwrap()),
+                last,
+                &roster,
+            ),
+            kicker: format!("TURNS {first}-{}", last.turn),
+            title: env("ARENA_GAME_TITLE"),
+            roster,
+            url: format!("arena.battlesnake.com/games/{}", env("ARENA_GAME_ID")),
         };
         for (variant, name) in [
             (VideoVariant::Square, "prod-window-square.mp4"),
             (VideoVariant::Vertical, "prod-window-vertical.mp4"),
         ] {
-            let spec = fixture_game_spec(variant, content.clone(), &frames, FramePlan::game());
+            let mut spec = fixture_game_spec(variant, content.clone(), &frames, FramePlan::game());
+            spec.board_width = env("ARENA_BOARD_WIDTH").parse().unwrap();
+            spec.board_height = env("ARENA_BOARD_HEIGHT").parse().unwrap();
             let bytes = encode_video(&spec).unwrap();
             let parsed = parse_mp4(&bytes);
             assert!(parsed.top_level.first().map(String::as_str) == Some("ftyp"));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(std::path::Path::new(&dir).join(name), &bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn death_phrases_and_clock() {
+        let mut game = game_content(10);
+        for (slug, phrase) in [
+            (" out-of-health ", "starved"),
+            ("wall-collision", "hit a wall"),
+            ("self-collision", "hit itself"),
+            ("snake-self-collision", "hit itself"),
+            ("snake-collision", "hit a snake"),
+            ("snake-on-snake", "hit a snake"),
+            ("head-collision", "lost head-to-head"),
+            ("hazard", "hit a hazard"),
+            (" ", "OUT"),
+            ("future", "was eliminated"),
+        ] {
+            let d = ClipDeath {
+                cause: slug.into(),
+                turn: 2,
+                frame_index: Some(2),
+            };
+            assert_eq!(d.phrase(), phrase);
+            game.roster[1].death = Some(d);
+        }
+        let cuts = replay_cuts(&game, 8, 102).unwrap();
+        assert_eq!(cuts, [16, 61, 69, 77, 85, 93, 101]);
+        assert_eq!(
+            replay_cuts(&game, 2, 102).unwrap(),
+            [4, 49, 57, 65, 73, 81, 89, 94]
+        );
+        let mut prev = 72;
+        let lengths: Vec<_> = cuts
+            .into_iter()
+            .filter(|&c| c > 72)
+            .chain([102])
+            .map(|end| {
+                let n = end - prev;
+                prev = end;
+                n
+            })
+            .collect();
+        assert_eq!(lengths, [5, 8, 8, 8, 1]);
+        let mut frames = game_frames(10);
+        for frame in &mut frames[2..] {
+            frame.snakes[1].death = Some(crate::engine_models::Death {
+                turn: 2,
+                cause: "future".into(),
+                eliminated_by: None,
+            });
+        }
+        game.result = Some((9, GameClipResult::Winner("rufus".into())));
+        let spec = fixture_game_spec(VideoVariant::Square, game, &frames, FramePlan::game());
+        let bytes = encode_video(&spec).unwrap();
+        assert_eq!(demux_samples(&bytes).len(), 222);
+        let kept = decode_samples(&bytes, &[60, 61, 105, 106, 146, 147, 221]);
+        let top = rect(20, 0, 1060, 95);
+        for (i, s) in kept.iter().take(5).enumerate() {
+            assert_eq!(bright_pixels(s, &top) > 100, matches!(i, 1 | 2));
+        }
+        for s in &kept[5..] {
+            assert!(bright_pixels(s, &rect(60, 440, 1020, 630)) > 200);
+        }
+    }
+
+    #[test]
+    fn roster_gap_is_visible_in_pixels() {
+        let mut row = late_window_content().roster.remove(2);
+        row.name = "MAX".into();
+        let blank = Canvas::with_dimensions(1080, 100).unwrap();
+        let style = TextStyle::new(Font::Strong, 40., roster_name_color(row.color));
+        let name = blank.shape(&row.name, style);
+        let suffix = blank.shape("· OUT · T2", style);
+        for gap in [0., 12.] {
+            let mut c = Canvas::with_dimensions(1080, 100).unwrap();
+            let x = (1080. - name.width - gap - suffix.width) / 2.;
+            if gap > 0. {
+                draw_game_roster_line(&mut c, &row, 1080., 65., 920., 40., None);
+            } else {
+                c.draw(&name, x, 65.);
+                c.draw(&suffix, x + name.width, 65.);
+            }
+            let split = (x + name.width) as u32;
+            let ink = |&col: &u32| (0..100).any(|y| c.pixel(col, y) != blank.pixel(col, y));
+            let left = (x as u32..split).rev().find(ink).unwrap();
+            let right = (split..split + 35).find(ink).unwrap();
+            assert_eq!(right - left - 1 >= 8, gap > 0.);
+        }
+    }
+
+    #[test]
+    fn roster_callout_and_ghost_share_the_display_clock() {
+        let mut game = late_window_content();
+        let mut frame = late_window_frame(8);
+        let removed = frame.snakes.remove(1);
+        let without = frame.clone();
+        frame.snakes.push(removed);
+        game.roster[1].death = Some(ClipDeath {
+            turn: 8,
+            cause: "snake-on-snake".into(),
+            frame_index: Some(2),
+        });
+        for (plan, start) in [(FramePlan::game(), 16u32), (FramePlan::short(), 4)] {
+            let paint = |frame: &EngineGameFrame, sample| {
+                paint_scene(
+                    VideoVariant::Square,
+                    &VideoContent::Game(game.clone()),
+                    11,
+                    11,
+                    Scene::Board {
+                        sample,
+                        board_frame_repeat: plan.board_frame_repeat,
+                        cleared: false,
+                        frame,
+                    },
+                    Some(5),
+                )
+                .unwrap()
+            };
+            let before = paint(&frame, start - 1);
+            let on = paint(&frame, start);
+            let expiry = paint(&frame, start + 45);
+            let partial = paint(&frame, start + 69);
+            let gone = paint(&frame, start + 90);
+            let control = paint(&without, start + 90);
+            let top = ..100 * 4320;
+            let board = 100 * 4320..860 * 4320;
+            let footer = 860 * 4320;
+            assert!(before[top] != on[top] && on[top] == paint(&frame, start + 44)[top]);
+            assert!(before[top] == expiry[top]);
+            assert!(before[footer..] != on[footer..] && on[footer..] == gone[footer..]);
+            assert!(on[board.clone()] == expiry[board.clone()]);
+            assert!(
+                partial[board.clone()] != expiry[board.clone()]
+                    && partial[board.clone()] != gone[board]
+            );
+            assert!(gone == control);
+        }
+    }
+
+    #[test]
+    fn simultaneous_deaths_and_end_card_only_change_their_bands() {
+        let dark = crate::og::canvas::snake_color("#25272b");
+        let blue = crate::og::canvas::snake_color("#1f6feb");
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let mut game = late_window_content();
+            for (row, color) in game
+                .roster
+                .iter_mut()
+                .zip(video_snake_colors(&[dark, blue, blue, dark]))
+            {
+                row.color = color;
+                assert!(
+                    wcag_contrast(
+                        readable_on(roster_name_color(color), palette::card()),
+                        palette::card()
+                    ) >= 4.5
+                );
+                row.death = None;
+                row.name = "A very long snake name ".repeat(5);
+            }
+            let frame = late_window_frame(7);
+            let render = |g: &GameCardContent, scene| {
+                paint_scene(
+                    variant,
+                    &VideoContent::Game(g.clone()),
+                    11,
+                    11,
+                    scene,
+                    Some(5),
+                )
+                .unwrap()
+            };
+            let intro = render(&game, Scene::Intro);
+            let plain = render(&game, Scene::EndCard);
+            let height = variant.dimensions().1 as usize;
+            let (y, board): (usize, std::ops::Range<usize>) = match variant {
+                VideoVariant::Square => (0, 100..860),
+                VideoVariant::Vertical => (1460, 460..1460),
+            };
+            for n in 1..=4 {
+                game.roster[n - 1].death = Some(ClipDeath {
+                    turn: 7,
+                    cause: "head-collision".into(),
+                    frame_index: Some(2),
+                });
+                let paint = |sample| {
+                    render(
+                        &game,
+                        Scene::Board {
+                            frame: &frame,
+                            cleared: false,
+                            sample,
+                            board_frame_repeat: 8,
+                        },
+                    )
+                };
+                let before = paint(15);
+                let active = paint(16);
+                let expired = paint(61);
+                let grid = board.start * 4320..board.end * 4320;
+                assert!(
+                    before[grid.clone()] == active[grid.clone()]
+                        && active[grid.clone()] == expired[grid]
+                );
+                let band = y * 4320..(y + 100) * 4320;
+                assert!(
+                    before[band.clone()] != active[band.clone()]
+                        && before[band.clone()] == expired[band]
+                );
+                if n >= 3 {
+                    for i in 0..n {
+                        let center = if n == 3 && i == 2 {
+                            540
+                        } else {
+                            290 + 500 * (i % 2)
+                        };
+                        let baseline = y + if y == 0 {
+                            38 + 48 * (i / 2)
+                        } else {
+                            60 + 60 * (i / 2)
+                        };
+                        for range in [center - 230..center - 100, center + 100..center + 230] {
+                            assert!((baseline - 32..baseline).step_by(2).any(|row| {
+                                range.clone().step_by(2).any(|x| {
+                                    active[(1080 * row + x) * 4..][..3].iter().any(|&c| c > 110)
+                                })
+                            }));
+                        }
+                    }
+                }
+            }
+            assert!(intro == render(&game, Scene::Intro));
+            game.result = Some((7, GameClipResult::Winner("missing".into())));
+            assert!(plain == render(&game, Scene::EndCard));
+            game.result = Some((7, GameClipResult::Winner("zero-entropy".into())));
+            let winner = render(&game, Scene::EndCard);
+            game.result = Some((7, GameClipResult::Draw));
+            let draw = render(&game, Scene::EndCard);
+            let mid = height / 2 * 4320;
+            assert!(
+                winner[..mid] != plain[..mid]
+                    && draw[..mid] != winner[..mid]
+                    && draw[..mid] != plain[..mid]
+            );
+            let turn = mid + 35 * 4320..mid + 90 * 4320;
+            assert!(
+                winner[turn.clone()] != plain[turn.clone()] && winner[turn.clone()] == draw[turn]
+            );
+            assert!(winner[mid + 100 * 4320..] == plain[mid + 100 * 4320..]);
         }
     }
 }

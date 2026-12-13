@@ -1,0 +1,7 @@
+[
+  {"game":"2f764ee7-1247-4d41-b1b5-c121daa20ba0","from":867,"to":896,"deaths":[[896,"LostNeurons","out-of-health"]],"winner":"ZeroEntropy v5.10","notes":"LostNeurons starved"},
+  {"game":"2f764ee7-1247-4d41-b1b5-c121daa20ba0","from":160,"to":230,"deaths":[[176,"Shai-Hulud 🪱","self-collision"],[223,"tired-snake","head-collision"]],"winner":null,"notes":"Two mid-window deaths, no result"},
+  {"game":"1667db88-7762-49f2-8c2f-8f3feda772b6","from":298,"to":327,"deaths":[[327,"NMC²","head-collision"]],"winner":"Tensor Terror","notes":"Final duel"},
+  {"game":"04e473b4-a40b-4c59-9c90-3557bc889db1","from":0,"to":22,"deaths":[[22,"NMC²","snake-collision"]],"winner":"UwuTek","notes":"Resolved duplicate blues"},
+  {"game":"50b4aa61-fabe-49e2-b63f-e5714baf39f2","from":207,"to":236,"deaths":[[236,"Bwukinator","self-collision"]],"winner":"NMC²","notes":"Readable dark snake, existing superscript cleanup"}
+]
