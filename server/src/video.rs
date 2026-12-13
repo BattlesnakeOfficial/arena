@@ -1559,6 +1559,7 @@ fn paint_game_replay_stack(
     draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
 }
 
+/// In scaled cell units, the 0.59 ring cap leaves 0.01 below half the 24-unit pitch (CELL = 20).
 const HEAD_RING_RADIUS: f32 = 0.50;
 const HEAD_RING_OUTER_WIDTH: f32 = 0.18;
 const HEAD_RING_INNER_WIDTH: f32 = 0.09;
