@@ -17,11 +17,13 @@
 //! byte level, patching every `stco`/`co64` chunk offset by the mdat's
 //! position delta. Sizes never change, so nothing is re-serialized.
 
+use std::cell::OnceCell;
+
 use color_eyre::eyre::{Context as _, bail, eyre};
 
 use crate::engine_models::EngineGameFrame;
 use crate::og::canvas::{Canvas, palette, snake_color, with_alpha};
-use crate::og::text::{Font, TextStyle};
+use crate::og::text::{Font, Line, TextStyle};
 
 /// Video frame rate — every target platform's happy number.
 pub(crate) const VIDEO_FPS: u32 = 30;
@@ -86,6 +88,7 @@ const FADE_STEP_SAMPLES: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) enum GameClipResult {
+    Cliffhanger { survivors: usize },
     Winner(String),
     Draw,
 }
@@ -425,7 +428,7 @@ pub(crate) struct GameCardContent {
     /// Intro title: the game type's display name (`GameType::as_str()`,
     /// e.g. "Standard", "Royale", "Snail Mode").
     pub(crate) title: String,
-    /// Only confirmed finishes have a result.
+    /// Optional end-card message at the last displayed turn.
     pub(crate) result: Option<(i32, GameClipResult)>,
     /// The replay roster tracks deaths by game snake ID.
     pub(crate) roster: Vec<RosterSnake>,
@@ -992,7 +995,7 @@ fn delta_e(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
 /// replaced by the fallback entry with the largest minimum ΔE to all
 /// OTHER snakes (earlier resolved + later original colours; ties break
 /// to the earliest palette entry). Deterministic and pure — resolved
-/// once per clip by `game_clips::resolve_clip_colors` and applied
+/// once per clip by `game_clips::resolve_full_roster` and applied
 /// everywhere (board body/head/tail, death fade, intro roster, replay
 /// roster), keyed by frame snake id. Game clips only; clear videos
 /// never call this.
@@ -1160,6 +1163,94 @@ fn readable_on(color: tiny_skia::Color, background: tiny_skia::Color) -> tiny_sk
     lab_to_color_fitted(hi, a, b)
 }
 
+fn visible_death(snake: &RosterSnake, age: Option<u32>) -> Option<&ClipDeath> {
+    snake
+        .death
+        .as_ref()
+        .filter(|d| d.frame_index.is_none() || age.is_some())
+}
+
+/// Measured once on the first board scene. Keep the shaped names in roster
+/// order, including future eliminations so the columns never move.
+struct HealthColumns {
+    names: Vec<Option<Line>>,
+    name_right: f32,
+    digits_right: f32,
+}
+
+const HEALTH_TRACK_WIDTH: f32 = 160.;
+
+impl HealthColumns {
+    fn measure(canvas: &Canvas, roster: &[RosterSnake], width: f32) -> Self {
+        const EXTRA: f32 = 20. + HEALTH_TRACK_WIDTH + 12. + 84.;
+        let names: Vec<_> = roster
+            .iter()
+            .map(|snake| {
+                if snake.id.as_deref().is_none_or(str::is_empty)
+                    || visible_death(snake, None).is_some()
+                {
+                    return None;
+                }
+                Some(canvas.ellipsize(
+                    &snake.name,
+                    TextStyle::new(Font::Strong, 40., roster_name_color(snake.color)),
+                    width - 160. - EXTRA,
+                ))
+            })
+            .collect();
+        let widest = names
+            .iter()
+            .flatten()
+            .map(|name| name.width)
+            .fold(0., f32::max);
+        let left = (width - EXTRA - widest) / 2.;
+        Self {
+            names,
+            name_right: left + widest,
+            digits_right: width - left,
+        }
+    }
+}
+
+fn draw_live_roster_line(
+    canvas: &mut Canvas,
+    columns: &HealthColumns,
+    name: &Line,
+    health: i32,
+    baseline: f32,
+) {
+    canvas.draw(name, columns.name_right - name.width, baseline);
+
+    let health = health.clamp(0, 100);
+    let (font, fill) = if health <= 15 {
+        (Font::Display, crate::og::canvas::rgb(255, 69, 69))
+    } else {
+        (Font::Mono, name.style.color)
+    };
+    let track_x = columns.name_right + 20.;
+    canvas.rect(
+        track_x,
+        baseline - 20.,
+        HEALTH_TRACK_WIDTH,
+        12.,
+        with_alpha(palette::ink(), 0.20),
+    );
+    if health > 0 {
+        canvas.rect(
+            track_x,
+            baseline - 20.,
+            HEALTH_TRACK_WIDTH * health as f32 / 100.,
+            12.,
+            fill,
+        );
+    }
+    let digits = canvas.shape(
+        &health.to_string(),
+        TextStyle::new(font, 38., palette::ink()),
+    );
+    canvas.draw(&digits, columns.digits_right - digits.width, baseline);
+}
+
 /// Dim eliminated names but keep the cause and turn readable.
 fn draw_game_roster_line(
     canvas: &mut Canvas,
@@ -1170,10 +1261,7 @@ fn draw_game_roster_line(
     size: f32,
     age: Option<u32>,
 ) {
-    let visible = snake
-        .death
-        .as_ref()
-        .filter(|d| d.frame_index.is_none() || age.is_some());
+    let visible = visible_death(snake, age);
     // DEV-3066: a name below card-readable contrast (dark, or a
     // saturated mid/dark colour) is lifted by `roster_name_color`;
     // the out-dim still applies on top of the lift.
@@ -1210,13 +1298,34 @@ fn draw_game_roster_line(
 /// out markers) beside the board for the whole replay, not just the
 /// 1.5 s intro. Square: footer band under the shrunk board; vertical:
 /// header band above the board.
-fn paint_game_replay_roster(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) {
+fn paint_game_replay_roster(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    rows: &[ReplayRow<'_>],
+    frame: &EngineGameFrame,
+    columns: &HealthColumns,
+) {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
     let mut baseline = layout.game_roster_y;
-    for &(snake, age) in rows {
-        draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0, age);
+    for (&(snake, age), name) in rows.iter().zip(&columns.names) {
+        let health = snake
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty() && visible_death(snake, age).is_none())
+            .and_then(|id| {
+                frame
+                    .snakes
+                    .iter()
+                    .find(|s| s.id == id && s.death.is_none())
+            })
+            .map(|s| s.health);
+        if let (Some(name), Some(health)) = (name, health) {
+            draw_live_roster_line(canvas, columns, name, health, baseline);
+        } else {
+            draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0, age);
+        }
         baseline += GAME_ROSTER_LINE_HEIGHT;
     }
 }
@@ -1409,9 +1518,12 @@ fn paint_clear_end_card(
     draw_wordmark_centered(canvas, width, layout.end_wordmark_cy, layout.end_wordmark_h)
 }
 
-/// DEV-2886's game end card: the wordmark (ink height 120, centred in
-/// the upper third) and the game's arena URL. `fit_line` shrinks then
-/// ellipsizes, so a long URL always fits.
+fn cliffhanger_teaser(survivors: usize, turn: i32) -> String {
+    let noun = if survivors == 1 { "snake" } else { "snakes" };
+    format!("{survivors} {noun} still in · Turn {turn}")
+}
+
+/// Game wordmark, optional cutoff or finish message and full game URL.
 fn paint_game_end_card(
     canvas: &mut Canvas,
     variant: VideoVariant,
@@ -1432,7 +1544,20 @@ fn paint_game_end_card(
 
     if let Some((turn, result)) = &content.result {
         let y = height / 2.;
-        let show = match result {
+        let show_turn_subline = match result {
+            GameClipResult::Cliffhanger { survivors } => {
+                let teaser = canvas.shape(
+                    &cliffhanger_teaser(*survivors, *turn),
+                    TextStyle::new(Font::Mono, 36., palette::muted()),
+                );
+                draw_centered(canvas, &teaser, width, y);
+                let cta = canvas.shape(
+                    "Watch how it ends",
+                    TextStyle::new(Font::Display, 48., palette::pink()),
+                );
+                draw_centered(canvas, &cta, width, layout.end_url_y - 64.);
+                false
+            }
             GameClipResult::Winner(id) => {
                 if let Some(s) = content.roster.iter().find(|s| s.id.as_ref() == Some(id)) {
                     paint_named_line(
@@ -1455,7 +1580,7 @@ fn paint_game_end_card(
                 true
             }
         };
-        if show {
+        if show_turn_subline {
             let line = canvas.shape(
                 &format!("Turn {turn}"),
                 TextStyle::new(Font::Mono, 36., palette::muted()),
@@ -1542,14 +1667,72 @@ fn paint_game_replay_stack(
     draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
 }
 
+/// In scaled cell units, the 0.59 ring cap leaves 0.01 below half the 24-unit pitch (CELL = 20).
+const HEAD_RING_RADIUS: f32 = 0.50;
+const HEAD_RING_OUTER_WIDTH: f32 = 0.18;
+const HEAD_RING_INNER_WIDTH: f32 = 0.09;
+const HEAD_RING_MAX_EXTENT: f32 = 0.59;
+const _: () =
+    assert!(HEAD_RING_RADIUS + HEAD_RING_OUTER_WIDTH / 2.0 <= HEAD_RING_MAX_EXTENT + f32::EPSILON);
+
+fn paint_live_head_rings(
+    canvas: &mut Canvas,
+    art: &crate::og::board::BoardArt,
+    bx: f32,
+    by: f32,
+    side: f32,
+) {
+    use crate::components::snake_board::{Board, CELL};
+    use crate::og::canvas::solid;
+    use tiny_skia::{Color, PathBuilder, Stroke, Transform};
+
+    // Keep this transform in sync with Canvas::paint_board in og/board.rs.
+    let board = Board::new(art.width.max(1), art.height.max(1));
+    let inset = side * 0.035;
+    let room = side - 2. * inset;
+    let scale = (room / board.px_width as f32).min(room / board.px_height as f32);
+    let ox = bx + (side - board.px_width as f32 * scale) / 2.;
+    let oy = by + (side - board.px_height as f32 * scale) / 2.;
+    let d = CELL as f32 * scale;
+    let dark = solid(Color::from_rgba8(12, 16, 24, 255));
+    let light = solid(Color::WHITE);
+    let outer = Stroke {
+        width: d * HEAD_RING_OUTER_WIDTH,
+        ..Stroke::default()
+    };
+    let inner = Stroke {
+        width: d * HEAD_RING_INNER_WIDTH,
+        ..Stroke::default()
+    };
+    // In-grid centres have at least 1d of board margin plus the 0.035 * side inset, so the 0.59d ring needs no clip.
+    for snake in &art.snakes {
+        let Some(&(x, y)) = snake.body.first() else {
+            continue;
+        };
+        if snake.eliminated || !(0..art.width).contains(&x) || !(0..art.height).contains(&y) {
+            continue;
+        }
+        let (cx, cy) = board.center((x, y));
+        if let Some(path) = PathBuilder::from_circle(
+            ox + cx as f32 * scale,
+            oy + cy as f32 * scale,
+            d * HEAD_RING_RADIUS,
+        ) {
+            canvas.stroke_path(&path, &dark, &outer, Transform::identity());
+            canvas.stroke_path(&path, &light, &inner, Transform::identity());
+        }
+    }
+}
+
 /// Paint one scene to straight-alpha RGBA bytes.
-fn paint_scene(
+fn paint_clip_scene(
     variant: VideoVariant,
     content: &VideoContent,
     board_width: i32,
     board_height: i32,
     scene: Scene<'_>,
     game_clip_first_turn: Option<i32>,
+    health_columns: &OnceCell<HealthColumns>,
 ) -> cja::Result<Vec<u8>> {
     let (w, h) = variant.dimensions();
     let mut canvas = Canvas::with_dimensions(w, h)?;
@@ -1610,7 +1793,10 @@ fn paint_scene(
                     })
                     .collect::<Vec<_>>();
                 canvas.paint_board(&art, bx, by, side, &opacity);
-                paint_game_replay_roster(&mut canvas, variant, &rows);
+                paint_live_head_rings(&mut canvas, &art, bx, by, side);
+                let columns = health_columns
+                    .get_or_init(|| HealthColumns::measure(&canvas, &game.roster, w as f32));
+                paint_game_replay_roster(&mut canvas, variant, &rows, &frame, columns);
                 paint_callouts(&mut canvas, variant, &rows);
             } else {
                 canvas.board(&art, bx, by, side);
@@ -1646,6 +1832,171 @@ fn strip_start_code(nal: &[u8]) -> &[u8] {
     }
 }
 
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct GameClipTimeline {
+    pub(crate) render_version: i32,
+    pub(crate) duration_s: f64,
+    pub(crate) fps: u32,
+    pub(crate) intro_end_s: f64,
+    pub(crate) turns: Vec<TimelineTurn>,
+    pub(crate) eliminations: Vec<TimelineElimination>,
+    pub(crate) end_card_start_s: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct TimelineTurn {
+    pub(crate) turn: i32,
+    pub(crate) start_s: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct TimelineElimination {
+    pub(crate) snake_name: String,
+    pub(crate) turn: i32,
+    /// First sample showing the death state, before any later ghost fade.
+    pub(crate) t_s: f64,
+    pub(crate) cause: String,
+}
+
+fn scheduled_scenes<'a>(
+    frames: &'a [EngineGameFrame],
+    plan: FramePlan,
+    clear_index: usize,
+    content: &VideoContent,
+) -> cja::Result<Vec<(Scene<'a>, u32)>> {
+    if frames.is_empty() {
+        bail!("Cannot schedule a video with no frames");
+    }
+    let clear_index = clear_index.min(frames.len() - 1);
+    // The distinct visual frames, in play order, each with its repeat
+    // count: intro, board frames before the clear, the cleared hold
+    // (with the pill), board frames after the clear, end card.
+    let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(frames.len() + 2);
+    scenes.push((Scene::Intro, plan.intro_frames));
+    let board_frame_repeat = plan.board_frame_repeat;
+    let cuts = if let VideoContent::Game(game) = content {
+        let end = u32::try_from(frames.len() - 1)?
+            .checked_mul(board_frame_repeat)
+            .and_then(|n| n.checked_add(plan.cleared_hold_frames))
+            .ok_or_else(|| eyre!("replay length overflow"))?;
+        replay_cuts(game, board_frame_repeat, end)?
+    } else {
+        Vec::new()
+    };
+    let mut sample = 0u32;
+    for (i, frame) in frames.iter().enumerate() {
+        let hold = i == clear_index;
+        let length = if hold {
+            plan.cleared_hold_frames
+        } else {
+            board_frame_repeat
+        };
+        let start = sample;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| eyre!("board sample overflow"))?;
+        for next in cuts
+            .iter()
+            .copied()
+            .filter(|&c| start < c && c < end)
+            .chain([end])
+        {
+            scenes.push((
+                Scene::Board {
+                    frame,
+                    sample,
+                    board_frame_repeat,
+                    cleared: hold && matches!(content, VideoContent::Clear(_)),
+                },
+                next - sample,
+            ));
+            sample = next;
+        }
+    }
+    scenes.push((Scene::EndCard, plan.end_frames));
+
+    Ok(scenes)
+}
+
+pub(crate) fn game_hold_index(frames: &[EngineGameFrame]) -> usize {
+    frames.len().saturating_sub(1)
+}
+
+pub(crate) fn game_clip_timeline(
+    render_version: i32,
+    frames: &[EngineGameFrame],
+    plan: FramePlan,
+    game: GameCardContent,
+    roster: &[RosterSnake],
+) -> cja::Result<GameClipTimeline> {
+    fn seconds(index: u32) -> f64 {
+        (f64::from(index) * 1000.0 / f64::from(VIDEO_FPS)).round() / 1000.0
+    }
+    let scenes = scheduled_scenes(
+        frames,
+        plan,
+        game_hold_index(frames),
+        &VideoContent::Game(game),
+    )?;
+    let mut cursor = 0u32;
+    let mut previous: Option<&EngineGameFrame> = None;
+    let mut turns = Vec::with_capacity(frames.len());
+    let mut intro_end_s = 0.0;
+    let mut end_card_start_s = 0.0;
+    for (scene, repeats) in scenes {
+        let start = cursor;
+        cursor = cursor
+            .checked_add(repeats)
+            .ok_or_else(|| eyre!("clip sample overflow"))?;
+        match scene {
+            Scene::Intro => intro_end_s = seconds(cursor),
+            Scene::Board { frame, .. } => {
+                // Animation cuts split a position without advancing the turn.
+                if previous.is_none_or(|prev| !std::ptr::eq(prev, frame)) {
+                    turns.push(TimelineTurn {
+                        turn: frame.turn,
+                        start_s: seconds(start),
+                    });
+                    previous = Some(frame);
+                }
+            }
+            Scene::EndCard => end_card_start_s = seconds(start),
+        }
+    }
+    if turns.len() != frames.len() {
+        bail!("Inconsistent clip board count");
+    }
+    let mut cues = Vec::new();
+    for snake in roster {
+        let Some(death) = &snake.death else { continue };
+        let Some(index) = death.frame_index else {
+            continue;
+        };
+        let position = turns
+            .get(index)
+            .ok_or_else(|| eyre!("Death for {} at frame {index} outside clip", snake.name))?;
+        cues.push((
+            index,
+            TimelineElimination {
+                snake_name: snake.name.clone(),
+                turn: death.turn,
+                t_s: position.start_s,
+                cause: death.cause.clone(),
+            },
+        ));
+    }
+    cues.sort_by_key(|(index, _)| *index);
+    Ok(GameClipTimeline {
+        render_version,
+        duration_s: seconds(cursor),
+        fps: VIDEO_FPS,
+        intro_end_s,
+        turns,
+        eliminations: cues.into_iter().map(|(_, cue)| cue).collect(),
+        end_card_start_s,
+    })
+}
+
 /// Paint, encode, and mux one video. Returns the faststart MP4 bytes.
 /// Streams by construction: one canvas / RGBA / YUV buffer is live at a
 /// time; only the compressed samples accumulate (~MBs).
@@ -1653,7 +2004,6 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
     if spec.frames.is_empty() {
         bail!("Cannot encode a video with no frames");
     }
-    let clear_index = spec.clear_index.min(spec.frames.len() - 1);
     let (w, h) = spec.variant.dimensions();
 
     let mut encoder = openh264::encoder::Encoder::with_api_config(
@@ -1683,54 +2033,15 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
     let mut sps: Option<Vec<u8>> = None;
     let mut pps: Option<Vec<u8>> = None;
 
-    // The distinct visual frames, in play order, each with its repeat
-    // count: intro, board frames before the clear, the cleared hold
-    // (with the pill), board frames after the clear, end card.
-    let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(spec.frames.len() + 2);
-    scenes.push((Scene::Intro, spec.frame_plan.intro_frames));
-    let board_frame_repeat = spec.frame_plan.board_frame_repeat;
-    let cuts = if let VideoContent::Game(game) = &spec.content {
-        let end = u32::try_from(spec.frames.len() - 1)?
-            .checked_mul(board_frame_repeat)
-            .and_then(|n| n.checked_add(spec.frame_plan.cleared_hold_frames))
-            .ok_or_else(|| eyre!("replay length overflow"))?;
-        replay_cuts(game, board_frame_repeat, end)?
-    } else {
-        Vec::new()
-    };
-    let mut sample = 0u32;
-    for (i, frame) in spec.frames.iter().enumerate() {
-        let hold = i == clear_index;
-        let length = if hold {
-            spec.frame_plan.cleared_hold_frames
-        } else {
-            board_frame_repeat
-        };
-        let start = sample;
-        let end = start
-            .checked_add(length)
-            .ok_or_else(|| eyre!("board sample overflow"))?;
-        for next in cuts
-            .iter()
-            .copied()
-            .filter(|&c| start < c && c < end)
-            .chain([end])
-        {
-            scenes.push((
-                Scene::Board {
-                    frame,
-                    sample,
-                    board_frame_repeat,
-                    cleared: hold && matches!(spec.content, VideoContent::Clear(_)),
-                },
-                next - sample,
-            ));
-            sample = next;
-        }
-    }
-    scenes.push((Scene::EndCard, spec.frame_plan.end_frames));
+    let scenes = scheduled_scenes(
+        spec.frames,
+        spec.frame_plan,
+        spec.clear_index,
+        &spec.content,
+    )?;
 
     let cpu_start = thread_cpu_secs();
+    let health_columns = OnceCell::new();
     for (scene, repeats) in scenes {
         if let Some(secs) = spec.cpu_deadline_secs {
             let elapsed = thread_cpu_secs() - cpu_start;
@@ -1741,13 +2052,14 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
                 );
             }
         }
-        let rgba = paint_scene(
+        let rgba = paint_clip_scene(
             spec.variant,
             &spec.content,
             spec.board_width,
             spec.board_height,
             scene,
             spec.game_clip_first_turn,
+            &health_columns,
         )?;
         let yuv = openh264::formats::YUVBuffer::from_rgba8_source(
             openh264::formats::RgbaSliceU8::new(&rgba, (w as usize, h as usize)),
@@ -2194,6 +2506,208 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::engine_models::{EngineGameFrame, EngineSnake, Point};
+
+    fn paint_scene(
+        variant: VideoVariant,
+        content: &VideoContent,
+        board_width: i32,
+        board_height: i32,
+        scene: Scene<'_>,
+        game_clip_first_turn: Option<i32>,
+    ) -> cja::Result<Vec<u8>> {
+        paint_clip_scene(
+            variant,
+            content,
+            board_width,
+            board_height,
+            scene,
+            game_clip_first_turn,
+            &OnceCell::new(),
+        )
+    }
+
+    fn assert_head_rings(
+        before: &[u8],
+        after: &[u8],
+        panel: (usize, usize, usize),
+        grid: (i32, i32),
+        heads: &[(i32, i32)],
+    ) {
+        fn rows(bytes: &[u8]) -> &[[[u8; 4]; 1080]] {
+            let (pixels, tail) = bytes.as_chunks::<4>();
+            assert!(tail.is_empty());
+            let (rows, tail) = pixels.as_chunks::<1080>();
+            assert!(tail.is_empty());
+            rows
+        }
+        let (left, top, side) = panel;
+        let (w, h) = grid;
+        // Independent of paint_board: 24-unit pitch, 10-unit borders, no trailing gap.
+        let scale = side as f32 * 0.93 / (24 * w.max(h) + 16) as f32;
+        let d = 20. * scale;
+        let centers: Vec<_> = heads
+            .iter()
+            .map(|&(x, y)| {
+                (
+                    left as f32 + side as f32 / 2. + 12. * (2 * x + 1 - w) as f32 * scale,
+                    top as f32 + side as f32 / 2. + 12. * (h - 1 - 2 * y) as f32 * scale,
+                )
+            })
+            .collect();
+        let mut coverage = vec![(0u8, 0u8); heads.len()];
+        let before = rows(before);
+        let after = rows(after);
+        assert_eq!(before.len(), after.len());
+        for y in top..top + side {
+            for x in left..left + side {
+                let a = before[y][x];
+                let b = after[y][x];
+                if a == b {
+                    continue;
+                }
+                let mut inside = false;
+                for (&(cx, cy), (dark, light)) in centers.iter().zip(&mut coverage) {
+                    let dx = x as f32 + 0.5 - cx;
+                    let dy = y as f32 + 0.5 - cy;
+                    let r = dx.hypot(dy);
+                    if r > (HEAD_RING_MAX_EXTENT + f32::EPSILON) * d + 1. {
+                        continue;
+                    }
+                    inside = true;
+                    let offset = r / d - HEAD_RING_RADIUS;
+                    // A filled disc would overwrite the head glyph.
+                    assert!(offset * d >= -HEAD_RING_OUTER_WIDTH * d / 2. - 1.);
+                    let bit = 1 << (2 * u8::from(dx > 0.) + u8::from(dy > 0.));
+                    if offset > HEAD_RING_INNER_WIDTH / 2.
+                        && offset < HEAD_RING_OUTER_WIDTH / 2.
+                        && a[0].saturating_sub(b[0]) >= 4
+                        && b[0] < 24
+                    {
+                        *dark |= bit;
+                    }
+                    if offset.abs() < HEAD_RING_INNER_WIDTH / 2.
+                        && b[0] > 200
+                        && b[0].saturating_sub(a[0]) > 30
+                    {
+                        *light |= bit;
+                    }
+                }
+                // Exact current-frame equality elsewhere catches marked ghosts and trails at the old head.
+                assert!(inside, "unexpected change at {x},{y}");
+            }
+        }
+        // Omitting the scene overlay loses both signals.
+        for (dark, light) in coverage {
+            assert!(dark.count_ones() >= 2, "missing exposed outer stroke");
+            assert!(light.count_ones() >= 2, "missing white inner stroke");
+        }
+    }
+
+    #[test]
+    fn rectangular_head_rings_skip_dead_empty_and_invalid_heads() {
+        let mut art = crate::routes::og::board(9, 6, Some(&late_window_frame(8)), true);
+        for (snake, cell) in art.snakes.iter_mut().zip([(0, 1), (8, 5), (4, 3), (6, 0)]) {
+            snake.body = vec![cell];
+        }
+        art.snakes[0].color = snake_color("#25272b");
+        art.snakes[1].color = snake_color("#ffeebb");
+        art.snakes[1].eliminated = false;
+        let paint = |marked| {
+            let mut c = Canvas::with_dimensions(1080, 1080).unwrap();
+            c.board(&art, 40., 40., 1000.);
+            if marked {
+                paint_live_head_rings(&mut c, &art, 40., 40., 1000.);
+            }
+            c.into_rgba()
+        };
+        assert_head_rings(
+            &paint(false),
+            &paint(true),
+            (40, 40, 1000),
+            (9, 6),
+            &[(0, 1), (8, 5)],
+        );
+        for cell in [
+            None,
+            Some((-1, 2)),
+            Some((9, 2)),
+            Some((3, -1)),
+            Some((3, 6)),
+        ] {
+            art.snakes.truncate(1);
+            art.snakes[0].body = cell.into_iter().collect();
+            let mut c = Canvas::with_dimensions(1080, 1080).unwrap();
+            paint_live_head_rings(&mut c, &art, 140., 140., 800.);
+            assert_eq!(
+                c.into_rgba(),
+                Canvas::with_dimensions(1080, 1080).unwrap().into_rgba()
+            );
+        }
+    }
+
+    #[test]
+    fn game_scene_rings_follow_live_heads_through_death() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            for timed in [false, true] {
+                let (game, mut frames, first, index) = if timed {
+                    let mut game = late_window_content();
+                    game.roster[1].death = Some(ClipDeath {
+                        opponent: None,
+                        cause: String::new(),
+                        turn: 8,
+                        frame_index: Some(3),
+                    });
+                    let mut frames = late_window_frames();
+                    frames[2].snakes[1].death = frames[3].snakes[1].death.clone();
+                    (game, frames, Some(5), 2)
+                } else {
+                    (game_content(2), game_frames(2), None, 0)
+                };
+                let panel = match variant {
+                    VideoVariant::Vertical => (40, 460, 1000),
+                    VideoVariant::Square if timed => (160, 100, 760),
+                    VideoVariant::Square => (130, 40, 820),
+                };
+                let (x, y, side) = panel;
+                let content = VideoContent::Game(game);
+                for (step, frame) in frames[index..=index + 1].iter_mut().enumerate() {
+                    let head = (4 + step as i32, 4);
+                    frame.snakes[0].body = vec![
+                        Point { x: head.0, y: 4 },
+                        Point {
+                            x: head.0 - 1,
+                            y: 4,
+                        },
+                    ];
+                    frame.snakes[1].body = vec![Point { x: 8, y: 7 }, Point { x: 8, y: 6 }];
+                    let marked = paint_scene(
+                        variant,
+                        &content,
+                        11,
+                        11,
+                        Scene::Board {
+                            frame,
+                            cleared: false,
+                            sample: ((index + step) * 8) as u32,
+                            board_frame_repeat: 8,
+                        },
+                        first,
+                    )
+                    .unwrap();
+                    let current = clip_board_frame(frame, first);
+                    let art = crate::routes::og::board(11, 11, Some(&current), true);
+                    let (w, h) = variant.dimensions();
+                    let mut plain = Canvas::with_dimensions(w, h).unwrap();
+                    plain.board(&art, x as f32, y as f32, side as f32);
+                    let mut heads = vec![head];
+                    if !timed || step == 0 {
+                        heads.push((8, 7));
+                    }
+                    assert_head_rings(&plain.into_rgba(), &marked, panel, (11, 11), &heads);
+                }
+            }
+        }
+    }
 
     /// 26 fixture frames with a growing one-snake body (the clips
     /// `turn_frame` shape, as structs).
@@ -2792,6 +3306,115 @@ mod tests {
     }
 
     // ---- DEV-2886: game-clip tests ----
+
+    #[test]
+    fn timeline_matches_expanded_game_samples() {
+        fn check(time: f64, index: usize) {
+            let raw = index as f64 / f64::from(VIDEO_FPS);
+            assert!((time - raw).abs() <= 0.0005);
+            assert_eq!(time, (raw * 1000.0).round() / 1000.0);
+        }
+        let mut frames = game_frames(30);
+        for (frame, turn) in frames.iter_mut().zip(867..=896) {
+            frame.turn = turn;
+        }
+        let mut game = game_content(30);
+        for (snake, index) in game.roster.iter_mut().zip([29, 2]) {
+            snake.death = Some(ClipDeath {
+                opponent: None,
+                turn: frames[index].turn,
+                cause: "out-of-health".into(),
+                frame_index: Some(index),
+            });
+        }
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let spec = fixture_game_spec(variant, game.clone(), &frames, FramePlan::game());
+            let scenes = scheduled_scenes(
+                spec.frames,
+                spec.frame_plan,
+                spec.clear_index,
+                &spec.content,
+            )
+            .unwrap();
+            assert!(
+                scenes
+                    .iter()
+                    .filter(|(scene, _)| matches!(scene, Scene::Board { .. }))
+                    .count()
+                    > 30
+            );
+            let mut samples = Vec::new();
+            for (scene, count) in scenes {
+                let turn = match scene {
+                    Scene::Intro => -1,
+                    Scene::Board { frame, .. } => frame.turn,
+                    Scene::EndCard => -2,
+                };
+                samples.extend(std::iter::repeat_n(turn, count as usize));
+            }
+            let timeline =
+                game_clip_timeline(8, &frames, spec.frame_plan, game.clone(), &game.roster)
+                    .unwrap();
+            assert_eq!(timeline.fps, 30);
+            assert_eq!(timeline.turns.len(), 30);
+            for (entry, turn) in timeline.turns.iter().zip(867..=896) {
+                assert_eq!(entry.turn, turn);
+                let first = samples.iter().position(|&t| t == turn).unwrap();
+                assert_eq!(first, 45 + 8 * (turn - 867) as usize);
+                check(entry.start_s, first);
+            }
+            check(timeline.intro_end_s, 45);
+            let card = samples.iter().position(|&t| t == -2).unwrap();
+            assert_eq!((card, samples.len()), (307, 382));
+            check(timeline.end_card_start_s, card);
+            check(timeline.duration_s, samples.len());
+            assert_eq!(
+                serde_json::to_value(timeline.eliminations).unwrap(),
+                serde_json::json!([
+                    {"snake_name":"Bluebird","turn":869,"t_s":2.033,"cause":"out-of-health"},
+                    {"snake_name":"Rufus","turn":896,"t_s":9.233,"cause":"out-of-health"}
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn timeline_hold_and_simultaneous_deaths_after_gap() {
+        let mut frames = game_frames(2);
+        frames[0].turn = 1;
+        frames[1].turn = 7;
+        let mut game = game_content(2);
+        let project = |frames: &[EngineGameFrame], game: &GameCardContent| {
+            game_clip_timeline(8, frames, FramePlan::game(), game.clone(), &game.roster)
+        };
+        assert!(project(&[], &game).is_err());
+        let one = project(&frames[..1], &game).unwrap();
+        assert_eq!(one.turns.len(), 1);
+        assert!(one.eliminations.is_empty());
+        assert_eq!(
+            (one.turns[0].start_s, one.end_card_start_s, one.duration_s),
+            (1.5, 2.5, 5.0)
+        );
+        for snake in &mut game.roster {
+            snake.death = Some(ClipDeath {
+                opponent: None,
+                turn: 5,
+                cause: "hazard".into(),
+                frame_index: Some(1),
+            });
+        }
+        assert!(project(&frames[..1], &game).is_err());
+        let timeline = project(&frames, &game).unwrap();
+        assert_eq!(timeline.turns[1].turn, 7);
+        assert_eq!(
+            timeline
+                .eliminations
+                .iter()
+                .map(|e| (e.snake_name.as_str(), e.turn, e.t_s))
+                .collect::<Vec<_>>(),
+            [("Rufus", 5, 1.767), ("Bluebird", 5, 1.767)]
+        );
+    }
 
     /// A1: a game clip is a faststart MP4 with the game plan's frame
     /// count (382 for 30 turns: 45 intro + 29×8 board + 30 hold + 75 end).
@@ -3489,6 +4112,273 @@ mod tests {
         }
     }
 
+    fn health_scene(
+        variant: VideoVariant,
+        game: &GameCardContent,
+        frame: &EngineGameFrame,
+        sample: u32,
+        first: i32,
+    ) -> Vec<u8> {
+        paint_scene(
+            variant,
+            &VideoContent::Game(game.clone()),
+            11,
+            11,
+            Scene::Board {
+                frame,
+                cleared: false,
+                sample,
+                board_frame_repeat: 8,
+            },
+            Some(first),
+        )
+        .unwrap()
+    }
+
+    fn draw_expected_health_row(
+        expected: &mut Canvas,
+        snake: &RosterSnake,
+        reading: Option<i32>,
+        right: f32,
+        y: f32,
+    ) {
+        if let Some(value) = reading {
+            let color = roster_name_color(snake.color);
+            let name =
+                expected.ellipsize(&snake.name, TextStyle::new(Font::Strong, 40., color), 644.);
+            assert!(right <= 1000.);
+            expected.draw(&name, right - 276. - name.width, y);
+            let (font, fill) = match value {
+                0..=15 => (Font::Display, crate::og::canvas::rgb(255, 69, 69)),
+                _ => (Font::Mono, color),
+            };
+            expected.rect(
+                right - 256.,
+                y - 20.,
+                160.,
+                12.,
+                with_alpha(palette::ink(), 0.2),
+            );
+            if value > 0 {
+                expected.rect(
+                    right - 256.,
+                    y - 20.,
+                    (value * 160) as f32 / 100.,
+                    12.,
+                    fill,
+                );
+            }
+            let digits = expected.shape(
+                &value.to_string(),
+                TextStyle::new(font, 38., palette::ink()),
+            );
+            expected.draw(&digits, right - digits.width, y);
+        } else {
+            draw_game_roster_line(expected, snake, 1080., y, 920., 40., Some(0));
+        }
+    }
+
+    fn check_health_rows(
+        actual: &[u8],
+        variant: VideoVariant,
+        game: &GameCardContent,
+        readings: &[Option<i32>],
+    ) {
+        assert_eq!(game.roster.len(), readings.len());
+        let (width, height) = variant.dimensions();
+        let mut expected = Canvas::with_dimensions(width, height).unwrap();
+        let layout = variant.layout();
+        // The panel glow extends into the roster, including behind translucent
+        // tracks and glyph edges. Timed deaths use a smaller square panel.
+        let timed = game
+            .roster
+            .iter()
+            .any(|s| s.death.as_ref().is_some_and(|d| d.frame_index.is_some()));
+        let (x, y, side) = if variant == VideoVariant::Square && timed {
+            (160., 100., 760.)
+        } else {
+            (
+                layout.game_board_x,
+                layout.game_board_y,
+                layout.game_board_side,
+            )
+        };
+        expected.panel(x, y, side).unwrap();
+
+        let style = TextStyle::new(Font::Strong, 40., palette::ink());
+        let widest = game
+            .roster
+            .iter()
+            .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
+            .filter(|s| s.death.as_ref().is_none_or(|d| d.frame_index.is_some()))
+            .map(|s| expected.ellipsize(&s.name, style, 644.).width)
+            .fold(0., f32::max);
+        let right = (1080. + widest + 276.) / 2.;
+        let top = layout.game_roster_y as usize - 34;
+        for (index, (snake, &reading)) in game.roster.iter().zip(readings).enumerate() {
+            let baseline = layout.game_roster_y + 44. * index as f32;
+            draw_expected_health_row(&mut expected, snake, reading, right, baseline);
+        }
+        // The fifth (ellipsis) row ends just beyond the square canvas.
+        let bottom = (top + 44 * readings.len()).min(height as usize);
+        let stride = width as usize * 4;
+        let band = top * stride..bottom * stride;
+        let reference = expected.into_rgba();
+        if let Some(byte) = actual[band.clone()]
+            .iter()
+            .zip(&reference[band])
+            .position(|(a, b)| a != b)
+        {
+            let row = byte / stride / 44;
+            panic!(
+                "{variant:?} row {row} expected {:?}, mismatch at x={} y={}",
+                readings[row],
+                byte % stride / 4,
+                top + byte / stride
+            );
+        }
+    }
+
+    #[test]
+    fn replay_health_tracks_ids_warning_digits_and_refills() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let game = game_content(2);
+            let mut frames = game_frames(2);
+            for frame in &mut frames {
+                frame.snakes.reverse();
+                frame.snakes[0].health = 50;
+            }
+            let original = health_scene(variant, &game, &frames[0], 0, 0);
+            let y = variant.layout().game_roster_y as usize;
+            let row = (y - 34) * 4320..(y + 10) * 4320;
+            for health in [16, 15, 1, 0, -1, 101, 100] {
+                frames[0].snakes[1].health = health;
+                let image = health_scene(variant, &game, &frames[0], 0, 0);
+                check_health_rows(
+                    &image,
+                    variant,
+                    &game,
+                    &[Some(health.clamp(0, 100)), Some(50)],
+                );
+                assert!(original[..row.start] == image[..row.start]);
+                assert!(original[row.end..] == image[row.end..]);
+                assert_eq!(original[row.clone()] == image[row.clone()], health >= 100);
+            }
+            frames[0].snakes[1].health = 15;
+            let low = health_scene(variant, &game, &frames[0], 0, 0);
+            assert!(
+                low[row.clone()] == health_scene(variant, &game, &frames[0], 7, 0)[row.clone()]
+            );
+            let refill = health_scene(variant, &game, &frames[1], 8, 0);
+            assert!(refill[row.clone()] == original[row]);
+        }
+    }
+
+    #[test]
+    fn replay_health_columns_align_and_survive_the_widest_snakes_death() {
+        let mut game = late_window_content();
+        game.roster[0].name = "Z".into();
+        game.roster[1].death = Some(ClipDeath {
+            opponent: None,
+            cause: String::new(),
+            turn: 8,
+            frame_index: Some(3),
+        });
+        game.roster[2].name = "Already out before the window".into();
+        let mut frames = late_window_frames();
+        frames[2].snakes[0].health = 15;
+        frames[2].snakes[1].health = 15;
+        frames[3].snakes[0].health = 15;
+
+        // Identical warning values let us compare the first red fill pixel
+        // and the last bright digit pixel without relying on font metrics.
+        let edges = |image: &[u8], baseline: usize| {
+            let (pixels, tail) = image.as_chunks::<4>();
+            assert!(tail.is_empty());
+            let (rows, tail) = pixels.as_chunks::<1080>();
+            assert!(tail.is_empty());
+            let track = rows[baseline - 14]
+                .iter()
+                .position(|p| p[..3] == [255, 69, 69])
+                .unwrap();
+            let digit = rows[baseline - 30..baseline]
+                .iter()
+                .filter_map(|row| row.iter().rposition(|p| p[..3].iter().all(|&c| c > 200)))
+                .max()
+                .unwrap();
+            (track, digit)
+        };
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let y = variant.layout().game_roster_y as usize;
+            let before = health_scene(variant, &game, &frames[2], 23, 5);
+            let after = health_scene(variant, &game, &frames[3], 24, 5);
+            assert_eq!(edges(&before, y), edges(&before, y + 44), "{variant:?}");
+            assert_eq!(edges(&before, y), edges(&after, y), "{variant:?}");
+            check_health_rows(&before, variant, &game, &[Some(15), Some(15), None, None]);
+            check_health_rows(&after, variant, &game, &[Some(15), None, None, None]);
+        }
+    }
+
+    #[test]
+    fn replay_health_stops_at_death_even_on_retained_bodies() {
+        let mut game = late_window_content();
+        game.roster[1].death = Some(ClipDeath {
+            opponent: None,
+            cause: String::new(),
+            turn: 8,
+            frame_index: Some(3),
+        });
+        let mut frames = late_window_frames();
+        // Turn 7 already carries turn 8's death. clip_board_frame must clear
+        // that future death so the meter stays visible through sample 23.
+        frames[2].snakes[1].death = frames[3].snakes[1].death.clone();
+        frames[2].snakes[1].health = 1;
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            for sample in [23, 24, 31, 40] {
+                let image = health_scene(variant, &game, &frames[sample as usize / 8], sample, 5);
+                check_health_rows(
+                    &image,
+                    variant,
+                    &game,
+                    &[Some(100), (sample < 24).then_some(1), None, None],
+                );
+            }
+            // With no roster death for LostNeurons, only the retained body's
+            // death in the frame can suppress its meter. The name stays.
+            let untimed = late_window_content();
+            let image = health_scene(variant, &untimed, &frames[3], 24, 5);
+            check_health_rows(&image, variant, &untimed, &[Some(100), None, None, None]);
+        }
+    }
+
+    #[test]
+    fn replay_health_bounds_long_names_and_skips_unknown_ids() {
+        let mut game = game_content(2);
+        let frame = game_frame(0);
+        game.roster[0].name = "Rufus".repeat(40);
+        for id in [None, Some(String::new()), Some("unknown".into())] {
+            game.roster[1].id = id;
+            for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+                let image = health_scene(variant, &game, &frame, 0, 0);
+                check_health_rows(&image, variant, &game, &[Some(100), None]);
+            }
+        }
+        game.roster.resize(4, game.roster[1].clone());
+        game.roster.push(RosterSnake {
+            name: "…".into(),
+            color: palette::muted(),
+            id: None,
+            death: None,
+        });
+        let image = health_scene(VideoVariant::Square, &game, &frame, 0, 0);
+        check_health_rows(
+            &image,
+            VideoVariant::Square,
+            &game,
+            &[Some(100), None, None, None, None],
+        );
+    }
+
     /// The roster renders on the replay frames of BOTH variants
     /// (square: footer band under the shrunk board; vertical: header
     /// band above the board) and on the intro card, and the out marker
@@ -4143,6 +5033,30 @@ mod tests {
         write_late_window_sample(VideoVariant::Square, "sample-game-late-window-square.mp4");
     }
 
+    /// Keep both fills warning red so the weight change has to stand on its own.
+    #[test]
+    #[ignore = "clip evidence: writes both MP4s to ARENA_VIDEO_SAMPLES_DIR"]
+    fn render_red_health_samples() {
+        const RED: &str = "#FF4545";
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR").expect("set ARENA_VIDEO_SAMPLES_DIR");
+        let mut game = game_content(2);
+        game.roster[0].color = crate::og::canvas::snake_color(RED);
+        assert_eq!(
+            roster_name_color(game.roster[0].color),
+            crate::og::canvas::rgb(255, 69, 69)
+        );
+        let mut frames = game_frames(2);
+        for (frame, health) in frames.iter_mut().zip([16, 15]) {
+            frame.snakes[0].color = Some(RED.into());
+            frame.snakes[0].health = health;
+        }
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let spec = fixture_game_spec(variant, game.clone(), &frames, FramePlan::game());
+            let path = std::path::Path::new(&dir).join(format!("rufus-{}.mp4", variant.key()));
+            std::fs::write(path, encode_video(&spec).unwrap()).unwrap();
+        }
+    }
+
     /// Render a public board API slice for the clip evidence workflow.
     #[test]
     #[ignore = "manual: renders the prod window; needs ARENA_PROD_WINDOW_FRAMES + ARENA_VIDEO_SAMPLES_DIR"]
@@ -4430,6 +5344,84 @@ mod tests {
                     && partial[board.clone()] != gone[board]
             );
             assert!(gone == control);
+        }
+    }
+
+    #[test]
+    fn cliffhanger_copy_preserves_separator() {
+        let plural = cliffhanger_teaser(3, 230);
+        assert_eq!(plural, "3 snakes still in · Turn 230");
+        assert_eq!(cliffhanger_teaser(1, 7), "1 snake still in · Turn 7");
+        let canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+        let style = TextStyle::new(Font::Mono, 36., palette::muted());
+        assert!(canvas.shape("·", style).width > 0.);
+        assert!(
+            canvas.shape(&plural, style).width
+                > canvas.shape(&plural.replace('·', ""), style).width
+        );
+    }
+
+    #[test]
+    fn non_final_end_card_contains_no_winner_name() {
+        use crate::models::game::GameType::Standard;
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let render = |game: &GameCardContent| {
+                paint_scene(
+                    variant,
+                    &VideoContent::Game(game.clone()),
+                    11,
+                    11,
+                    Scene::EndCard,
+                    Some(5),
+                )
+                .unwrap()
+            };
+            let mut game = late_window_content();
+            let plain = render(&game);
+            game.result = crate::game_clips::clip_result(
+                &Standard,
+                Some(10),
+                &late_window_frame(7),
+                &game.roster,
+            );
+            let Some((turn, GameClipResult::Cliffhanger { survivors })) = &game.result else {
+                panic!("expected a cliffhanger");
+            };
+            assert_eq!((*turn, *survivors), (7, 2));
+            let teaser = cliffhanger_teaser(*survivors, *turn);
+            assert!(!teaser.contains("ZeroEntropy"));
+            assert!(!teaser.contains("Turn 10"));
+
+            let card = render(&game);
+            for (i, snake) in game.roster.iter_mut().enumerate() {
+                snake.name = format!("Sentinel {i}");
+            }
+            assert!(card == render(&game));
+            game.roster.clear();
+            assert!(card == render(&game));
+
+            let middle = f64::from(variant.dimensions().1) / 2.;
+            let cta = f64::from(variant.layout().end_url_y) - 64.;
+            let mut teaser_changed = false;
+            let mut cta_changed = false;
+            assert_eq!(card.len(), plain.len());
+            let (plain_rows, _) = plain.as_chunks::<4320>();
+            let (card_rows, _) = card.as_chunks::<4320>();
+            for (row, (before, after)) in (0..).zip(plain_rows.iter().zip(card_rows)) {
+                if before == after {
+                    continue;
+                }
+                let y = f64::from(row);
+                if (middle - 40.0..=middle + 16.0).contains(&y) {
+                    teaser_changed = true;
+                } else if (cta - 56.0..=cta + 16.0).contains(&y) {
+                    cta_changed = true;
+                } else {
+                    panic!("unexpected end-card change at row {row}");
+                }
+            }
+            assert!(teaser_changed);
+            assert!(cta_changed);
         }
     }
 

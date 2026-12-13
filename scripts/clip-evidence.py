@@ -116,6 +116,14 @@ def main(binary, output):
     render(binary, root / "clear", "render_sample_video_", 3)
     for name in ("square", "vertical", "square-rewardless"):
         verify(root / "clear" / f"sample-{name}.mp4", 300)
+    render(binary, root / "red-health", "render_red_health_samples", 1)
+    # Compare the last sample at 16 to the first at 15 after H.264 decoding.
+    transition = 45 + 8
+    for variant in ("square", "vertical"):
+        clip = root / "red-health" / f"rufus-{variant}.mp4"
+        verify(clip, transition + 30 + 75)
+        extract(clip, "health16", transition - 1, ",scale=540:-2")
+        extract(clip, "health15", transition, ",scale=540:-2")
     (root / "index.json").write_text(json.dumps(
         {"head": os.environ["HEAD_SHA"], "windows": index}, indent=2))
 

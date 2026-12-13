@@ -703,6 +703,8 @@ mod tests {
     fn make_owned_entry(display_score: f64, owner_id: Uuid) -> MatchmakingEntry {
         MatchmakingEntry {
             entry: LeaderboardEntry {
+                public_mu: 25.,
+                public_sigma: 8.333,
                 leaderboard_entry_id: Uuid::new_v4(),
                 leaderboard_id: Uuid::new_v4(),
                 season_id: Uuid::new_v4(),
