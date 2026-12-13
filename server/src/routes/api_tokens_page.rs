@@ -265,7 +265,9 @@ async fn render_page(
                 h1 { "API Tokens" }
                 div class="sub" {
                     "Personal tokens for scripts and tools that use the Battlesnake API. "
-                    "Send one as " code { "Authorization: Bearer <token>" } "."
+                    "Send one as " code { "Authorization: Bearer <token>" } ". "
+                    "Every endpoint is documented in the "
+                    a href=(crate::routes::api_docs::API_DOCS_PATH) { "API reference" } "."
                 }
             }
 
