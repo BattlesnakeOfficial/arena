@@ -152,34 +152,68 @@ async fn fetch_games(
     status: Option<GameStatusFilter>,
     limit: i64,
 ) -> Result<Vec<LeaderboardGameItem>, ApiError> {
-    let games = sqlx::query_as!(
-        GameRow,
-        r#"SELECT g.game_id, g.status, g.board_size, g.game_type,
-                g.created_at, g.updated_at, g.finished_at
-         FROM leaderboard_games lg
-         JOIN games g ON g.game_id = lg.game_id
-         WHERE lg.leaderboard_id = $1
-           AND lg.season_id = $2
-           AND g.status <> 'failed'
-           AND ($3::text IS NULL OR g.status = $3)
-           AND ($4::uuid IS NULL OR EXISTS (
-               SELECT 1
-               FROM game_battlesnakes gb
-               LEFT JOIN leaderboard_entries le
-                 ON le.leaderboard_entry_id = gb.leaderboard_entry_id
-               WHERE gb.game_id = g.game_id
-                 AND COALESCE(gb.battlesnake_id, le.battlesnake_id) = $4
-           ))
-         ORDER BY g.created_at DESC, g.game_id
-         LIMIT $5"#,
-        leaderboard_id,
-        season_id,
-        status.map(GameStatusFilter::as_str),
-        battlesnake_id,
-        limit
-    )
-    .fetch_all(&state.db)
-    .await
+    // Two queries rather than one `$4 IS NULL OR EXISTS (…)`: the entry
+    // filter has to start from the snake's own (indexed) game_battlesnakes
+    // rows. Filtering the whole league's season newest-first and probing
+    // each game for the snake took ~15s for a snake with ~7k games.
+    let games = match battlesnake_id {
+        None => {
+            sqlx::query_as!(
+                GameRow,
+                r#"SELECT g.game_id, g.status, g.board_size, g.game_type,
+                    g.created_at, g.updated_at, g.finished_at
+             FROM leaderboard_games lg
+             JOIN games g ON g.game_id = lg.game_id
+             WHERE lg.leaderboard_id = $1
+               AND lg.season_id = $2
+               AND g.status <> 'failed'
+               AND ($3::text IS NULL OR g.status = $3)
+             ORDER BY g.created_at DESC, g.game_id
+             LIMIT $4"#,
+                leaderboard_id,
+                season_id,
+                status.map(GameStatusFilter::as_str),
+                limit
+            )
+            .fetch_all(&state.db)
+            .await
+        }
+        Some(battlesnake_id) => {
+            sqlx::query_as!(
+                GameRow,
+                r#"SELECT g.game_id, g.status, g.board_size, g.game_type,
+                    g.created_at, g.updated_at, g.finished_at
+             FROM leaderboard_games lg
+             JOIN games g ON g.game_id = lg.game_id
+             WHERE lg.leaderboard_id = $1
+               AND lg.season_id = $2
+               AND g.status <> 'failed'
+               AND ($3::text IS NULL OR g.status = $3)
+               AND lg.game_id IN (
+                   SELECT gb.game_id
+                   FROM game_battlesnakes gb
+                   JOIN leaderboard_entries le
+                     ON le.leaderboard_entry_id = gb.leaderboard_entry_id
+                   WHERE le.leaderboard_id = $1
+                     AND le.season_id = $2
+                     AND le.battlesnake_id = $4
+                   UNION ALL
+                   SELECT gb.game_id
+                   FROM game_battlesnakes gb
+                   WHERE gb.battlesnake_id = $4
+               )
+             ORDER BY g.created_at DESC, g.game_id
+             LIMIT $5"#,
+                leaderboard_id,
+                season_id,
+                status.map(GameStatusFilter::as_str),
+                battlesnake_id,
+                limit
+            )
+            .fetch_all(&state.db)
+            .await
+        }
+    }
     .map_err(|e| internal("Failed to list leaderboard games", e))?;
 
     if games.is_empty() {
