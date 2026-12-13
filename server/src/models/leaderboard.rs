@@ -738,7 +738,7 @@ where
         LeaderboardEntry,
         r#"SELECT
             leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
-            mu, sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,
+            mu, sigma, public_mu, public_sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,
             disabled_at, disabled_reason, created_at, updated_at
          FROM leaderboard_entries
          WHERE season_id = $1 AND battlesnake_id = $2"#,

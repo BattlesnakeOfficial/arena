@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n            leaderboard_entry_id, leaderboard_id, season_id AS \"season_id!\", battlesnake_id,\n            mu, sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,\n            disabled_at, disabled_reason, created_at, updated_at\n         FROM leaderboard_entries\n         WHERE season_id = $1 AND battlesnake_id = $2",
+  "query": "SELECT\n            leaderboard_entry_id, leaderboard_id, season_id AS \"season_id!\", battlesnake_id,\n            mu, sigma, public_mu, public_sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,\n            disabled_at, disabled_reason, created_at, updated_at\n         FROM leaderboard_entries\n         WHERE season_id = $1 AND battlesnake_id = $2",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,28 @@
       },
       {
         "ordinal": 6,
+        "name": "public_mu",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "public_mu"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "public_sigma",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "public_sigma"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "display_score",
         "type_info": "Float8",
         "origin": {
@@ -81,7 +103,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "smoothed_score",
         "type_info": "Float8",
         "origin": {
@@ -92,7 +114,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "games_played",
         "type_info": "Int4",
         "origin": {
@@ -103,7 +125,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "first_place_finishes",
         "type_info": "Int4",
         "origin": {
@@ -114,7 +136,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "non_first_finishes",
         "type_info": "Int4",
         "origin": {
@@ -125,7 +147,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "disabled_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -136,7 +158,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "disabled_reason",
         "type_info": "Text",
         "origin": {
@@ -147,7 +169,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -158,7 +180,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -187,11 +209,13 @@
       false,
       false,
       false,
+      false,
+      false,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "6f0d9076d851f0537143c3f196fac5f84fda52fe98ec610b7b27ea57b8dcc260"
+  "hash": "e448bfe0eaf2e1a3b5656bcf8d8db2c1e86e645e31c6238d2f1d90c08e04eae0"
 }
