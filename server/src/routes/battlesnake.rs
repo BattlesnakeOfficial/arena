@@ -2526,6 +2526,108 @@ mod profile_page_tests {
             (status, String::from_utf8(body.to_vec()).unwrap())
         }
 
+        async fn get_page_filtered(
+            &self,
+            session: Option<Uuid>,
+            page: Option<i64>,
+            leaderboard: Option<Uuid>,
+        ) -> (StatusCode, String) {
+            let mut uri = format!("/battlesnakes/{}/profile", self.snake_id);
+            let mut query: Vec<String> = Vec::new();
+            if let Some(page) = page {
+                query.push(format!("page={page}"));
+            }
+            if let Some(leaderboard_id) = leaderboard {
+                query.push(format!("leaderboard={leaderboard_id}"));
+            }
+            if !query.is_empty() {
+                uri.push('?');
+                uri.push_str(&query.join("&"));
+            }
+            let mut builder = Request::builder().uri(uri);
+            if let Some(session_id) = session {
+                builder = builder.header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        session::SESSION_COOKIE_NAME,
+                        signed_session_cookie(&self.state, session_id)
+                    ),
+                );
+            }
+            let response = self
+                .app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+
+        /// DEV-3074 fixture: one entry on the first leaderboard, 60 games
+        /// (ladder n=0..=57, direct n=58..=59), and 57 of them linked to that
+        /// league via `leaderboard_games` (ladder n=0..=55 plus direct
+        /// n=58). Returns `(entry_id, leaderboard_id, leaderboard_name)`.
+        async fn seed_league_games(&self) -> (Uuid, Uuid, String) {
+            let (entry_id, lb_id): (Uuid, Uuid) = sqlx::query_as(
+                "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+                 SELECT leaderboard_id,
+                        (SELECT season_id FROM leaderboard_seasons s
+                         WHERE s.leaderboard_id = leaderboards.leaderboard_id),
+                        $1
+                 FROM leaderboards ORDER BY created_at LIMIT 1
+                 RETURNING leaderboard_entry_id, leaderboard_id",
+            )
+            .bind(self.snake_id)
+            .fetch_one(&self.db)
+            .await
+            .unwrap();
+            let lb_name: String =
+                sqlx::query_scalar("SELECT name FROM leaderboards WHERE leaderboard_id = $1")
+                    .bind(lb_id)
+                    .fetch_one(&self.db)
+                    .await
+                    .unwrap();
+            crate::routes::test_support::register_snake_entries(&self.db, self.snake_id).await;
+            sqlx::query(
+                "INSERT INTO games (game_id, board_size, game_type, status, created_at)
+                 SELECT md5('profile-filter-' || n)::uuid, '11x11', 'Standard', 'finished',
+                        now() - n * interval '1 minute'
+                 FROM generate_series(0, 59) n",
+            )
+            .execute(&self.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO game_battlesnakes
+                     (game_id, battlesnake_id, leaderboard_entry_id, placement, created_at)
+                 SELECT g.game_id, CASE WHEN n >= 58 THEN $1 ELSE NULL END,
+                        CASE WHEN n < 58 THEN $2 ELSE NULL END, 2, g.created_at
+                 FROM generate_series(0, 59) n
+                 JOIN games g ON g.game_id = md5('profile-filter-' || n)::uuid",
+            )
+            .bind(self.snake_id)
+            .bind(entry_id)
+            .execute(&self.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+                 SELECT $1, md5('profile-filter-' || n)::uuid,
+                        (SELECT season_id FROM leaderboard_seasons s
+                         WHERE s.leaderboard_id = $1)
+                 FROM generate_series(0, 59) n
+                 WHERE n <= 55 OR n = 58",
+            )
+            .bind(lb_id)
+            .execute(&self.db)
+            .await
+            .unwrap();
+            (entry_id, lb_id, lb_name)
+        }
+
         async fn post_response(&self, session: Uuid, action: &str) -> axum::response::Response {
             let request = Request::builder()
                 .method(axum::http::Method::POST)
@@ -3024,6 +3126,67 @@ mod profile_page_tests {
             assert_eq!(history, history_section(&before_pages[index]));
             assert!(history.contains("🥇 1st") || history.contains("🥈 2nd"));
         }
+    }
+
+    /// `?leaderboard=` on the profile's Game History (DEV-3074): the filter
+    /// row, the filtered table and count, filter-preserving pager links, and
+    /// the empty state for an unrelated leaderboard id.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_filters_by_leaderboard_and_keeps_pagination(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let (_entry_id, lb_id, lb_name) = fx.seed_league_games().await;
+        let history_section = |html: &str| {
+            html.split("Game History")
+                .nth(1)
+                .unwrap()
+                .split("</section>")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let snake_url = format!("/battlesnakes/{}/profile", fx.snake_id);
+
+        // Unfiltered: unchanged listing plus the filter row, "All games"
+        // active and a pill linking to the league.
+        let (status, html) = fx.get_page(None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Showing 1–50 of 60 games"));
+        let history = history_section(&html);
+        assert!(history.contains("aria-current=\"true\">All games<"));
+        assert!(history.contains(&format!("{snake_url}?leaderboard={lb_id}\">{lb_name}<")));
+        assert!(!history.contains(&format!("aria-current=\"true\">{lb_name}<")));
+
+        // Filtered page 1: 50 of 57 league games, sticky pager links, the
+        // league pill active, "All games" a plain link.
+        let (status, html) = fx.get_page_filtered(None, None, Some(lb_id)).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        let tbody = history.split("</tbody>").next().unwrap();
+        assert_eq!(tbody.matches("class=\"btn sm\"").count(), 50);
+        assert!(history.contains("Page 1 of 2"));
+        assert!(history.contains("Showing 1–50 of 57 games"));
+        assert!(history.contains(&format!("href=\"{snake_url}?page=1&leaderboard={lb_id}\"")));
+        assert!(history.contains(&format!("aria-current=\"true\">{lb_name}<")));
+        assert!(history.contains(&format!("href=\"{snake_url}\">All games<")));
+        assert!(!history.contains("aria-current=\"true\">All games<"));
+
+        // Filtered page 2: the remaining 7 rows; the prev link keeps the filter.
+        let (status, html) = fx.get_page_filtered(None, Some(1), Some(lb_id)).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        let tbody = history.split("</tbody>").next().unwrap();
+        assert_eq!(tbody.matches("class=\"btn sm\"").count(), 7);
+        assert!(history.contains("Showing 51–57 of 57 games"));
+        assert!(history.contains(&format!("href=\"{snake_url}?page=0&leaderboard={lb_id}\"")));
+
+        // An unrelated leaderboard id is the empty state, never an error.
+        let (status, html) = fx.get_page_filtered(None, None, Some(Uuid::new_v4())).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        assert!(history.contains("No games in this leaderboard yet."));
+        assert!(!history.contains("class=\"btn sm\""));
+        assert!(!history.contains("class=\"pager\""));
+        assert!(!history.contains("No games played yet."));
     }
 
     #[sqlx::test(migrations = "../migrations")]
