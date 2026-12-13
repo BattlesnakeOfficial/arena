@@ -573,8 +573,8 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-positive { color: var(--up); font-weight: 600; }
 .rating-negative { color: var(--down); font-weight: 600; }
 .rating-neutral { color: var(--muted); }
-.rating-chart-container { margin: 16px 0; }
-.rating-chart { border: 1px solid var(--hairline); border-radius: 8px; display: block; }
+.rating-chart-container { margin: 16px 0; position: relative; }
+.rating-chart { border: 1px solid var(--hairline); border-radius: 8px; display: block; touch-action: pan-y; cursor: crosshair; }
 .rating-chart .grid { stroke: var(--hairline); }
 .rating-chart .line { stroke: var(--pink); }
 .rating-chart .line.raw { stroke: var(--muted); opacity: .55; }
@@ -582,8 +582,17 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-chart-legend .key { display: inline-flex; align-items: center; gap: 6px; }
 .rating-chart-legend .swatch { display: inline-block; width: 16px; height: 2px; background: var(--pink); }
 .rating-chart-legend .swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
-.rating-chart .hit { fill: var(--pink); fill-opacity: 0; }
-.rating-chart .hit:hover { fill-opacity: .15; }
+.rating-chart .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.trajectory-tip {
+  position: absolute; z-index: 20; pointer-events: none; white-space: nowrap;
+  background: var(--card); border: 1px solid var(--hairline-dark); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 8px 10px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--ink);
+}
+.trajectory-tip .tip-time { color: var(--muted); }
+.trajectory-tip .tip-row { display: flex; align-items: center; gap: 6px; }
+.trajectory-tip .tip-swatch { display: inline-block; width: 14px; height: 2px; background: var(--pink); }
+.trajectory-tip .tip-swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
 .rating-chart .lbl { fill: var(--muted); font-family: var(--mono); font-size: 11px; }
 
 /* Leaderboard entry page */
