@@ -198,9 +198,10 @@ struct CacheState {
 }
 
 /// Byte-bounded FIFO cache of decoded archive objects keyed by arena
-/// `game_id`. No TTL: entries are immutable terminal games, and all mutable
-/// serve-time state (authors, suppressed shouts) is applied outside the
-/// cache.
+/// `game_id`. No TTL: entries are immutable terminal games (failed rows
+/// are never cached — DEV-3002 — because a re-archive can overwrite their
+/// object at the same key), and all mutable serve-time state (authors,
+/// suppressed shouts) is applied outside the cache.
 pub struct ArchiveCache {
     max_bytes: usize,
     state: std::sync::Mutex<CacheState>,
@@ -395,6 +396,25 @@ impl ArchiveReader {
         Ok(archived)
     }
 
+    /// Load one game's decoded archive WITHOUT consulting or populating
+    /// the cache — the FAILED-row rule (DEV-3002). A failed native
+    /// game's object can be a partial prefix that a still-failed
+    /// re-archive overwrites at the SAME failed-era key (DEV-3005), and
+    /// the cache cannot tell same-path bytes apart, so a failed-era
+    /// fetch must never seed an entry; the finished-era load (at the
+    /// canonical key — a different path) then re-fetches the complete
+    /// object. Fetch timeout, decode slot, and data-loss logging are
+    /// identical to [`ArchiveReader::load`].
+    pub async fn load_uncached(
+        &self,
+        game_id: Uuid,
+        gcs_path: &str,
+        kind: ArchiveRowKind,
+    ) -> Result<Arc<ArchivedGame>, LoadArchiveError> {
+        let archived = self.fetch_and_decode(game_id, gcs_path, kind).await?;
+        Ok(Arc::new(archived))
+    }
+
     async fn fetch_and_decode(
         &self,
         game_id: Uuid,
@@ -561,6 +581,62 @@ impl ArchiveReader {
                         .wrap_err("Failed to parse archived clip frame as an engine frame")
                 })
                 .collect()
+        })
+        .await
+        .wrap_err("Archive clip-frames task panicked")?
+    }
+
+    /// The explicit-window twin of [`Self::frames_for_clip`]: one pass
+    /// parses every raw frame as a Value — validating ALL of them (a
+    /// parse failure or a missing/non-numeric Turn fails the whole call;
+    /// the window filter never silently drops a malformed frame) — but
+    /// retains only the in-window frames, so peak memory is bounded by
+    /// the window, not the archive
+    /// (dq:archive-window-memory, coordinator ruling 2026-12-09: archive
+    /// objects reach 64 MiB decompressed; a parsed `Value` per frame for
+    /// the whole game would stack that on top of the cached raw object).
+    /// Used by DEV-2886's game clips.
+    pub async fn frames_for_window(
+        &self,
+        archived: Arc<ArchivedGame>,
+        from_turn: i32,
+        to_turn: i32,
+    ) -> cja::Result<Vec<crate::engine_models::EngineGameFrame>> {
+        let permit = ARCHIVE_DECODE_SLOT
+            .acquire()
+            .await
+            .wrap_err("Archive decode slot closed")?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            // One pass: validate every raw frame, push only the in-window
+            // ones (out-of-window `Value`s are dropped as soon as their
+            // Turn is read). Duplicating `frames_for_clip`'s ~25-line
+            // parse loop rather than refactoring just-merged code
+            // (DEV-2886 accepted duplication: `frames_for_clip` is
+            // byte-frozen for DEV-2870 — a follow-up task owns folding
+            // it in).
+            let mut window_frames: Vec<crate::engine_models::EngineGameFrame> = Vec::new();
+            for raw in archived.frames() {
+                let frame: serde_json::Value =
+                    serde_json::from_str(raw.get()).wrap_err("Failed to parse archived frame")?;
+                // A missing or non-numeric Turn fails the whole call, on
+                // the same path as a parse failure — for every frame,
+                // in-window or not: the window filter must never
+                // silently drop a malformed frame.
+                let turn = frame
+                    .get("Turn")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| {
+                        cja::color_eyre::eyre::eyre!("Archived frame lacks a numeric Turn")
+                    })?;
+                if turn >= i64::from(from_turn) && turn <= i64::from(to_turn) {
+                    window_frames.push(
+                        serde_json::from_value(frame)
+                            .wrap_err("Failed to parse archived clip frame as an engine frame")?,
+                    );
+                }
+            }
+            Ok(window_frames)
         })
         .await
         .wrap_err("Archive clip-frames task panicked")?
@@ -755,6 +831,69 @@ mod tests {
         assert_eq!(archived.frame_slice(0, 0).len(), 0);
     }
 
+    /// dq:archive-window-memory (coordinator ruling 2026-12-09):
+    /// `frames_for_window` validates EVERY raw frame — an out-of-window
+    /// malformed frame fails the call exactly like an in-window one
+    /// (the scan retains only the window, but never skips validation) —
+    /// and returns exactly the in-window frames, in order.
+    #[tokio::test]
+    async fn frames_for_window_validates_all_frames_and_returns_only_the_window() {
+        let store = Arc::new(InMemoryObjectStore::default());
+        let reader = reader(store, 0);
+
+        let window_object = |frames: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "archive_version": 2,
+                "game_id": "66666666-6666-6666-6666-666666666666",
+                "game": {"game_type": "Standard", "board_size": "11x11", "status": "finished"},
+                "frames": frames,
+                "exported_at": "2026-12-09T00:00:00Z",
+            })
+        };
+
+        // Turns 0..=4: the window (1, 3) selects 1, 2, 3 — in order,
+        // nothing else; a window wider than the game returns the lot.
+        let frames: Vec<serde_json::Value> = (0..=4)
+            .map(|turn| fx::native_frame_json(turn, "window-snake"))
+            .collect();
+        let archived = Arc::new(
+            decode_archive_object(
+                &fx::zstd_json(&window_object(frames), 9),
+                ArchiveRowKind::Native,
+            )
+            .unwrap(),
+        );
+        let window = reader
+            .frames_for_window(archived.clone(), 1, 3)
+            .await
+            .unwrap();
+        let turns: Vec<i32> = window.iter().map(|frame| frame.turn).collect();
+        assert_eq!(turns, vec![1, 2, 3]);
+        let all = reader.frames_for_window(archived, 0, 100).await.unwrap();
+        assert_eq!(all.len(), 5);
+
+        // An OUT-of-window frame with a non-numeric Turn fails the whole
+        // call: validation is total, whether or not the frame would be
+        // retained (the retain-in-scan change must not weaken it).
+        let mut frames: Vec<serde_json::Value> = (0..=4)
+            .map(|turn| fx::native_frame_json(turn, "window-snake"))
+            .collect();
+        frames[4]["Turn"] = serde_json::json!("not-a-number");
+        let bad = Arc::new(
+            decode_archive_object(
+                &fx::zstd_json(&window_object(frames), 9),
+                ArchiveRowKind::Native,
+            )
+            .unwrap(),
+        );
+        // Turn 4 is outside the requested window (1, 3) and still fails.
+        let result = reader.frames_for_window(bad, 1, 3).await;
+        assert!(
+            result.is_err(),
+            "an out-of-window malformed frame must fail the call"
+        );
+    }
+
     #[tokio::test]
     async fn archive_cache_evicts_to_byte_cap() {
         let store = Arc::new(InMemoryObjectStore::default());
@@ -934,6 +1073,62 @@ mod tests {
         // ...but it cannot poison the cache for the new path.
         let served = r.load(id, "new", ArchiveRowKind::Play).await.unwrap();
         assert_eq!(served.parse_game().unwrap().width as i64, new_w);
+    }
+
+    /// DEV-3002: failed rows load uncached. A failed native game's
+    /// object can be a partial prefix that a later re-archive
+    /// overwrites at the SAME `.failed` key (the same-key overwrite
+    /// this test models is the still-failed re-archive — DEV-3005),
+    /// and the cache cannot tell same-path bytes apart — so a
+    /// failed-era fetch must never seed an entry, and the finished-era
+    /// load fetches fresh bytes.
+    #[tokio::test]
+    async fn uncached_load_never_seeds_the_cache() {
+        let store = Arc::new(InMemoryObjectStore::default());
+        let id = Uuid::new_v4();
+        // Two objects whose headers differ in a visible way (Width): the
+        // partial prefix and the complete re-archive, at the SAME key —
+        // the still-failed re-archive (a `.failed` key is deterministic
+        // per era; a finished row's canonical key is a different path, so
+        // its bytes cannot go stale under it).
+        let failed_era = fx::v1_archive("eeeeeeee-5555-5555-5555-555555555555");
+        let finished_era = {
+            let json = zstd::decode_all(failed_era.as_slice()).unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            value["game"]["Width"] = serde_json::json!(19);
+            let text = serde_json::to_vec(&value).unwrap();
+            zstd::stream::encode_all(text.as_slice(), 3).unwrap()
+        };
+        let width_of = |bytes: &[u8]| {
+            let json = zstd::decode_all(bytes).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            value["game"]["Width"].as_i64().unwrap()
+        };
+        let (failed_w, finished_w) = (width_of(&failed_era), width_of(&finished_era));
+        assert_ne!(failed_w, finished_w);
+        store.put("same", failed_era).await.unwrap();
+
+        let r = reader(store.clone(), DEFAULT_ARCHIVE_CACHE_MAX_BYTES);
+        // The failed row: serves the object that exists right now...
+        let served = r
+            .load_uncached(id, "same", ArchiveRowKind::Play)
+            .await
+            .unwrap();
+        assert_eq!(served.parse_game().unwrap().width as i64, failed_w);
+        // ...and seeds nothing — that is the whole rule.
+        assert!(!r.cached(id), "a failed-era fetch is never cached");
+
+        // The re-archive overwrites the same key with the complete object.
+        store.put("same", finished_era).await.unwrap();
+
+        // The finished row: the cached load cannot hit a failed-era entry
+        // (there is none) and re-fetches the new bytes.
+        let served = r.load(id, "same", ArchiveRowKind::Play).await.unwrap();
+        assert_eq!(served.parse_game().unwrap().width as i64, finished_w);
+        assert_eq!(store.get_count(), 2, "the finished load re-fetched");
+        // And from here the entry is a normal cache hit.
+        r.load(id, "same", ArchiveRowKind::Play).await.unwrap();
+        assert_eq!(store.get_count(), 2, "the finished entry is now a hit");
     }
 
     #[tokio::test]

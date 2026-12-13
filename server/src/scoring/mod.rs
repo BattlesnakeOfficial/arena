@@ -23,6 +23,9 @@ impl GameResultEvent {
 }
 
 pub struct GameResultEntry {
+    pub public_mu: f64,
+    pub public_sigma: f64,
+    pub games_played: i32,
     pub leaderboard_entry_id: Uuid,
     pub battlesnake_id: Uuid,
     pub placement: i32,
@@ -278,6 +281,9 @@ mod tests {
             game_id: Uuid::new_v4(),
             results: vec![
                 GameResultEntry {
+                    public_mu: 25.,
+                    public_sigma: 8.333,
+                    games_played: 0,
                     leaderboard_entry_id: Uuid::new_v4(),
                     battlesnake_id: Uuid::new_v4(),
                     placement: 1,
@@ -286,6 +292,9 @@ mod tests {
                     game_battlesnake_id: Uuid::new_v4(),
                 },
                 GameResultEntry {
+                    public_mu: 25.,
+                    public_sigma: 8.333,
+                    games_played: 0,
                     leaderboard_entry_id: Uuid::new_v4(),
                     battlesnake_id: Uuid::new_v4(),
                     placement: 2,

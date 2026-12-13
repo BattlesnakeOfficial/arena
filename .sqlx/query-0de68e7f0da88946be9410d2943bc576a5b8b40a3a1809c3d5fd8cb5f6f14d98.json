@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT cc.challenge_clear_id\n           FROM challenge_clears cc\n           WHERE cc.game_id IS NOT NULL AND cc.turn_number IS NOT NULL\n             AND cc.challenge = ANY($1)\n             AND (NOT EXISTS (SELECT 1 FROM clear_videos cv\n                              WHERE cv.challenge_clear_id = cc.challenge_clear_id\n                                AND cv.variant = 'square')\n                  OR NOT EXISTS (SELECT 1 FROM clear_videos cv\n                                 WHERE cv.challenge_clear_id = cc.challenge_clear_id\n                                   AND cv.variant = 'vertical'))\n             AND NOT EXISTS (SELECT 1 FROM leaderboard_games lg\n                             JOIN leaderboards l ON l.leaderboard_id = lg.leaderboard_id\n                             WHERE lg.game_id = cc.game_id AND l.visibility = 'private')\n             AND NOT EXISTS (SELECT 1 FROM game_battlesnakes gb\n                             JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n                             JOIN leaderboards l ON l.leaderboard_id = le.leaderboard_id\n                             WHERE gb.game_id = cc.game_id AND l.visibility = 'private')\n             AND NOT EXISTS (SELECT 1 FROM match_games mg\n                             JOIN tournament_matches tm ON tm.match_id = mg.match_id\n                             JOIN tournaments t ON t.tournament_id = tm.tournament_id\n                             WHERE mg.game_id = cc.game_id AND t.visibility <> 'public')\n           ORDER BY cc.earned_at DESC\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "challenge_clears",
+            "name": "challenge_clear_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0de68e7f0da88946be9410d2943bc576a5b8b40a3a1809c3d5fd8cb5f6f14d98"
+}

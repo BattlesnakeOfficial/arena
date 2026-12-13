@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT challenge, tier, earned_at FROM challenge_clears\n         WHERE user_id = $1\n         ORDER BY earned_at DESC, challenge, tier",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_clears",
+            "name": "challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tier",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "challenge_clears",
+            "name": "tier"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "earned_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "challenge_clears",
+            "name": "earned_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1ea5d51873c3bf5afa94b4e7ff5bcf0925a9f672b2a71eae71226f921636d520"
+}

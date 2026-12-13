@@ -369,16 +369,18 @@ pub(crate) fn board_sides(size: &GameBoardSize) -> (i32, i32) {
     (side(w), side(h))
 }
 
-/// DEV-1981: a pruned native game has no `turns` rows, so the social
-/// card's frame comes from the archive — the final frame for spoiler
+/// DEV-1981 + DEV-3002: an archive-served terminal native game whose DB
+/// frame fetch missed (pruned rows, or no frame in `turns`) takes the
+/// social card's frame from the archive — the final frame for spoiler
 /// cards, else the last of the first `UNFURLED_TURN + 1` frames (the
-/// exact selection the DB path performs). Native rows only, resolved by
-/// their arena `game_id`: imported Play stubs carry `gcs_path` but
-/// Play-shaped frames and keep today's empty board, and legacy Play ids
-/// resolve a different row and keep it too. A missing archive object 404s
-/// the card (the frames endpoints' mapping — the object was
-/// content-confirmed at prune time, so its absence is data loss).
-/// Caller has already established the game is terminal.
+/// exact selection the DB path performs); the DB frame fetch still wins
+/// when `turns` has frames. Native rows only, resolved by their arena
+/// `game_id`: imported Play stubs carry `gcs_path` but Play-shaped frames
+/// and keep today's empty board, and legacy Play ids resolve a different
+/// row and keep it too. A missing archive object 404s the card (the
+/// frames endpoints' mapping — the object was content-confirmed at
+/// prune time, so its absence is data loss). Caller has already
+/// established the game is terminal.
 async fn archived_card_frame(
     state: &AppState,
     game_id: Uuid,
@@ -396,7 +398,7 @@ async fn archived_card_frame(
     if record.engine_game_id.is_some() || record.game.game_id != game_id {
         return Ok(None);
     }
-    if !crate::routes::game::api::serves_from_archive(&state.db, &record).await? {
+    if !crate::routes::game::api::serves_from_archive(&record) {
         return Ok(None);
     }
     let archived = crate::routes::game::api::load_archived_for_http(state, &record).await?;
@@ -584,13 +586,13 @@ async fn load_snake_card(
         .wrap_err("Failed to get snake leaderboard entries for social card")?;
     // A registration without an active-season entry (a gap) has no rank.
     for entry in entries.into_iter().filter(|e| e.disabled_at.is_none()) {
-        let (Some(season_id), Some(display_score), Some(games_played)) =
-            (entry.season_id, entry.display_score, entry.games_played)
+        let (Some(season_id), Some(smoothed_score), Some(games_played)) =
+            (entry.season_id, entry.smoothed_score, entry.games_played)
         else {
             continue;
         };
         let rank =
-            leaderboard::get_rank_for_entry(&state.db, season_id, display_score, games_played)
+            leaderboard::get_rank_for_entry(&state.db, season_id, smoothed_score, games_played)
                 .await
                 .wrap_err("Failed to rank snake for social card")?;
         if let Some(rank) = rank
@@ -688,7 +690,7 @@ async fn load_entry_card(
     let rank = leaderboard::get_rank_for_entry(
         &state.db,
         entry.season_id,
-        entry.display_score,
+        entry.smoothed_score,
         entry.games_played,
     )
     .await
@@ -720,7 +722,7 @@ async fn load_entry_card(
                 "Rank",
                 rank.map_or_else(|| "—".to_string(), |r| format!("#{r}")),
             ),
-            Stat::new("Rating", rating(entry.display_score)),
+            Stat::new("Rating", rating(entry.smoothed_score)),
             Stat::new("Games", comma_separate(entry.games_played)),
         ],
         highlight: None,
@@ -1233,7 +1235,7 @@ async fn load_leaderboard_card(
                 );
                 LadderRow {
                     rank,
-                    rating: rating(entry.display_score),
+                    rating: rating(entry.smoothed_score),
                     snake: RosterSnake {
                         // "" ⇒ snake_fallback gray for tombstones.
                         color: snake_color(entry.snake_color.as_deref().unwrap_or("")),
@@ -1629,8 +1631,8 @@ mod tests {
         .await
         .unwrap();
         let entry_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3, 33.3) RETURNING leaderboard_entry_id",
         )
         .bind(leaderboard_id)
         .bind(snake_id)
@@ -1868,8 +1870,8 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3)",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3, 33.3)",
         )
         .bind(leaderboard_id)
         .bind(snake_id)
@@ -1995,7 +1997,7 @@ mod tests {
             .unwrap()
             .expect("live snake joins");
         sqlx::query!(
-            "UPDATE leaderboard_entries SET games_played = 50, display_score = 99
+            "UPDATE leaderboard_entries SET games_played = 50, display_score = 99, smoothed_score = 99
              WHERE leaderboard_entry_id = $1",
             entry.leaderboard_entry_id
         )
@@ -2014,6 +2016,18 @@ mod tests {
     async fn leaderboard_and_tournament_cards_list_their_snakes(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
+
+        // Diverge only the raw column: the ladder card must render the
+        // smoothed ranking score (33.3), not the raw display score, so
+        // this assertion discriminates between the two columns.
+        sqlx::query(
+            "UPDATE leaderboard_entries SET display_score = 44.4
+                     WHERE leaderboard_entry_id = $1",
+        )
+        .bind(w.entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let ladder = load_leaderboard_card(&state, w.leaderboard_id, &[], chrono::Utc::now())
             .await

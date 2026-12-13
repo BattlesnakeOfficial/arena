@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_entries\n         SET mu = $2, sigma = $3, display_score = $4,\n             public_mu=$6, public_sigma=$7,\n             games_played = games_played + 1,\n             first_place_finishes = first_place_finishes + CASE WHEN $5 THEN 1 ELSE 0 END,\n             non_first_finishes = non_first_finishes + CASE WHEN $5 THEN 0 ELSE 1 END\n         WHERE leaderboard_entry_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Bool",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c4f3ad6f619afddf5665a21e7e3b08e69507f3be6e2b2be44d34e255e6002bb7"
+}

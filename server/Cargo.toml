@@ -78,6 +78,11 @@ visioncortex = "0.8.10"
 png = "0.18.1"
 # Achievement earn clips: animated GIF encoding (pure Rust; no ffmpeg).
 gif = "0.14.1"
+# Branded clear-share MP4 videos (DEV-2870): H.264 Constrained Baseline
+# encoded in-process from the vendored Cisco OpenH264 C++ source (cc +
+# nasm-rs; no runtime deps, no Dockerfile change), muxed to faststart MP4.
+openh264 = "0.9"
+mp4 = "0.14"
 # Pinned: design_kit::raster_in mirrors 0.5.15 internals (`first_scan_components` walks
 # markers like its header parser; `buffers_coefficients` and `buffered_max_pixels` copy
 # when and how much it buffers). Re-check those, and the JPEG memory caps, before bumping.
@@ -141,6 +146,9 @@ vergen = { version = "8.3.1", features = [
 cja-secret = { git = "https://github.com/coreyja/cja", rev = "ed0a58ed386c7eff2afd42b39ac9b4c8643c0772", features = ["testing"] }
 tower = { version = "0.4.13", features = ["util"] }
 proptest = "1"
+# The seeded RNG engine_core::seeded_game returns, named by the resume test
+# fixtures (already in the tree through engine-core and rules).
+rand_chacha = "0.3"
 wiremock = "0.6"
 tokio-tungstenite = "0.28"
 tower-cookies = { version = "0.11", features = ["private"] }

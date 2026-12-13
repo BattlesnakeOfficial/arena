@@ -1,7 +1,9 @@
 //! Façade over `engine-core`: re-exports the shared game engine and adapts
 //! server DB models (GameType/GameBoardSize/GameBattlesnakeWithDetails) to
-//! it. Prod randomness (thread_rng) is supplied here; the shared code is
-//! seedable for the battlesnake CLI.
+//! it. Prod randomness (thread_rng) is supplied here, except in the live
+//! turn loop: `game_runner::apply_turn_results` takes its RNG as a parameter
+//! so test fixtures can seed it. The shared code is seedable for the
+//! battlesnake CLI.
 
 pub mod frame;
 pub mod resume;

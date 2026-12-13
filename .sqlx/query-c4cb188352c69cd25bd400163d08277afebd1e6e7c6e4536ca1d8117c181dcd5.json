@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE game_clips\n                 SET status = 'rendered', byte_size = $2, render_ms = $3,\n                     rendered_at = NOW(), updated_at = NOW()\n                 WHERE game_clip_id = $1 AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c4cb188352c69cd25bd400163d08277afebd1e6e7c6e4536ca1d8117c181dcd5"
+}

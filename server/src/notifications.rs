@@ -211,6 +211,12 @@ impl RecordResult {
     }
 }
 
+/// The link every pre-DEV-2869 `AchievementEarned` notification carries
+/// (the achievements page). New reward notifications link to the
+/// reward's share page instead; rows are never rewritten, so this
+/// exact value is what marks a legacy row in the drawer.
+pub const LEGACY_ACHIEVEMENT_LINK: &str = "/customizations/achievements";
+
 /// Accept only paths within this site as notification targets.
 pub fn valid_local_link(link: &str) -> bool {
     link.starts_with('/')

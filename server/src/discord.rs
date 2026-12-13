@@ -1,4 +1,5 @@
-//! Discord webhook notifications for community events.
+//! Discord webhook notifications for community events, plus the OAuth2
+//! config for account linking (DEV-3011).
 //!
 //! [`DiscordNotifier`] is a no-op when no webhook URL is configured
 //! (`arena/discord/webhook-url` absent from setec), mirroring the Mailer convention:
@@ -10,9 +11,91 @@
 //! Discord's default mention parsing. This prevents `@everyone`/`@here`
 //! injection from user-controlled identifiers (snake names, play
 //! usernames) that appear in message content.
+//!
+//! [`DiscordOAuthConfig`] (built from the `arena/discord/oauth-client-*`
+//! setec pair) drives the connect flow on Settings — `identify` scope only,
+//! tokens never stored, identity only. Absent secrets leave the whole flow
+//! dark.
 
 use cja_secret::Secret;
 use color_eyre::eyre::Context as _;
+use serde::Deserialize;
+
+use crate::secrets::AppSecrets;
+
+// --- Account linking (DEV-3011) ---
+
+/// Discord OAuth2 config for account linking. Built from setec secrets in
+/// `AppState::from_config` (not env). URL fields are overridable so tests
+/// can point at a mock OAuth server, like GitHubOAuthConfig.
+#[derive(Clone, Debug)]
+pub struct DiscordOAuthConfig {
+    pub client_id: Secret<String>,
+    pub client_secret: Secret<String>,
+    /// Derived from the app's public base URL at boot:
+    /// `{base_url}/settings/discord/callback`.
+    pub redirect_uri: String,
+    pub authorize_url: String, // prod: https://discord.com/oauth2/authorize
+    pub token_url: String,     // prod: https://discord.com/api/oauth2/token
+    pub api_url: String,       // prod: https://discord.com/api/v10 (users/@me base)
+}
+
+impl DiscordOAuthConfig {
+    /// The production construction: the setec secret pair (as loaded into
+    /// [`AppSecrets`]) plus the app's public base URL. `Some` only when
+    /// BOTH halves of the pair are present (the optional-secret pairing —
+    /// either one missing leaves linking dark: routes 404, the Settings
+    /// section hides), with prod endpoint URLs and the redirect URI
+    /// derived from the base URL. [`AppState::from_config`][state] builds
+    /// the `discord_oauth` field with exactly this call; the method exists
+    /// as a seam so tests can pin the secret-to-config path without
+    /// booting full app state.
+    ///
+    /// [state]: crate::state::AppState::from_config
+    pub fn from_app_secrets(secrets: Option<&AppSecrets>, base_url: &str) -> Option<Self> {
+        let secrets = secrets?;
+        let client_id = secrets.discord_oauth_client_id.clone()?;
+        let client_secret = secrets.discord_oauth_client_secret.clone()?;
+        Some(Self {
+            client_id,
+            client_secret,
+            redirect_uri: format!(
+                "{}/settings/discord/callback",
+                base_url.trim_end_matches('/')
+            ),
+            authorize_url: "https://discord.com/oauth2/authorize".to_string(),
+            token_url: "https://discord.com/api/oauth2/token".to_string(),
+            api_url: "https://discord.com/api/v10".to_string(),
+        })
+    }
+}
+
+/// Callback query params. All optional: `error` (user denied / Discord
+/// error) is handled before the code path.
+#[derive(Debug, Deserialize)]
+pub struct DiscordCallbackParams {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Token exchange response — only `access_token` is used; serde ignores the
+/// rest (no deny_unknown_fields).
+#[derive(Debug, Deserialize)]
+pub struct DiscordTokenResponse {
+    pub access_token: String,
+}
+
+/// `/users/@me` response. `id` is a string snowflake (Discord's
+/// convention); parse to i64 before storing.
+#[derive(Debug, Deserialize)]
+pub struct DiscordUser {
+    pub id: String,
+    pub username: String,
+}
 
 /// Posts community events to a Discord webhook, or silently drops them
 /// when no webhook URL is configured. Cloneable (the client is cheap to
@@ -173,6 +256,12 @@ fn snake_registered_message(snake_name: &str, username: &str) -> String {
 #[cfg(test)]
 const WEBHOOK_SECRET: &str = "arena/discord/webhook-url";
 
+#[cfg(test)]
+const OAUTH_ID_SECRET: &str = "arena/discord/oauth-client-id";
+
+#[cfg(test)]
+const OAUTH_SECRET_SECRET: &str = "arena/discord/oauth-client-secret";
+
 /// A webhook secret handle holding `url`, for tests that need an enabled
 /// notifier.
 #[cfg(test)]
@@ -182,6 +271,38 @@ pub async fn test_webhook_url(url: &str) -> Secret<String> {
         .declare::<String>(WEBHOOK_SECRET)
         .await
         .expect("fake webhook secret")
+}
+
+/// A Discord OAuth config for tests, backed by the fake setec pair
+/// (client id `discord-client`, secret `discord-secret`) and pointing at
+/// the given mock OAuth server.
+#[cfg(test)]
+pub async fn test_oauth_config(
+    authorize_url: &str,
+    token_url: &str,
+    api_url: &str,
+) -> DiscordOAuthConfig {
+    let fake = cja_secret::FakeSetec::new([
+        (OAUTH_ID_SECRET, b"discord-client".as_slice()),
+        (OAUTH_SECRET_SECRET, b"discord-secret".as_slice()),
+    ]);
+    let store = fake.store();
+    let client_id = store
+        .declare::<String>(OAUTH_ID_SECRET)
+        .await
+        .expect("fake oauth client id");
+    let client_secret = store
+        .declare::<String>(OAUTH_SECRET_SECRET)
+        .await
+        .expect("fake oauth client secret");
+    DiscordOAuthConfig {
+        client_id,
+        client_secret,
+        redirect_uri: "https://arena.example/settings/discord/callback".to_string(),
+        authorize_url: authorize_url.to_string(),
+        token_url: token_url.to_string(),
+        api_url: api_url.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +342,86 @@ mod tests {
         fake.rotate(WEBHOOK_SECRET, new.uri().as_bytes());
         refresher.refresh().await.unwrap();
         notifier.send("after").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oauth_config_from_app_secrets_configures_with_the_full_pair() {
+        // The production secret-to-OAuth path: AppSecrets loaded from setec
+        // (FakeSetec stands in for setec; `load` is the same machinery
+        // `load_from_env` uses), then the exact construction
+        // `AppState::from_config` performs. Both halves present ->
+        // configured, with the redirect URI derived from the public base
+        // URL and the prod endpoints.
+        let (secrets, _refresher) = cja_secret::FakeSetec::new([
+            (OAUTH_ID_SECRET, "discord-client".as_bytes()),
+            (OAUTH_SECRET_SECRET, "discord-secret".as_bytes()),
+        ])
+        .store()
+        .load::<crate::secrets::AppSecrets>()
+        .await
+        .unwrap();
+
+        let config =
+            DiscordOAuthConfig::from_app_secrets(Some(&secrets), "https://arena.battlesnake.com")
+                .expect("the full secret pair configures OAuth");
+        assert_eq!(config.client_id.current().as_str(), "discord-client");
+        assert_eq!(config.client_secret.current().as_str(), "discord-secret");
+        assert_eq!(config.authorize_url, "https://discord.com/oauth2/authorize");
+        assert_eq!(config.token_url, "https://discord.com/api/oauth2/token");
+        assert_eq!(config.api_url, "https://discord.com/api/v10");
+        assert_eq!(
+            config.redirect_uri,
+            "https://arena.battlesnake.com/settings/discord/callback"
+        );
+
+        // A trailing slash on the base URL must not double up.
+        let slashed =
+            DiscordOAuthConfig::from_app_secrets(Some(&secrets), "https://arena.battlesnake.com/")
+                .expect("the full secret pair configures OAuth");
+        assert_eq!(
+            slashed.redirect_uri,
+            "https://arena.battlesnake.com/settings/discord/callback"
+        );
+    }
+
+    #[tokio::test]
+    async fn oauth_config_from_app_secrets_stays_dark_without_the_full_pair() {
+        // Only the client id: dark.
+        let (secrets, _refresher) =
+            cja_secret::FakeSetec::new([(OAUTH_ID_SECRET, "discord-client".as_bytes())])
+                .store()
+                .load::<crate::secrets::AppSecrets>()
+                .await
+                .unwrap();
+        assert!(
+            DiscordOAuthConfig::from_app_secrets(Some(&secrets), "https://arena.example").is_none()
+        );
+
+        // Only the client secret: dark.
+        let (secrets, _refresher) =
+            cja_secret::FakeSetec::new([(OAUTH_SECRET_SECRET, "discord-secret".as_bytes())])
+                .store()
+                .load::<crate::secrets::AppSecrets>()
+                .await
+                .unwrap();
+        assert!(
+            DiscordOAuthConfig::from_app_secrets(Some(&secrets), "https://arena.example").is_none()
+        );
+
+        // An empty setec loads both fields None: dark (the merge-before-
+        // secrets world; the /me section and route 404s are pinned by the
+        // route tests).
+        let (secrets, _refresher) = cja_secret::FakeSetec::default()
+            .store()
+            .load::<crate::secrets::AppSecrets>()
+            .await
+            .unwrap();
+        assert!(
+            DiscordOAuthConfig::from_app_secrets(Some(&secrets), "https://arena.example").is_none()
+        );
+
+        // No setec at all (local dev, tests, e2e): dark.
+        assert!(DiscordOAuthConfig::from_app_secrets(None, "https://arena.example").is_none());
     }
 
     #[tokio::test]

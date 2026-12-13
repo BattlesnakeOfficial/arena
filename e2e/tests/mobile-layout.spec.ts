@@ -162,8 +162,8 @@ test.describe('Mobile layout (375px)', () => {
         [mockUser.login],
       );
       await query(
-        `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, first_place_finishes, display_score)
-         VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 3, 30)`,
+        `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, first_place_finishes, display_score, smoothed_score)
+         VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 3, 30, 30)`,
         [leaderboard.leaderboard_id, snake.battlesnake_id],
       );
       await registerFixtureEntries();

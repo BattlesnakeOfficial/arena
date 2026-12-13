@@ -124,6 +124,10 @@ pub fn play_router(app_state: AppState) -> Router {
         .fallback(same_path_on_arena)
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
+            crate::rate_limit::enforce,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
             crate::routes::inject_trace_context,
         ))
         .with_state(app_state)

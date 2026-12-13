@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE game_clips\n           SET attempts = attempts + 1, last_attempt_at = NOW(), updated_at = NOW()\n           WHERE game_clip_id = $1 AND status = 'pending'\n             AND (last_attempt_at IS NULL\n                  OR last_attempt_at < NOW() - make_interval(secs => $2))\n           RETURNING attempts",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "game_clips",
+            "name": "attempts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d8a9572b3ade4d81ae912bc6319946bdc71eedfa5d2196d7fc08bb7ce5ede029"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score FROM weng_lin_ratings wlr JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id WHERE wlr.leaderboard_entry_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "weng_lin_ratings",
+            "name": "leaderboard_entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_score",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "weng_lin_ratings",
+            "name": "display_score"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "mu",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "weng_lin_ratings",
+            "name": "mu"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "sigma",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "weng_lin_ratings",
+            "name": "sigma"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "smoothed_score",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "smoothed_score"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e1887d15b225ec3a70798d4f45a210e86c365a5f1e018f95a5f938e4e54b0639"
+}

@@ -4,6 +4,10 @@
 //! Play engine-DB writer); `archive.rs` (DEV-1979) is the read side.
 //! Object layout (format v2 family):
 //! `native/YYYY/MM/DD/<game_id>.json.zst`, dated by the game's created_at.
+//! Failed-era exports (DEV-3005: the job's header read said `failed`) go
+//! to `native/YYYY/MM/DD/<game_id>.failed.json.zst` instead — a
+//! failed-era export can never overwrite a finished-era object: distinct
+//! keys, era frozen from the job's header read.
 //! Body: {"archive_version":2,"game_id":<uuid>,"game":{game_type,board_size,
 //! status,created_at,finished_at},"frames":[…raw turns.frame_data values in
 //! turn_number order…],"exported_at":…}. Frames are stored EXACTLY as
@@ -18,8 +22,11 @@
 //!
 //! "Archived" means "as of the current terminal state": a game the sweeper
 //! failed and later finished gets its archive fields cleared by
-//! models::game::mark_game_finished_tx and is re-archived (same key,
-//! complete frames) by the next discovery run. Pruned games and terminal
+//! models::game::mark_game_finished_tx and is re-archived (the canonical
+//! key for a finished game, the same `.failed` key for a still-failed
+//! game — complete frames) by the next discovery run; the superseded
+//! failed-era object stays behind unreferenced (the store has no delete —
+//! same posture as DEV-2344's retained v1 objects). Pruned games and terminal
 //! games with no persisted frames are refused (DEV-2178): the former's
 //! only surviving frame copy lives at the deterministic key this job
 //! would overwrite with nothing; the latter have nothing to archive and
@@ -72,13 +79,25 @@ struct NativeGameExport {
 
 /// GCS key: own top-level namespace (`native/`), distinct from Play's
 /// `games/YYYY/MM/DD/<play_id>.json.zst` even though both ids are UUIDs.
-fn native_gcs_path(game_id: Uuid, created_at: chrono::DateTime<chrono::Utc>) -> String {
+/// `failed_era` (DEV-3005): a job whose header read said `status = 'failed'`
+/// writes `<game_id>.failed.json.zst` instead of the canonical
+/// `<game_id>.json.zst`, so a failed-era export (a partial prefix whenever
+/// the sweeper raced a live runner) can never overwrite — in flight or not —
+/// the finished-era object a finished row's `gcs_path` names. The row's
+/// `gcs_path` records whichever key the successful mark used; nothing ever
+/// parses the key shape.
+fn native_gcs_path(
+    game_id: Uuid,
+    created_at: chrono::DateTime<chrono::Utc>,
+    failed_era: bool,
+) -> String {
     format!(
-        "native/{}/{:02}/{:02}/{}.json.zst",
+        "native/{}/{:02}/{:02}/{}{}.json.zst",
         created_at.format("%Y"),
         created_at.format("%m"),
         created_at.format("%d"),
-        game_id
+        game_id,
+        if failed_era { ".failed" } else { "" }
     )
 }
 
@@ -157,10 +176,13 @@ fn build_native_compressed_export(
 /// job's header fetch and this mark — without the guard, the stale
 /// partial-frames archive would be re-recorded on the finished row. A
 /// zero-row result is Ok: the game stays unarchived and the next discovery
-/// run re-archives it, overwriting the stale object at the same key. (The
-/// shared "archive" budget serializes all native marks against each
-/// other, so status — the dimension the finish changes — is the only
-/// guard needed.)
+/// run re-archives it, overwriting the stale object at that era's key
+/// (DEV-3005: `.failed` for a still-failed game; after a finish the row
+/// re-points at the canonical key, which a failed-era put can never
+/// touch). (The shared "archive" budget serializes all native marks
+/// against each other, so status — the dimension the finish changes — is
+/// the only ROW guard needed; the object side is separated by the
+/// era-distinct key.)
 async fn mark_native_game_archived(
     db: &PgPool,
     game_id: Uuid,
@@ -284,6 +306,11 @@ pub(crate) async fn archive_native_game_with_slot(
     }
 
     let status_at_read = row.status.clone();
+    // DEV-3005: the era is frozen from this job's header read. A failed-era
+    // export goes to the `.failed` key so its put — even one already in
+    // flight across a failed→finished transition — can never overwrite the
+    // canonical object a finished-era job writes and marks.
+    let failed_era = status_at_read == crate::models::game::GameStatus::Failed.as_str();
     let created_at = row.created_at;
     let header = NativeGameHeader {
         game_type: row.game_type,
@@ -309,7 +336,7 @@ pub(crate) async fn archive_native_game_with_slot(
     .wrap_err("Native backup compression task panicked")?;
     let compressed = build_result?;
 
-    let path = native_gcs_path(game_id, created_at);
+    let path = native_gcs_path(game_id, created_at, failed_era);
     app_state.object_store.put(&path, compressed).await?;
 
     mark_native_game_archived(&app_state.db, game_id, &path, &status_at_read).await?;
@@ -609,13 +636,20 @@ mod tests {
         let created = chrono::DateTime::parse_from_rfc3339("2026-01-29T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let path = native_gcs_path(uuid, created);
+        let path = native_gcs_path(uuid, created, false);
         assert_eq!(
             path,
             "native/2026/01/29/00000000-0000-0000-0000-000000000001.json.zst"
         );
         assert!(!path.starts_with("games/"));
         assert_ne!(path, format!("games/2026/01/29/{uuid}.json.zst"));
+        let failed = native_gcs_path(uuid, created, true);
+        assert_eq!(
+            failed,
+            "native/2026/01/29/00000000-0000-0000-0000-000000000001.failed.json.zst"
+        );
+        assert_ne!(failed, path, "failed-era and canonical keys are distinct");
+        assert!(failed.ends_with(".failed.json.zst"));
     }
 
     /// SC: discovery enqueues exactly the unarchived terminal native games —
@@ -1076,7 +1110,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert!(archived_at.is_some());
-        let expected_path = native_gcs_path(game_id, created_at);
+        let expected_path = native_gcs_path(game_id, created_at, false);
         assert_eq!(gcs_path.as_deref(), Some(expected_path.as_str()));
         assert_eq!(archive_version, Some(2));
 
@@ -1141,7 +1175,7 @@ mod tests {
         assert!(
             state
                 .object_store
-                .get(&native_gcs_path(game_id, created_at))
+                .get(&native_gcs_path(game_id, created_at, false))
                 .await?
                 .is_none()
         );
@@ -1153,6 +1187,252 @@ mod tests {
             !ids.iter()
                 .any(|v| v.as_str() == Some(game_id.to_string().as_str())),
             "zero-turn game must stay out of the enqueue set"
+        );
+        Ok(())
+    }
+
+    /// Test double for the DEV-3005 race: the FIRST `put` whose path matches
+    /// either of this game's two era keys (canonical or `.failed`) signals
+    /// arrival (watch) and then parks on a 0-permit semaphore until the test
+    /// releases it — job A's put stays in flight across job B's entire
+    /// archive. Later matching puts (job B's) pass straight through, so the
+    /// test cannot deadlock even in the red-check variant where both jobs
+    /// write the same key. Everything else delegates to an
+    /// `InMemoryObjectStore`. `get` is never paused, so assertions read
+    /// through `state.object_store` as usual.
+    struct PausingObjectStore {
+        inner: crate::object_store::InMemoryObjectStore,
+        era_paths: [String; 2],
+        arrival: tokio::sync::watch::Sender<bool>,
+        release: std::sync::Arc<tokio::sync::Semaphore>,
+        paused_once: std::sync::atomic::AtomicBool,
+    }
+
+    impl PausingObjectStore {
+        /// Returns (store, arrival receiver for the test to await, release
+        /// handle for the test to add a permit to).
+        fn new(
+            era_paths: [String; 2],
+        ) -> (
+            Self,
+            tokio::sync::watch::Receiver<bool>,
+            std::sync::Arc<tokio::sync::Semaphore>,
+        ) {
+            let (arrival, arrived) = tokio::sync::watch::channel(false);
+            let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+            (
+                Self {
+                    inner: crate::object_store::InMemoryObjectStore::default(),
+                    era_paths,
+                    arrival,
+                    release: release.clone(),
+                    paused_once: std::sync::atomic::AtomicBool::new(false),
+                },
+                arrived,
+                release,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::object_store::ObjectStore for PausingObjectStore {
+        async fn put(&self, path: &str, bytes: Vec<u8>) -> cja::Result<()> {
+            if (path == self.era_paths[0] || path == self.era_paths[1])
+                && !self
+                    .paused_once
+                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                // Lost-wakeup-free: watch retains the value; the test's
+                // changed() returns immediately if this fired first.
+                let _ = self.arrival.send(true);
+                let _permit = self.release.acquire().await;
+            }
+            self.inner.put(path, bytes).await
+        }
+        async fn get(&self, path: &str) -> cja::Result<Option<Vec<u8>>> {
+            self.inner.get(path).await
+        }
+        async fn put_if_absent(&self, path: &str, bytes: Vec<u8>) -> cja::Result<bool> {
+            self.inner.put_if_absent(path, bytes).await
+        }
+    }
+
+    /// SC (DEV-3005): job A reads the failed game's partial prefix and its
+    /// put is IN FLIGHT (paused in the store) while the straggler turn lands,
+    /// the game finishes, and job B archives the complete finished game and
+    /// marks the row. A's put then lands — at the `.failed` key, never the
+    /// canonical one. The finished row's object stays B's complete export.
+    /// (This is the DEV-3002 PR-review round-1 MINOR finding, made real.)
+    #[sqlx::test(migrations = "../migrations")]
+    async fn in_flight_failed_era_put_cannot_overwrite_finished_archive(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let created_at = Utc::now() - chrono::Duration::days(5);
+        let game_id = fixture_game(&pool, "failed", created_at, Utc::now(), false, None).await?;
+        fixture_turn(&pool, game_id, 0, modern_frame(0)).await?;
+        let canonical_path = native_gcs_path(game_id, created_at, false);
+        let failed_path = native_gcs_path(game_id, created_at, true);
+
+        let (store, mut arrived, release) =
+            PausingObjectStore::new([canonical_path.clone(), failed_path.clone()]);
+        let mut state = AppState::test_from_pool(pool.clone());
+        // `configured_state` is skipped on purpose: `PausingObjectStore`
+        // inherits `is_configured() == true`, and `configured_state` would
+        // replace the pausing store.
+        state.object_store = std::sync::Arc::new(store);
+
+        // Job A: reads header (failed), fetches [frame 0], compresses, calls
+        // put — and parks inside the store (the first put for this game).
+        let a_state = state.clone();
+        let job_a = tokio::spawn(async move { archive_native_game(&a_state, game_id).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived.changed())
+            .await
+            .expect("job A's failed-era put never arrived (harness failure)")
+            .expect("arrival watch alive");
+
+        // While A's put is in flight: the straggler turn lands, then the live
+        // runner's finish transaction clears the row (the sweeper race).
+        fixture_turn(&pool, game_id, 1, modern_frame(1)).await?;
+        let mut tx = pool.begin().await?;
+        crate::models::game::mark_game_finished_tx(&mut tx, game_id, Utc::now()).await?;
+        tx.commit().await?;
+
+        // Job B: archives the complete finished game — canonical key. Its put
+        // is NOT paused (only the first put for this game parks), its mark
+        // lands (status guard sees 'finished').
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            archive_native_game(&state, game_id),
+        )
+        .await
+        .expect("job B never finished (harness failure)")?;
+
+        // Release A's put: it lands now, long after B's.
+        release.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(30), job_a)
+            .await
+            .expect("job A never finished (harness failure — release not wired)")
+            .expect("job A panicked")?; // Ok(()) — its mark was skipped by the guard
+
+        // The finished row: B's mark survives, pointing at the canonical key.
+        let (status, archived_at, gcs_path, archive_version): (
+            String,
+            Option<chrono::DateTime<Utc>>,
+            Option<String>,
+            Option<i32>,
+        ) = sqlx::query_as(
+            "SELECT status, archived_at, gcs_path, archive_version FROM games WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status, "finished");
+        assert!(archived_at.is_some(), "job B's mark survives A's late put");
+        assert_eq!(gcs_path.as_deref(), Some(canonical_path.as_str()));
+        assert_eq!(archive_version, Some(2));
+
+        // The canonical object is B's COMPLETE export: every DB frame, in order.
+        let bytes = state
+            .object_store
+            .get(&canonical_path)
+            .await?
+            .expect("canonical object exists");
+        let export: serde_json::Value =
+            serde_json::from_slice(&zstd::decode_all(bytes.as_slice())?)?;
+        let frames = export["frames"].as_array().expect("frames array");
+        let db_frames = db_frames_as_values(&pool, game_id).await?;
+        assert_eq!(frames.len(), db_frames.len());
+        for (f, db) in frames.iter().zip(db_frames.iter()) {
+            assert_eq!(f, db);
+        }
+
+        // A's partial bytes landed at the OTHER key — never the canonical one.
+        let failed_bytes = state
+            .object_store
+            .get(&failed_path)
+            .await?
+            .expect("failed-era object exists at its own key");
+        let failed_export: serde_json::Value =
+            serde_json::from_slice(&zstd::decode_all(failed_bytes.as_slice())?)?;
+        assert_eq!(
+            failed_export["frames"]
+                .as_array()
+                .expect("frames array")
+                .len(),
+            1,
+            "job A's export holds only the prefix it read"
+        );
+        assert_eq!(failed_export["game"]["status"], "failed");
+        Ok(())
+    }
+
+    /// SC (DEV-3005): a still-failed game archives to the `.failed` key and
+    /// its row points at it; after the prune's stale-pointer clear, the
+    /// re-archive OVERWRITES that same `.failed` key with the complete
+    /// frames (the same-key self-heal that rules out put_if_absent), and
+    /// the canonical key is never written for a failed game.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn failed_game_archives_to_failed_key_and_rearchive_completes_it(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let mut state = AppState::test_from_pool(pool.clone());
+        configured_state(&mut state);
+        let created_at = Utc::now() - chrono::Duration::days(5);
+        let game_id = fixture_game(&pool, "failed", created_at, Utc::now(), false, None).await?;
+        fixture_turn(&pool, game_id, 0, modern_frame(0)).await?;
+
+        archive_native_game(&state, game_id).await?;
+
+        let failed_path = native_gcs_path(game_id, created_at, true);
+        let (archived_at, gcs_path): (Option<chrono::DateTime<Utc>>, Option<String>) =
+            sqlx::query_as("SELECT archived_at, gcs_path FROM games WHERE game_id = $1")
+                .bind(game_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(archived_at.is_some());
+        assert_eq!(gcs_path.as_deref(), Some(failed_path.as_str()));
+
+        // Straggler turn lands; turn_retention's auto-clear un-archives
+        // (mirrors clear_stale_archive_pointers' SET clause, run by hand
+        // without its guards — fine in a single-threaded fixture; the real
+        // UPDATE also keys on archived_at and turns_pruned_at IS NULL, and
+        // turns_pruned_at IS NULL here so the DEV-2178 CHECK doesn't bite).
+        fixture_turn(&pool, game_id, 1, modern_frame(1)).await?;
+        sqlx::query(
+            "UPDATE games SET archived_at = NULL, gcs_path = NULL, archive_version = NULL \
+             WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .execute(&pool)
+        .await?;
+
+        // Re-archive: complete frames, SAME .failed key.
+        archive_native_game(&state, game_id).await?;
+        let bytes = state
+            .object_store
+            .get(&failed_path)
+            .await?
+            .expect("re-archived failed-era object exists");
+        let export: serde_json::Value =
+            serde_json::from_slice(&zstd::decode_all(bytes.as_slice())?)?;
+        assert_eq!(
+            export["frames"].as_array().expect("frames array").len(),
+            2,
+            "re-archive overwrote the stale prefix at the same key"
+        );
+        let gcs_path: String = sqlx::query_scalar("SELECT gcs_path FROM games WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(gcs_path, failed_path);
+
+        // The canonical key was never written for this failed game.
+        assert!(
+            state
+                .object_store
+                .get(&native_gcs_path(game_id, created_at, false))
+                .await?
+                .is_none()
         );
         Ok(())
     }

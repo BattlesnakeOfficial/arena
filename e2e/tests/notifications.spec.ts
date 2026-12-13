@@ -116,3 +116,38 @@ test('empty drawer at mobile width', async ({ authenticatedPage, mockUser }) => 
   await expect.poll(async () => Math.round((await drawer.boundingBox())?.x ?? -1)).toBe(0);
   await page.screenshot({ path: 'test-results/notifications-mobile-empty-light.png' });
 });
+
+test('share-linked reward notifications show a Share it CTA', async ({ authenticatedPage, mockUser }) => {
+  const page = authenticatedPage;
+  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
+  const shareLink = `/achievements/first_win/${user.user_id}`;
+  // A share-shaped reward notification (new, so it sorts first) and an
+  // older legacy one — only the share-shaped row may show the CTA.
+  await query(
+    `INSERT INTO notifications (user_id, kind, title, body, link, in_app_visible, created_at)
+     VALUES ($1, 'achievement_earned', 'Achievement unlocked: First Win', 'First Win: head frog', $2, true, now())`,
+    [user.user_id, shareLink],
+  );
+  await query(
+    `INSERT INTO notifications (user_id, kind, title, body, link, in_app_visible, created_at)
+     VALUES ($1, 'achievement_earned', 'Legacy achievement', 'Old shape', '/customizations/achievements', true, now() - interval '1 hour')`,
+    [user.user_id],
+  );
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/notifications');
+  await page.locator('#notification-bell').click();
+  const drawer = page.locator('#notification-drawer');
+  await expect(drawer.locator('.notification-share')).toHaveCount(1);
+  await expect(drawer.locator('.notification-share')).toHaveText('Share it');
+  expect((await drawer.locator('.notification-share').boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: 'test-results/notifications-share-cta-mobile.png' });
+
+  // Clicking the CTA submits the row's open form: the row is marked read
+  // and the browser lands on the share URL. The target page may 404 for
+  // a user with no earn row — the URL match is the assertion.
+  await Promise.all([
+    page.waitForURL(`**/achievements/first_win/${user.user_id}`),
+    drawer.locator('.notification-share').click(),
+  ]);
+});

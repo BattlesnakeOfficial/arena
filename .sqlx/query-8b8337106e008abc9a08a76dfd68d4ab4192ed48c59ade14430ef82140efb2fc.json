@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             display_score_after as \"display_score_after!\",\n             smoothed_score_after as \"smoothed_score_after!\",\n             game_created_at as \"game_created_at!\"\n         FROM (\n            SELECT\n                (lgr.mu_after - 3.0 * lgr.sigma_after) as display_score_after,\n                AVG(lgr.mu_after - 3.0 * lgr.sigma_after) OVER (\n                    ORDER BY lgr.created_at\n                    RANGE BETWEEN make_interval(days => $2) PRECEDING AND CURRENT ROW\n                ) as smoothed_score_after,\n                lg.created_at as game_created_at\n            FROM leaderboard_game_results lgr\n            JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id\n            WHERE lgr.leaderboard_entry_id = $1\n              AND lgr.created_at >= (\n                  SELECT MIN(plotted.created_at) - make_interval(days => $2)\n                  FROM (\n                      SELECT lgr2.created_at\n                      FROM leaderboard_game_results lgr2\n                      JOIN leaderboard_games lg2\n                          ON lgr2.leaderboard_game_id = lg2.leaderboard_game_id\n                      WHERE lgr2.leaderboard_entry_id = $1\n                      ORDER BY lg2.created_at DESC\n                      LIMIT 500\n                  ) plotted\n              )\n            ORDER BY lg.created_at DESC\n            LIMIT 500\n         ) recent\n         ORDER BY game_created_at ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_score_after!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "smoothed_score_after!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "game_created_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_games",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "8b8337106e008abc9a08a76dfd68d4ab4192ed48c59ade14430ef82140efb2fc"
+}

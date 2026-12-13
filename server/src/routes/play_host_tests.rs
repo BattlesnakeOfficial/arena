@@ -473,8 +473,8 @@ async fn join_ladder(
     let score = score?;
     Some(
         sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, battlesnake_id, season_id, display_score)
-             SELECT $1, $2, season_id, $3 FROM leaderboard_seasons
+            "INSERT INTO leaderboard_entries (leaderboard_id, battlesnake_id, season_id, display_score, smoothed_score)
+             SELECT $1, $2, season_id, $3, $3 FROM leaderboard_seasons
              WHERE leaderboard_id = $1 AND starts_at <= NOW() AND (ends_at IS NULL OR NOW() < ends_at)
              RETURNING leaderboard_entry_id",
         )

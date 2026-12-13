@@ -87,6 +87,16 @@ pub fn snake_color(declared: &str) -> Color {
     parse_hex(declared).unwrap_or(palette::snake_fallback())
 }
 
+/// A `tiny_skia::Color` as the strict lowercase `#rrggbb` hex
+/// [`parse_hex`] reads — the inverse of `parse_hex` for opaque colours.
+/// Used by the game-clip pipeline to re-declare resolved snake colours
+/// through engine frame `Color` strings (the board painter re-parses
+/// them with `snake_color`).
+pub fn color_hex(color: Color) -> String {
+    let c = color.to_color_u8();
+    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+}
+
 pub struct Canvas {
     pixmap: Pixmap,
     pub(super) fonts: &'static Fonts,
@@ -317,6 +327,22 @@ mod tests {
             assert_eq!(parse_hex(bad), None, "{bad}");
         }
         assert_eq!(snake_color("nope"), palette::snake_fallback());
+    }
+
+    #[test]
+    fn color_hex_round_trips_parse_hex() {
+        assert_eq!(color_hex(parse_hex("#1f6feb").unwrap()), "#1f6feb");
+        // Uppercase parses to the same colour, but color_hex emits the
+        // strict lowercase form.
+        assert_eq!(color_hex(parse_hex("#FF3D8A").unwrap()), "#ff3d8a");
+        for hex in [
+            "#1f6feb", "#0066cc", "#25272b", "#888888", "#38bdf8",
+            // One per DEV-3066 fallback-palette entry.
+            "#FFD43B", "#FD7E14", "#63E6BE", "#E599F7", "#9775FA", "#4DABF7", "#15AABF", "#37B24D",
+        ] {
+            let color = parse_hex(hex).expect("fixture hex parses");
+            assert_eq!(parse_hex(&color_hex(color)), Some(color), "{hex}");
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     models::api_token::{self, Permission, SnakeAccess, TokenSummary},
-    routes::auth::ApiUser,
+    routes::auth::{ApiAuth, ApiUser},
     state::AppState,
 };
 
@@ -78,6 +78,19 @@ pub async fn create_token(
     ApiUser(auth): ApiUser,
     Json(request): Json<CreateTokenRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let response = create_token_for(&state, &auth, request).await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+/// Validate a create request against `auth` and mint the token: the single
+/// implementation behind `POST /api/tokens` and the Settings → API tokens
+/// form, so both enforce identical rules. The returned secret is the only
+/// copy that will ever exist in plaintext.
+pub(crate) async fn create_token_for(
+    state: &AppState,
+    auth: &ApiAuth,
+    request: CreateTokenRequest,
+) -> Result<CreateTokenResponse, (StatusCode, String)> {
     auth.require(Permission::TokensManage)?;
 
     let name = request
@@ -216,21 +229,18 @@ pub async fn create_token(
     })?;
 
     if let Some(scope) = auth.token_scope() {
-        revoke_if_creator_revoked(&state, scope.token_id, &new_token).await?;
+        revoke_if_creator_revoked(state, scope.token_id, &new_token).await?;
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(CreateTokenResponse {
-            id: new_token.token.id,
-            name: new_token.token.name,
-            secret: new_token.secret,
-            created_at: new_token.token.created_at,
-            permissions,
-            snake_access,
-            snake_ids,
-        }),
-    ))
+    Ok(CreateTokenResponse {
+        id: new_token.token.id,
+        name: new_token.token.name,
+        secret: new_token.secret,
+        created_at: new_token.token.created_at,
+        permissions,
+        snake_access,
+        snake_ids,
+    })
 }
 
 /// A token revoked while it was minting must not leave a live copy behind.

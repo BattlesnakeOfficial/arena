@@ -1582,7 +1582,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                         }
                                         @let games_played = entry.games_played.unwrap_or(0);
                                         td class="r num" {
-                                            @if let Some(score) = entry.display_score {
+                                            @if let Some(score) = entry.smoothed_score {
                                                 (format!("{score:.1}"))
                                             } @else {
                                                 "—"
@@ -1639,8 +1639,10 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                     @let finished = entry.status == crate::models::game::GameStatus::Finished;
                                     tr {
                                         td class="when" {
-                                            (entry.created_at.format("%b %-d"))
-                                            span class="sub" { (entry.created_at.format("%H:%M")) }
+                                            (crate::components::local_time::local_time(
+                                                entry.created_at,
+                                                crate::components::local_time::LocalTimeStyle::Split,
+                                            ))
                                         }
                                         td {
                                             (entry.game_type.as_str())

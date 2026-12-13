@@ -29,16 +29,20 @@ use crate::models::shout_moderation::DistinctShout;
 use crate::state::AppState;
 
 /// DEV-1981: a pruned native game has no `turns` rows, so its distinct
-/// shouts come from the archive. Native rows only (`engine_game_id IS
-/// NULL`) — imported Play rows have never had shouts read from `turns`
-/// and must keep today's empty result. `Ok(None)` when the game is not
-/// archive-served (missing row, live, unarchived, or Play); storage
-/// failures propagate like DB failures (job retry is safe — nothing was
-/// half-written except idempotent rows). Cost on the finish path (the
-/// common no-shout case): one `get_game_row_by_any_id` fetch — the
-/// native guard and `serves_from_archive`'s `gcs_path.is_none()` check
-/// both short-circuit before any `has_frames` probe or GCS work, because
-/// a just-finished game has no `gcs_path` yet.
+/// shouts come from the archive; since DEV-3002 any archive-served
+/// terminal native game takes this path while the DB extraction is
+/// empty (turns may still be in PG — the caller's DB-first extraction
+/// still wins when it finds shouts). Native rows only
+/// (`engine_game_id IS NULL`) — imported Play rows have never had
+/// shouts read from `turns` and must keep today's empty result.
+/// `Ok(None)` when the game is not archive-served (missing row, live,
+/// unarchived, or Play); storage failures propagate like DB failures
+/// (job retry is safe — nothing was half-written except idempotent
+/// rows). Cost on the finish path (the common no-shout case): one
+/// `get_game_row_by_any_id` fetch — the native guard and
+/// `serves_from_archive`'s `gcs_path.is_none()` check both short-circuit
+/// before any GCS work, because a just-finished game has no `gcs_path`
+/// yet.
 ///
 /// This runs one game at a time from a finish-time job, so it
 /// deliberately does NOT take `ARCHIVE_DECODE_SLOT` (that's for discovery
@@ -55,15 +59,10 @@ async fn distinct_shouts_from_archive(
     if record.engine_game_id.is_some() {
         return Ok(None);
     }
-    if !crate::routes::game::api::serves_from_archive(&state.db, &record).await? {
+    if !crate::routes::game::api::serves_from_archive(&record) {
         return Ok(None);
     }
-    let path = record.gcs_path.clone().unwrap_or_default();
-    let archived = match state
-        .archive
-        .load(game_id, &path, crate::archive::ArchiveRowKind::Native)
-        .await
-    {
+    let archived = match crate::routes::game::api::load_archive_for_row(state, &record).await {
         Ok(archived) => archived,
         Err(crate::archive::LoadArchiveError::ObjectMissing { path }) => {
             // Archive data loss (the object was content-confirmed at
@@ -156,8 +155,10 @@ pub async fn screen_game_shouts_with(
     }
 
     // 3. Collect distinct shouts; none → terminal "no_shouts", no Jev call.
-    //    DEV-1981: a pruned native game has no `turns` rows, so its shouts
-    //    come from the archive. Reachability: ScreenShoutsJob is enqueued
+    //    DEV-1981 + DEV-3002: an archive-served terminal native game whose
+    //    DB extraction is empty takes its shouts from the archive (a
+    //    pruned game has no turns; an archived-but-unpruned one may have
+    //    none in `turns`). Reachability: ScreenShoutsJob is enqueued
     //    at game finish (game_runner.rs) and short-circuits on an existing
     //    shout_screenings row, so the fallback only fires for old games
     //    manually re-enqueued for screening (backfills/re-screens) — but
@@ -1362,7 +1363,8 @@ mod tests {
                 .await?
                 .is_none()
         );
-        // And before pruning, the native game is on the DB path: None too.
+        // And before archiving, the native game is not archive-served:
+        // None too.
         assert!(
             distinct_shouts_from_archive(&state, game_id)
                 .await?

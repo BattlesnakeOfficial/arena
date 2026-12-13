@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source, challenge_clear_id, moment_clear_id, variant\n         FROM clear_videos WHERE clear_video_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "challenge_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "challenge_clear_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "moment_clear_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "moment_clear_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "variant",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "variant"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "58de6bd636d249bd19134863c80189149382b0d91197b1ae8faa4ff20be7117d"
+}

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT r.leaderboard_game_id,r.leaderboard_entry_id,min(r.placement) placement,count(*) n\n        FROM leaderboard_game_results r JOIN leaderboard_games g USING (leaderboard_game_id)\n        JOIN leaderboard_entries e USING (leaderboard_entry_id)\n        GROUP BY r.leaderboard_game_id,r.leaderboard_entry_id,g.season_id,e.season_id,g.leaderboard_id,e.leaderboard_id\n        HAVING count(*)<>1 OR min(r.placement)<=0 OR g.season_id IS NULL OR e.season_id IS NULL\n            OR g.season_id IS DISTINCT FROM e.season_id OR g.leaderboard_id IS DISTINCT FROM e.leaderboard_id\n        LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "placement",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "n",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "f2af2e7c03e61074f04083ce3310deba4b31348a56f482f4668222f059257abd"
+}

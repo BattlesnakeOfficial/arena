@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_entries le\n         SET smoothed_score = COALESCE(w.mean_display, le.smoothed_score)\n         FROM (\n             SELECT AVG(lgr.mu_after - 3.0 * lgr.sigma_after) AS mean_display\n             FROM leaderboard_game_results lgr\n             WHERE lgr.leaderboard_entry_id = $1\n               AND lgr.created_at >= NOW() - make_interval(days => $2)\n         ) w\n         WHERE le.leaderboard_entry_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d8ffc78b9369cf0edd23d60ea4a87c25bc85ceb2c661de366b0d846df07ee022"
+}

@@ -393,6 +393,8 @@ impl Page {
                     a href="/conduct" { "Code of Conduct" }
                     a href="/privacy" { "Privacy Policy" }
                     a href="/terms" { "Terms of Service" }
+                    a href=(crate::rate_limit::POLICY_PATH) { "API & Rate Limits" }
+                    a href=(crate::routes::api_docs::API_DOCS_PATH) { "API Reference" }
                 }
             }
         }
@@ -442,6 +444,7 @@ impl Render for Page {
                     script src=(asset_url("viewTransition.js")) {}
                     script src=(asset_url("ui-actions.js")) {}
                     script src=(asset_url("theme.js")) defer {}
+                    script src=(asset_url("local-time.js")) defer {}
                     @if self.user.is_some() { script src=(asset_url("notifications.js")) defer {} }
                 }
 

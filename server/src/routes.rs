@@ -38,6 +38,10 @@ pub struct UpdateProfileForm {
 pub mod achievements;
 pub mod admin;
 pub mod api;
+pub mod api_docs;
+pub mod api_tokens_page;
+#[cfg(test)]
+mod api_tokens_page_tests;
 pub mod auth;
 pub mod battlesnake;
 #[cfg(test)]
@@ -48,6 +52,9 @@ pub mod challenges;
 pub mod claim;
 pub mod clear_share;
 pub mod customizations;
+pub mod discord_auth;
+#[cfg(test)]
+mod discord_auth_tests;
 pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
@@ -91,6 +98,9 @@ pub mod redirects;
 #[cfg(test)]
 mod release_leak_tests;
 pub mod saved_games;
+pub mod scoring_guide;
+#[cfg(test)]
+mod scoring_guide_tests;
 pub mod security;
 #[cfg(test)]
 mod security_tests;
@@ -148,12 +158,27 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             post(api::challenges::start_challenge),
         )
         .route("/admin/stats", get(admin::stats_json))
+        // On-demand game window clips (DEV-2886) — admin only
+        .route("/admin/game-clips", post(api::game_clips::create))
+        .route("/admin/game-clips/{id}", get(api::game_clips::show))
+        .route("/admin/game-clips/{id}/file", get(api::game_clips::file))
+        // Discord account link lookup for the #social-feed follower (DEV-3011)
+        .route("/admin/discord-links", get(api::discord_links::lookup))
         .route("/stats", get(stats::stats_json))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
         .route(
             "/leaderboards/{id}/rankings",
             get(api::leaderboards::get_rankings),
+        )
+        // Public game discovery (no auth): a leaderboard's games, one entry's games
+        .route(
+            "/leaderboards/{id}/games",
+            get(api::leaderboard_games::list_leaderboard_games),
+        )
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/games",
+            get(api::leaderboard_games::list_entry_games),
         )
         .route(
             "/leaderboards/{id}/entries",
@@ -162,6 +187,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/leaderboards/{id}/entries/{battlesnake_id}",
             delete(api::leaderboards::delete_entry),
+        )
+        // An entry's rating trajectory (DEV-3073): the entry page chart's
+        // data, keyed by battlesnake_id like the DELETE above.
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
+            get(api::leaderboards::get_entry_ratings),
         )
         .layer(cors.clone());
     // API-ROUTES-END
@@ -209,6 +240,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/conduct", get(policy::conduct_page))
         .route("/privacy", get(policy::privacy_page))
         .route("/terms", get(policy::terms_page))
+        .route(
+            crate::rate_limit::POLICY_PATH,
+            get(policy::rate_limits_page),
+        )
+        // Public API reference (DEV-3071)
+        .route(api_docs::API_DOCS_PATH, get(api_docs::api_docs_page))
         // Public player directory
         .route("/players", get(users::list_players))
         // Old play.battlesnake.com profile links (DEV-2210)
@@ -259,6 +296,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/challenges/{slug}/cleared/{tier}/{user_id}/cta-click",
             post(clear_share::challenge_clear_cta_click),
         )
+        // Branded clear videos (DEV-2870)
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/video.mp4",
+            get(clear_share::challenge_clear_video),
+        )
+        .route(
+            "/challenges/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4",
+            get(clear_share::challenge_clear_video_vertical),
+        )
         // Public share pages for moment clears (DEV-2868)
         .route(
             "/moments/{slug}/cleared/{tier}/{user_id}",
@@ -275,6 +321,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/moments/{slug}/cleared/{tier}/{user_id}/cta-click",
             post(clear_share::moment_clear_cta_click),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/video.mp4",
+            get(clear_share::moment_clear_video),
+        )
+        .route(
+            "/moments/{slug}/cleared/{tier}/{user_id}/video-9x16.mp4",
+            get(clear_share::moment_clear_video_vertical),
         )
         // Public share page for set completions (DEV-2868; a set has no
         // single game, so no clip route)
@@ -325,6 +379,19 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Appearance (theme) preference - requires authentication
         .route("/settings/appearance", post(settings::update_appearance))
+        // Discord account linking (DEV-3011) — 404s while the OAuth secrets are absent
+        .route(
+            "/settings/discord/connect",
+            post(discord_auth::discord_connect_start),
+        )
+        .route(
+            "/settings/discord/callback",
+            get(discord_auth::discord_connect_callback),
+        )
+        .route(
+            "/settings/discord/disconnect",
+            post(discord_auth::discord_disconnect),
+        )
         // GitHub OAuth routes
         .route("/auth/github", get(github_auth::github_auth))
         .route(
@@ -352,6 +419,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/settings/authorized-apps/{id}/snakes",
             post(settings::edit_authorized_app_snakes),
+        )
+        // Settings → API tokens (DEV-2993)
+        .route(
+            api_tokens_page::API_TOKENS_PATH,
+            get(api_tokens_page::api_tokens_page).post(api_tokens_page::create_token_from_form),
+        )
+        .route(
+            "/settings/api-tokens/{id}/revoke",
+            post(api_tokens_page::revoke_api_token),
         )
         // Sign-in page + passkey login and Security settings (DEV-2851)
         .route("/login", get(login::login_page))
@@ -531,6 +607,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Leaderboard routes
         .route("/leaderboards", get(leaderboard::list_leaderboards))
+        .route(
+            scoring_guide::SCORING_GUIDE_PATH,
+            get(scoring_guide::scoring_guide_page),
+        )
         .route("/leaderboards/{id}", get(leaderboard::show_leaderboard))
         .route(
             "/leaderboards/{id}/join",
@@ -675,6 +755,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            crate::rate_limit::enforce,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             inject_trace_context,
@@ -1208,7 +1292,7 @@ fn home_ladder_grid(
                                             }
                                         }
                                     }
-                                    td class="r rating" { (format!("{:.1}", entry.display_score)) }
+                                    td class="r rating" { (format!("{:.1}", entry.smoothed_score)) }
                                 }
                             }
                         }
@@ -1286,6 +1370,8 @@ async fn profile_page(
         crate::models::notification_email::resolved_recipient(&mut email_connection, user.user_id)
             .await?;
     let identity = crate::models::github_identity::get_by_user_id(&state.db, user.user_id).await?;
+    let discord_identity =
+        crate::models::discord_identity::get_by_user_id(&state.db, user.user_id).await?;
     let needs_verification =
         crate::models::user::needs_email_verification(&state.db, user.user_id).await?;
 
@@ -1329,6 +1415,7 @@ async fn profile_page(
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
                 a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                a href="/settings/api-tokens" class="btn" { "API Tokens" }
                 a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
                 a href="/" class="btn" { "Back to Home" }
@@ -1448,6 +1535,11 @@ async fn profile_page(
                     }
                 }
             }
+
+            (discord_auth::render_discord_section(
+                state.discord_oauth.is_some(),
+                discord_identity.as_ref(),
+            ))
 
         }),
         flash,
@@ -1826,7 +1918,7 @@ mod home_tombstone_tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50
+            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50, smoothed_score = 50
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)

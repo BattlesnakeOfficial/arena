@@ -53,8 +53,8 @@ test.describe('Snake Tags', () => {
       const leaderboardId = leaderboards[0].leaderboard_id;
 
       await query(
-        `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-         VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 999)`,
+        `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+         VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 999, 999)`,
         [leaderboardId, taggedId]
       );
       await query(

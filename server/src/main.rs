@@ -16,6 +16,7 @@ mod archive;
 mod backup;
 mod brand;
 mod cache;
+mod clear_videos;
 mod clips;
 mod config;
 mod countries;
@@ -28,6 +29,7 @@ mod engine;
 mod engine_models;
 mod errors;
 mod flasher;
+mod game_clips;
 mod game_progress;
 mod game_runner;
 mod github;
@@ -49,6 +51,8 @@ mod og;
 mod placement;
 mod play_import;
 mod play_shutdown_notices;
+mod public_rating_replay;
+mod rate_limit;
 mod routes;
 mod scoring;
 mod secrets;
@@ -66,6 +70,7 @@ mod test_capture;
 mod tournament_bracket;
 mod tournament_match;
 mod turn_retention;
+mod video;
 mod watched_games;
 mod wire;
 
@@ -96,6 +101,7 @@ mod components {
     pub mod flash;
     pub mod latency_chart;
     pub mod live_refresh;
+    pub mod local_time;
     pub mod page;
     pub mod page_factory;
     pub mod share;
@@ -113,6 +119,15 @@ fn main() -> color_eyre::Result<()> {
         std::process::exit(arena::studio_worker::worker_main(args));
     }
 
+    if std::env::args().nth(1).as_deref() == Some("replay-public-ratings") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+                public_rating_replay::replay(&pool).await
+            });
+    }
     // Initialize Sentry for error tracking
 
     // One-shot subcommand: copy play's DB into the migration staging

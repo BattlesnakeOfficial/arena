@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clear_videos\n           SET updated_at = NOW()\n           WHERE status = 'pending' AND attempts < $1\n             AND updated_at < NOW() - make_interval(secs => $2)\n           RETURNING clear_video_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clear_video_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "clear_videos",
+            "name": "clear_video_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2d4eafaa4995630103a1183dedf82bc4c7c72a23851aa159a6d4fbee2c03ffd1"
+}

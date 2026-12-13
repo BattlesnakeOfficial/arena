@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clear_videos\n                     SET status = 'failed', updated_at = NOW()\n                     WHERE clear_video_id = $1 AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b6800763116d9ef589d2cb285cf6bb62a7203db6058a198659b7921327e422b"
+}
