@@ -24,7 +24,8 @@ use crate::engine_models::EngineGameFrame;
 use crate::models::game::GameRow;
 use crate::state::AppState;
 use crate::video::{
-    FramePlan, GameCardContent, RosterSnake, VideoContent, VideoSpec, VideoVariant,
+    ClipDeath, FramePlan, GameCardContent, GameClipResult, RosterSnake, VideoContent, VideoSpec,
+    VideoVariant,
 };
 
 /// Default window: the game's last 30 turns.
@@ -57,8 +58,8 @@ pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// paths; old rows/objects become inert). v2 = DEV-3052 (board filter
 /// for pre-window eliminations, persistent replay roster with out
 /// markers, end-card URL fit). v3 = DEV-3066 (near-duplicate colour
-/// resolution + readable dark roster names).
-pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 3;
+/// resolution + readable dark roster names). v4 adds timed eliminations and results.
+pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 4;
 
 /// The columns every game_clips lookup returns (the API status JSON
 /// derives from this shape).
@@ -215,7 +216,8 @@ fn cap_roster(entries: impl Iterator<Item = RosterSnake>) -> Vec<RosterSnake> {
         out.push(RosterSnake {
             name: "…".to_string(),
             color: crate::og::canvas::palette::muted(),
-            out: None,
+            id: None,
+            death: None,
         });
     }
     out
@@ -230,7 +232,6 @@ struct RosterEntry {
     id: String,
     name: String,
     color: tiny_skia::Color,
-    out: Option<i32>,
 }
 
 /// The game's roster entries, un-capped (the old `game_clip_roster`
@@ -238,10 +239,6 @@ struct RosterEntry {
 /// when present (the normal path — EVERY snake in the game, alive or
 /// not); else the first frame's snakes in frame order (the imported-
 /// Play-stub path — those games are not guaranteed arena roster rows).
-/// Pre-window eliminations (`Death.Turn <= first_turn`, the window's
-/// first RENDERED turn) are marked out on every card; in-window deaths
-/// are live participants of the clip and render unmarked. Empty when
-/// neither source exists.
 ///
 /// DEV-3066: each entry's colour is the colour the snake WORE in this
 /// game — the first frame's declared colour by frame-snake id, falling
@@ -260,7 +257,6 @@ struct RosterEntry {
 fn game_clip_roster_entries(
     db_snakes: &[crate::models::game_battlesnake::GameBattlesnakeWithDetails],
     first_frame: Option<&EngineGameFrame>,
-    first_turn: i32,
 ) -> Vec<RosterEntry> {
     // Frame snakes by id (stable across the window's frames) — the
     // deaths and the worn colours both key on it, exactly how
@@ -268,18 +264,6 @@ fn game_clip_roster_entries(
     let in_frame: std::collections::HashMap<&str, &crate::engine_models::EngineSnake> = first_frame
         .map(|f| f.snakes.iter().map(|s| (s.id.as_str(), s)).collect())
         .unwrap_or_default();
-    let deaths: std::collections::HashMap<&str, i32> = first_frame
-        .map(|f| {
-            f.snakes
-                .iter()
-                .filter_map(|s| {
-                    let turn = s.death.as_ref().map(|d| d.turn)?;
-                    Some((s.id.as_str(), turn))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let out = |id: &str| deaths.get(id).copied().filter(|t| *t <= first_turn);
     if !db_snakes.is_empty() {
         let mut sorted: Vec<_> = db_snakes.iter().collect();
         sorted.sort_by_key(|s| crate::models::game_battlesnake::join_order_key(s));
@@ -287,13 +271,6 @@ fn game_clip_roster_entries(
             .into_iter()
             .map(|s| {
                 let id = s.game_battlesnake_id.to_string();
-                // Locals BEFORE the struct literal (this is
-                // `routes::og::roster`'s own shape): Rust evaluates
-                // struct fields in written order, so an `id,` field
-                // that MOVES the local would make a later
-                // `out: out(&id)` field a borrow of a moved value
-                // (E0382). Do not inline these into the literal.
-                let out_turn = out(&id);
                 let color = crate::og::canvas::snake_color(
                     in_frame
                         .get(id.as_str())
@@ -304,7 +281,6 @@ fn game_clip_roster_entries(
                     id,
                     name: s.name.clone(),
                     color,
-                    out: out_turn,
                 }
             })
             .collect();
@@ -319,11 +295,6 @@ fn game_clip_roster_entries(
             id: s.id.clone(),
             name: s.name.clone(),
             color: crate::og::canvas::snake_color(s.color.as_deref().unwrap_or_default()),
-            out: s
-                .death
-                .as_ref()
-                .map(|d| d.turn)
-                .filter(|t| *t <= first_turn),
         })
         .collect()
 }
@@ -338,12 +309,12 @@ fn game_clip_roster_entries(
 /// match). Snakes whose colour is unchanged keep their original
 /// declared frame string (byte-stability for e.g. uppercase hex).
 /// Pure — no DB, no I/O; `render_and_store` calls only this.
-fn resolve_clip_colors(
+pub(crate) fn resolve_clip_colors(
     db_snakes: &[crate::models::game_battlesnake::GameBattlesnakeWithDetails],
     frames: &mut [EngineGameFrame],
     first_turn: i32,
 ) -> Vec<RosterSnake> {
-    let entries = game_clip_roster_entries(db_snakes, frames.first(), first_turn);
+    let entries = game_clip_roster_entries(db_snakes, frames.first());
     let resolved =
         crate::video::video_snake_colors(&entries.iter().map(|e| e.color).collect::<Vec<_>>());
     // Only CHANGED snakes get their frame string rewritten.
@@ -354,6 +325,20 @@ fn resolve_clip_colors(
         .map(|(e, c)| (e.id.clone(), *c))
         .collect();
     apply_color_overrides(frames, &overrides);
+    let mut deaths = std::collections::HashMap::new();
+    for (index, frame) in frames.iter().enumerate() {
+        for snake in &frame.snakes {
+            if let Some(d) = snake.death.as_ref().filter(|d| d.turn <= frame.turn) {
+                deaths
+                    .entry(snake.id.as_str())
+                    .or_insert_with(|| ClipDeath {
+                        turn: d.turn,
+                        cause: d.cause.clone(),
+                        frame_index: (d.turn > first_turn).then_some(index),
+                    });
+            }
+        }
+    }
     cap_roster(
         entries
             .into_iter()
@@ -361,7 +346,8 @@ fn resolve_clip_colors(
             .map(|(e, color)| RosterSnake {
                 name: e.name,
                 color,
-                out: e.out,
+                death: deaths.remove(e.id.as_str()),
+                id: Some(e.id),
             }),
     )
 }
@@ -887,7 +873,16 @@ async fn render_and_store(
     // the frames the board paints both come out of this call wearing
     // the resolved colours (keyed by frame snake id).
     let roster = resolve_clip_colors(&db_snakes, &mut frames, first_turn);
+    let last_turn = game_last_turn(state, record)
+        .await
+        .map_err(GameClipRenderFailure::before_render)?;
     let content = GameCardContent {
+        result: clip_result(
+            &record.game.game_type,
+            last_turn,
+            &frames[frames.len() - 1],
+            &roster,
+        ),
         kicker: format!("TURNS {}-{}", row.from_turn, row.to_turn),
         title: record.game.game_type.as_str().to_string(),
         roster,
@@ -1074,6 +1069,40 @@ fn game_clip_seam_in_render(game_clip_id: Uuid) -> cja::Result<()> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+pub(crate) fn clip_result(
+    kind: &crate::models::game::GameType,
+    last: Option<i32>,
+    frame: &EngineGameFrame,
+    roster: &[RosterSnake],
+) -> Option<(i32, GameClipResult)> {
+    use std::collections::HashSet;
+    if matches!(kind, crate::models::game::GameType::Solo)
+        || last != Some(frame.turn)
+        || frame.snakes.len() < 2
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    for id in roster.iter().filter_map(|s| s.id.as_deref()) {
+        if id.is_empty() || !ids.insert(id) {
+            return None;
+        }
+    }
+    if ids.len() != frame.snakes.len() || frame.snakes.iter().any(|s| !ids.remove(s.id.as_str())) {
+        return None;
+    }
+    let mut alive = frame
+        .snakes
+        .iter()
+        .filter(|s| s.death.as_ref().is_none_or(|d| d.turn > frame.turn));
+    let result = match (alive.next(), alive.next()) {
+        (None, None) => GameClipResult::Draw,
+        (Some(s), None) => GameClipResult::Winner(s.id.clone()),
+        _ => return None,
+    };
+    Some((frame.turn, result))
+}
 
 #[cfg(test)]
 mod tests {
@@ -1568,7 +1597,7 @@ mod tests {
             db_snake(1, "Second", "#ff3d8a"),
             db_snake(5, "First", "#38bdf8"),
         ];
-        let entries = game_clip_roster_entries(&db, frame_snakes(2).as_ref(), 0);
+        let entries = game_clip_roster_entries(&db, frame_snakes(2).as_ref());
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "First");
         assert_eq!(entries[1].name, "Second");
@@ -1576,7 +1605,6 @@ mod tests {
         // colours come from the db rows themselves.
         assert_eq!(entries[0].color, crate::og::canvas::snake_color("#38bdf8"));
         // No deaths in the fixture frame: nothing is marked out.
-        assert!(entries.iter().all(|s| s.out.is_none()));
         // Roster MEMBERSHIP comes from the db rows; the frame only
         // contributes deaths and colours by id (neither matches here:
         // fixture ids differ) — a 3-snake frame still yields the 2
@@ -1598,7 +1626,7 @@ mod tests {
         assert_eq!(roster[4].name, "…");
         assert_eq!(roster[4].color, crate::og::canvas::palette::muted());
         // The "…" line is never marked out (DEV-3052).
-        assert!(roster[4].out.is_none());
+        assert!(roster[4].death.as_ref().map(|d| d.turn).is_none());
         // DEV-3066: resolution runs BEFORE the cap — five identical
         // declared colours split (the first keeps its colour, the
         // second gets a fallback).
@@ -1622,18 +1650,19 @@ mod tests {
                 eliminated_by: None,
             });
         }
+        frame.turn = 10;
         let roster = resolve_clip_colors(&[], &mut [frame], 10);
         assert_eq!(roster.len(), 5);
         assert_eq!(roster[4].name, "…");
-        assert!(roster[4].out.is_none());
-        assert_eq!(roster[0].out, Some(1));
-        assert_eq!(roster[3].out, Some(4));
+        assert!(roster[4].death.as_ref().map(|d| d.turn).is_none());
+        assert_eq!(roster[0].death.as_ref().map(|d| d.turn), Some(1));
+        assert_eq!(roster[3].death.as_ref().map(|d| d.turn), Some(4));
     }
 
     #[test]
     fn game_clip_roster_falls_back_to_the_first_frame() {
         let mut frames = vec![frame_snakes(3).unwrap()];
-        let entries = game_clip_roster_entries(&[], frames.first(), 0);
+        let entries = game_clip_roster_entries(&[], frames.first());
         // The fixture frame's snakes ARE the roster — the documented
         // fallback semantics (the frame string is the colour source on
         // this path; no db row exists to consult). The fixture
@@ -1648,7 +1677,6 @@ mod tests {
         assert_ne!(entries[2].color, crate::og::canvas::snake_color("#38bdf8"));
         assert_eq!(entries[2].color, crate::og::canvas::snake_color(""));
         // No deaths in the fixture frame: nothing is marked out.
-        assert!(entries.iter().all(|s| s.out.is_none()));
 
         // Post-resolution: the duplicate pair splits; the gray keeps
         // (farther than the threshold from every fallback entry and
@@ -1726,7 +1754,7 @@ mod tests {
             "Hazards": [],
         }))
         .unwrap();
-        let entries = game_clip_roster_entries(&db, Some(&frame), 0);
+        let entries = game_clip_roster_entries(&db, Some(&frame));
         assert_eq!(entries.len(), 3);
         // Worn: the frame colour by id, not the gray the empty db
         // colour would give.
@@ -1869,13 +1897,13 @@ mod tests {
 
     #[test]
     fn game_clip_roster_empty_when_no_source() {
-        assert!(game_clip_roster_entries(&[], None, 0).is_empty());
+        assert!(game_clip_roster_entries(&[], None).is_empty());
         // And an empty frame's snake list.
         let empty_frame = serde_json::from_value::<EngineGameFrame>(serde_json::json!({
             "Turn": 0, "Snakes": [], "Food": [], "Hazards": [],
         }))
         .unwrap();
-        assert!(game_clip_roster_entries(&[], Some(&empty_frame), 0).is_empty());
+        assert!(game_clip_roster_entries(&[], Some(&empty_frame)).is_empty());
         // And the composed wiring over no frames.
         assert!(resolve_clip_colors(&[], &mut [], 0).is_empty());
     }
@@ -1903,6 +1931,7 @@ mod tests {
         let exact_id = Uuid::new_v4();
         let no_frame_id = Uuid::new_v4();
         let mut frame = frame_snakes(4).unwrap();
+        frame.turn = 5;
         let cases = [
             (alive_id, None),
             (after_id, death(6)),
@@ -1923,24 +1952,6 @@ mod tests {
             db_snake_with_id(before_id, 2, "Before", "#a1e5ff"),
             db_snake_with_id(exact_id, 1, "Exact", "#d0c4b1"),
         ];
-        let roster = game_clip_roster_entries(&db, Some(&frame), 5);
-        assert_eq!(roster.len(), 4);
-        assert_eq!(roster[0].name, "Alive");
-        assert_eq!(roster[0].out, None);
-        assert_eq!(roster[1].name, "After");
-        assert_eq!(
-            roster[1].out, None,
-            "an in-window death is a live participant"
-        );
-        assert_eq!(roster[2].name, "Before");
-        assert_eq!(roster[2].out, Some(4));
-        assert_eq!(roster[3].name, "Exact");
-        assert_eq!(
-            roster[3].out,
-            Some(5),
-            "death on the first turn is pre-window"
-        );
-
         // The composed roster keeps them through DEV-3066 resolution
         // — the frame colours here are near-duplicates that resolve,
         // but names and out markers never move.
@@ -1948,13 +1959,13 @@ mod tests {
         let composed = resolve_clip_colors(&db, &mut resolve_frames, 5);
         assert_eq!(composed.len(), 4);
         assert_eq!(composed[0].name, "Alive");
-        assert_eq!(composed[0].out, None);
+        assert_eq!(composed[0].death.as_ref().map(|d| d.turn), None);
         assert_eq!(composed[1].name, "After");
-        assert_eq!(composed[1].out, None);
+        assert_eq!(composed[1].death.as_ref().map(|d| d.turn), None);
         assert_eq!(composed[2].name, "Before");
-        assert_eq!(composed[2].out, Some(4));
+        assert_eq!(composed[2].death.as_ref().map(|d| d.turn), Some(4));
         assert_eq!(composed[3].name, "Exact");
-        assert_eq!(composed[3].out, Some(5));
+        assert_eq!(composed[3].death.as_ref().map(|d| d.turn), Some(5));
 
         // A DB row with no matching frame snake (data inconsistency),
         // kept to two rows so the cap's "…" line can't displace it.
@@ -1962,33 +1973,34 @@ mod tests {
             db_snake_with_id(before_id, 1, "Before", "#a1e5ff"),
             db_snake_with_id(no_frame_id, 0, "No Frame Entry", "#88ff88"),
         ];
-        let no_frame_roster = game_clip_roster_entries(&no_frame_db, Some(&frame), 5);
+        let no_frame_roster = resolve_clip_colors(&no_frame_db, &mut [frame.clone()], 5);
         assert_eq!(no_frame_roster.len(), 2);
-        assert_eq!(no_frame_roster[0].out, Some(4));
+        assert_eq!(no_frame_roster[0].death.as_ref().map(|d| d.turn), Some(4));
         assert_eq!(no_frame_roster[1].name, "No Frame Entry");
         assert_eq!(
-            no_frame_roster[1].out, None,
+            no_frame_roster[1].death.as_ref().map(|d| d.turn),
+            None,
             "a db row with no frame snake is not-out"
         );
 
         // Fallback path: the same predicate from the frame snakes
         // directly.
-        let fallback = game_clip_roster_entries(&[], Some(&frame), 5);
+        let fallback = resolve_clip_colors(&[], &mut [frame], 5);
         assert_eq!(fallback.len(), 4);
-        assert_eq!(fallback[0].out, None);
-        assert_eq!(fallback[1].out, None);
-        assert_eq!(fallback[2].out, Some(4));
-        assert_eq!(fallback[3].out, Some(5));
+        assert_eq!(fallback[0].death.as_ref().map(|d| d.turn), None);
+        assert_eq!(fallback[1].death.as_ref().map(|d| d.turn), None);
+        assert_eq!(fallback[2].death.as_ref().map(|d| d.turn), Some(4));
+        assert_eq!(fallback[3].death.as_ref().map(|d| d.turn), Some(5));
     }
 
-    /// The cache-invalidation pin: v3 = DEV-3066. Any later
+    /// The cache-invalidation pin: v4 = DEV-3053. Any later
     /// render-affecting change (including a geometry fast-follow)
     /// bumps the const AND this pin together — the cache key is
     /// (game, window, variant, render_version), so old rows keep
     /// serving old bytes.
     #[test]
-    fn game_clip_render_version_is_3() {
-        assert_eq!(GAME_CLIP_RENDER_VERSION, 3);
+    fn game_clip_render_version_is_4() {
+        assert_eq!(GAME_CLIP_RENDER_VERSION, 4);
     }
 
     // ---- B2: request creates a row and enqueues a job ----
@@ -3150,5 +3162,53 @@ mod tests {
         let moov_at = parsed.top_level.iter().position(|b| b == "moov").unwrap();
         let mdat_at = parsed.top_level.iter().position(|b| b == "mdat").unwrap();
         assert!(moov_at < mdat_at);
+    }
+
+    #[test]
+    fn timeline_and_result_follow_frame_ids() {
+        use crate::models::game::GameType::{Solo, Standard};
+        let mut first = frame_snakes(2).unwrap();
+        for s in &mut first.snakes {
+            s.name = "same".into();
+        }
+        let death = crate::engine_models::Death {
+            turn: 4,
+            cause: "hazard".into(),
+            eliminated_by: None,
+        };
+        first.snakes[0].death = Some(death.clone());
+        let mut last = first.clone();
+        last.turn = 9;
+        last.snakes.reverse();
+        let mut frames = [first.clone(), last.clone(), last.clone()];
+        let roster = resolve_clip_colors(&[], &mut frames, 0);
+        assert_eq!(roster[0].id.as_deref(), Some("s0"));
+        let d = roster[0].death.as_ref().unwrap();
+        assert_eq!(
+            (d.turn, d.frame_index, d.cause.as_str()),
+            (4, Some(1), "hazard")
+        );
+        assert!(roster[1].death.is_none());
+        assert!(clip_result(&Standard, Some(0), &first, &roster).is_none());
+        assert!(
+            matches!(clip_result(&Standard,Some(9),&last,&roster),Some((9,GameClipResult::Winner(id))) if id=="s1")
+        );
+        for turn in [None, Some(10)] {
+            assert!(clip_result(&Standard, turn, &last, &roster).is_none());
+        }
+        assert!(clip_result(&Solo, Some(9), &last, &roster).is_none());
+        last.snakes[0].death = Some(death);
+        assert!(matches!(
+            clip_result(&Standard, Some(9), &last, &roster),
+            Some((9, GameClipResult::Draw))
+        ));
+        for id in ["", "s0", "missing"] {
+            last.snakes[0].id = id.into();
+            assert!(clip_result(&Standard, Some(9), &last, &roster).is_none());
+        }
+        last.snakes.remove(0);
+        for kind in [Standard, Solo] {
+            assert!(clip_result(&kind, Some(9), &last, &roster[..1]).is_none());
+        }
     }
 }

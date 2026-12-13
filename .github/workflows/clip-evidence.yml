@@ -1,0 +1,80 @@
+name: Clip evidence
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - server/src/video.rs
+      - server/src/game_clips.rs
+      - server/src/og/**
+      - .github/workflows/clip-evidence.yml
+      - scripts/clip-evidence*
+permissions:
+  contents: read
+concurrency:
+  group: clip-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  render:
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_INCREMENTAL: '0'
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: arena_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add swap
+        run: |
+          # /mnt is the scratch disk on most hosted images; fall back to /.
+          swapfile=/mnt/ci-extra-swap
+          mountpoint -q /mnt || swapfile=/ci-extra-swap
+          sudo fallocate -l 8G "$swapfile"
+          sudo chmod 600 "$swapfile"
+          sudo mkswap "$swapfile"
+          sudo swapon "$swapfile"
+          free -m
+          df -h / "$(dirname "$swapfile")"
+
+      - name: Install sqlx-cli
+        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+
+      - name: Run migrations
+        run: sqlx migrate run
+
+      - name: Render and verify samples
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg jq
+          cargo test -p arena --bin arena --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          bin=$(jq -er 'select(.reason=="compiler-artifact" and .target.name=="arena" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          python3 scripts/clip-evidence.py "$bin" "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@v4
+        id: evidence
+        with:
+          name: clip-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+      - run: echo "[Clip evidence](${{ steps.evidence.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
