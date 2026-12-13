@@ -1837,6 +1837,8 @@ mod owner_name_route_tests {
             leaderboard::create_game_result(
                 pool,
                 leaderboard::CreateGameResult {
+                    public_score_after: 0.001,
+                    public_sequence: 1,
                     leaderboard_game_id: lb_game.leaderboard_game_id,
                     leaderboard_entry_id: entry_id,
                     placement,
