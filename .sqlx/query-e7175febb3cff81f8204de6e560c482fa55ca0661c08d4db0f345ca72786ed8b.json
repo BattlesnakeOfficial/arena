@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_game_results r SET public_score_after=u.score, public_sequence=u.seq\n            FROM unnest($1::uuid[],$2::float8[],$3::bigint[]) u(id,score,seq)\n            WHERE r.leaderboard_game_result_id=u.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Float8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e7175febb3cff81f8204de6e560c482fa55ca0661c08d4db0f345ca72786ed8b"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "LOCK TABLE leaderboard_games, leaderboard_entries, leaderboard_game_results IN EXCLUSIVE MODE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f922b334a382f97e706b6ad95d6d2b615d1a7e181c81e8812bd6d3f27d014207"
+}

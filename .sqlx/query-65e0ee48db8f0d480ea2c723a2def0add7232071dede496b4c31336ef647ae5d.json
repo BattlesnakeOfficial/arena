@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_entries e SET public_mu=u.mu, public_sigma=u.sigma\n            FROM unnest($1::uuid[],$2::float8[],$3::float8[]) u(id,mu,sigma)\n            WHERE e.leaderboard_entry_id=u.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Float8Array",
+        "Float8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "65e0ee48db8f0d480ea2c723a2def0add7232071dede496b4c31336ef647ae5d"
+}

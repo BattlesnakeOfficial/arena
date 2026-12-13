@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT e.leaderboard_entry_id,e.season_id,e.games_played,count(r.leaderboard_game_result_id) AS \"n!\"\n        FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)\n        GROUP BY e.leaderboard_entry_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "season_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "games_played",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "cf4fce38f5e909ed51e370d409181ec37c22203391385ac8239c624759ce84e1"
+}
