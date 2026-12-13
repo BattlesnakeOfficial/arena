@@ -3252,7 +3252,10 @@ mod profile_page_tests {
         assert_eq!(tbody.matches("class=\"btn sm\"").count(), 50);
         assert!(history.contains("Page 1 of 2"));
         assert!(history.contains("Showing 1–50 of 57 games"));
-        assert!(history.contains(&format!("href=\"{snake_url}?page=1&leaderboard={lb_id}\"")));
+        // Maud escapes `&` in attribute values as `&amp;`.
+        assert!(history.contains(&format!(
+            "href=\"{snake_url}?page=1&amp;leaderboard={lb_id}\""
+        )));
         assert!(history.contains(&format!("aria-current=\"true\">{lb_name}<")));
         assert!(history.contains(&format!("href=\"{snake_url}\">All games<")));
         assert!(!history.contains("aria-current=\"true\">All games<"));
@@ -3264,7 +3267,9 @@ mod profile_page_tests {
         let tbody = history.split("</tbody>").next().unwrap();
         assert_eq!(tbody.matches("class=\"btn sm\"").count(), 7);
         assert!(history.contains("Showing 51–57 of 57 games"));
-        assert!(history.contains(&format!("href=\"{snake_url}?page=0&leaderboard={lb_id}\"")));
+        assert!(history.contains(&format!(
+            "href=\"{snake_url}?page=0&amp;leaderboard={lb_id}\""
+        )));
 
         // An unrelated leaderboard id is the empty state, never an error.
         let (status, html) = fx.get_page_filtered(None, None, Some(Uuid::new_v4())).await;

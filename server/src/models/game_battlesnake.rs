@@ -1034,9 +1034,11 @@ mod tests {
 
         let filtered =
             get_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a, 50, 0).await?;
+        // Recency order (newest first), matching the unfiltered query's
+        // ordering: `direct1` is 25 minutes old, `a1` is 30.
         assert_eq!(
             filtered.iter().map(|row| row.game_id).collect::<Vec<_>>(),
-            vec![ladder_a1, ladder_a2, ladder_a3, direct1]
+            vec![direct1, ladder_a3, ladder_a2, ladder_a1]
         );
         assert_eq!(
             count_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a).await?,
@@ -1065,7 +1067,7 @@ mod tests {
             get_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a, 2, 1).await?;
         assert_eq!(
             page2.iter().map(|row| row.game_id).collect::<Vec<_>>(),
-            vec![ladder_a2, ladder_a3]
+            vec![ladder_a3, ladder_a2]
         );
         Ok(())
     }
