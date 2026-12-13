@@ -91,7 +91,14 @@ pub(crate) enum GameClipResult {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct ClipOpponent {
+    pub(crate) name: String,
+    pub(crate) color: tiny_skia::Color,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct ClipDeath {
+    pub(crate) opponent: Option<ClipOpponent>,
     pub(crate) turn: i32,
     pub(crate) cause: String,
     /// First displayed position showing this death, or None for the intro snapshot.
@@ -108,6 +115,15 @@ impl ClipDeath {
             })
             .transpose()
     }
+    fn callout(&self, narrow: bool) -> (&'static str, Option<&ClipOpponent>) {
+        match (narrow, self.cause.trim(), self.opponent.as_ref()) {
+            (false, "snake-collision" | "snake-on-snake", Some(o)) => ("ran into", Some(o)),
+            (false, "head-collision", Some(o)) => ("lost head-to-head to", Some(o)),
+            (true, "head-collision", _) => ("lost a duel", None),
+            _ => (self.phrase(), None),
+        }
+    }
+
     fn phrase(&self) -> &'static str {
         match self.cause.trim() {
             "out-of-health" => "starved",
@@ -183,19 +199,68 @@ fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<
         } else {
             lines[if count > 2 { i / 2 } else { i }]
         };
-        let mut phrase = death.phrase();
-        if narrow && phrase == "lost head-to-head" {
-            phrase = "lost a duel"
-        }
+        let size = if count == 1 { 54. } else { 40. };
+        let (verb, opponent) = death.callout(narrow);
+        let wording = if opponent.is_some_and(|o| {
+            canvas
+                .shape(&o.name, TextStyle::new(Font::Strong, size, o.color))
+                .width
+                <= 0.
+        }) {
+            (death.phrase(), None)
+        } else {
+            (verb, opponent)
+        };
         paint_named_line(
             canvas,
             snake,
-            phrase,
+            wording,
             (center, y),
             if narrow { 460. } else { 960. },
-            if count == 1 { 54. } else { 40. },
+            size,
             Font::Strong,
         );
+    }
+}
+
+fn fit_collision_line(
+    canvas: &Canvas,
+    victim: &RosterSnake,
+    verb: &str,
+    opponent: &ClipOpponent,
+    budget: f32,
+    mut size: f32,
+) -> [crate::og::text::Line; 3] {
+    let color = |c| readable_on(roster_name_color(c), palette::card());
+    loop {
+        let style = TextStyle::new(Font::Strong, size, color(victim.color));
+        let other = style.color(color(opponent.color));
+        let name = canvas.shape(&victim.name, style);
+        let middle = canvas.shape(verb, style);
+        let killer = canvas.shape(&opponent.name, other);
+        let room = budget - 0.6 * size - middle.width;
+        if name.width + killer.width <= room {
+            return [name, middle, killer];
+        }
+        if size > 40. {
+            size -= 2.;
+            continue;
+        }
+
+        // Keep two visible characters before giving the rest to the opponent.
+        // Shape the original prefix so internal spaces survive cleaning.
+        let end = victim
+            .name
+            .char_indices()
+            .filter(|(_, c)| canvas.shape(&c.to_string(), style).width > 0.)
+            .nth(1)
+            .map_or(victim.name.len(), |(i, c)| i + c.len_utf8());
+        let prefix = canvas.shape(&format!("{}…", &victim.name[..end]), style);
+        let ellipsis = canvas.shape("…", style).width;
+        let reserve = name.width.min(prefix.width.max(ellipsis));
+        let killer = canvas.ellipsize(&opponent.name, other, (room - reserve).max(ellipsis));
+        let name = canvas.ellipsize(&victim.name, style, room - killer.width);
+        return [name, middle, killer];
     }
 }
 
@@ -203,12 +268,23 @@ fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<
 fn paint_named_line(
     canvas: &mut Canvas,
     snake: &RosterSnake,
-    verb: &str,
+    (verb, opponent): (&str, Option<&ClipOpponent>),
     (cx, y): (f32, f32),
     budget: f32,
     mut size: f32,
     font: Font,
 ) {
+    if let Some(opponent) = opponent {
+        debug_assert!(matches!(font, Font::Strong));
+        let runs = fit_collision_line(canvas, snake, verb, opponent, budget, size);
+        let gap = runs[0].style.size * 0.3;
+        let mut x = cx - (runs.iter().map(|r| r.width).sum::<f32>() + 2. * gap) / 2.;
+        for run in runs {
+            canvas.draw(&run, x, y);
+            x += run.width + gap;
+        }
+        return;
+    }
     let floor = if matches!(font, Font::Display) {
         44.
     } else {
@@ -1362,7 +1438,7 @@ fn paint_game_end_card(
                     paint_named_line(
                         canvas,
                         s,
-                        "wins",
+                        ("wins", None),
                         (width / 2., y),
                         margin,
                         88.,
@@ -2390,6 +2466,7 @@ mod tests {
                     color: crate::og::canvas::snake_color("#a1e5ff"),
                     id: Some("tired-snake".into()),
                     death: Some(ClipDeath {
+                        opponent: None,
                         cause: String::new(),
                         turn: 2,
                         frame_index: None,
@@ -2400,6 +2477,7 @@ mod tests {
                     color: crate::og::canvas::snake_color("#d0c4b1"),
                     id: Some("shai-hulud".into()),
                     death: Some(ClipDeath {
+                        opponent: None,
                         cause: String::new(),
                         turn: 1,
                         frame_index: None,
@@ -4110,6 +4188,92 @@ mod tests {
     }
 
     #[test]
+    fn invisible_opponent_paints_the_original_callout() {
+        let render = |name: Option<&str>| {
+            let mut canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+            let mut game = game_content(2);
+            let color = game.roster[1].color;
+            game.roster[0].death = Some(ClipDeath {
+                turn: 1,
+                frame_index: Some(1),
+                cause: "head-collision".into(),
+                opponent: name.map(|name| ClipOpponent {
+                    name: name.into(),
+                    color,
+                }),
+            });
+            paint_callouts(
+                &mut canvas,
+                VideoVariant::Square,
+                &[(&game.roster[0], Some(0))],
+            );
+            canvas.into_rgba()
+        };
+        let fallback = render(None);
+        assert!(fallback == render(Some("\x01\x02")));
+        assert!(fallback != render(Some("Bluebird")));
+    }
+
+    #[test]
+    fn collision_lines_fit_and_preserve_the_verb_and_opponent() {
+        let canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+        let mut game = game_content(2);
+        let mut opponent = ClipOpponent {
+            name: String::new(),
+            color: game.roster[1].color,
+        };
+        let victim = &mut game.roster[0];
+        let head = "lost head-to-head to";
+        for size in [54., 40.] {
+            for (first, verb, last) in [
+                ("NMC²", "ran into", "UwuTek"),
+                ("NMC²", head, "Tensor Terror"),
+                ("tired-snake", head, "LostNeurons"),
+            ] {
+                victim.name = first.into();
+                opponent.name = last.into();
+                let [a, b, c] = fit_collision_line(&canvas, victim, verb, &opponent, 960., size);
+                assert!((40. ..=size).contains(&a.style.size));
+                assert_eq!(
+                    a.style.color,
+                    readable_on(roster_name_color(victim.color), palette::card())
+                );
+                assert_eq!(
+                    c.style.color,
+                    readable_on(roster_name_color(opponent.color), palette::card())
+                );
+                assert_ne!(a.style.color, c.style.color);
+                assert_eq!(a.width, canvas.shape(first, a.style).width);
+                assert_eq!(b.width, canvas.shape(verb, b.style).width);
+                assert_eq!(c.width, canvas.shape(last, c.style).width);
+                assert!(a.width + b.width + c.width + 0.6 * a.style.size <= 960.);
+            }
+            victim.name = format!("\x01\x02{}", "W".repeat(80));
+            for long in [false, true] {
+                opponent.name = if long {
+                    "W".repeat(80)
+                } else {
+                    "UwuTek".into()
+                };
+                let [a, b, c] = fit_collision_line(&canvas, victim, head, &opponent, 960., size);
+                let style = TextStyle::new(Font::Strong, 40., a.style.color);
+                assert_eq!(a.style.size, 40.);
+                assert!(a.width >= canvas.shape("WW…", style).width);
+                assert!(a.width < canvas.shape(&victim.name, style).width);
+                assert_eq!(b.width, canvas.shape(head, style).width);
+                assert!(c.width > 0.);
+                let full = canvas.shape(&opponent.name, style).width;
+                if long {
+                    assert!(c.width < full);
+                } else {
+                    assert_eq!(c.width, full);
+                }
+                assert!(a.width + b.width + c.width + 0.6 * a.style.size <= 960.);
+            }
+        }
+    }
+
+    #[test]
     fn death_phrases_and_clock() {
         let mut game = game_content(10);
         for (slug, phrase) in [
@@ -4125,11 +4289,32 @@ mod tests {
             ("future", "was eliminated"),
         ] {
             let d = ClipDeath {
+                opponent: None,
                 cause: slug.into(),
                 turn: 2,
                 frame_index: Some(2),
             };
             assert_eq!(d.phrase(), phrase);
+            assert_eq!(d.callout(false).0, phrase);
+            assert!(d.callout(false).1.is_none());
+            let named = ClipDeath {
+                cause: format!(" {slug} "),
+                opponent: Some(ClipOpponent {
+                    name: "Other".into(),
+                    color: game.roster[0].color,
+                }),
+                ..d.clone()
+            };
+            let (full, narrow, other) = match slug.trim() {
+                "snake-collision" | "snake-on-snake" => ("ran into", phrase, Some("Other")),
+                "head-collision" => ("lost head-to-head to", "lost a duel", Some("Other")),
+                _ => (phrase, phrase, None),
+            };
+            assert_eq!(named.phrase(), phrase);
+            let (verb, opponent) = named.callout(false);
+            assert_eq!((verb, opponent.map(|o| o.name.as_str())), (full, other));
+            assert_eq!(named.callout(true).0, narrow);
+            assert!(named.callout(true).1.is_none());
             game.roster[1].death = Some(d);
         }
         let cuts = replay_cuts(&game, 8, 102).unwrap();
@@ -4205,6 +4390,7 @@ mod tests {
         let without = frame.clone();
         frame.snakes.push(removed);
         game.roster[1].death = Some(ClipDeath {
+            opponent: None,
             turn: 8,
             cause: "snake-on-snake".into(),
             frame_index: Some(2),
@@ -4289,6 +4475,7 @@ mod tests {
             };
             for n in 1..=4 {
                 game.roster[n - 1].death = Some(ClipDeath {
+                    opponent: None,
                     turn: 7,
                     cause: "head-collision".into(),
                     frame_index: Some(2),
