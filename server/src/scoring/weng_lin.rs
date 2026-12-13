@@ -849,10 +849,11 @@ mod tests {
         let updates = calculate_rating_updates(&entries);
 
         for update in &updates {
+            assert!(!update.is_first_place, "a draw is nobody's win");
             assert!(
-                !update.is_first_place,
-                (update.new_public_mu, update.new_public_sigma),
-                "a draw is nobody's win"
+                (update.new_public_mu - 25.0).abs() < 1e-9,
+                "a draw between equals should leave public mu at 25, got {}",
+                update.new_public_mu
             );
             assert!(
                 (update.new_mu - update.old_mu).abs() < 1e-9,

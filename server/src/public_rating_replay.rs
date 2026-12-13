@@ -39,7 +39,8 @@ async fn run(pool: &PgPool, settings: Settings) -> cja::Result<()> {
     eprintln!(
         "Replay backend {pid:?}. Confirm release and persisted state if completion is uncertain."
     );
-    for attempt in 1..=3 {
+    let mut attempt = 1;
+    loop {
         let mut tx = timeout_at(deadline, conn.begin()).await??;
         let mut retry = false;
         let work = timeout_at(deadline, async {
@@ -77,8 +78,8 @@ async fn run(pool: &PgPool, settings: Settings) -> cja::Result<()> {
             return Err(error.wrap_err(format!("replay attempt {attempt}")));
         }
         timeout_at(deadline, sleep(settings.backoff * attempt)).await?;
+        attempt += 1;
     }
-    unreachable!()
 }
 
 #[derive(Debug, PartialEq)]
@@ -86,6 +87,7 @@ struct Inventory {
     singletons: i64,
     depleted: i64,
     complete: i64,
+    missing_or_insufficient_seats: i64,
 }
 
 async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
@@ -97,9 +99,10 @@ async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
         ), seats AS (
             SELECT game_id, count(*) n FROM game_battlesnakes GROUP BY 1
         )
-        SELECT count(*) FILTER (WHERE s.n=1) AS "singletons!",
+        SELECT count(*) FILTER (WHERE s.n=1 AND b.n IS NOT NULL) AS "singletons!",
                count(*) FILTER (WHERE s.n>=2 AND s.n<b.n) AS "depleted!",
-               count(*) FILTER (WHERE s.n>=2 AND s.n=b.n) AS "complete!"
+               count(*) FILTER (WHERE s.n>=2 AND s.n=b.n) AS "complete!",
+               count(*) FILTER (WHERE b.n IS NULL OR s.n>b.n) AS "missing_or_insufficient_seats!"
         FROM survivors s JOIN leaderboard_games g USING (leaderboard_game_id)
         LEFT JOIN seats b USING (game_id)"#
     )
@@ -181,13 +184,13 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
         );
         let (mut ids, mut scores, mut sequences) = (Vec::new(), Vec::new(), Vec::new());
         for group in rows.chunk_by(|a, b| a.leaderboard_game_id == b.leaderboard_game_id) {
-            let inputs: Vec<_> = group
-                .iter()
-                .map(|r| {
-                    let prior = &priors[&r.leaderboard_entry_id];
-                    (prior.mu, prior.sigma, r.placement)
-                })
-                .collect();
+            let mut inputs = Vec::with_capacity(group.len());
+            for r in group {
+                let prior = priors
+                    .get(&r.leaderboard_entry_id)
+                    .ok_or_else(|| eyre!("unknown entry {}", r.leaderboard_entry_id))?;
+                inputs.push((prior.mu, prior.sigma, r.placement));
+            }
             // A lone survivor advances history without even inflating sigma.
             let updates = (group.len() > 1).then(|| rate_game(&inputs, PUBLIC_DYNAMICS_FACTOR));
             for (i, r) in group.iter().enumerate() {
@@ -195,8 +198,11 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
                     .get_mut(&r.leaderboard_entry_id)
                     .ok_or_else(|| eyre!("unknown entry {}", r.leaderboard_entry_id))?;
                 if let Some(ref updated) = updates {
-                    prior.mu = updated[i].rating;
-                    prior.sigma = updated[i].uncertainty;
+                    let rating = updated.get(i).ok_or_else(|| {
+                        eyre!("missing rating for result {}", r.leaderboard_game_result_id)
+                    })?;
+                    prior.mu = rating.rating;
+                    prior.sigma = rating.uncertainty;
                 }
                 prior.ordinal += 1;
                 ids.push(r.leaderboard_game_result_id);
@@ -220,7 +226,7 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
         let (mut ids, mut mus, mut sigmas) = (Vec::new(), Vec::new(), Vec::new());
         for entry in batch {
             let id = entry.leaderboard_entry_id;
-            let prior = &priors[&id];
+            let prior = priors.get(&id).ok_or_else(|| eyre!("unknown entry {id}"))?;
             ensure!(
                 prior.ordinal == entry.n,
                 "entry {id} replayed {} of {}",
@@ -378,7 +384,8 @@ mod tests {
             Inventory {
                 singletons: 1,
                 depleted: 1,
-                complete: 2
+                complete: 2,
+                missing_or_insufficient_seats: 0,
             }
         );
         sqlx::query("UPDATE leaderboard_entries SET public_mu=-10,public_sigma=1")
@@ -429,6 +436,44 @@ mod tests {
         let repaired = capture(&pool).await?;
         replay(&pool).await?;
         assert_eq!(repaired, capture(&pool).await?);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn inventory_counts_missing_and_insufficient_seats_once(pool: PgPool) -> cja::Result<()> {
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        let missing = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
+        let short = finished_game(&pool, board, &[(a, 2), (b, 1)]).await?;
+        update_ratings(&state, missing).await?;
+        update_ratings(&state, short).await?;
+        // Leave one result with no seats in the first game and two results with one seat in the second.
+        sqlx::query(
+            "DELETE FROM leaderboard_game_results
+             WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
+        )
+        .bind(missing)
+        .bind(b)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "DELETE FROM game_battlesnakes s USING leaderboard_games g
+             WHERE s.game_id=g.game_id AND (g.leaderboard_game_id=$1
+                OR (g.leaderboard_game_id=$2 AND s.leaderboard_entry_id=$3))",
+        )
+        .bind(missing)
+        .bind(short)
+        .bind(b)
+        .execute(&pool)
+        .await?;
+        assert_eq!(
+            inventory(&mut *pool.acquire().await?).await?,
+            Inventory {
+                singletons: 0,
+                depleted: 0,
+                complete: 0,
+                missing_or_insufficient_seats: 2,
+            }
+        );
         Ok(())
     }
 

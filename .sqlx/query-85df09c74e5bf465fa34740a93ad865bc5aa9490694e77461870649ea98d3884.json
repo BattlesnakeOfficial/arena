@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH survivors AS (\n            SELECT leaderboard_game_id, count(*) n FROM leaderboard_game_results GROUP BY 1\n        ), seats AS (\n            SELECT game_id, count(*) n FROM game_battlesnakes GROUP BY 1\n        )\n        SELECT count(*) FILTER (WHERE s.n=1 AND b.n IS NOT NULL) AS \"singletons!\",\n               count(*) FILTER (WHERE s.n>=2 AND s.n<b.n) AS \"depleted!\",\n               count(*) FILTER (WHERE s.n>=2 AND s.n=b.n) AS \"complete!\",\n               count(*) FILTER (WHERE b.n IS NULL OR s.n>b.n) AS \"missing_or_insufficient_seats!\"\n        FROM survivors s JOIN leaderboard_games g USING (leaderboard_game_id)\n        LEFT JOIN seats b USING (game_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "singletons!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "depleted!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "complete!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "missing_or_insufficient_seats!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "85df09c74e5bf465fa34740a93ad865bc5aa9490694e77461870649ea98d3884"
+}

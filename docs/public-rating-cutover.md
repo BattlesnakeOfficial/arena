@@ -31,9 +31,11 @@ GROUP BY 1 HAVING e.season_id IS NULL OR count(r.leaderboard_game_result_id)<>e.
 COMMIT;
 ```
 
-On December 12 there were 1,432 singletons, 519 depleted multi-seat groups and 513,951 complete games. Entry deletion can remove history. A singleton carries its prior, multiple survivors retain original ranks including gaps and ties, and empty games contribute nothing. Missing opponents can change the outcome. Investigate counter mismatches without editing live history.
+On December 12 there were 1,432 singletons, 519 depleted multi-seat groups and 513,951 complete games. The replay inventory counts games with results but no seats or more results than seats separately under `missing_or_insufficient_seats`. Check those groups against the preflight counts. Entry deletion can remove history. A singleton carries its prior, multiple survivors retain original ranks including gaps and ties, and empty games contribute nothing. Missing opponents can change the outcome. Investigate counter mismatches without editing live history.
 
 Before merge, rehearse the reviewed release on a seeded local or CI database meeting or exceeding all three counts with comparable group sizes and indexes. Time the entire command through commit, sample pg_locks for EXCLUSIVE duration, check disk free space and WAL growth (pg_wal_lsn_diff across the run). Post counts, timings, disk and WAL headroom and verification evidence only in PR 1 comments. Require completion within nine minutes. Otherwise profile, revise and repeat.
+
+If rehearsal approaches nine minutes, profile the replay page query first. Run `EXPLAIN (ANALYZE, BUFFERS)` on the rehearsal database with early and late cursors. Check for repeated scans and sorts across pages. The existing index on `(season_id, created_at DESC)` lacks the game UUID and only partially matches the ascending replay order.
 
 ## Expansion and replay
 
