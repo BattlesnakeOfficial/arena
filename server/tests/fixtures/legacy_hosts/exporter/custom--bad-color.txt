@@ -1,0 +1,1 @@
+color parameter should have the format #FFFFFF

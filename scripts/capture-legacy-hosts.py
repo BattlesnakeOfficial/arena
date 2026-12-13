@@ -278,16 +278,22 @@ def destination(a, host):
     return scheme, name, port, ip
 
 
-def reserve(path):
+def reserve(path, cases):
     BUDGET.parent.mkdir(mode=0o700, exist_ok=True)
     paths = read(BUDGET) if BUDGET.exists() else []
-
-    def exempt(p):
-        return p.endswith("/bad.gif") or p == "/games/" + MISSING + "/gif"
-
+    probes = {
+        cases[i]["path"] for i in ("gif--bad-size", "gif--missing-game") if i in cases
+    }
+    require(
+        any(c["slot"] and c["path"] == path for c in cases.values()),
+        "unknown GIF path",
+    )
+    # A different bootstrap inventory must not grant a second bad-size probe.
+    if path in probes and path.endswith("/bad.gif"):
+        require(not any(p.endswith("/bad.gif") for p in paths), "GIF already spent")
     require(
         path not in paths
-        and sum(exempt(p) == exempt(path) for p in paths) < (2 if exempt(path) else 10),
+        and (path in probes or sum(p not in probes for p in paths) < 10),
         "GIF already spent or exhausted",
     )
     paths.append(path)
@@ -375,10 +381,10 @@ def capture(a, host, meta):
         doc["cases"] = [done[i] for i in sorted(done)]
         save(file, doc)
 
-    cases = attempts(host, meta, done)
+    # Only the original manifest has the failed attempts behind replacements.
+    old = index(read(a.source / folder.name / file.name)) if a.source else done
+    cases = attempts(host, meta, old)
     if a.source:
-        old = index(read(a.source / folder.name / file.name))
-        cases = attempts(host, meta, old)
         require(cases.keys() == old.keys(), "incomplete source matrix")
         for i, c in cases.items():
             require(all(old[i][key] == v for key, v in c.items()), i)
@@ -415,11 +421,20 @@ def capture(a, host, meta):
     if a.insecure:
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    for i, c in cases.items():
-        if i in done and done[i].get("incomplete") != "unsent":
-            require(all(done[i][k] == v for k, v in c.items()), i)
-            continue
+
+    # Give unsent non-GIF cases a chance before revisiting a throttled path.
+    # Keep GIFs last and preserve matrix order within each group.
+    def priority(i):
+        return bool(cases[i]["slot"]), done[i]["incomplete"] != "unsent"
+
+    for i in sorted(cases, key=priority):
+        c = cases[i]
         gif = c["slot"]
+        previous = done[i]
+        require(all(previous[k] == v for k, v in c.items()), i)
+        reason = previous["incomplete"]
+        if not reason or (gif and reason != "unsent"):
+            continue
         if gif and not a.include_gifs:
             continue
         path = c["path"]
@@ -439,7 +454,7 @@ def capture(a, host, meta):
         if gif and not (
             a.base_url and name in ("localhost", "127.0.0.1", "::1") and not ip
         ):
-            reserve(path.split("?")[0])
+            reserve(path.split("?")[0], cases)
         headers = {}
         status = None
         data = None
@@ -515,6 +530,10 @@ def capture(a, host, meta):
             incomplete=reason,
         )
         flush()
+        old_body = previous.get("body_file")
+        if old_body and old_body != body:
+            require(old_body in (i + ".txt", i + ".svg", i + ".png"), i)
+            (folder / old_body).unlink(missing_ok=True)
         if (
             reason
             or status == 429
@@ -708,6 +727,7 @@ def catalog(folder, rows, override):
 
 
 def check(a):
+    missing = []
     for host in [EXPORTER, MEDIA]:
         folder = a.expected / host.split(".")[0]
         doc = read(folder / "manifest.json")
@@ -739,6 +759,7 @@ def check(a):
                     kind,
                 )
         files = {"manifest.json"}
+        resolved = set()
         for i, c in cases.items():
             r = rows[i]
             require(all(r[k] == v for k, v in c.items()), i)
@@ -746,24 +767,24 @@ def check(a):
                 require(
                     host == EXPORTER
                     and isinstance(r["incomplete"], str)
-                    and (
-                        c["slot"]
-                        or r.get("status") == 429
-                        or r["incomplete"] == "unsent"
-                    ),
+                    and r["incomplete"].strip(),
                     i,
                 )
-                print("WARNING partial coverage", i, r["incomplete"], file=sys.stderr)
+                if not c["slot"]:
+                    missing.append(i)
+                print("Incomplete attempt", i, r["incomplete"], file=sys.stderr)
                 if r["incomplete"] == "unsent":
                     require(set(r) == set(c) | {"incomplete"}, i)
                     continue
             elif r["slot"]:
                 require(
-                    r["status"]
+                    r["slot"] not in resolved
+                    and r["status"]
                     == {"gif--bad-size": 400, "gif--missing-game": 404}.get(i, 200)
                     and bool(r["gif"]) == (r["status"] == 200),
                     i,
                 )
+                resolved.add(r["slot"])
             if not r["incomplete"] and host == EXPORTER:
                 if i.startswith("avatar--") or "--bad-" in i:
                     expected = 400
@@ -800,8 +821,16 @@ def check(a):
                 if i.startswith(("heads--", "tails--")):
                     require(r["size"] == meta[r["path"][1:]], i)
         require(files == {p.name for p in folder.iterdir()}, "orphan files")
+        slots = {c["slot"] for c in cases.values() if c["slot"]}
+        if slots - resolved:
+            print(
+                "WARNING partial GIF coverage, unresolved slots:",
+                ", ".join(sorted(slots - resolved)),
+                file=sys.stderr,
+            )
         if host == MEDIA:
             catalog(folder, rows, a.catalog)
+    require(not missing, "PARTIAL: missing non-GIF cases: " + ", ".join(missing))
 
 
 def compare(a, hosts):

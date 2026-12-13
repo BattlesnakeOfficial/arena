@@ -85,6 +85,7 @@ Run from repository root. Bootstrap needs a private listing and preflighted game
 
 ```sh
 G=server/tests/fixtures/legacy_hosts
+python3 -m unittest discover -s scripts/tests -v
 python3 scripts/capture-legacy-hosts.py check "$G"
 python3 scripts/capture-legacy-hosts.py capture --from "$G" --out /tmp/legacy-prod
 python3 scripts/capture-legacy-hosts.py capture --from "$G" --host media.battlesnake.com --resolve media.battlesnake.com:443:192.0.2.1 --insecure --out /tmp/legacy-pin
@@ -94,16 +95,38 @@ python3 scripts/capture-legacy-hosts.py diff "$G" /tmp/legacy-local --host expor
 
 Replace the documentation IP. As in [engine host](engine-host.md), drop --insecure once certificates match. Pin changes socket only. Base URL controls destination and verified TLS name. Insecure runs use logical SNI. Host always stays logical. Add --include-gifs on both sides only when authorized. One writer, same output for explicit resume. A private /tmp/arena-DEV-3124-UID/attempts.json reserves paths before sending, including errors and timeouts. Ten render-capable paths plus the two preflighted failures maximum. Never remove reservations to retry production. Stop on throttling. Query changes cannot bust this cache.
 
+After a throttle, wait for capacity and explicitly rerun the same capture command against the same scratch output. Completed cases stay untouched. Unsent non-GIF cases run first, followed by incomplete non-GIF cases such as 429s or 5xx responses. An attempted GIF path stays spent. Only the matrix's native bad-size path and confirmed missing-game path get separate reservations. Replay with `--from` skips gaps in its source. To fill gaps in the original capture, resume the bootstrap instead.
+
+```sh
+# LIST is the original private listing and OUT is the original scratch directory.
+python3 scripts/capture-legacy-hosts.py capture --host exporter.battlesnake.com \
+  --inventory "$LIST" --out "$OUT" \
+  --native 04e473b4-a40b-4c59-9c90-3557bc889db1 \
+  --play addedb91-93ef-4889-a936-d0caef728a8c
+```
+
+The offline tests exercise local HTTP resume, the TLS guard, GIF reservations and truncation, incomplete coverage and diff failures. `check` exits nonzero for any incomplete non-GIF case. A documented GIF gap prints a warning and passes structural validation only.
+
 Diff requires exact status, request, type, encoding, Cache-Control, Location, Vary, CORS, HEAD length and retained bytes. Successful version text may vary. Validators must retain presence and strength, with wrapped MD5 shape. GIF playback metadata must match. Wire hash changes for GIFs, version changes, validator values, CDN diagnostics and incidental headers report drift. Scope future recursive fixture readers carefully since these manifests include GIF metadata.
 
 ## Observations and gaps
 
-**Partial exporter coverage.** Production repeatedly throttled sequential requests, including after backing off to 20 seconds between attempts. Stopped without spending any render attempts. The table lists each gap explicitly. Unsent cases have no observation. Replay excludes incomplete rows including incidental throttles. Bootstrap against the same inventory to attempt outstanding cases only when capacity permits. Square avatar cases below are validation failures. wide--accent1--svg returned literal fill="12ABEF" without a leading hash. The avatar copyright year can affect byte comparisons.
+**All 41 non-GIF cases are complete.** Each exporter observation was a cache miss without Age. The square avatar cases returned 400. All three wide avatars returned SVG and PNG. The accent SVGs have literal `fill="12ABEF"` without a leading hash. The copyright year can affect byte comparisons. The default SVG includes tab-only lines 5 and 13 from the empty tail and head template slots. Preserve those bytes despite whitespace warnings. For each game, the two frame-zero ASCII routes returned identical 182-byte boards.
 
-| Case | Status | Content-Type | Cache-Control | ETag | Exact body or gap |
+**Partial GIF coverage.** Five of eight playback slots and one of two error probes are complete. The captures cover all four playback route shapes across the two games. Both animations match the preflight counts. Loop 0 means infinite repetition. Single frames have no loop extension. The manifest retains GIF hashes and playback metadata only.
+
+Each run stopped on throttling, including with 20 seconds between requests. The ten render-capable reservations covered eight primary paths and two successful native frame replacements (turn 1 unsized and turn 0 at 224×224). The two error paths were reserved separately. All twelve paths are spent. The six 429s returned `Rate exceeded.` without Cache-Control or ETag. The Go pool rejection happens outside withCaching and writes an empty 429, so these responses cannot be attributed to that pool.
+
+Four slots remain unresolved after replacements. Replay excludes the failed attempts.
+
+- `native--whole` has no equivalent fresh path.
+- `play--whole-sized` and `play--frame` exhausted the available replacement budget.
+- `gif--bad-size` was throttled before the expected error could be observed. From `parseSizeParam` and `handleBadRequest`, the expected status is 400 and the body is `Invalid dimensions: "bad" not of the format <WIDTH>x<HEIGHT>.` The handler inherits the cache wrapper. The missing-game probe did reach the expected 404.
+
+| Case | Status | Content-Type | Cache-Control | ETag | Exact body, playback or gap |
 |---|---:|---|---|---|---|
-| ascii--bad-frame | — | — | — | — | unsent |
-| ascii--missing-game | — | — | — | — | unsent |
+| ascii--bad-frame | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "7c0b4c28a2649a980046f3aa7b9018d8" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/ascii--bad-frame.txt) |
+| ascii--missing-game | 404 | text/plain; charset=utf-8 | public, max-age=604800 | "96171034028af2c695b9a4477971da50" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/ascii--missing-game.txt) |
 | avatar--accent1--png | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "8e3b62d57d061bd1cab926f43a691fe3" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--accent1--png.txt) |
 | avatar--accent1--svg | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "5ca32c5b7f7adfe492f649d5e089eaff" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--accent1--svg.txt) |
 | avatar--accent2--png | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "1580591bd1fed8a8fe2bff1f9859197b" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--accent2--png.txt) |
@@ -115,44 +138,46 @@ Diff requires exact status, request, type, encoding, Cache-Control, Location, Va
 | avatar--default--png | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "5ea8872889eb5d7e5323c5e2f6675491" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--default--png.txt) |
 | avatar--default--svg | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "717d500b5f92ac49cbe87a9bf91364d8" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--default--svg.txt) |
 | avatar--unknown-head | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "6f7ca78a35e509af75c08a0ff9793c69" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/avatar--unknown-head.txt) |
-| custom--bad-color | — | — | — | — | unsent |
-| custom--bad-ext | — | — | — | — | unsent |
-| custom--bad-type | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--bad-type.txt) |
+| custom--bad-color | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "3e96983e94e95a2808ed7cf2bee0fb51" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--bad-color.txt) |
+| custom--bad-ext | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "84b9e817cc0ebdd134666b81a108344f" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--bad-ext.txt) |
+| custom--bad-type | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "57ffd1ef756815b382ab221034d1a422" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--bad-type.txt) |
 | custom--head--both | 200 | image/svg+xml | public, max-age=604800 | "5d0603cd6e704a7e5924513828fdc51c" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--both.svg) |
 | custom--head--color | 200 | image/svg+xml | public, max-age=604800 | "dacfde979c128254bb6f92d92515ac4e" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--color.svg) |
-| custom--head--flipped | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--flipped.txt) |
-| custom--head--plain | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--plain.txt) |
-| custom--tail--both | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--both.txt) |
+| custom--head--flipped | 200 | image/svg+xml | public, max-age=604800 | "376342035e7fb5f665744c4c79693c42" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--flipped.svg) |
+| custom--head--plain | 200 | image/svg+xml | public, max-age=604800 | "ae18fae4d872390ea97654e63967a19e" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--head--plain.svg) |
+| custom--tail--both | 200 | image/svg+xml | public, max-age=604800 | "515bb76c3408e380a89548111d676ee1" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--both.svg) |
 | custom--tail--color | 200 | image/svg+xml | public, max-age=604800 | "bcf2d47aee6273ea7ce876411cc77928" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--color.svg) |
-| custom--tail--flipped | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--flipped.txt) |
+| custom--tail--flipped | 200 | image/svg+xml | public, max-age=604800 | "bfcb149748b9646a43ad77363d431b55" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--flipped.svg) |
 | custom--tail--plain | 200 | image/svg+xml | public, max-age=604800 | "a69a009cb927cef27bb29dc934a756f3" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--plain.svg) |
-| custom--unknown | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--unknown.txt) |
-| gif--bad-size | — | — | — | — | unsent |
-| gif--missing-game | — | — | — | — | unsent |
-| native--ascii | — | — | — | — | unsent |
-| native--frame | — | — | — | — | unsent |
-| native--frame-sized | — | — | — | — | unsent |
-| native--txt | — | — | — | — | unsent |
-| native--whole | — | — | — | — | unsent |
-| native--whole-sized | — | — | — | — | unsent |
-| play--ascii | — | — | — | — | unsent |
-| play--frame | — | — | — | — | unsent |
-| play--frame-sized | — | — | — | — | unsent |
-| play--txt | — | — | — | — | unsent |
-| play--whole | — | — | — | — | unsent |
-| play--whole-sized | — | — | — | — | unsent |
+| custom--unknown | 404 | text/plain; charset=utf-8 | public, max-age=604800 | "b71510f71eb600342222e7344fc1f528" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--unknown.txt) |
+| gif--bad-size | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/gif--bad-size.txt) (unexpected status 429) |
+| gif--missing-game | 404 | text/plain; charset=utf-8 | public, max-age=604800 | "d36f9bd0bb45141b4ecf03376dd75c67" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/gif--missing-game.txt) |
+| native--ascii | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "24fca7956be272a4b30a4af4b43b7454" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--ascii.txt) |
+| native--frame | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--frame.txt) (unexpected status 429) |
+| native--frame--replacement | 200 | image/gif | public, max-age=604800 | "a60a1e159eb3dbc978c892d968ae68ca" | 224×224, 1 frame, 0 cs, loop absent |
+| native--frame-sized | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--frame-sized.txt) (unexpected status 429) |
+| native--frame-sized--replacement | 200 | image/gif | public, max-age=604800 | "9133723c5bb57f5eafed07eaf3d07b83" | 224×224, 1 frame, 0 cs, loop absent |
+| native--txt | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "9a6a04b99368c76656de463cb4233da4" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--txt.txt) |
+| native--whole | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--whole.txt) (unexpected status 429) |
+| native--whole-sized | 200 | image/gif | public, max-age=604800 | "246fca2f4035168e78106031a2de288a" | 114×114, 23 frames, 8 cs × 22, then 200 cs, loop 0 |
+| play--ascii | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "d7f6c3c4064cfb893fc2e69c9cb632b8" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--ascii.txt) |
+| play--frame | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--frame.txt) (unexpected status 429) |
+| play--frame-sized | 200 | image/gif | public, max-age=604800 | "6a34d273cc08e2488747d5a9c0be078c" | 114×114, 1 frame, 0 cs, loop absent |
+| play--txt | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "c49b24c4512535277e1d65083738dfbc" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--txt.txt) |
+| play--whole | 200 | image/gif | public, max-age=604800 | "fd2dab157a30ad950d5c71938d25927c" | 224×224, 78 frames, 8 cs × 77, then 200 cs, loop 0 |
+| play--whole-sized | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--whole-sized.txt) (unexpected status 429) |
 | system--alive | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--alive.txt) |
 | system--ready | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--ready.txt) |
 | system--robots | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--robots.txt) |
 | system--root | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--root.txt) |
 | system--unknown | 404 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--unknown.txt) |
 | system--version | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--version.txt) |
-| wide--accent1--png | — | — | — | — | unsent |
+| wide--accent1--png | 200 | image/png | public, max-age=604800 | "01d81530c9aaa82cf9b2e0316591189a" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--accent1--png.png) |
 | wide--accent1--svg | 200 | image/svg+xml | public, max-age=604800 | "8fb90bccc5b68f1ff402b13aed1bc626" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--accent1--svg.svg) |
-| wide--accent2--png | — | — | — | — | unsent |
-| wide--accent2--svg | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--accent2--svg.txt) |
-| wide--default--png | — | — | — | — | unsent |
-| wide--default--svg | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--default--svg.txt) |
+| wide--accent2--png | 200 | image/png | public, max-age=604800 | "53d2a0b20897ed7a699b460fa79ee576" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--accent2--png.png) |
+| wide--accent2--svg | 200 | image/svg+xml | public, max-age=604800 | "e57bafc317a1f0ea6842997d5897fdec" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--accent2--svg.svg) |
+| wide--default--png | 200 | image/png | public, max-age=604800 | "e278e4fd260a7233f7937109634819ab" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--default--png.png) |
+| wide--default--svg | 200 | image/svg+xml | public, max-age=604800 | "60f440735b415b75f4b16e7f6ac0f35c" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/wide--default--svg.svg) |
 
 ## Reproduction and daily rollups
 

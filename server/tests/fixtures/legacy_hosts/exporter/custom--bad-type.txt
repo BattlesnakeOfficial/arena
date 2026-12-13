@@ -1,1 +1,1 @@
-Rate exceeded.
+bad request
