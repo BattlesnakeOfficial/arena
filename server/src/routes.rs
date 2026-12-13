@@ -165,6 +165,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         // Discord account link lookup for the #social-feed follower (DEV-3011)
         .route("/admin/discord-links", get(api::discord_links::lookup))
         .route("/stats", get(stats::stats_json))
+        // Head/tail vector art for native board renderers (public)
+        .route("/customizations/art", get(api::customization_art::show))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
         .route(

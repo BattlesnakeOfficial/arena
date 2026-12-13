@@ -925,6 +925,40 @@ fn leaderboards_section() -> Markup {
             ))
 
             (endpoint(
+                "GET",
+                "/api/customizations/art",
+                None,
+                html! {
+                    p {
+                        "Every released head and tail as vector art, keyed by the slug a
+                         game frame carries in " code { "HeadType" } " / " code { "TailType" } ".
+                         Each " code { "d" } " is absolute M/L/Q/C/Z path commands in a
+                         100×100 box: heads face right, tails join the body on their left
+                         edge and point right. Fill the base path with the snake's colour,
+                         then paint each layer in its fixed " code { "fill" } " on top.
+                         Unknown slugs should be drawn as " code { "default" } ". Responses
+                         carry an " code { "ETag" } " (the " code { "version" } ") and are
+                         cacheable for an hour."
+                    }
+                    (example(
+                        r#"curl -s https://arena.battlesnake.com/api/customizations/art"#,
+                        r##"{
+  "version": "3f9a1c2b7d4e5f60",
+  "heads": {
+    "beluga": { "d": "M…Z", "fill_rule": "nonzero", "layers": [] },
+    "beach-puffin-special": {
+      "d": "M…Z",
+      "fill_rule": "nonzero",
+      "layers": [ { "fill": "#e84600", "d": "M…Z", "fill_rule": "evenodd" } ]
+    }
+  },
+  "tails": { "swoop": { "d": "M…Z", "fill_rule": "nonzero", "layers": [] } }
+}"##,
+                    ))
+                },
+            ))
+
+            (endpoint(
                 "POST",
                 "/api/leaderboards/{id}/entries",
                 Some("snake.compete"),
