@@ -1039,12 +1039,14 @@ mod entry_ratings_tests {
         .execute(&db)
         .await
         .unwrap();
-        sqlx::query_scalar(
+        // The new season's id is unused; `query` + `execute` avoids the
+        // type-inference dead end an unbound `query_scalar` hits (E0283).
+        sqlx::query(
             "INSERT INTO leaderboard_seasons (leaderboard_id, name, starts_at)
-             VALUES ($1, 'Season 1', clock_timestamp()) RETURNING season_id",
+             VALUES ($1, 'Season 1', clock_timestamp())",
         )
         .bind(leaderboard_id)
-        .fetch_one(&db)
+        .execute(&db)
         .await
         .unwrap();
 
@@ -1172,6 +1174,20 @@ mod entry_ratings_tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body, "Entry not found");
+        // A malformed ?season= is an axum Query rejection: 400, the same
+        // treatment get_rankings gives a bad sort value. The body is the
+        // framework's rejection text, so only the status is asserted.
+        let (status, _body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{leaderboard_id}/entries/{never_joined}/ratings?season=not-a-uuid"
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[sqlx::test(migrations = "../migrations")]
