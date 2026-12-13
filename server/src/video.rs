@@ -4193,7 +4193,7 @@ mod tests {
             let ink = |&col: &u32| (0..100).any(|y| c.pixel(col, y) != blank.pixel(col, y));
             let left = (x as u32..split).rev().find(ink).unwrap();
             let right = (split..split + 35).find(ink).unwrap();
-            assert_eq!(right - left - 1 >= 8, gap > 0.);
+            assert_eq!(right - left > 8, gap > 0.);
         }
     }
 
