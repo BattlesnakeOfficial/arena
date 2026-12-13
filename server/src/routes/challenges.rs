@@ -2131,8 +2131,9 @@ mod tests {
         for body in [&guest_body, &player_body] {
             assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
             assert!(!body.contains("Frog"), "{body}");
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                !body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
         }
@@ -2148,8 +2149,9 @@ mod tests {
             guest_body.contains("Part of the Fixture Ladder"),
             "{guest_body}"
         );
+        assert!(!guest_body.contains("media.battlesnake.com"));
         assert!(
-            guest_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            guest_body.contains("/media/customizations/heads/frog.svg"),
             "{guest_body}"
         );
         let user_model = crate::models::user::get_user_by_id(&state.db, user)
@@ -2172,8 +2174,9 @@ mod tests {
             player_body.contains("Part of the Fixture Ladder"),
             "{player_body}"
         );
+        assert!(!player_body.contains("media.battlesnake.com"));
         assert!(
-            player_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            player_body.contains("/media/customizations/heads/frog.svg"),
             "{player_body}"
         );
     }
@@ -2250,8 +2253,9 @@ mod tests {
         for body in [&body, &guest_body] {
             assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
             assert!(!body.contains("Frog"), "{body}");
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                !body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
         }
@@ -2274,8 +2278,9 @@ mod tests {
         assert_eq!(page.status(), StatusCode::OK);
         let body = response_body(page).await;
         assert!(body.contains("Part of the Fixture Ladder"), "{body}");
+        assert!(!body.contains("media.battlesnake.com"));
         assert!(
-            body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            body.contains("/media/customizations/heads/frog.svg"),
             "{body}"
         );
         let guest_page = challenge_page_response(
@@ -2296,8 +2301,9 @@ mod tests {
             guest_body.contains("Part of the Fixture Ladder"),
             "{guest_body}"
         );
+        assert!(!guest_body.contains("media.battlesnake.com"));
         assert!(
-            guest_body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+            guest_body.contains("/media/customizations/heads/frog.svg"),
             "{guest_body}"
         );
 
@@ -2816,16 +2822,18 @@ mod tests {
             assert!(!body.contains("Fixture Ladder"), "{body}");
             assert!(!body.contains("Frog"), "{body}");
             assert!(!body.contains("frog"), "{body}");
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                !body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
         }
         // Own-reward control: the survive_box card still renders its
         // rewards exactly as today.
         assert!(guest.contains("ch-rewards"));
-        assert!(guest.contains("https://media.battlesnake.com/snakes/heads/antelope.svg"));
-        assert!(guest.contains("https://media.battlesnake.com/snakes/tails/antelope.svg"));
+        assert!(!guest.contains("media.battlesnake.com"));
+        assert!(guest.contains("/media/customizations/heads/antelope.svg"));
+        assert!(guest.contains("/media/customizations/tails/antelope.svg"));
 
         // After the set's release (same `now`, live set): the line, the
         // reward name, and the art URL appear for both viewers.
@@ -2838,8 +2846,9 @@ mod tests {
                 body.contains("Part of the Fixture Ladder: finish all 1 to unlock the Frog head."),
                 "{body}"
             );
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
         }
@@ -2870,8 +2879,9 @@ mod tests {
             assert!(!body.contains("Part of the Fixture Ladder"), "{body}");
             assert!(!body.contains("Frog"), "{body}");
             assert!(!body.contains("frog"), "{body}");
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                !body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                !body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
         }
@@ -2896,8 +2906,9 @@ mod tests {
         .into_string();
         for body in [&guest_after, &player_after] {
             assert!(body.contains("Part of the Fixture Ladder"), "{body}");
+            assert!(!body.contains("media.battlesnake.com"));
             assert!(
-                body.contains("https://media.battlesnake.com/snakes/heads/frog.svg"),
+                body.contains("/media/customizations/heads/frog.svg"),
                 "{body}"
             );
             assert_eq!(

@@ -779,9 +779,7 @@ impl Head {
                 description: "Created for Prüzze as a thank you for being a long term Battlesnake competitor!",
                 group: Group::SpecialEdition,
                 requires_grant: true,
-                image_override: Some(
-                    "https://media.battlesnake.com/snakes/heads/pirate-special.svg",
-                ),
+                image_override: Some("/media/customizations/heads/pirate-special.svg"),
             },
             Head::Turtle => CustomizationDef {
                 display_name: "Turtle",
@@ -1089,7 +1087,7 @@ impl Head {
                 description: "Released for Summer League 2021",
                 group: Group::Collection2021,
                 requires_grant: true,
-                image_override: Some("https://media.battlesnake.com/snakes/heads/rattler.svg"),
+                image_override: Some("/media/customizations/heads/rattler.svg"),
             },
             Head::Happy => CustomizationDef {
                 display_name: "Happy",
@@ -1923,9 +1921,7 @@ impl Tail {
                 description: "Created for Prüzze as a thank you for being a long term Battlesnake competitor!",
                 group: Group::SpecialEdition,
                 requires_grant: true,
-                image_override: Some(
-                    "https://media.battlesnake.com/snakes/tails/pirate-special.svg",
-                ),
+                image_override: Some("/media/customizations/tails/pirate-special.svg"),
             },
             Tail::Turtle => CustomizationDef {
                 display_name: "Turtle",
