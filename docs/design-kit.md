@@ -19,7 +19,7 @@ Status (DEV-1539):
 
 ## Asset contract
 
-From the BattlesnakeOfficial/board source and a census of all 184 catalog files:
+From the BattlesnakeOfficial/board source and a census of the original catalog:
 
 - Every asset has `viewBox="0 0 100 100"`.
 - The board fetches `media.battlesnake.com/snakes/{heads,tails}/<slug>.svg`, takes
@@ -444,7 +444,8 @@ roxmltree, svgtypes and kurbo are built with `opt-level = 3` in dev too).
 
 ### The catalog corpus
 
-`server/tests/design_kit_catalog.rs` uploads every one of the 184 official SVGs as is.
+`server/tests/design_kit_catalog.rs` uploads all 198 catalog SVGs as is, including
+the 14 Season 1 files.
 Each must succeed, match an independent render (resvg draws the original in the board's
 wrapper with colours classified the same way; IoU ≥ 0.99), match the investigation's
 rsvg metrics (`catalog/metrics_summary.csv`) within 2 points for fill and left edge when
@@ -458,9 +459,10 @@ the other render. As a check of the check: with the vector path loosened to take
 first candidate within 3% of the pixels, it flags 28 assets, three of which (the bull
 and fang heads, the mystic-moon tail) still score IoU ≥ 0.99.
 
-All pass: 168 `vector_exact`, 16 `retraced` (the 13 multi-colour heads and tails whose
-details are layered, and jackolantern, replit-notmark and shades, whose shapes cross the
-edge of the square), worst IoU 0.992. One asset legitimately trips a rule and is listed,
+In the original catalog, 168 files were `vector_exact` and 16 were `retraced`.
+The latter were the 13 multi-colour heads and tails with layered details and
+jackolantern, replit-notmark and shades, whose shapes cross the edge of the square.
+The worst IoU was 0.992. One asset legitimately trips a rule and is listed,
 with the exact warning it must get, in the test's `EXCEPTIONS`: the trans-rights-scarf
 head's middle stripe is explicit white and crosses the neck, so as one colour the head
 has a 20-unit notch there (left edge 80%) and gets `neck_gap`.
@@ -1097,7 +1099,7 @@ processing slot held until the worker is gone, including when the request is dro
   svgtypes and usvg really make (1,000 random paths of absolute and relative arcs;
   polylines and polygons; and circles, ellipses and rounded rects from r = 1 to
   2·10^12).
-- `server/tests/design_kit_catalog.rs`: the 184-file corpus described above.
+- `server/tests/design_kit_catalog.rs` checks the 198-file corpus described above.
 - `server/tests/design_kit_refs.rs`: the reference table against fresh processing.
 - `server/tests/studio_worker.rs` (Linux only): the real `arena studio-worker` binary:
   PNG, JPEG and SVG replies equal in-process processing, fixes reach the worker, user
@@ -1138,11 +1140,13 @@ processing slot held until the worker is gone, including when the request is dro
   the studio and the guide (a versioned `asset_url` that serves the committed file, and
   every file in the kit offered), the start panel, `/studio`, and the customizations
   page's link.
-- Fixtures live in `server/tests/fixtures/design_kit/`: under `catalog/`, all 184
-  official SVGs, the investigation's `metrics_summary.csv` (the corpus oracle) and
-  `metrics_detail.csv` (centroid, holes and bounds for the 12 samples the metric oracle
-  checks); the raw reference SVGs under `refs/`; an Illustrator Save As export under
-  `illustrator/`; and a PIL progressive JPEG under `jpeg/`. The template tests read the
+- The corpus tests read all 198 SVGs from `server/src/customizations/catalog_art/{heads,tails}/`.
+  Arena serves those files at `/media/customizations/{heads,tails}/{file}.svg`
+  once released. Under `server/tests/fixtures/design_kit/`, `catalog/` holds only
+  `metrics_summary.csv` (the corpus oracle) and `metrics_detail.csv` (centroid, holes
+  and bounds for the 12 samples the metric oracle checks). The other fixtures are
+  raw reference SVGs in `refs/`, an Illustrator Save As export in `illustrator/`
+  and a PIL progressive JPEG in `jpeg/`. The template tests read the
   guide overlays and the SVG template straight from `server/static/design-kit/`, so
   they always test what artists download. Reference-ghost overlays are rendered in the
   tests.

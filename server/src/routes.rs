@@ -1162,7 +1162,7 @@ const HERO_CREAM: &str = "#F4EFEA";
 /// The heads and tails are the real catalog art — `smile`/`curled` for the
 /// pink snake, `fang`/`sharp` for the cream one, as on the default OG card —
 /// drawn as inline SVG from the embedded shape table (`og::board::shape`), so
-/// nothing requests media.battlesnake.com. Each art cell keeps the plain dark
+/// no external image request is needed. Each art cell keeps the plain dark
 /// `.cell` background: it shows through the art's cut-out eyes and teeth.
 fn home_board() -> Markup {
     const N: usize = 11;

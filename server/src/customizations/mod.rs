@@ -7,11 +7,11 @@
 
 pub mod achievements;
 pub mod catalog;
+pub mod catalog_art;
 pub mod challenges;
 pub mod moments;
 pub mod release;
 pub mod season1;
-pub mod season1_art;
 pub mod sets;
 
 use color_eyre::eyre::Context as _;
@@ -294,12 +294,7 @@ pub async fn backfill_active_weeks(pool: &PgPool) -> cja::Result<u64> {
 impl Head {
     pub fn image_url(self) -> String {
         self.def().image_override.map_or_else(
-            || {
-                format!(
-                    "https://media.battlesnake.com/snakes/heads/{}.svg",
-                    self.slug()
-                )
-            },
+            || format!("/media/customizations/heads/{}.svg", self.slug()),
             String::from,
         )
     }
@@ -308,12 +303,7 @@ impl Head {
 impl Tail {
     pub fn image_url(self) -> String {
         self.def().image_override.map_or_else(
-            || {
-                format!(
-                    "https://media.battlesnake.com/snakes/tails/{}.svg",
-                    self.slug()
-                )
-            },
+            || format!("/media/customizations/tails/{}.svg", self.slug()),
             String::from,
         )
     }
@@ -553,8 +543,50 @@ mod tests {
         assert!(!Head::Alligator.def().is_free());
         assert_eq!(
             Head::Beluga.image_url(),
-            "https://media.battlesnake.com/snakes/heads/beluga.svg"
+            "/media/customizations/heads/beluga.svg"
         );
+
+        assert_eq!(
+            Tail::Bolt.image_url(),
+            "/media/customizations/tails/bolt.svg"
+        );
+        assert_eq!(
+            Head::Viper.image_url(),
+            "/media/customizations/heads/rattler.svg"
+        );
+        assert_eq!(
+            Head::PruzzeSpecial.image_url(),
+            "/media/customizations/heads/pirate-special.svg"
+        );
+        assert_eq!(
+            Tail::PruzzeSpecial.image_url(),
+            "/media/customizations/tails/pirate-special.svg"
+        );
+        use arena::design_kit::AssetKind;
+        for (kind, prefix, url) in Head::ALL
+            .iter()
+            .map(|h| {
+                (
+                    AssetKind::Head,
+                    "/media/customizations/heads/",
+                    h.image_url(),
+                )
+            })
+            .chain(Tail::ALL.iter().map(|t| {
+                (
+                    AssetKind::Tail,
+                    "/media/customizations/tails/",
+                    t.image_url(),
+                )
+            }))
+        {
+            let stem = url
+                .strip_prefix(prefix)
+                .unwrap()
+                .strip_suffix(".svg")
+                .unwrap();
+            assert!(catalog_art::svg(kind, stem).is_some(), "{url}");
+        }
     }
 
     #[test]
