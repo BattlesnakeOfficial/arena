@@ -702,12 +702,12 @@ mod tests {
         assert_eq!(timeline["turns"].as_array().unwrap().len(), 30);
         assert_eq!(
             timeline["turns"][0],
-            serde_json::json!({"turn":0,"start_s":0.1})
+            serde_json::json!({"turn":0,"start_s":0.0})
         );
         assert_eq!(timeline["eliminations"], serde_json::json!([]));
-        assert_eq!(timeline["intro_end_s"], 0.1);
-        assert_eq!(timeline["end_card_start_s"], 2.133);
-        assert_eq!(timeline["duration_s"], 2.3);
+        assert!(timeline.get("intro_end_s").is_none());
+        assert_eq!(timeline["end_card_start_s"], 2.033);
+        assert_eq!(timeline["duration_s"], 2.2);
         let (status, body) = create(&app, &token, serde_json::json!({"game_id":game_id})).await;
         assert_eq!(status, StatusCode::OK);
         let cached: serde_json::Value = serde_json::from_str(&body).unwrap();
