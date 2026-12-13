@@ -995,7 +995,7 @@ fn delta_e(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
 /// replaced by the fallback entry with the largest minimum ΔE to all
 /// OTHER snakes (earlier resolved + later original colours; ties break
 /// to the earliest palette entry). Deterministic and pure — resolved
-/// once per clip by `game_clips::resolve_clip_colors` and applied
+/// once per clip by `game_clips::resolve_full_roster` and applied
 /// everywhere (board body/head/tail, death fade, intro roster, replay
 /// roster), keyed by frame snake id. Game clips only; clear videos
 /// never call this.
@@ -1832,6 +1832,171 @@ fn strip_start_code(nal: &[u8]) -> &[u8] {
     }
 }
 
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct GameClipTimeline {
+    pub(crate) render_version: i32,
+    pub(crate) duration_s: f64,
+    pub(crate) fps: u32,
+    pub(crate) intro_end_s: f64,
+    pub(crate) turns: Vec<TimelineTurn>,
+    pub(crate) eliminations: Vec<TimelineElimination>,
+    pub(crate) end_card_start_s: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct TimelineTurn {
+    pub(crate) turn: i32,
+    pub(crate) start_s: f64,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct TimelineElimination {
+    pub(crate) snake_name: String,
+    pub(crate) turn: i32,
+    /// First sample showing the death state, before any later ghost fade.
+    pub(crate) t_s: f64,
+    pub(crate) cause: String,
+}
+
+fn scheduled_scenes<'a>(
+    frames: &'a [EngineGameFrame],
+    plan: FramePlan,
+    clear_index: usize,
+    content: &VideoContent,
+) -> cja::Result<Vec<(Scene<'a>, u32)>> {
+    if frames.is_empty() {
+        bail!("Cannot schedule a video with no frames");
+    }
+    let clear_index = clear_index.min(frames.len() - 1);
+    // The distinct visual frames, in play order, each with its repeat
+    // count: intro, board frames before the clear, the cleared hold
+    // (with the pill), board frames after the clear, end card.
+    let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(frames.len() + 2);
+    scenes.push((Scene::Intro, plan.intro_frames));
+    let board_frame_repeat = plan.board_frame_repeat;
+    let cuts = if let VideoContent::Game(game) = content {
+        let end = u32::try_from(frames.len() - 1)?
+            .checked_mul(board_frame_repeat)
+            .and_then(|n| n.checked_add(plan.cleared_hold_frames))
+            .ok_or_else(|| eyre!("replay length overflow"))?;
+        replay_cuts(game, board_frame_repeat, end)?
+    } else {
+        Vec::new()
+    };
+    let mut sample = 0u32;
+    for (i, frame) in frames.iter().enumerate() {
+        let hold = i == clear_index;
+        let length = if hold {
+            plan.cleared_hold_frames
+        } else {
+            board_frame_repeat
+        };
+        let start = sample;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| eyre!("board sample overflow"))?;
+        for next in cuts
+            .iter()
+            .copied()
+            .filter(|&c| start < c && c < end)
+            .chain([end])
+        {
+            scenes.push((
+                Scene::Board {
+                    frame,
+                    sample,
+                    board_frame_repeat,
+                    cleared: hold && matches!(content, VideoContent::Clear(_)),
+                },
+                next - sample,
+            ));
+            sample = next;
+        }
+    }
+    scenes.push((Scene::EndCard, plan.end_frames));
+
+    Ok(scenes)
+}
+
+pub(crate) fn game_hold_index(frames: &[EngineGameFrame]) -> usize {
+    frames.len().saturating_sub(1)
+}
+
+pub(crate) fn game_clip_timeline(
+    render_version: i32,
+    frames: &[EngineGameFrame],
+    plan: FramePlan,
+    game: GameCardContent,
+    roster: &[RosterSnake],
+) -> cja::Result<GameClipTimeline> {
+    fn seconds(index: u32) -> f64 {
+        (f64::from(index) * 1000.0 / f64::from(VIDEO_FPS)).round() / 1000.0
+    }
+    let scenes = scheduled_scenes(
+        frames,
+        plan,
+        game_hold_index(frames),
+        &VideoContent::Game(game),
+    )?;
+    let mut cursor = 0u32;
+    let mut previous: Option<&EngineGameFrame> = None;
+    let mut turns = Vec::with_capacity(frames.len());
+    let mut intro_end_s = 0.0;
+    let mut end_card_start_s = 0.0;
+    for (scene, repeats) in scenes {
+        let start = cursor;
+        cursor = cursor
+            .checked_add(repeats)
+            .ok_or_else(|| eyre!("clip sample overflow"))?;
+        match scene {
+            Scene::Intro => intro_end_s = seconds(cursor),
+            Scene::Board { frame, .. } => {
+                // Animation cuts split a position without advancing the turn.
+                if previous.is_none_or(|prev| !std::ptr::eq(prev, frame)) {
+                    turns.push(TimelineTurn {
+                        turn: frame.turn,
+                        start_s: seconds(start),
+                    });
+                    previous = Some(frame);
+                }
+            }
+            Scene::EndCard => end_card_start_s = seconds(start),
+        }
+    }
+    if turns.len() != frames.len() {
+        bail!("Inconsistent clip board count");
+    }
+    let mut cues = Vec::new();
+    for snake in roster {
+        let Some(death) = &snake.death else { continue };
+        let Some(index) = death.frame_index else {
+            continue;
+        };
+        let position = turns
+            .get(index)
+            .ok_or_else(|| eyre!("Death for {} at frame {index} outside clip", snake.name))?;
+        cues.push((
+            index,
+            TimelineElimination {
+                snake_name: snake.name.clone(),
+                turn: death.turn,
+                t_s: position.start_s,
+                cause: death.cause.clone(),
+            },
+        ));
+    }
+    cues.sort_by_key(|(index, _)| *index);
+    Ok(GameClipTimeline {
+        render_version,
+        duration_s: seconds(cursor),
+        fps: VIDEO_FPS,
+        intro_end_s,
+        turns,
+        eliminations: cues.into_iter().map(|(_, cue)| cue).collect(),
+        end_card_start_s,
+    })
+}
+
 /// Paint, encode, and mux one video. Returns the faststart MP4 bytes.
 /// Streams by construction: one canvas / RGBA / YUV buffer is live at a
 /// time; only the compressed samples accumulate (~MBs).
@@ -1839,7 +2004,6 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
     if spec.frames.is_empty() {
         bail!("Cannot encode a video with no frames");
     }
-    let clear_index = spec.clear_index.min(spec.frames.len() - 1);
     let (w, h) = spec.variant.dimensions();
 
     let mut encoder = openh264::encoder::Encoder::with_api_config(
@@ -1869,52 +2033,12 @@ pub(crate) fn encode_video(spec: &VideoSpec<'_>) -> cja::Result<Vec<u8>> {
     let mut sps: Option<Vec<u8>> = None;
     let mut pps: Option<Vec<u8>> = None;
 
-    // The distinct visual frames, in play order, each with its repeat
-    // count: intro, board frames before the clear, the cleared hold
-    // (with the pill), board frames after the clear, end card.
-    let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(spec.frames.len() + 2);
-    scenes.push((Scene::Intro, spec.frame_plan.intro_frames));
-    let board_frame_repeat = spec.frame_plan.board_frame_repeat;
-    let cuts = if let VideoContent::Game(game) = &spec.content {
-        let end = u32::try_from(spec.frames.len() - 1)?
-            .checked_mul(board_frame_repeat)
-            .and_then(|n| n.checked_add(spec.frame_plan.cleared_hold_frames))
-            .ok_or_else(|| eyre!("replay length overflow"))?;
-        replay_cuts(game, board_frame_repeat, end)?
-    } else {
-        Vec::new()
-    };
-    let mut sample = 0u32;
-    for (i, frame) in spec.frames.iter().enumerate() {
-        let hold = i == clear_index;
-        let length = if hold {
-            spec.frame_plan.cleared_hold_frames
-        } else {
-            board_frame_repeat
-        };
-        let start = sample;
-        let end = start
-            .checked_add(length)
-            .ok_or_else(|| eyre!("board sample overflow"))?;
-        for next in cuts
-            .iter()
-            .copied()
-            .filter(|&c| start < c && c < end)
-            .chain([end])
-        {
-            scenes.push((
-                Scene::Board {
-                    frame,
-                    sample,
-                    board_frame_repeat,
-                    cleared: hold && matches!(spec.content, VideoContent::Clear(_)),
-                },
-                next - sample,
-            ));
-            sample = next;
-        }
-    }
-    scenes.push((Scene::EndCard, spec.frame_plan.end_frames));
+    let scenes = scheduled_scenes(
+        spec.frames,
+        spec.frame_plan,
+        spec.clear_index,
+        &spec.content,
+    )?;
 
     let cpu_start = thread_cpu_secs();
     let health_columns = OnceCell::new();
@@ -3182,6 +3306,115 @@ mod tests {
     }
 
     // ---- DEV-2886: game-clip tests ----
+
+    #[test]
+    fn timeline_matches_expanded_game_samples() {
+        fn check(time: f64, index: usize) {
+            let raw = index as f64 / f64::from(VIDEO_FPS);
+            assert!((time - raw).abs() <= 0.0005);
+            assert_eq!(time, (raw * 1000.0).round() / 1000.0);
+        }
+        let mut frames = game_frames(30);
+        for (frame, turn) in frames.iter_mut().zip(867..=896) {
+            frame.turn = turn;
+        }
+        let mut game = game_content(30);
+        for (snake, index) in game.roster.iter_mut().zip([29, 2]) {
+            snake.death = Some(ClipDeath {
+                opponent: None,
+                turn: frames[index].turn,
+                cause: "out-of-health".into(),
+                frame_index: Some(index),
+            });
+        }
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let spec = fixture_game_spec(variant, game.clone(), &frames, FramePlan::game());
+            let scenes = scheduled_scenes(
+                spec.frames,
+                spec.frame_plan,
+                spec.clear_index,
+                &spec.content,
+            )
+            .unwrap();
+            assert!(
+                scenes
+                    .iter()
+                    .filter(|(scene, _)| matches!(scene, Scene::Board { .. }))
+                    .count()
+                    > 30
+            );
+            let mut samples = Vec::new();
+            for (scene, count) in scenes {
+                let turn = match scene {
+                    Scene::Intro => -1,
+                    Scene::Board { frame, .. } => frame.turn,
+                    Scene::EndCard => -2,
+                };
+                samples.extend(std::iter::repeat_n(turn, count as usize));
+            }
+            let timeline =
+                game_clip_timeline(8, &frames, spec.frame_plan, game.clone(), &game.roster)
+                    .unwrap();
+            assert_eq!(timeline.fps, 30);
+            assert_eq!(timeline.turns.len(), 30);
+            for (entry, turn) in timeline.turns.iter().zip(867..=896) {
+                assert_eq!(entry.turn, turn);
+                let first = samples.iter().position(|&t| t == turn).unwrap();
+                assert_eq!(first, 45 + 8 * (turn - 867) as usize);
+                check(entry.start_s, first);
+            }
+            check(timeline.intro_end_s, 45);
+            let card = samples.iter().position(|&t| t == -2).unwrap();
+            assert_eq!((card, samples.len()), (307, 382));
+            check(timeline.end_card_start_s, card);
+            check(timeline.duration_s, samples.len());
+            assert_eq!(
+                serde_json::to_value(timeline.eliminations).unwrap(),
+                serde_json::json!([
+                    {"snake_name":"Bluebird","turn":869,"t_s":2.033,"cause":"out-of-health"},
+                    {"snake_name":"Rufus","turn":896,"t_s":9.233,"cause":"out-of-health"}
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn timeline_hold_and_simultaneous_deaths_after_gap() {
+        let mut frames = game_frames(2);
+        frames[0].turn = 1;
+        frames[1].turn = 7;
+        let mut game = game_content(2);
+        let project = |frames: &[EngineGameFrame], game: &GameCardContent| {
+            game_clip_timeline(8, frames, FramePlan::game(), game.clone(), &game.roster)
+        };
+        assert!(project(&[], &game).is_err());
+        let one = project(&frames[..1], &game).unwrap();
+        assert_eq!(one.turns.len(), 1);
+        assert!(one.eliminations.is_empty());
+        assert_eq!(
+            (one.turns[0].start_s, one.end_card_start_s, one.duration_s),
+            (1.5, 2.5, 5.0)
+        );
+        for snake in &mut game.roster {
+            snake.death = Some(ClipDeath {
+                opponent: None,
+                turn: 5,
+                cause: "hazard".into(),
+                frame_index: Some(1),
+            });
+        }
+        assert!(project(&frames[..1], &game).is_err());
+        let timeline = project(&frames, &game).unwrap();
+        assert_eq!(timeline.turns[1].turn, 7);
+        assert_eq!(
+            timeline
+                .eliminations
+                .iter()
+                .map(|e| (e.snake_name.as_str(), e.turn, e.t_s))
+                .collect::<Vec<_>>(),
+            [("Rufus", 5, 1.767), ("Bluebird", 5, 1.767)]
+        );
+    }
 
     /// A1: a game clip is a faststart MP4 with the game plan's frame
     /// count (382 for 30 turns: 45 intro + 29×8 board + 30 hold + 75 end).
