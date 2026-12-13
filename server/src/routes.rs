@@ -188,6 +188,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/entries/{battlesnake_id}",
             delete(api::leaderboards::delete_entry),
         )
+        // An entry's rating trajectory (DEV-3073): the entry page chart's
+        // data, keyed by battlesnake_id like the DELETE above.
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
+            get(api::leaderboards::get_entry_ratings),
+        )
         .layer(cors.clone());
     // API-ROUTES-END
 

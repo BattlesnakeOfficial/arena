@@ -244,6 +244,7 @@ fn error_codes_table() -> Markup {
                     tr { td { code { "401" } } td { "Missing, invalid, or revoked token (" code { "Invalid or revoked token" } ")" } }
                     tr { td { code { "403" } } td { "Token lacks the permission (" code { "missing permission: games.read" } ") or an account gate (verify your email)" } }
                     tr { td { code { "404" } } td { "Not found — or not yours (no existence oracle for other players' resources)" } }
+                    tr { td { code { "410" } } td { "Gone — the resource is soft-deleted (" code { "Battlesnake deleted" } ")" } }
                     tr { td { code { "409" } } td { "Conflict (duplicate snake name, retired snake, active tournament)" } }
                     tr { td { code { "422" } } td { "Malformed JSON body" } }
                     tr { td { code { "429" } } td { "Rate limited — " code { "Retry-After" } " header, wait at least that long" } }
@@ -925,6 +926,47 @@ fn leaderboards_section() -> Markup {
             ))
 
             (endpoint(
+                "GET",
+                "/api/leaderboards/{id}/entries/{battlesnake_id}/ratings",
+                None,
+                html! {
+                    p {
+                        "One entry's rating trajectory: the same data the entry
+                         page's rating chart plots, one point per rated game,
+                         oldest first. " code { "display_score" } " is the raw
+                         live rating matchmaking uses; " code { "smoothed_score" }
+                        " is the trailing " code { "smoothed_window_days" }
+                        "-day average the public ranking uses, so the newest
+                         point matches the entry's " code { "rankings[].smoothed_score" }
+                        " for the same season. " code { "points" } " is capped
+                         at the entry page chart's most recent games and is an
+                         empty array for an entry with no rated games."
+                    }
+                    (params_table(&[
+                        ("season", "season UUID", "Defaults to the current or last season, as for rankings"),
+                    ]))
+                    (example(
+                        r#"curl -s "https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries/9b2f6c1e-.../ratings""#,
+                        r#"{
+  "leaderboard_id": "3c8d1e2f-0000-4a2b-8b9c-1e2f3a4b5c6d",
+  "season_id": "a1b2c3d4-0000-4a2b-8b9c-1e2f3a4b5c6d",
+  "battlesnake_id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
+  "smoothed_window_days": 7,
+  "points": [
+    {
+      "game_created_at": "2026-12-09T14:05:00Z",
+      "display_score": 997.1,
+      "smoothed_score": 998.4
+    },
+    { "…": "…" }
+  ]
+}"#,
+                    ))
+                    p class="guide-muted" { "Errors: " code { "400" } " (bad " code { "season" } "), " code { "404" } " " code { "Leaderboard not found" } " / " code { "Season not found" } " / " code { "Entry not found" } ", " code { "410" } " " code { "Battlesnake deleted" } " for a soft-deleted snake (as on the entry page)." }
+                },
+            ))
+
+            (endpoint(
                 "POST",
                 "/api/leaderboards/{id}/entries",
                 Some("snake.compete"),
@@ -1132,7 +1174,7 @@ fn endpoint(
     }
 }
 
-/// Anchor slug, e.g. ("GET", "/api/games") -> "get-api-games". All 26 ids
+/// Anchor slug, e.g. ("GET", "/api/games") -> "get-api-games". All 27 ids
 /// in the endpoint inventory are distinct under this derivation.
 fn endpoint_id(method: &str, path: &str) -> String {
     format!(
