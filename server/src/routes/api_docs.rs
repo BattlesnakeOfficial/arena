@@ -337,7 +337,15 @@ fn snakes_section() -> Markup {
     -H "Content-Type: application/json" \
     -d '{"name":"my-snake","url":"https://my-snake.example","is_public":true}' \
     https://arena.battlesnake.com/api/snakes"#,
-                        "// 201 — the created snake object, same shape as GET /api/snakes",
+                        r#"{
+  "id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
+  "name": "my-snake",
+  "is_public": true,
+  "engine_region": "us-west1",
+  "created_at": "2026-12-12T12:00:00Z",
+  "updated_at": "2026-12-12T12:00:00Z",
+  "retired_at": null
+}"#,
                     ))
                     p class="guide-muted" { "Errors: " code { "400" } " name/URL validation, " code { "403" } " email unverified, " code { "409" } " you already have a snake with that name." }
                 },
@@ -397,7 +405,15 @@ fn snakes_section() -> Markup {
     -H "Content-Type: application/json" \
     -d '{"is_public":false}' \
     https://arena.battlesnake.com/api/snakes/9b2f6c1e-..."#,
-                        "// 200 — the updated snake object",
+                        r#"{
+  "id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
+  "name": "my-snake",
+  "is_public": false,
+  "engine_region": "us-west1",
+  "created_at": "2026-11-02T09:00:00Z",
+  "updated_at": "2026-12-13T09:30:00Z",
+  "retired_at": null
+}"#,
                     ))
                     p class="guide-muted" { "Errors: " code { "400" } ", " code { "404" } ", " code { "409" } " (name taken)." }
                 },
@@ -611,7 +627,7 @@ fn public_games_section() -> Markup {
                     (example(
                         "curl -s https://arena.battlesnake.com/api/games/2f764ee7-...",
                         r#"{
-  "Game": { "ID": "2f764ee7-...", "Rules": { "…": "…" }, "Width": 11, "…": "…" },
+  "Game": { "ID": "2f764ee7-...", "Ruleset": { "name": "standard", "…": "…" }, "RulesetName": "standard", "Width": 11, "…": "…" },
   "LastFrame": { "Turn": 42, "…": "…" }
 }"#,
                     ))
@@ -626,7 +642,11 @@ fn public_games_section() -> Markup {
                     p {
                         "Frame history, paged. " code { "Count" } " is the
                          number of frames in this page. Finished games never
-                         change — cache them."
+                         change — cache them. Each snake's " code { "ID" }
+                        " inside " code { "Snakes" } " is its per-game ID:
+                         every snake gets a fresh one for each game, distinct
+                         from the account snake ID from "
+                        code { "GET /api/snakes" } "."
                     }
                     (params_table(&[
                         ("offset", "default 0", "Frame index to start from"),
@@ -636,7 +656,10 @@ fn public_games_section() -> Markup {
                         "curl -s \"https://arena.battlesnake.com/api/games/2f764ee7-.../frames?offset=0&limit=2\"",
                         r#"{
   "Count": 2,
-  "Frames": [ { "Turn": 0, "…": "…" }, { "Turn": 1, "…": "…" } ]
+  "Frames": [
+    { "Turn": 0, "Snakes": [ { "ID": "b7e4d2a1-...", "Name": "my-snake", "…": "…" } ], "…": "…" },
+    { "Turn": 1, "…": "…" }
+  ]
 }"#,
                     ))
                 },
@@ -677,12 +700,19 @@ fn public_games_section() -> Markup {
                          attachment). Great for debugging your snake's
                          decisions."
                     }
+                    p {
+                        code { "you" } " takes the snake's per-game ID — the
+                         " code { "ID" } " inside " code { "Snakes" } " in
+                         that game's frames (the frames endpoint above, or
+                         the board viewer), not the account snake ID: every
+                         snake gets a fresh per-game ID for each game."
+                    }
                     (params_table(&[
                         ("turn", "int, required", "Which turn's request"),
-                        ("you", "snake ID, required", "The snake, as it appears in that game's frames"),
+                        ("you", "per-game snake ID, required", "The snake's ID in that game's frames — Snakes[].ID, not your account snake ID"),
                     ]))
                     (example(
-                        "curl -s \"https://arena.battlesnake.com/api/games/2f764ee7-.../move-request?turn=42&you=9b2f6c1e-...\"",
+                        "curl -s \"https://arena.battlesnake.com/api/games/2f764ee7-.../move-request?turn=42&you=b7e4d2a1-...\"",
                         r#"{
   "board": { "…": "…" },
   "you": { "…": "…" }
@@ -1036,8 +1066,10 @@ fn endpoint_id(method: &str, path: &str) -> String {
 /// blocks. EVERY endpoint block calls this (the events websocket passes
 /// its `websocat` command as the "curl") — the inline test
 /// `every_endpoint_block_has_an_example` asserts the count of `Example`
-/// labels equals the count of endpoint headings, so a future block
-/// without an example fails CI.
+/// labels equals the count of endpoint headings, and
+/// `every_endpoint_block_has_a_response_body` asserts the response half
+/// is a real body (not a `//` comment), so a future block without either
+/// fails CI.
 fn example(curl: &str, response: &str) -> Markup {
     html! {
         p class="ep-label" { "Example" }
@@ -1130,6 +1162,38 @@ mod tests {
             examples, headings,
             "every endpoint block needs exactly one example() call — \
              {headings} headings, {examples} examples"
+        );
+    }
+
+    /// Every endpoint block's Response section must carry a body, not a
+    /// comment placeholder: the text between the `Response` label's
+    /// `pre` and its closing tag is non-empty and does not start with `//`
+    /// (a shell comment, not a payload). 204 endpoints document their empty
+    /// body as the text "204 No Content", which passes. Splitting on the
+    /// label is sound because maud renders `example()` with no whitespace
+    /// between elements and escapes the payload, so it can never contain
+    /// the `</code></pre>` sentinel.
+    #[test]
+    fn every_endpoint_block_has_a_response_body() {
+        let html = api_docs_content().into_string();
+        let headings = html.matches(r#"<code class="ep-route">"#).count();
+        let mut bodies = 0;
+        for block in html.split(r#"<p class="ep-label">Response</p>"#).skip(1) {
+            let body = block
+                .strip_prefix("<pre><code>")
+                .and_then(|rest| rest.split("</code></pre>").next())
+                .unwrap_or_default();
+            assert!(
+                !body.is_empty() && !body.starts_with("//"),
+                "every Response section needs a real body, not a comment \
+                 placeholder — found {body:?}"
+            );
+            bodies += 1;
+        }
+        assert_eq!(
+            bodies, headings,
+            "each endpoint block needs exactly one Response section — \
+             {headings} headings, {bodies} response bodies"
         );
     }
 
