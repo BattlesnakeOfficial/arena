@@ -2527,6 +2527,95 @@ mod column_route_tests {
         assert!(chart.contains("· live 27.00</title>"), "{chart}");
     }
 
+    /// The entry page embeds the chart's plotted points — timestamps, both
+    /// scores, and the x positions the polylines draw — as one numbers-only
+    /// JSON block for the hover crosshair (DEV-3072). Order is charting order
+    /// (oldest first) and every value matches get_rating_history_for_entry.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_page_embeds_trajectory_point_data(pool: PgPool) {
+        let (leaderboard_id, entry_id) = ranked_entry(&pool, 30721, "Standard 11x11").await;
+        let season_id: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Same shape as entry_page_charts_smoothed_score_beside_live_rating:
+        // sigma 0 so display = mu; created_at on both lg and lgr so the 7-day
+        // window doesn't tie the rows together.
+        for (created_at, mu) in [
+            ("2026-12-05 08:15:00+00", 25.0),
+            ("2026-12-07 12:00:00+00", 26.0),
+            ("2026-12-09 14:05:00+00", 27.0),
+        ] {
+            let game_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO games (board_size, game_type, status)
+                 VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let leaderboard_game_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+                 VALUES ($1, $2, $3, $4::timestamptz) RETURNING leaderboard_game_id",
+            )
+            .bind(leaderboard_id)
+            .bind(game_id)
+            .bind(season_id)
+            .bind(created_at)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO leaderboard_game_results
+                     (leaderboard_game_id, leaderboard_entry_id, placement,
+                      mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+                      created_at)
+                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)",
+            )
+            .bind(leaderboard_game_id)
+            .bind(entry_id)
+            .bind(mu)
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let body = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
+        )
+        .await;
+        assert_eq!(
+            body.matches(r#"id="rating-trajectory-data""#).count(),
+            1,
+            "{body}"
+        );
+        assert!(
+            body.contains(&crate::arena_assets::asset_url("rating-trajectory.js")),
+            "{body}"
+        );
+        let json = body
+            .split(r#"<script type="application/json" id="rating-trajectory-data">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</script>").next())
+            .expect("trajectory data block");
+        let data: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
+        assert_eq!(data["windowDays"], serde_json::json!(7));
+        assert_eq!(data["xs"], serde_json::json!([40.0, 324.6, 600.0]));
+        assert_eq!(
+            data["points"],
+            serde_json::json!([
+                [1796458500, 25.0, 25.0],
+                [1796644800, 25.5, 26.0],
+                [1796825100, 26.0, 27.0],
+            ]),
+            "{json}"
+        );
+    }
+
     /// The trajectory chart draws the smoothed ranking score next to the raw
     /// live rating, so the big "Rating" stat lands on a line in the chart.
     /// Each smoothed point averages the trailing 7 days of results, the same

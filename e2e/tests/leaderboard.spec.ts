@@ -662,3 +662,164 @@ test.describe('League seasons', () => {
     }
   });
 });
+
+test.describe('Rating trajectory hover (DEV-3072)', () => {
+  // hasTouch enables page.touchscreen; pinned locale/timezone make the
+  // Intl-formatted tooltip text deterministic.
+  test.use({ hasTouch: true, locale: 'en-US', timezoneId: 'America/New_York' });
+
+  // Raw INSERTs on the seeded 'Standard 11x11' ladder: unique user, PRIVATE
+  // snake (visibility defaults to 'public' and a public seed snake
+  // strict-mode-breaks other specs' locators), raw entry,
+  // registerFixtureEntries(), then 3 games mirroring the server test —
+  // mu 25/26/27, sigma 0, created_at on BOTH leaderboard_games and
+  // leaderboard_game_results so the 7-day smoothing window doesn't tie
+  // every row together.
+  async function seedTrajectoryEntry() {
+    const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const [board] = await query<{ leaderboard_id: string }>(
+      "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+    );
+    const [user] = await query<{ user_id: string }>(
+      `INSERT INTO users (username) VALUES ($1) RETURNING user_id`,
+      [`traj-owner-${stamp}`],
+    );
+    const [snake] = await query<{ battlesnake_id: string }>(
+      `INSERT INTO battlesnakes (user_id, name, url, visibility)
+       VALUES ($1, $2, 'https://example.com', 'private') RETURNING battlesnake_id`,
+      [user.user_id, `Trajectory Snake ${stamp}`],
+    );
+    const [entry] = await query<{ leaderboard_entry_id: string }>(
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
+       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 25)
+       RETURNING leaderboard_entry_id`,
+      [board.leaderboard_id, snake.battlesnake_id],
+    );
+    await registerFixtureEntries();
+    const gameIds: string[] = [];
+    for (const [created_at, mu] of [
+      ['2026-12-05 08:15:00+00', 25],
+      ['2026-12-07 12:00:00+00', 26],
+      ['2026-12-09 14:05:00+00', 27],
+    ] as const) {
+      const [game] = await query<{ game_id: string }>(
+        `INSERT INTO games (board_size, game_type, status)
+         VALUES ('11x11', 'Standard', 'finished') RETURNING game_id`,
+      );
+      gameIds.push(game.game_id);
+      const [lbGame] = await query<{ leaderboard_game_id: string }>(
+        `INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+         VALUES ($1, $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $3::timestamptz)
+         RETURNING leaderboard_game_id`,
+        [board.leaderboard_id, game.game_id, created_at],
+      );
+      await query(
+        `INSERT INTO leaderboard_game_results
+           (leaderboard_game_id, leaderboard_entry_id, placement,
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at)
+         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)`,
+        [lbGame.leaderboard_game_id, entry.leaderboard_entry_id, mu, created_at],
+      );
+    }
+    return {
+      leaderboardId: board.leaderboard_id,
+      entryId: entry.leaderboard_entry_id,
+      userId: user.user_id,
+      gameIds,
+    };
+  }
+
+  // DELETE FROM users cascades battlesnakes → leaderboard_entries →
+  // leaderboard_game_results and → leaderboard_registrations; DELETE FROM
+  // games by the tracked ids cascades leaderboard_games. Neither delete
+  // can touch another spec's rows.
+  async function cleanup(userId: string, gameIds: string[]) {
+    await query('DELETE FROM users WHERE user_id = $1::uuid', [userId]);
+    await query('DELETE FROM games WHERE game_id = ANY($1::uuid[])', [gameIds]);
+  }
+
+  test('hover shows a crosshair and timestamp + both ratings', async ({ page }) => {
+    const seed = await seedTrajectoryEntry();
+    try {
+      await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+      const chart = page.locator('svg.rating-chart');
+      await expect(chart).toBeVisible();
+      await chart.scrollIntoViewIfNeeded(); // mouse.move does not auto-scroll
+      const box = await chart.boundingBox();
+      const tip = page.locator('.trajectory-tip');
+      const crosshair = page.locator('.rating-chart .crosshair');
+
+      // 0.9 of the svg width → viewBox x ≈ 558 → nearest plotted game is
+      // the last. A vertical SVG <line> has a zero-width geometry box
+      // (getBoundingClientRect excludes stroke), so toBeVisible() can never
+      // pass for the crosshair — assert the state the JS controls instead:
+      // the snapped x attributes and the display toggle.
+      await page.mouse.move(box!.x + box!.width * 0.9, box!.y + box!.height / 2);
+      await expect(tip).toBeVisible();
+      await expect(tip).toContainText('Dec 9, 9:05 AM'); // 14:05 UTC → 9:05 AM ET
+      await expect(tip).toContainText('7-day average 26.00');
+      await expect(tip).toContainText('Live rating 27.00');
+      await expect(crosshair).toHaveAttribute('x1', '600');
+      await expect(crosshair).toHaveAttribute('x2', '600');
+      await expect(crosshair).not.toHaveCSS('display', 'none');
+
+      // Left edge → the first game.
+      await page.mouse.move(box!.x + box!.width * 0.05, box!.y + box!.height / 2);
+      await expect(tip).toContainText('Dec 5, 3:15 AM');
+      await expect(tip).toContainText('Live rating 25.00');
+      await expect(crosshair).toHaveAttribute('x1', '40');
+
+      // Off the chart → hidden (pointerleave for a mouse pointer).
+      await page.mouse.move(box!.x + 10, box!.y - 30);
+      await expect(tip).toBeHidden();
+      await expect(crosshair).toHaveCSS('display', 'none');
+    } finally {
+      await cleanup(seed.userId, seed.gameIds);
+    }
+  });
+
+  test('touch tap leaves a readable, contained sticky tooltip', async ({ page }) => {
+    const seed = await seedTrajectoryEntry();
+    try {
+      await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+      const chart = page.locator('svg.rating-chart');
+      await chart.scrollIntoViewIfNeeded();
+      const box = await chart.boundingBox();
+      const tip = page.locator('.trajectory-tip');
+
+      await page.touchscreen.tap(box!.x + box!.width * 0.9, box!.y + box!.height / 2);
+      await expect(tip).toBeVisible();
+      await expect(tip).toContainText('Dec 9, 9:05 AM');
+      // The flip keeps the tooltip inside the chart container even when the
+      // tap lands near the right edge (the first show measures a real
+      // offsetWidth, per the show() contract).
+      const tipBox = await tip.boundingBox();
+      expect(tipBox!.x + tipBox!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+
+      // Tap the section heading (outside .rating-chart-container) to dismiss.
+      const heading = page.getByRole('heading', { name: 'Rating Trajectory' });
+      await heading.scrollIntoViewIfNeeded();
+      const hbox = await heading.boundingBox();
+      await page.touchscreen.tap(hbox!.x + 10, hbox!.y + 5);
+      await expect(tip).toBeHidden();
+    } finally {
+      await cleanup(seed.userId, seed.gameIds);
+    }
+  });
+
+  test.describe('without JavaScript', () => {
+    test.use({ javaScriptEnabled: false });
+
+    test('chart renders exactly as server-rendered, no crosshair or tooltip', async ({ page }) => {
+      const seed = await seedTrajectoryEntry();
+      try {
+        await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+        await expect(page.locator('svg.rating-chart polyline.line')).toHaveCount(2);
+        await expect(page.locator('.trajectory-tip')).toHaveCount(0);
+        await expect(page.locator('.rating-chart .crosshair')).toHaveCount(0);
+      } finally {
+        await cleanup(seed.userId, seed.gameIds);
+      }
+    });
+  });
+});
