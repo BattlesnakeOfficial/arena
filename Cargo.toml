@@ -75,6 +75,16 @@ opt-level = 3
 [profile.dev.package.weezl]
 opt-level = 3
 
+# Dev builds: debuginfo is most of what a Rust dev build writes to disk, and
+# arena builds were growing the dev VM's disk ~29 GB/h. Our own crates keep
+# line tables (backtraces still show file:line); dependencies get none, since
+# nobody steps through sqlx/axum in a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # DEV-3011 (PR #439 review): test binaries carry full DWARF by default
 # (profile.test inherits dev's debug = 2), and the arena bin's test target
 # is one giant crate. With full debug info its rustc peaked at ~13.4 GB RSS
