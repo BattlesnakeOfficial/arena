@@ -227,7 +227,8 @@ mod tests {
     async fn catalog_is_seeded_and_grouped(pool: PgPool) -> cja::Result<()> {
         let catalog = get_tag_catalog(&pool).await?;
 
-        assert_eq!(catalog.languages.len(), 10);
+        assert_eq!(catalog.languages.len(), 11);
+        assert!(catalog.languages.iter().any(|t| t.name == "C++"));
         assert_eq!(catalog.platforms.len(), 10);
         assert!(
             catalog
