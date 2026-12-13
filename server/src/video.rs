@@ -86,6 +86,7 @@ const FADE_STEP_SAMPLES: u32 = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) enum GameClipResult {
+    Cliffhanger { survivors: usize },
     Winner(String),
     Draw,
 }
@@ -425,7 +426,7 @@ pub(crate) struct GameCardContent {
     /// Intro title: the game type's display name (`GameType::as_str()`,
     /// e.g. "Standard", "Royale", "Snail Mode").
     pub(crate) title: String,
-    /// Only confirmed finishes have a result.
+    /// Optional end-card message at the last displayed turn.
     pub(crate) result: Option<(i32, GameClipResult)>,
     /// The replay roster tracks deaths by game snake ID.
     pub(crate) roster: Vec<RosterSnake>,
@@ -1409,9 +1410,12 @@ fn paint_clear_end_card(
     draw_wordmark_centered(canvas, width, layout.end_wordmark_cy, layout.end_wordmark_h)
 }
 
-/// DEV-2886's game end card: the wordmark (ink height 120, centred in
-/// the upper third) and the game's arena URL. `fit_line` shrinks then
-/// ellipsizes, so a long URL always fits.
+fn cliffhanger_teaser(survivors: usize, turn: i32) -> String {
+    let noun = if survivors == 1 { "snake" } else { "snakes" };
+    format!("{survivors} {noun} still in · Turn {turn}")
+}
+
+/// Game wordmark, optional cutoff or finish message and full game URL.
 fn paint_game_end_card(
     canvas: &mut Canvas,
     variant: VideoVariant,
@@ -1432,7 +1436,20 @@ fn paint_game_end_card(
 
     if let Some((turn, result)) = &content.result {
         let y = height / 2.;
-        let show = match result {
+        let show_turn_subline = match result {
+            GameClipResult::Cliffhanger { survivors } => {
+                let teaser = canvas.shape(
+                    &cliffhanger_teaser(*survivors, *turn),
+                    TextStyle::new(Font::Mono, 36., palette::muted()),
+                );
+                draw_centered(canvas, &teaser, width, y);
+                let cta = canvas.shape(
+                    "Watch how it ends",
+                    TextStyle::new(Font::Display, 48., palette::pink()),
+                );
+                draw_centered(canvas, &cta, width, layout.end_url_y - 64.);
+                false
+            }
             GameClipResult::Winner(id) => {
                 if let Some(s) = content.roster.iter().find(|s| s.id.as_ref() == Some(id)) {
                     paint_named_line(
@@ -1455,7 +1472,7 @@ fn paint_game_end_card(
                 true
             }
         };
-        if show {
+        if show_turn_subline {
             let line = canvas.shape(
                 &format!("Turn {turn}"),
                 TextStyle::new(Font::Mono, 36., palette::muted()),
@@ -4430,6 +4447,84 @@ mod tests {
                     && partial[board.clone()] != gone[board]
             );
             assert!(gone == control);
+        }
+    }
+
+    #[test]
+    fn cliffhanger_copy_preserves_separator() {
+        let plural = cliffhanger_teaser(3, 230);
+        assert_eq!(plural, "3 snakes still in · Turn 230");
+        assert_eq!(cliffhanger_teaser(1, 7), "1 snake still in · Turn 7");
+        let canvas = Canvas::with_dimensions(1080, 1080).unwrap();
+        let style = TextStyle::new(Font::Mono, 36., palette::muted());
+        assert!(canvas.shape("·", style).width > 0.);
+        assert!(
+            canvas.shape(&plural, style).width
+                > canvas.shape(&plural.replace('·', ""), style).width
+        );
+    }
+
+    #[test]
+    fn non_final_end_card_contains_no_winner_name() {
+        use crate::models::game::GameType::Standard;
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let render = |game: &GameCardContent| {
+                paint_scene(
+                    variant,
+                    &VideoContent::Game(game.clone()),
+                    11,
+                    11,
+                    Scene::EndCard,
+                    Some(5),
+                )
+                .unwrap()
+            };
+            let mut game = late_window_content();
+            let plain = render(&game);
+            game.result = crate::game_clips::clip_result(
+                &Standard,
+                Some(10),
+                &late_window_frame(7),
+                &game.roster,
+            );
+            let Some((turn, GameClipResult::Cliffhanger { survivors })) = &game.result else {
+                panic!("expected a cliffhanger");
+            };
+            assert_eq!((*turn, *survivors), (7, 2));
+            let teaser = cliffhanger_teaser(*survivors, *turn);
+            assert!(!teaser.contains("ZeroEntropy"));
+            assert!(!teaser.contains("Turn 10"));
+
+            let card = render(&game);
+            for (i, snake) in game.roster.iter_mut().enumerate() {
+                snake.name = format!("Sentinel {i}");
+            }
+            assert!(card == render(&game));
+            game.roster.clear();
+            assert!(card == render(&game));
+
+            let middle = f64::from(variant.dimensions().1) / 2.;
+            let cta = f64::from(variant.layout().end_url_y) - 64.;
+            let mut teaser_changed = false;
+            let mut cta_changed = false;
+            assert_eq!(card.len(), plain.len());
+            for (row, (before, after)) in
+                (0..).zip(plain.chunks_exact(4320).zip(card.chunks_exact(4320)))
+            {
+                if before == after {
+                    continue;
+                }
+                let y = f64::from(row);
+                if (middle - 40.0..=middle + 16.0).contains(&y) {
+                    teaser_changed = true;
+                } else if (cta - 56.0..=cta + 16.0).contains(&y) {
+                    cta_changed = true;
+                } else {
+                    panic!("unexpected end-card change at row {row}");
+                }
+            }
+            assert!(teaser_changed);
+            assert!(cta_changed);
         }
     }
 
