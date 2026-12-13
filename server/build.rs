@@ -43,6 +43,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             "board-resize.js",
         ))
         .entry(cja_build::Entry::new(
+            "src/rating-trajectory.ts",
+            "rating-trajectory.js",
+        ))
+        .entry(cja_build::Entry::new(
             "src/live-page-refresh.ts",
             "live-page-refresh.js",
         ))
