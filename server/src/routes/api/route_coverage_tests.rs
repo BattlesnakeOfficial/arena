@@ -443,10 +443,12 @@ async fn public_api_routes_need_no_auth(db: PgPool) {
     }
 }
 
-/// The table must cover exactly the `(method, route)` pairs of the
-/// `api_routes` builder in `routes.rs` — new routes fail here until added.
-#[test]
-fn table_covers_every_route_in_the_router() {
+/// Every `(method, route)` pair on the `api_routes` builder in
+/// server/src/routes.rs, parsed from source between the API-ROUTES
+/// markers. Route literals are byte-exact (no /api prefix). Shared by
+/// `table_covers_every_route_in_the_router` and the /docs/api drift
+/// helpers below.
+fn router_api_routes() -> Vec<(&'static str, &'static str)> {
     let source = include_str!("../../routes.rs");
     let start = source
         .find("// API-ROUTES-START\n")
@@ -494,6 +496,14 @@ fn table_covers_every_route_in_the_router() {
             router_routes.push((method, route));
         }
     }
+    router_routes
+}
+
+/// The table must cover exactly the `(method, route)` pairs of the
+/// `api_routes` builder in `routes.rs` — new routes fail here until added.
+#[test]
+fn table_covers_every_route_in_the_router() {
+    let mut router_routes = router_api_routes();
 
     let mut table_routes: Vec<(&str, &str)> =
         routes().iter().map(|row| (row.method, row.route)).collect();
@@ -504,5 +514,144 @@ fn table_covers_every_route_in_the_router() {
     assert_eq!(
         router_routes, table_routes,
         "route table out of sync with routes.rs — add the new route to ROUTES in route_coverage_tests.rs"
+    );
+}
+
+/// The endpoint-heading element needle the /docs/api drift tests use.
+/// The full element (attributes + closing tag) anchors the needle, so a
+/// route can never be satisfied by a longer sibling (`GET /api/games` vs
+/// `GET /api/games/{id}`) or by a prose mention (prose `code` elements
+/// never carry class="ep-route" — see api_docs::endpoint).
+fn heading_needle(method: &str, route: &str) -> String {
+    format!(r#"<code class="ep-route">{method} /api{route}</code>"#)
+}
+
+/// DEV-3071: non-admin router routes that /docs/api does NOT document
+/// as exactly one endpoint heading (count == 1 — a missing OR
+/// duplicated endpoint block fails). Empty = fully documented. Never
+/// panics. (`/stats` is not under /admin, so it stays in scope.)
+fn undocumented_routes(html: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (method, route) in router_api_routes() {
+        if route.starts_with("/admin") {
+            continue; // admin routes are not on the public page
+        }
+        if html.matches(&heading_needle(method, route)).count() != 1 {
+            missing.push(format!("{method} /api{route}"));
+        }
+    }
+    missing
+}
+
+/// DEV-3071: non-admin coverage-table rows whose /docs/api permission
+/// pill disagrees with the table — the table is what CI proves about
+/// the router. The expected pill is matched as the EXACT element inside
+/// the endpoint's own h3: the slice runs from the route's heading
+/// needle to the first `</h3>` after it, so neither prose nor a
+/// sibling endpoint's pill can satisfy it. A missing heading counts as
+/// a mismatch; a missing `</h3>` slices to end-of-HTML. Never panics.
+/// When a route is missing entirely, undocumented_routes (test 1) is
+/// the primary signal.
+fn pill_mismatches(html: &str) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    for row in routes() {
+        if row.route.starts_with("/admin") {
+            continue;
+        }
+        let heading = heading_needle(row.method, row.route);
+        let Some(start) = html.find(&heading) else {
+            mismatches.push(format!("{} /api{}", row.method, row.route));
+            continue;
+        };
+        // The heading needle sits inside the endpoint's <h3>; the pill
+        // span renders between it and the closing </h3>.
+        let h3_end = html[start..]
+            .find("</h3>")
+            .map_or(html.len(), |offset| start + offset);
+        let heading_block = &html[start..h3_end];
+        let expected = match (row.method, row.route) {
+            // The one field-dependent endpoint: the coverage row says
+            // SnakeEdit; the page documents the per-field rule (both
+            // permissions in one pill).
+            ("PUT", "/snakes/{id}") => {
+                r#"<span class="ep-perm">snake.url.write / snake.edit</span>"#.to_string()
+            }
+            _ => match row.permission {
+                Some(permission) => {
+                    format!(r#"<span class="ep-perm">{}</span>"#, permission.as_str())
+                }
+                None => r#"<span class="ep-perm pub">no token</span>"#.to_string(),
+            },
+        };
+        if !heading_block.contains(&expected) {
+            mismatches.push(format!("{} /api{}", row.method, row.route));
+        }
+    }
+    mismatches
+}
+
+/// DEV-3071: every non-admin route on the api_routes builder must
+/// appear on the public API reference page (/docs/api) as an endpoint
+/// heading. This is the primary signal when a route is missing.
+#[test]
+fn api_docs_page_covers_every_non_admin_route() {
+    let html = crate::routes::api_docs::api_docs_content().into_string();
+    let missing = undocumented_routes(&html);
+    assert!(
+        missing.is_empty(),
+        "/docs/api must document every non-admin route as exactly one \
+         endpoint heading — missing or duplicated: {missing:?} — add or \
+         update the endpoint blocks in api_docs.rs"
+    );
+}
+
+/// DEV-3071: each endpoint's permission pill must match this file's
+/// coverage table, so the page's permission copy can't drift from it.
+#[test]
+fn api_docs_page_pills_match_the_coverage_table() {
+    let html = crate::routes::api_docs::api_docs_content().into_string();
+    let mismatches = pill_mismatches(&html);
+    assert!(
+        mismatches.is_empty(),
+        "endpoint permission pills must match the coverage table: {mismatches:?}"
+    );
+}
+
+/// DEV-3071 bite-proof: deleting the `GET /api/games` heading from the
+/// rendered page must report exactly that route — the prefix sibling
+/// `GET /api/games/{id}` must NOT cover it. A non-empty result also
+/// proves the parser and helper actually check, so the guard cannot
+/// pass vacuously. (This endpoint is the one the community ask was
+/// about.)
+#[test]
+fn api_docs_missing_route_is_reported_not_covered_by_sibling() {
+    let html = crate::routes::api_docs::api_docs_content().into_string();
+    let mutated = html.replacen(r#"<code class="ep-route">GET /api/games</code>"#, "", 1);
+    assert_ne!(mutated, html, "the mutation must actually apply");
+    assert_eq!(
+        undocumented_routes(&mutated),
+        vec!["GET /api/games".to_string()],
+        "removing the GET /api/games heading must report exactly GET /api/games"
+    );
+}
+
+/// DEV-3071 bite-proof: swapping the /stats admin pill for games.read
+/// must report exactly GET /api/stats — only /stats carries the admin
+/// pill, so exactly one row can fail, and prose mentions of `admin`
+/// (the auth section's permissions table uses plain code elements)
+/// cannot satisfy the exact-element check.
+#[test]
+fn api_docs_wrong_permission_pill_is_reported() {
+    let html = crate::routes::api_docs::api_docs_content().into_string();
+    let mutated = html.replacen(
+        r#"<span class="ep-perm">admin</span>"#,
+        r#"<span class="ep-perm">games.read</span>"#,
+        1,
+    );
+    assert_ne!(mutated, html, "the mutation must actually apply");
+    assert_eq!(
+        pill_mismatches(&mutated),
+        vec!["GET /api/stats".to_string()],
+        "the wrong pill must report exactly GET /api/stats"
     );
 }

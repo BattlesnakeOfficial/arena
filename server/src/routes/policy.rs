@@ -363,7 +363,8 @@ fn rate_limits_content() -> Markup {
                     "Use an API token so your limits follow your account, at " (m) "\u{00D7} the anonymous limits. "
                     "Create one under "
                     a href=(crate::routes::api_tokens_page::API_TOKENS_PATH) { "Settings \u{2192} API tokens" }
-                    ", and send it as " code { "Authorization: Bearer <token>" } "."
+                    ", and send it as " code { "Authorization: Bearer <token>" } ". "
+                    a href=(crate::routes::api_docs::API_DOCS_PATH) { "See the API reference" } "."
                 }
                 li { "Cache finished games. They never change." }
                 li { "Fetch only the games you need instead of crawling everything." }
@@ -486,6 +487,7 @@ mod tests {
         assert!(html.contains(r#"href="/privacy""#));
         assert!(html.contains(r#"href="/terms""#));
         assert!(html.contains(r#"href="/rate-limits""#));
+        assert!(html.contains(r#"href="/docs/api""#));
         let year = chrono::Utc::now().format("%Y");
         let expected = format!("© {year} COREYJA LLC<");
         assert!(

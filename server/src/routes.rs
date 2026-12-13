@@ -38,6 +38,7 @@ pub struct UpdateProfileForm {
 pub mod achievements;
 pub mod admin;
 pub mod api;
+pub mod api_docs;
 pub mod api_tokens_page;
 #[cfg(test)]
 mod api_tokens_page_tests;
@@ -243,6 +244,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             crate::rate_limit::POLICY_PATH,
             get(policy::rate_limits_page),
         )
+        // Public API reference (DEV-3071)
+        .route(api_docs::API_DOCS_PATH, get(api_docs::api_docs_page))
         // Public player directory
         .route("/players", get(users::list_players))
         // Old play.battlesnake.com profile links (DEV-2210)
