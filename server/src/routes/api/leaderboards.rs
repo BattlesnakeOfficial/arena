@@ -13,7 +13,7 @@ use crate::{
     models::api_token::Permission,
     models::{
         battlesnake,
-        leaderboard::{self, MIN_GAMES_FOR_RANKING},
+        leaderboard::{self, MIN_GAMES_FOR_RANKING, SMOOTHED_SCORE_WINDOW_DAYS},
         leaderboard_registration,
         leaderboard_season::{self, SeasonLookup},
         private_leaderboard,
@@ -87,6 +87,13 @@ pub struct RankingsQuery {
     pub season: Option<Uuid>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct EntryRatingsQuery {
+    /// `?season=<season_id>`; absent = the same default season as the page.
+    #[serde(default)]
+    pub season: Option<Uuid>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct EntryResponse {
     /// The active-season entry; `None` when the league is between seasons
@@ -98,6 +105,33 @@ pub struct EntryResponse {
     pub first_place_finishes: i32,
     pub non_first_finishes: i32,
     pub active: bool,
+}
+
+/// One point of an entry's rating trajectory (one rated game).
+#[derive(Debug, Serialize)]
+pub struct EntryRatingPoint {
+    /// The linked leaderboard game's `created_at`, RFC 3339 UTC — the same
+    /// serde format as `created_at` elsewhere in this API.
+    pub game_created_at: chrono::DateTime<chrono::Utc>,
+    /// Raw live Weng-Lin display score (μ−3σ) right after this game —
+    /// `RatingPoint.display_score_after`, the matchmaking input.
+    pub display_score: f64,
+    /// The public ranking score as of this game —
+    /// `RatingPoint.smoothed_score_after`, the trailing
+    /// `SMOOTHED_SCORE_WINDOW_DAYS` average. The newest point equals
+    /// `rankings[].smoothed_score`.
+    pub smoothed_score: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryRatingsResponse {
+    pub leaderboard_id: Uuid,
+    pub season_id: Uuid,
+    pub battlesnake_id: Uuid,
+    /// `leaderboard::SMOOTHED_SCORE_WINDOW_DAYS`, interpolated.
+    pub smoothed_window_days: i32,
+    /// Oldest to newest — the same order as the entry page chart.
+    pub points: Vec<EntryRatingPoint>,
 }
 
 /// GET /api/leaderboards
@@ -484,6 +518,84 @@ pub async fn delete_entry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// GET /api/leaderboards/:id/entries/:battlesnake_id/ratings — an entry's
+/// rating trajectory: the same data the web entry page charts. Unauthenticated;
+/// `?season=` defaults to the same season as the rankings. A soft-deleted
+/// snake's entry is 410 Gone here, matching the entry page.
+pub async fn get_entry_ratings(
+    State(state): State<AppState>,
+    Path((leaderboard_id, battlesnake_id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<EntryRatingsQuery>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let internal = |context: &'static str| {
+        move |e: cja::color_eyre::Report| {
+            tracing::error!("{context}: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            )
+        }
+    };
+
+    let lb = leaderboard::get_leaderboard_by_id(&state.db, leaderboard_id)
+        .await
+        .map_err(internal("Failed to fetch leaderboard"))?
+        .ok_or((StatusCode::NOT_FOUND, "Leaderboard not found".to_string()))?;
+
+    let lookup = leaderboard_season::select_season(&state.db, leaderboard_id, query.season)
+        .await
+        .map_err(internal("Failed to select leaderboard season"))?;
+    let SeasonLookup::Found(selection) = lookup else {
+        return Err((StatusCode::NOT_FOUND, "Season not found".to_string()));
+    };
+
+    // Only future seasons: no entry can exist yet.
+    let Some(info) = selection.selected else {
+        return Err((StatusCode::NOT_FOUND, "Entry not found".to_string()));
+    };
+    let season_id = info.season.season_id;
+
+    // Non-locking lookup: a FOR UPDATE here would write a tuple lock (WAL on
+    // Neon) per unauthenticated request and could wait behind an in-flight
+    // rating transaction on this entry. `select_season` guarantees the season
+    // belongs to this leaderboard, and the
+    // `leaderboard_entries_season_league_fk` FK guarantees the entry does too.
+    let entry = leaderboard::get_entry_by_season_snake(&state.db, season_id, battlesnake_id)
+        .await
+        .map_err(internal("Failed to fetch season leaderboard entry"))?
+        .ok_or((StatusCode::NOT_FOUND, "Entry not found".to_string()))?;
+
+    // The entry's FK guarantees the snake row exists; `get_battlesnake_by_id`
+    // filtering `deleted_at IS NULL` returning None means it is soft-deleted.
+    // The web entry page renders that as 410 Gone with no chart — match it.
+    battlesnake::get_battlesnake_by_id(&state.db, entry.battlesnake_id)
+        .await
+        .map_err(internal("Failed to fetch battlesnake"))?
+        .ok_or((StatusCode::GONE, "Battlesnake deleted".to_string()))?;
+
+    let rating_points =
+        leaderboard::get_rating_history_for_entry(&state.db, entry.leaderboard_entry_id)
+            .await
+            .map_err(internal("Failed to fetch rating history"))?;
+
+    let points = rating_points
+        .into_iter()
+        .map(|p| EntryRatingPoint {
+            game_created_at: p.game_created_at,
+            display_score: p.display_score_after,
+            smoothed_score: p.smoothed_score_after,
+        })
+        .collect();
+
+    Ok(Json(EntryRatingsResponse {
+        leaderboard_id: lb.leaderboard_id,
+        season_id,
+        battlesnake_id,
+        smoothed_window_days: SMOOTHED_SCORE_WINDOW_DAYS,
+        points,
+    }))
+}
+
 #[cfg(test)]
 mod scoped_token_tests {
     use crate::models::api_token::{Permission, SnakeAccess, create_api_token};
@@ -719,5 +831,439 @@ mod scoped_token_tests {
         // from WengLinScoring::get_scores, now smoothed).
         assert_eq!(ranked[0]["scores"]["weng_lin"], 35.0);
         assert_eq!(ranked[1]["scores"]["weng_lin"], 30.0);
+    }
+}
+
+#[cfg(test)]
+mod entry_ratings_tests {
+    use crate::models::battlesnake::{
+        CreateBattlesnake, DeleteBattlesnakeOutcome, Visibility, create_battlesnake,
+        delete_battlesnake,
+    };
+    use crate::models::leaderboard::{self, SMOOTHED_SCORE_WINDOW_DAYS};
+    use crate::routes::test_support::{api_app, create_user, send_api};
+    use crate::state::AppState;
+    use axum::http::StatusCode;
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    async fn make_snake(db: &PgPool, user: Uuid, name: &str) -> Uuid {
+        create_battlesnake(
+            db,
+            user,
+            CreateBattlesnake {
+                name: name.to_string(),
+                url: format!("https://{name}.example"),
+                visibility: Visibility::Public,
+                engine_region: Default::default(),
+            },
+        )
+        .await
+        .unwrap()
+        .battlesnake_id
+    }
+
+    async fn season_id_of(db: &PgPool, entry_id: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    /// One finished game + linked result for `entry_id` at `created_at` with
+    /// display score `mu` (sigma 0) — the seeding shape used by the entry-page
+    /// chart tests in routes/leaderboard.rs. `created_at` is set on the result
+    /// row too (as entry_page_charts_smoothed_score_beside_live_rating does):
+    /// the smoothed window keys on lgr.created_at.
+    async fn seed_game_result(
+        db: &PgPool,
+        leaderboard_id: Uuid,
+        season_id: Uuid,
+        entry_id: Uuid,
+        created_at: &str,
+        mu: f64,
+    ) {
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let leaderboard_game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+             VALUES ($1, $2, $3, $4::timestamptz) RETURNING leaderboard_game_id",
+        )
+        .bind(leaderboard_id)
+        .bind(game_id)
+        .bind(season_id)
+        .bind(created_at)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO leaderboard_game_results
+                 (leaderboard_game_id, leaderboard_entry_id, placement,
+                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+                  created_at)
+             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)",
+        )
+        .bind(leaderboard_game_id)
+        .bind(entry_id)
+        .bind(mu)
+        .bind(created_at)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_ratings_returns_trajectory_oldest_first(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 9922110, false).await;
+        let snake = make_snake(&db, user, "ratings-traj").await;
+        let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
+            .await
+            .unwrap()
+            .expect("live snake joins");
+        let season_id = season_id_of(&db, entry.leaderboard_entry_id).await;
+        // Day 0, day 3, day 10: the day-10 window (7 days back) drops day 0.
+        for (created_at, mu) in [
+            ("2026-12-01 00:00:00+00", 10.0),
+            ("2026-12-04 00:00:00+00", 20.0),
+            ("2026-12-11 00:00:00+00", 30.0),
+        ] {
+            seed_game_result(
+                &db,
+                leaderboard_id,
+                season_id,
+                entry.leaderboard_entry_id,
+                created_at,
+                mu,
+            )
+            .await;
+        }
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/entries/{snake}/ratings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            json["leaderboard_id"].as_str().unwrap(),
+            leaderboard_id.to_string()
+        );
+        assert_eq!(json["season_id"].as_str().unwrap(), season_id.to_string());
+        assert_eq!(json["battlesnake_id"].as_str().unwrap(), snake.to_string());
+        assert_eq!(json["smoothed_window_days"], SMOOTHED_SCORE_WINDOW_DAYS);
+        let points = json["points"].as_array().unwrap();
+        assert_eq!(points.len(), 3);
+        // Oldest to newest, RFC 3339 UTC: display_score is the raw live
+        // score, smoothed_score the trailing 7-day average (Dec 4 averages
+        // {10, 20}; Dec 11's window drops Dec 1).
+        let expected = [
+            ("2026-12-01T00:00:00Z", 10.0, 10.0),
+            ("2026-12-04T00:00:00Z", 20.0, 15.0),
+            ("2026-12-11T00:00:00Z", 30.0, 25.0),
+        ];
+        for (point, (game_created_at, display_score, smoothed_score)) in points.iter().zip(expected)
+        {
+            assert_eq!(point["game_created_at"].as_str().unwrap(), game_created_at);
+            assert_eq!(point["display_score"], display_score);
+            assert_eq!(point["smoothed_score"], smoothed_score);
+        }
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_ratings_selects_past_season_via_query_param(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('ratings-past') RETURNING leaderboard_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 9922111, false).await;
+        let snake = make_snake(&db, user, "ratings-past").await;
+        let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
+            .await
+            .unwrap()
+            .expect("live snake joins");
+        let season_id = season_id_of(&db, entry.leaderboard_entry_id).await;
+        // Explicit past created_at values: the season is about to be
+        // backdated past the games.
+        seed_game_result(
+            &db,
+            leaderboard_id,
+            season_id,
+            entry.leaderboard_entry_id,
+            "2026-12-01 00:00:00+00",
+            10.0,
+        )
+        .await;
+        seed_game_result(
+            &db,
+            leaderboard_id,
+            season_id,
+            entry.leaderboard_entry_id,
+            "2026-12-02 00:00:00+00",
+            20.0,
+        )
+        .await;
+        // The Preseason ends (backdate starts_at too, or the ends_at >
+        // starts_at CHECK rejects it) and a new season starts: the default
+        // selection becomes the new season, where this snake has no entry.
+        sqlx::query(
+            "UPDATE leaderboard_seasons
+             SET starts_at = clock_timestamp() - interval '30 days',
+                 ends_at = clock_timestamp() - interval '1 day'
+             WHERE leaderboard_id = $1",
+        )
+        .bind(leaderboard_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO leaderboard_seasons (leaderboard_id, name, starts_at)
+             VALUES ($1, 'Season 1', clock_timestamp()) RETURNING season_id",
+        )
+        .bind(leaderboard_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{leaderboard_id}/entries/{snake}/ratings?season={season_id}"
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["season_id"].as_str().unwrap(), season_id.to_string());
+        assert_eq!(json["points"].as_array().unwrap().len(), 2);
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/entries/{snake}/ratings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Entry not found");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_ratings_404s_for_unknown_leaderboard_season_and_entry(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 9922112, false).await;
+        let never_joined = make_snake(&db, user, "ratings-never-joined").await;
+        // Two fresh ladders: A's season requested on B is "foreign".
+        let ladder_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('ratings-404-a') RETURNING leaderboard_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let ladder_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('ratings-404-b') RETURNING leaderboard_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let season_a: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1",
+        )
+        .bind(ladder_a)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{}/entries/{never_joined}/ratings",
+                Uuid::new_v4()
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Leaderboard not found");
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{leaderboard_id}/entries/{never_joined}/ratings?season={}",
+                Uuid::new_v4()
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Season not found");
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{ladder_b}/entries/{never_joined}/ratings?season={season_a}"
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Season not found");
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/entries/{never_joined}/ratings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Entry not found");
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!(
+                "/api/leaderboards/{leaderboard_id}/entries/{}/ratings",
+                Uuid::new_v4()
+            ),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Entry not found");
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_ratings_empty_points_for_zero_game_entry(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 9922113, false).await;
+        let snake = make_snake(&db, user, "ratings-empty").await;
+        let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
+            .await
+            .unwrap()
+            .expect("live snake joins");
+        let season_id = season_id_of(&db, entry.leaderboard_entry_id).await;
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/entries/{snake}/ratings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(json["points"].as_array().unwrap().is_empty());
+        assert_eq!(
+            json["leaderboard_id"].as_str().unwrap(),
+            leaderboard_id.to_string()
+        );
+        assert_eq!(json["season_id"].as_str().unwrap(), season_id.to_string());
+        assert_eq!(json["battlesnake_id"].as_str().unwrap(), snake.to_string());
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_ratings_410s_for_deleted_snakes_entry(db: PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('ratings-gone') RETURNING leaderboard_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let user = create_user(&db, 9922114, false).await;
+        let snake = make_snake(&db, user, "ratings-gone").await;
+        let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
+            .await
+            .unwrap()
+            .expect("live snake joins");
+        let season_id = season_id_of(&db, entry.leaderboard_entry_id).await;
+        // History exists, but must be withheld once the snake is deleted.
+        seed_game_result(
+            &db,
+            leaderboard_id,
+            season_id,
+            entry.leaderboard_entry_id,
+            "2026-12-01 00:00:00+00",
+            10.0,
+        )
+        .await;
+        // The Preseason ends (backdated) with no successor: the default
+        // selection becomes the ended Preseason — the entry's own season.
+        sqlx::query(
+            "UPDATE leaderboard_seasons
+             SET starts_at = clock_timestamp() - interval '30 days',
+                 ends_at = clock_timestamp() - interval '1 day'
+             WHERE leaderboard_id = $1",
+        )
+        .bind(leaderboard_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            delete_battlesnake(&db, snake, user).await.unwrap(),
+            DeleteBattlesnakeOutcome::Deleted
+        );
+
+        let (status, body) = send_api(
+            &app,
+            "GET",
+            &format!("/api/leaderboards/{leaderboard_id}/entries/{snake}/ratings"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(body, "Battlesnake deleted");
     }
 }

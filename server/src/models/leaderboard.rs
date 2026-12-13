@@ -714,6 +714,40 @@ where
     Ok(entry)
 }
 
+/// A snake's entry in one season, without locking. Read path for public
+/// pages/APIs: `get_entry_for_update_by_season_snake` is for rating
+/// transactions, where the lock is the point — a `FOR UPDATE` on the hot
+/// `leaderboard_entries` table writes a tuple lock (WAL on Neon) per
+/// unauthenticated request and can wait behind an in-flight rating
+/// transaction. Backed by the unique index
+/// `leaderboard_entries_season_snake_idx (season_id, battlesnake_id)`, so
+/// at most one row matches.
+pub async fn get_entry_by_season_snake<'e, E>(
+    executor: E,
+    season_id: Uuid,
+    battlesnake_id: Uuid,
+) -> cja::Result<Option<LeaderboardEntry>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let entry = sqlx::query_as!(
+        LeaderboardEntry,
+        r#"SELECT
+            leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
+            mu, sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,
+            disabled_at, disabled_reason, created_at, updated_at
+         FROM leaderboard_entries
+         WHERE season_id = $1 AND battlesnake_id = $2"#,
+        season_id,
+        battlesnake_id
+    )
+    .fetch_optional(executor)
+    .await
+    .wrap_err("Failed to fetch season leaderboard entry")?;
+
+    Ok(entry)
+}
+
 /// Get a specific entry by its primary key, locking the row for update.
 /// Use this within a transaction to prevent concurrent rating updates.
 /// Prefer this over get_entry_for_update_by_season_snake when the leaderboard_entry_id is known —
