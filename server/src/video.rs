@@ -1559,6 +1559,63 @@ fn paint_game_replay_stack(
     draw_wordmark_centered(canvas, width, stack.wordmark_cy, stack.wordmark_h)
 }
 
+/// In scaled cell units, the 0.59 ring cap leaves 0.01 below half the 24-unit pitch (CELL = 20).
+const HEAD_RING_RADIUS: f32 = 0.50;
+const HEAD_RING_OUTER_WIDTH: f32 = 0.18;
+const HEAD_RING_INNER_WIDTH: f32 = 0.09;
+const HEAD_RING_MAX_EXTENT: f32 = 0.59;
+const _: () =
+    assert!(HEAD_RING_RADIUS + HEAD_RING_OUTER_WIDTH / 2.0 <= HEAD_RING_MAX_EXTENT + f32::EPSILON);
+
+fn paint_live_head_rings(
+    canvas: &mut Canvas,
+    art: &crate::og::board::BoardArt,
+    bx: f32,
+    by: f32,
+    side: f32,
+) {
+    use crate::components::snake_board::{Board, CELL};
+    use crate::og::canvas::solid;
+    use tiny_skia::{Color, PathBuilder, Stroke, Transform};
+
+    // Keep this transform in sync with Canvas::paint_board in og/board.rs.
+    let board = Board::new(art.width.max(1), art.height.max(1));
+    let inset = side * 0.035;
+    let room = side - 2. * inset;
+    let scale = (room / board.px_width as f32).min(room / board.px_height as f32);
+    let ox = bx + (side - board.px_width as f32 * scale) / 2.;
+    let oy = by + (side - board.px_height as f32 * scale) / 2.;
+    let d = CELL as f32 * scale;
+    let dark = solid(Color::from_rgba8(12, 16, 24, 255));
+    let light = solid(Color::WHITE);
+    let outer = Stroke {
+        width: d * HEAD_RING_OUTER_WIDTH,
+        ..Stroke::default()
+    };
+    let inner = Stroke {
+        width: d * HEAD_RING_INNER_WIDTH,
+        ..Stroke::default()
+    };
+    // In-grid centres have at least 1d of board margin plus the 0.035 * side inset, so the 0.59d ring needs no clip.
+    for snake in &art.snakes {
+        let Some(&(x, y)) = snake.body.first() else {
+            continue;
+        };
+        if snake.eliminated || !(0..art.width).contains(&x) || !(0..art.height).contains(&y) {
+            continue;
+        }
+        let (cx, cy) = board.center((x, y));
+        if let Some(path) = PathBuilder::from_circle(
+            ox + cx as f32 * scale,
+            oy + cy as f32 * scale,
+            d * HEAD_RING_RADIUS,
+        ) {
+            canvas.stroke_path(&path, &dark, &outer, Transform::identity());
+            canvas.stroke_path(&path, &light, &inner, Transform::identity());
+        }
+    }
+}
+
 /// Paint one scene to straight-alpha RGBA bytes.
 fn paint_scene(
     variant: VideoVariant,
@@ -1627,6 +1684,7 @@ fn paint_scene(
                     })
                     .collect::<Vec<_>>();
                 canvas.paint_board(&art, bx, by, side, &opacity);
+                paint_live_head_rings(&mut canvas, &art, bx, by, side);
                 paint_game_replay_roster(&mut canvas, variant, &rows);
                 paint_callouts(&mut canvas, variant, &rows);
             } else {
@@ -2211,6 +2269,188 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::engine_models::{EngineGameFrame, EngineSnake, Point};
+    fn assert_head_rings(
+        before: &[u8],
+        after: &[u8],
+        panel: (usize, usize, usize),
+        grid: (i32, i32),
+        heads: &[(i32, i32)],
+    ) {
+        fn rows(bytes: &[u8]) -> &[[[u8; 4]; 1080]] {
+            let (pixels, tail) = bytes.as_chunks::<4>();
+            assert!(tail.is_empty());
+            let (rows, tail) = pixels.as_chunks::<1080>();
+            assert!(tail.is_empty());
+            rows
+        }
+        let (left, top, side) = panel;
+        let (w, h) = grid;
+        // Independent of paint_board: 24-unit pitch, 10-unit borders, no trailing gap.
+        let scale = side as f32 * 0.93 / (24 * w.max(h) + 16) as f32;
+        let d = 20. * scale;
+        let centers: Vec<_> = heads
+            .iter()
+            .map(|&(x, y)| {
+                (
+                    left as f32 + side as f32 / 2. + 12. * (2 * x + 1 - w) as f32 * scale,
+                    top as f32 + side as f32 / 2. + 12. * (h - 1 - 2 * y) as f32 * scale,
+                )
+            })
+            .collect();
+        let mut coverage = vec![(0u8, 0u8); heads.len()];
+        let before = rows(before);
+        let after = rows(after);
+        assert_eq!(before.len(), after.len());
+        for y in top..top + side {
+            for x in left..left + side {
+                let a = before[y][x];
+                let b = after[y][x];
+                if a == b {
+                    continue;
+                }
+                let mut inside = false;
+                for (&(cx, cy), (dark, light)) in centers.iter().zip(&mut coverage) {
+                    let dx = x as f32 + 0.5 - cx;
+                    let dy = y as f32 + 0.5 - cy;
+                    let r = dx.hypot(dy);
+                    if r > (HEAD_RING_MAX_EXTENT + f32::EPSILON) * d + 1. {
+                        continue;
+                    }
+                    inside = true;
+                    let offset = r / d - HEAD_RING_RADIUS;
+                    // A filled disc would overwrite the head glyph.
+                    assert!(offset * d >= -HEAD_RING_OUTER_WIDTH * d / 2. - 1.);
+                    let bit = 1 << (2 * u8::from(dx > 0.) + u8::from(dy > 0.));
+                    if offset > HEAD_RING_INNER_WIDTH / 2.
+                        && offset < HEAD_RING_OUTER_WIDTH / 2.
+                        && a[0].saturating_sub(b[0]) >= 4
+                        && b[0] < 24
+                    {
+                        *dark |= bit;
+                    }
+                    if offset.abs() < HEAD_RING_INNER_WIDTH / 2.
+                        && b[0] > 200
+                        && b[0].saturating_sub(a[0]) > 30
+                    {
+                        *light |= bit;
+                    }
+                }
+                // Exact current-frame equality elsewhere catches marked ghosts and trails at the old head.
+                assert!(inside, "unexpected change at {x},{y}");
+            }
+        }
+        // Omitting the scene overlay loses both signals.
+        for (dark, light) in coverage {
+            assert!(dark.count_ones() >= 2, "missing exposed outer stroke");
+            assert!(light.count_ones() >= 2, "missing white inner stroke");
+        }
+    }
+
+    #[test]
+    fn rectangular_head_rings_skip_dead_empty_and_invalid_heads() {
+        let mut art = crate::routes::og::board(9, 6, Some(&late_window_frame(8)), true);
+        for (snake, cell) in art.snakes.iter_mut().zip([(0, 1), (8, 5), (4, 3), (6, 0)]) {
+            snake.body = vec![cell];
+        }
+        art.snakes[0].color = snake_color("#25272b");
+        art.snakes[1].color = snake_color("#ffeebb");
+        art.snakes[1].eliminated = false;
+        let paint = |marked| {
+            let mut c = Canvas::with_dimensions(1080, 1080).unwrap();
+            c.board(&art, 40., 40., 1000.);
+            if marked {
+                paint_live_head_rings(&mut c, &art, 40., 40., 1000.);
+            }
+            c.into_rgba()
+        };
+        assert_head_rings(
+            &paint(false),
+            &paint(true),
+            (40, 40, 1000),
+            (9, 6),
+            &[(0, 1), (8, 5)],
+        );
+        for cell in [
+            None,
+            Some((-1, 2)),
+            Some((9, 2)),
+            Some((3, -1)),
+            Some((3, 6)),
+        ] {
+            art.snakes.truncate(1);
+            art.snakes[0].body = cell.into_iter().collect();
+            let mut c = Canvas::with_dimensions(1080, 1080).unwrap();
+            paint_live_head_rings(&mut c, &art, 140., 140., 800.);
+            assert_eq!(
+                c.into_rgba(),
+                Canvas::with_dimensions(1080, 1080).unwrap().into_rgba()
+            );
+        }
+    }
+
+    #[test]
+    fn game_scene_rings_follow_live_heads_through_death() {
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            for timed in [false, true] {
+                let (game, mut frames, first, index) = if timed {
+                    let mut game = late_window_content();
+                    game.roster[1].death = Some(ClipDeath {
+                        opponent: None,
+                        cause: String::new(),
+                        turn: 8,
+                        frame_index: Some(3),
+                    });
+                    let mut frames = late_window_frames();
+                    frames[2].snakes[1].death = frames[3].snakes[1].death.clone();
+                    (game, frames, Some(5), 2)
+                } else {
+                    (game_content(2), game_frames(2), None, 0)
+                };
+                let panel = match variant {
+                    VideoVariant::Vertical => (40, 460, 1000),
+                    VideoVariant::Square if timed => (160, 100, 760),
+                    VideoVariant::Square => (130, 40, 820),
+                };
+                let (x, y, side) = panel;
+                let content = VideoContent::Game(game);
+                for (step, frame) in frames[index..=index + 1].iter_mut().enumerate() {
+                    let head = (4 + step as i32, 4);
+                    frame.snakes[0].body = vec![
+                        Point { x: head.0, y: 4 },
+                        Point {
+                            x: head.0 - 1,
+                            y: 4,
+                        },
+                    ];
+                    frame.snakes[1].body = vec![Point { x: 8, y: 7 }, Point { x: 8, y: 6 }];
+                    let marked = paint_scene(
+                        variant,
+                        &content,
+                        11,
+                        11,
+                        Scene::Board {
+                            frame,
+                            cleared: false,
+                            sample: ((index + step) * 8) as u32,
+                            board_frame_repeat: 8,
+                        },
+                        first,
+                    )
+                    .unwrap();
+                    let current = clip_board_frame(frame, first);
+                    let art = crate::routes::og::board(11, 11, Some(&current), true);
+                    let (w, h) = variant.dimensions();
+                    let mut plain = Canvas::with_dimensions(w, h).unwrap();
+                    plain.board(&art, x as f32, y as f32, side as f32);
+                    let mut heads = vec![head];
+                    if !timed || step == 0 {
+                        heads.push((8, 7));
+                    }
+                    assert_head_rings(&plain.into_rgba(), &marked, panel, (11, 11), &heads);
+                }
+            }
+        }
+    }
 
     /// 26 fixture frames with a growing one-snake body (the clips
     /// `turn_frame` shape, as structs).
