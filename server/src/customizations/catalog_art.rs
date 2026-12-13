@@ -343,8 +343,12 @@ mod tests {
             {
                 assert!(
                     svg(H, stem).is_none() && svg(T, stem).is_none(),
-                    "{}",
-                    asset.logical_name
+                    "public asset basename {stem}.svg collides with catalog art stem {}/{stem}; rename the static file",
+                    if svg(H, stem).is_some() {
+                        "heads"
+                    } else {
+                        "tails"
+                    }
                 );
             }
         }

@@ -158,6 +158,12 @@ pub async fn customization_png(
 /// GET /media/customizations/{heads|tails}/{file}.svg. Serve catalog art
 /// anonymously without creating sessions. Unknown and unreleased files
 /// return identical empty 404s.
+///
+/// Known limit: the `board.battlesnake.com` game iframe and the
+/// `exporter.battlesnake.com` profile avatar resolve slugs against the
+/// legacy media CDN and cannot follow `image_override`. Items missing
+/// from that CDN show default art there until Arena serves the legacy
+/// media host (DEV-3126) and exporter (DEV-3127).
 pub async fn customization_art(
     Path((kind, file)): Path<(String, String)>,
 ) -> ServerResult<Response, StatusCode> {
@@ -177,7 +183,7 @@ fn customization_art_at(
     };
     let stem = file.strip_suffix(".svg").ok_or_else(not_found)?;
     let art = catalog_art::svg(asset_kind, stem).ok_or_else(not_found)?;
-    // Keep the release gate ahead of response allocation and any cache work.
+    // DEV-2119: keep the release gate ahead of anything that allocates or warms a cache.
     if !catalog_art::file_live(asset_kind, stem, now) {
         return Err(not_found());
     }
