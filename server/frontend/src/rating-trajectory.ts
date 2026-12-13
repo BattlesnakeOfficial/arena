@@ -48,6 +48,9 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   }
   const { xs, points } = data;
 
+  // Index of the last game show() filled; -1 means nothing shown yet.
+  let shownIndex = -1;
+
   // Guide line at the nearest plotted game. A vertical SVG <line> has a
   // zero-width geometry box, so visibility is toggled through `display`
   // (Playwright/e2e asserts exactly that).
@@ -102,28 +105,61 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   })();
 
   const show = (i: number, e: PointerEvent): void => {
-    const [ts, smoothed, live] = points[i];
-    tipTime.textContent = fmt(new Date(ts * 1000));
-    smoothedText.textContent = `${data.windowDays}-day average ${smoothed.toFixed(2)}`;
-    liveText.textContent = `Live rating ${live.toFixed(2)}`;
+    // Content and crosshair writes are keyed to the snapped game; the
+    // tooltip position always follows the pointer. Skipping them when the
+    // same game is re-shown is the cheap no-op write guard the PR review
+    // suggested (fill runs again after a hide, when tip.hidden is set).
+    if (i !== shownIndex || tip.hidden) {
+      shownIndex = i;
+      const [ts, smoothed, live] = points[i];
+      tipTime.textContent = fmt(new Date(ts * 1000));
+      smoothedText.textContent = `${data.windowDays}-day average ${smoothed.toFixed(2)}`;
+      liveText.textContent = `Live rating ${live.toFixed(2)}`;
+      const x = String(xs[i]);
+      crosshair.setAttribute('x1', x);
+      crosshair.setAttribute('x2', x);
+      crosshair.style.display = '';
+    }
     // Unhide before measuring: offsetWidth is 0 while hidden, and the
     // right-edge flip depends on a real width (a sticky touch tap only
     // shows once).
     tip.hidden = false;
     const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
     const crect = container.getBoundingClientRect();
-    let left = e.clientX - crect.left + 12;
-    const top = Math.max(4, e.clientY - crect.top - 16);
-    if (left + w > crect.width) {
-      left = e.clientX - crect.left - 12 - w;
+    const px = e.clientX - crect.left;
+    const py = e.clientY - crect.top;
+    let left: number;
+    let top: number;
+    if (px + 12 + w <= crect.width) {
+      // Beside the pointer, 12px to its right.
+      left = px + 12;
+      top = Math.max(4, py - 16);
+    } else if (px - 12 - w >= 0) {
+      // Flipped to 12px left of the pointer.
+      left = px - 12 - w;
+      top = Math.max(4, py - 16);
+    } else {
+      // Narrow screens: the tooltip fits on neither side of the pointer
+      // (at 375px that is a mid-chart band roughly x 141-194), so center
+      // it on the pointer and step vertically clear of it — clamping to
+      // left = 0 instead would drop the box on top of the pointer and the
+      // crosshair it is reading.
+      left = Math.min(Math.max(0, px - w / 2), Math.max(0, crect.width - w));
+      const above = py - h - 16;
+      if (above >= 0) {
+        top = above;
+      } else {
+        top = py + 32;
+        // Keep the box inside the container when the pointer leaves room
+        // for it — the pointer stays outside the box either way.
+        if (top + h > crect.height && py < crect.height - h) {
+          top = crect.height - h;
+        }
+      }
     }
-    left = Math.max(0, left);
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
-    const x = String(xs[i]);
-    crosshair.setAttribute('x1', x);
-    crosshair.setAttribute('x2', x);
-    crosshair.style.display = '';
   };
 
   const hide = (): void => {

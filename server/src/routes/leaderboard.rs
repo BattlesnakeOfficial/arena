@@ -2598,6 +2598,66 @@ mod column_route_tests {
         );
     }
 
+    /// The `< 2 points` branch of the trajectory guard: an entry whose
+    /// rating history has a single point (one rated game — the guard counts
+    /// get_rating_history_for_entry rows) serves the empty-state message and
+    /// neither the hover payload block nor the rating-trajectory script
+    /// asset (DEV-3072). get() asserts a 200 response, so the page rendered.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_page_skips_trajectory_data_below_two_points(pool: PgPool) {
+        let (leaderboard_id, entry_id) = ranked_entry(&pool, 30722, "Standard 11x11").await;
+        let season_id: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Exactly one rated game: one point, below the `>= 2` guard.
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status)
+             VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let leaderboard_game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+             VALUES ($1, $2, $3, '2026-12-09 14:05:00+00') RETURNING leaderboard_game_id",
+        )
+        .bind(leaderboard_id)
+        .bind(game_id)
+        .bind(season_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO leaderboard_game_results
+                 (leaderboard_game_id, leaderboard_entry_id, placement,
+                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+                  created_at)
+             VALUES ($1, $2, 1, 25.0, 25.0, 0.0, 0.0, 0.0, '2026-12-09 14:05:00+00')",
+        )
+        .bind(leaderboard_game_id)
+        .bind(entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // get() asserts the response is a 200, so the page is really rendered.
+        let body = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
+        )
+        .await;
+        assert!(
+            body.contains("Not enough games yet to chart a trajectory."),
+            "{body}"
+        );
+        assert!(!body.contains("rating-trajectory-data"), "{body}");
+        assert!(!body.contains("rating-trajectory."), "{body}");
+    }
+
     /// The trajectory chart draws the smoothed ranking score next to the raw
     /// live rating, so the big "Rating" stat lands on a line in the chart.
     /// Each smoothed point averages the trailing 7 days of results, the same
