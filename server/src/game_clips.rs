@@ -24,8 +24,8 @@ use crate::engine_models::EngineGameFrame;
 use crate::models::game::GameRow;
 use crate::state::AppState;
 use crate::video::{
-    ClipDeath, FramePlan, GameCardContent, GameClipResult, RosterSnake, VideoContent, VideoSpec,
-    VideoVariant,
+    ClipDeath, ClipOpponent, FramePlan, GameCardContent, GameClipResult, RosterSnake, VideoContent,
+    VideoSpec, VideoVariant,
 };
 
 /// Default window: the game's last 30 turns.
@@ -59,7 +59,8 @@ pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// for pre-window eliminations, persistent replay roster with out
 /// markers, end-card URL fit). v3 = DEV-3066 (near-duplicate colour
 /// resolution + readable dark roster names). v4 adds timed eliminations and results.
-pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 4;
+/// v5 names collision opponents in full-width callouts (DEV-3105).
+pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 5;
 
 /// The columns every game_clips lookup returns (the API status JSON
 /// derives from this shape).
@@ -332,6 +333,26 @@ pub(crate) fn resolve_clip_colors(
                 deaths
                     .entry(snake.id.as_str())
                     .or_insert_with(|| ClipDeath {
+                        opponent: d
+                            .eliminated_by
+                            .as_deref()
+                            .filter(|id| {
+                                matches!(
+                                    d.cause.trim(),
+                                    "snake-collision" | "snake-on-snake" | "head-collision"
+                                ) && !id.trim().is_empty()
+                                    && *id != snake.id.as_str()
+                            })
+                            .and_then(|id| {
+                                entries
+                                    .iter()
+                                    .zip(&resolved)
+                                    .find(|(e, _)| e.id == id && !e.name.trim().is_empty())
+                            })
+                            .map(|(entry, color)| ClipOpponent {
+                                name: entry.name.clone(),
+                                color: *color,
+                            }),
                         turn: d.turn,
                         cause: d.cause.clone(),
                         frame_index: (d.turn > first_turn).then_some(index),
@@ -1993,14 +2014,14 @@ mod tests {
         assert_eq!(fallback[3].death.as_ref().map(|d| d.turn), Some(5));
     }
 
-    /// The cache-invalidation pin: v4 = DEV-3053. Any later
+    /// The cache-invalidation pin: v5 = DEV-3105. Any later
     /// render-affecting change (including a geometry fast-follow)
     /// bumps the const AND this pin together — the cache key is
     /// (game, window, variant, render_version), so old rows keep
     /// serving old bytes.
     #[test]
-    fn game_clip_render_version_is_4() {
-        assert_eq!(GAME_CLIP_RENDER_VERSION, 4);
+    fn game_clip_render_version_is_5() {
+        assert_eq!(GAME_CLIP_RENDER_VERSION, 5);
     }
 
     // ---- B2: request creates a row and enqueues a job ----
@@ -3210,5 +3231,50 @@ mod tests {
         for kind in [Standard, Solo] {
             assert!(clip_result(&kind, Some(9), &last, &roster[..1]).is_none());
         }
+    }
+
+    #[test]
+    fn collision_opponent_uses_resolved_uncapped_roster() {
+        let roster = |count, cause: &str, id: Option<&str>| {
+            let mut first = frame_snakes(count).unwrap();
+            for snake in &mut first.snakes {
+                snake.color = Some("#1f6feb".into());
+            }
+            let mut last = first.clone();
+            last.turn = 4;
+            last.snakes[0].death = Some(crate::engine_models::Death {
+                turn: 4,
+                cause: cause.into(),
+                eliminated_by: id.map(str::to_owned),
+            });
+            resolve_clip_colors(&[], &mut [first, last], 0)
+        };
+        for id in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("missing"),
+            Some("s0"),
+            Some(" s1 "),
+        ] {
+            let rows = roster(2, "snake-collision", id);
+            assert!(rows[0].death.as_ref().unwrap().opponent.is_none());
+        }
+        let rows = roster(2, "hazard", Some("s1"));
+        assert!(rows[0].death.as_ref().unwrap().opponent.is_none());
+        for cause in [" snake-on-snake ", "snake-collision", "head-collision"] {
+            let rows = roster(2, cause, Some("s1"));
+            let o = rows[0].death.as_ref().unwrap().opponent.as_ref().unwrap();
+            assert_eq!(o.name, rows[1].name);
+            assert_eq!(o.color, rows[1].color);
+            assert_ne!(o.color, crate::og::canvas::snake_color("#1f6feb"));
+        }
+        let rows = roster(5, "head-collision", Some("s4"));
+        assert!(rows.iter().all(|s| s.id.as_deref() != Some("s4")));
+        let death = rows[0].death.as_ref().unwrap();
+        assert_eq!(
+            death.opponent.as_ref().map(|o| o.name.as_str()),
+            Some("Frame Snake 4")
+        );
     }
 }
