@@ -616,10 +616,23 @@ fn clip_board_frame<'a>(
 /// them with ≥1.5× margin on both sides.
 const NEAR_DUPLICATE_DELTA_E: f32 = 20.0;
 
-/// How far a dark snake's roster name is blended toward ink, as a
-/// fraction. 0.65 lands the worst case (pure black) at 6.75:1 against
-/// paper — above the 4.5:1 target with margin.
-const DARK_NAME_TINT: f32 = 0.65;
+/// Lab lightness floor for a dark snake's roster name (DEV-3066):
+/// the lift maps `L → DARK_NAME_L_FLOOR + DARK_NAME_L_SCALE · L`.
+/// Dark colours (`is_dark`) have L ≤ ~36, so the result lands in
+/// [60, ~78] — readable on the near-black card (the floor alone, a
+/// gray at L 60, is ~5.9:1; the measured worst case #000000 → #919191
+/// is 5.90:1).
+const DARK_NAME_L_FLOOR: f32 = 60.0;
+
+/// The lightness scale of the dark-name lift (see
+/// [`DARK_NAME_L_FLOOR`]): 0.5, so two dark snakes keep HALF their
+/// lightness gap as names — the order survives, the gap compresses.
+const DARK_NAME_L_SCALE: f32 = 0.5;
+
+/// Chroma multiplier of the dark-name lift (DEV-3066): raising L this
+/// far would wash a flat pass-through of (a, b) toward gray; 1.3
+/// keeps the name recognisably the player's hue.
+const DARK_NAME_CHROMA_BOOST: f32 = 1.3;
 
 /// Replacements for near-duplicate snake colours (DEV-3066): fixed,
 /// high-saturation, never dark, ≥4.5:1 against the card, pairwise
@@ -669,6 +682,39 @@ fn srgb_to_lab(color: tiny_skia::Color) -> (f32, f32, f32) {
     let fy = f(y / yn);
     let fz = f(z / zn);
     (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+}
+
+/// CIE Lab (D65) → sRGB, the exact inverse of [`srgb_to_lab`]: the
+/// inverse f, the inverse D65 matrix, then the sRGB encode. Returns
+/// UNCLAMPED gamma-encoded channels — out-of-gamut Lab maps outside
+/// [0, 1]; callers handle the gamut (see `roster_name_color`).
+fn lab_to_srgb(l: f32, a: f32, b: f32) -> [f32; 3] {
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + a / 500.0;
+    let fz = fy - b / 200.0;
+    // The inverse CIE Lab knee — the exact algebraic inverse of
+    // `srgb_to_lab`'s `f`: t³ above 6/29, else the linear tail.
+    let finv = |t: f32| {
+        if t > 6.0 / 29.0 {
+            t.powi(3)
+        } else {
+            3.0 * (6.0f32 / 29.0).powi(2) * (t - 4.0 / 29.0)
+        }
+    };
+    let x = 0.95047 * finv(fx);
+    let y = finv(fy);
+    let z = 1.08883 * finv(fz);
+    let r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
+    let g = -0.969266 * x + 1.8760108 * y + 0.041556 * z;
+    let b = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
+    let encode = |c: f32| {
+        if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    [encode(r), encode(g), encode(b)]
 }
 
 /// CIE76 colour difference: Euclidean distance in Lab.
@@ -723,7 +769,11 @@ pub(crate) fn video_snake_colors(colors: &[tiny_skia::Color]) -> Vec<tiny_skia::
                 best_min = min;
             }
         }
-        resolved.push(best.expect("the fallback palette is non-empty"));
+        // The palette is non-empty, so this always pushes the chosen
+        // fallback; the non-panicking form keeps an (unreachable)
+        // empty palette from killing a render — the original colour
+        // survives instead.
+        resolved.push(best.unwrap_or(color));
     }
     resolved
 }
@@ -731,23 +781,60 @@ pub(crate) fn video_snake_colors(colors: &[tiny_skia::Color]) -> Vec<tiny_skia::
 /// The colour a roster line draws a snake's NAME in (DEV-3066): the
 /// snake's own colour, unless [`crate::og::board::is_dark`] — a dark
 /// name on the near-black card is unreadable (~1.2:1) — in which case
-/// the colour blended [`DARK_NAME_TINT`] toward ink (worst case 6.75:1
-/// vs paper). Non-dark colours pass through untouched. DEV-3053's
-/// callout and winner text should draw names through this too.
+/// the colour is LIFTED in Lab: `L → DARK_NAME_L_FLOOR +
+/// DARK_NAME_L_SCALE · L` with the chroma scaled by
+/// `DARK_NAME_CHROMA_BOOST`, converted back with [`lab_to_srgb`].
+/// The lift is hue-preserving: dark red lifts to a light red
+/// (#4a0000 → #f28076), dark blue to a light blue (#00004a →
+/// #a282fa), and the worst case #000000 → #919191 is 5.90:1 against
+/// paper. It replaces a 65% blend toward ink, which converged every
+/// dark hue on the same beige-gray — board-distinct dark pairs' names
+/// landed at ΔE 10–15, below the near-duplicate threshold.
+///
+/// Gamut: the boosted chroma can fall outside sRGB at the lifted
+/// lightness; the chroma is then scaled down (binary search, 20
+/// iterations) to the largest factor that stays inside — a gray at
+/// the lifted L is always in gamut, so the search is well-anchored.
+///
+/// Accepted residual: two dark snakes that differ only in lightness
+/// (e.g. #000000 vs #444444) keep only half that gap as names (about
+/// ΔE 14); separating them further would mean replacing a player's
+/// chosen colour, which is not worth it. Non-dark colours pass
+/// through untouched. DEV-3053's callout and winner text should draw
+/// names through this too.
 pub(crate) fn roster_name_color(color: tiny_skia::Color) -> tiny_skia::Color {
     if !crate::og::board::is_dark(color) {
         return color;
     }
-    let c = color.to_color_u8();
-    let ink = palette::ink().to_color_u8();
-    let blend = |c: u8, ink: u8| {
-        (f32::from(c) + (f32::from(ink) - f32::from(c)) * DARK_NAME_TINT).round() as u8
+    let (l, a, b) = srgb_to_lab(color);
+    let l2 = DARK_NAME_L_FLOOR + DARK_NAME_L_SCALE * l;
+    let a2 = DARK_NAME_CHROMA_BOOST * a;
+    let b2 = DARK_NAME_CHROMA_BOOST * b;
+    let in_gamut = |a: f32, b: f32| {
+        lab_to_srgb(l2, a, b)
+            .iter()
+            .all(|&c| (0.0..=1.0).contains(&c))
     };
-    crate::og::canvas::rgb(
-        blend(c.red(), ink.red()),
-        blend(c.green(), ink.green()),
-        blend(c.blue(), ink.blue()),
-    )
+    let (ga, gb) = if in_gamut(a2, b2) {
+        (a2, b2)
+    } else {
+        // Binary-search the largest chroma scale in [0, 1] that keeps
+        // (L2, s·a2, s·b2) in gamut: s = 0 (a gray at L2) is always
+        // in gamut, s = 1 (the boosted target) is not.
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..20 {
+            let mid = (lo + hi) / 2.0;
+            if in_gamut(mid * a2, mid * b2) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo * a2, lo * b2)
+    };
+    let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = lab_to_srgb(l2, ga, gb);
+    crate::og::canvas::rgb(to_u8(r), to_u8(g), to_u8(b))
 }
 
 /// One roster line (DEV-3052): the snake's name in its own colour —
@@ -3256,16 +3343,64 @@ mod tests {
 
     #[test]
     fn dark_roster_names_reach_wcag_aa_on_the_card() {
-        for hex in ["#25272b", "#000000"] {
-            let tinted = roster_name_color(crate::og::canvas::snake_color(hex));
+        // 5.5, not the 4.5 AA floor: the fallback palette's codec
+        // floor — the lifted names clear the same bar. Measured worst
+        // case: #000000 → #919191 at 5.90:1.
+        for hex in [
+            "#25272b", "#000000", "#4a0000", "#00004a", "#3a1d5c", "#0000ff",
+        ] {
+            let lifted = roster_name_color(crate::og::canvas::snake_color(hex));
             assert!(
-                wcag_contrast(tinted, palette::paper()) >= 4.5,
-                "{hex} tints below WCAG AA on the card"
+                wcag_contrast(lifted, palette::paper()) >= 5.5,
+                "{hex} lifts below 5.5:1 on the card"
             );
         }
         // A non-dark colour passes through untouched.
         let bright = crate::og::canvas::snake_color("#ff3d8a");
         assert_eq!(roster_name_color(bright), bright);
+    }
+
+    /// The lift must keep two board-distinct dark snakes' NAMES
+    /// distinct too (DEV-3066 r2): the old 65% blend toward ink
+    /// converged every dark hue on the same beige-gray — these three
+    /// pairs landed at name ΔE 10.8 / 14.6 / 11.6, all below the
+    /// near-duplicate threshold. The Lab lift keeps the hue apart
+    /// (measured: 51.5 / 64.6 / 53.5).
+    #[test]
+    fn dark_roster_names_keep_their_hue_apart() {
+        for (a, b) in [
+            ("#25272b", "#4a0000"),
+            ("#25272b", "#00004a"),
+            ("#25272b", "#3a1d5c"),
+        ] {
+            let name_a = roster_name_color(crate::og::canvas::snake_color(a));
+            let name_b = roster_name_color(crate::og::canvas::snake_color(b));
+            let apart = delta_e(name_a, name_b);
+            assert!(
+                apart >= NEAR_DUPLICATE_DELTA_E,
+                "names for {a} and {b} converge (ΔE {apart})"
+            );
+        }
+    }
+
+    /// `lab_to_srgb` inverts `srgb_to_lab` exactly — every channel
+    /// round-trips to within one 8-bit step.
+    #[test]
+    fn lab_to_srgb_round_trips() {
+        for hex in [
+            "#000000", "#ffffff", "#25272b", "#4a0000", "#FFD43B", "#15AABF",
+        ] {
+            let color = crate::og::canvas::snake_color(hex);
+            let (l, a, b) = srgb_to_lab(color);
+            let back = lab_to_srgb(l, a, b);
+            let orig = [color.red(), color.green(), color.blue()];
+            for (&got, &want) in back.iter().zip(orig.iter()) {
+                assert!(
+                    (got - want).abs() <= 1.0 / 255.0,
+                    "{hex}: {back:?} vs {orig:?}"
+                );
+            }
+        }
     }
 
     /// DEV-3066, pixel-level: a dark snake's roster name paints bright
@@ -3274,7 +3409,7 @@ mod tests {
     /// codec). Pre-fix the name renders ~#25272b over #171117 (max
     /// channel 43, avg ~40), so the >= 100 predicate counts ZERO
     /// pixels by construction; post-fix the tinted name renders
-    /// ~#aca9a7 (avg ~169). A 44 px-strong name paints thousands of
+    /// ~#a2a5ac (avg ~166). A 44 px-strong name paints thousands of
     /// pixels, so the 150 floor tolerates anti-aliasing without
     /// approaching a false pass. The one-line roster isolates the
     /// band (no bright second line to pollute it); the bands sit
