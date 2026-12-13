@@ -4508,9 +4508,9 @@ mod tests {
             let mut teaser_changed = false;
             let mut cta_changed = false;
             assert_eq!(card.len(), plain.len());
-            for (row, (before, after)) in
-                (0..).zip(plain.chunks_exact(4320).zip(card.chunks_exact(4320)))
-            {
+            let (plain_rows, _) = plain.as_chunks::<4320>();
+            let (card_rows, _) = card.as_chunks::<4320>();
+            for (row, (before, after)) in (0..).zip(plain_rows.iter().zip(card_rows)) {
                 if before == after {
                     continue;
                 }
