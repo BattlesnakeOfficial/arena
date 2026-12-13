@@ -62,7 +62,8 @@ pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// v5 names collision opponents in full-width callouts (DEV-3105).
 /// v6 adds cliffhanger end cards for unfinished windows (DEV-3106).
 /// v7 highlights live heads on game replay boards (DEV-3054).
-pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 7;
+/// v8 adds live health meters to game replay rosters (DEV-3056).
+pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 8;
 
 /// The columns every game_clips lookup returns (the API status JSON
 /// derives from this shape).
@@ -2020,14 +2021,14 @@ mod tests {
         assert_eq!(fallback[3].death.as_ref().map(|d| d.turn), Some(5));
     }
 
-    /// The cache-invalidation pin: v7 = DEV-3054. Any later
+    /// The cache-invalidation pin: v8 = DEV-3056. Any later
     /// render-affecting change (including a geometry fast-follow)
     /// bumps the const AND this pin together — the cache key is
     /// (game, window, variant, render_version), so old rows keep
     /// serving old bytes.
     #[test]
-    fn game_clip_render_version_is_7() {
-        assert_eq!(GAME_CLIP_RENDER_VERSION, 7);
+    fn game_clip_render_version_is_8() {
+        assert_eq!(GAME_CLIP_RENDER_VERSION, 8);
     }
 
     // ---- B2: request creates a row and enqueues a job ----
