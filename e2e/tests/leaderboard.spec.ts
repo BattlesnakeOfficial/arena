@@ -822,4 +822,74 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       }
     });
   });
+
+  // 375px phone geometry: the tooltip (~180px wide) no longer fits beside
+  // the pointer everywhere — mid-chart, neither the right placement nor
+  // the left flip fits, so the tooltip has to clear the pointer
+  // vertically instead of clamping to left = 0 on top of it (the r1
+  // review fix).
+  test.describe('phone viewport (375x812)', () => {
+    test.use({ viewport: { width: 375, height: 812 } });
+
+    test('mid-chart tap places the tooltip clear of the pointer', async ({ page }) => {
+      const seed = await seedTrajectoryEntry();
+      try {
+        await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+        const chart = page.locator('svg.rating-chart');
+        await chart.scrollIntoViewIfNeeded();
+        const box = await chart.boundingBox();
+        const tip = page.locator('.trajectory-tip');
+        const crosshair = page.locator('.rating-chart .crosshair');
+
+        // Half the chart width: pointer x ≈ 168px of a ~335px chart, inside
+        // the band where the tooltip fits on neither side of the pointer.
+        const tapX = box!.x + box!.width * 0.5;
+        const tapY = box!.y + box!.height * 0.5;
+        await page.touchscreen.tap(tapX, tapY);
+        await expect(tip).toBeVisible();
+        // 0.5 width → viewBox x ≈ 310 → nearest plotted game is the middle
+        // one (Dec 7, 12:00 UTC).
+        await expect(tip).toContainText('Dec 7, 7:00 AM');
+        await expect(crosshair).toHaveAttribute('x1', '324.6');
+        const tipBox = (await tip.boundingBox())!;
+        const containerBox = (await page.locator('.rating-chart-container').boundingBox())!;
+        // The tooltip stays inside the chart container...
+        expect(tipBox.x).toBeGreaterThanOrEqual(containerBox.x - 1);
+        expect(tipBox.y).toBeGreaterThanOrEqual(containerBox.y - 1);
+        expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(containerBox.x + containerBox.width + 1);
+        expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(containerBox.y + containerBox.height + 1);
+        // ...and the tap point itself is outside the tooltip box, so the
+        // finger (and the crosshair it reads) is never covered.
+        const pointInsideBox =
+          tapX >= tipBox.x &&
+          tapX <= tipBox.x + tipBox.width &&
+          tapY >= tipBox.y &&
+          tapY <= tipBox.y + tipBox.height;
+        expect(pointInsideBox).toBe(false);
+      } finally {
+        await cleanup(seed.userId, seed.gameIds);
+      }
+    });
+
+    test('near-edge tap stays contained at 375px', async ({ page }) => {
+      const seed = await seedTrajectoryEntry();
+      try {
+        await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+        const chart = page.locator('svg.rating-chart');
+        await chart.scrollIntoViewIfNeeded();
+        const box = await chart.boundingBox();
+        const tip = page.locator('.trajectory-tip');
+
+        // 0.9 width: the left flip still applies at 375px, and the
+        // tooltip must stay contained by the chart.
+        await page.touchscreen.tap(box!.x + box!.width * 0.9, box!.y + box!.height / 2);
+        await expect(tip).toBeVisible();
+        await expect(tip).toContainText('Dec 9, 9:05 AM');
+        const tipBox = (await tip.boundingBox())!;
+        expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+      } finally {
+        await cleanup(seed.userId, seed.gameIds);
+      }
+    });
+  });
 });
