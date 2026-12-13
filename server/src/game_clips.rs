@@ -60,7 +60,8 @@ pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// markers, end-card URL fit). v3 = DEV-3066 (near-duplicate colour
 /// resolution + readable dark roster names). v4 adds timed eliminations and results.
 /// v5 names collision opponents in full-width callouts (DEV-3105).
-pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 5;
+/// v6 adds cliffhanger end cards for unfinished windows (DEV-3106).
+pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 6;
 
 /// The columns every game_clips lookup returns (the API status JSON
 /// derives from this shape).
@@ -1098,6 +1099,14 @@ pub(crate) fn clip_result(
     roster: &[RosterSnake],
 ) -> Option<(i32, GameClipResult)> {
     use std::collections::HashSet;
+    let mut alive = frame
+        .snakes
+        .iter()
+        .filter(|s| s.death.as_ref().is_none_or(|d| d.turn > frame.turn));
+    if last.is_some_and(|turn| turn > frame.turn) {
+        let survivors = alive.count();
+        return (survivors > 0).then_some((frame.turn, GameClipResult::Cliffhanger { survivors }));
+    }
     if matches!(kind, crate::models::game::GameType::Solo)
         || last != Some(frame.turn)
         || frame.snakes.len() < 2
@@ -1113,10 +1122,6 @@ pub(crate) fn clip_result(
     if ids.len() != frame.snakes.len() || frame.snakes.iter().any(|s| !ids.remove(s.id.as_str())) {
         return None;
     }
-    let mut alive = frame
-        .snakes
-        .iter()
-        .filter(|s| s.death.as_ref().is_none_or(|d| d.turn > frame.turn));
     let result = match (alive.next(), alive.next()) {
         (None, None) => GameClipResult::Draw,
         (Some(s), None) => GameClipResult::Winner(s.id.clone()),
@@ -2014,14 +2019,14 @@ mod tests {
         assert_eq!(fallback[3].death.as_ref().map(|d| d.turn), Some(5));
     }
 
-    /// The cache-invalidation pin: v5 = DEV-3105. Any later
+    /// The cache-invalidation pin: v6 = DEV-3106. Any later
     /// render-affecting change (including a geometry fast-follow)
     /// bumps the const AND this pin together — the cache key is
     /// (game, window, variant, render_version), so old rows keep
     /// serving old bytes.
     #[test]
-    fn game_clip_render_version_is_5() {
-        assert_eq!(GAME_CLIP_RENDER_VERSION, 5);
+    fn game_clip_render_version_is_6() {
+        assert_eq!(GAME_CLIP_RENDER_VERSION, 6);
     }
 
     // ---- B2: request creates a row and enqueues a job ----
@@ -3186,6 +3191,31 @@ mod tests {
     }
 
     #[test]
+    fn cliffhanger_counts_survivors_at_cutoff_without_roster() {
+        use crate::models::game::GameType::{Solo, Standard};
+        let mut frame = frame_snakes(4).unwrap();
+        frame.turn = 9;
+        for (snake, turn) in frame.snakes.iter_mut().zip([8, 9, 10]) {
+            snake.death = Some(crate::engine_models::Death {
+                turn,
+                cause: "hazard".into(),
+                eliminated_by: None,
+            });
+        }
+        assert!(matches!(
+            clip_result(&Standard, Some(10), &frame, &[]),
+            Some((9, GameClipResult::Cliffhanger { survivors: 2 }))
+        ));
+
+        let solo = frame_snakes(1).unwrap();
+        assert!(matches!(
+            clip_result(&Solo, Some(1), &solo, &[]),
+            Some((0, GameClipResult::Cliffhanger { survivors: 1 }))
+        ));
+        assert!(clip_result(&Solo, Some(0), &solo, &[]).is_none());
+    }
+
+    #[test]
     fn timeline_and_result_follow_frame_ids() {
         use crate::models::game::GameType::{Solo, Standard};
         let mut first = frame_snakes(2).unwrap();
@@ -3214,11 +3244,16 @@ mod tests {
         assert!(
             matches!(clip_result(&Standard,Some(9),&last,&roster),Some((9,GameClipResult::Winner(id))) if id=="s1")
         );
-        for turn in [None, Some(10)] {
+        for turn in [None, Some(8)] {
             assert!(clip_result(&Standard, turn, &last, &roster).is_none());
         }
+        assert!(matches!(
+            clip_result(&Standard, Some(10), &last, &roster),
+            Some((9, GameClipResult::Cliffhanger { survivors: 1 }))
+        ));
         assert!(clip_result(&Solo, Some(9), &last, &roster).is_none());
         last.snakes[0].death = Some(death);
+        assert!(clip_result(&Standard, Some(10), &last, &roster).is_none());
         assert!(matches!(
             clip_result(&Standard, Some(9), &last, &roster),
             Some((9, GameClipResult::Draw))
