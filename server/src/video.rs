@@ -3845,22 +3845,21 @@ mod tests {
         expected: &mut Canvas,
         snake: &RosterSnake,
         reading: Option<i32>,
+        right: f32,
         y: f32,
     ) {
         if let Some(value) = reading {
             let color = roster_name_color(snake.color);
             let name =
                 expected.ellipsize(&snake.name, TextStyle::new(Font::Strong, 40., color), 644.);
-            let left = (1080. - 276. - name.width) / 2.;
-            let right = 1080. - left;
             assert!(right <= 1000.);
-            expected.draw(&name, left, y);
+            expected.draw(&name, right - 276. - name.width, y);
             let (font, fill) = match value {
                 0..=15 => (Font::Display, crate::og::canvas::rgb(255, 69, 69)),
                 _ => (Font::Mono, color),
             };
             expected.rect(
-                left + name.width + 20.,
+                right - 256.,
                 y - 20.,
                 160.,
                 12.,
@@ -3868,7 +3867,7 @@ mod tests {
             );
             if value > 0 {
                 expected.rect(
-                    left + name.width + 20.,
+                    right - 256.,
                     y - 20.,
                     (value * 160) as f32 / 100.,
                     12.,
@@ -3912,10 +3911,19 @@ mod tests {
         };
         expected.panel(x, y, side).unwrap();
 
+        let style = TextStyle::new(Font::Strong, 40., palette::ink());
+        let widest = game
+            .roster
+            .iter()
+            .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
+            .filter(|s| s.death.as_ref().is_none_or(|d| d.frame_index.is_some()))
+            .map(|s| expected.ellipsize(&s.name, style, 644.).width)
+            .fold(0., f32::max);
+        let right = (1080. + widest + 276.) / 2.;
         let top = layout.game_roster_y as usize - 34;
         for (index, (snake, &reading)) in game.roster.iter().zip(readings).enumerate() {
             let baseline = layout.game_roster_y + 44. * index as f32;
-            draw_expected_health_row(&mut expected, snake, reading, baseline);
+            draw_expected_health_row(&mut expected, snake, reading, right, baseline);
         }
         // The fifth (ellipsis) row ends just beyond the square canvas.
         let bottom = (top + 44 * readings.len()).min(height as usize);
@@ -3969,6 +3977,46 @@ mod tests {
             );
             let refill = health_scene(variant, &game, &frames[1], 8, 0);
             assert!(refill[row.clone()] == original[row]);
+        }
+    }
+
+    #[test]
+    fn replay_health_columns_align_and_survive_the_widest_snakes_death() {
+        let mut game = late_window_content();
+        game.roster[0].name = "Z".into();
+        game.roster[1].death = Some(ClipDeath {
+            opponent: None,
+            cause: String::new(),
+            turn: 8,
+            frame_index: Some(3),
+        });
+        game.roster[2].name = "Already out before the window".into();
+        let mut frames = late_window_frames();
+        frames[2].snakes[0].health = 15;
+        frames[2].snakes[1].health = 15;
+        frames[3].snakes[0].health = 15;
+
+        // Identical warning values let us compare the first red fill pixel
+        // and the last bright digit pixel without relying on font metrics.
+        let edges = |image: &[u8], baseline: usize| {
+            let row = |y: usize| image[y * 4320..(y + 1) * 4320].chunks_exact(4);
+            let track = row(baseline - 14)
+                .position(|p| p[..3] == [255, 69, 69])
+                .unwrap();
+            let digit = (baseline - 30..baseline)
+                .filter_map(|y| row(y).rposition(|p| p[..3].iter().all(|&c| c > 200)))
+                .max()
+                .unwrap();
+            (track, digit)
+        };
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let y = variant.layout().game_roster_y as usize;
+            let before = health_scene(variant, &game, &frames[2], 23, 5);
+            let after = health_scene(variant, &game, &frames[3], 24, 5);
+            assert_eq!(edges(&before, y), edges(&before, y + 44), "{variant:?}");
+            assert_eq!(edges(&before, y), edges(&after, y), "{variant:?}");
+            check_health_rows(&before, variant, &game, &[Some(15), Some(15), None, None]);
+            check_health_rows(&after, variant, &game, &[Some(15), None, None, None]);
         }
     }
 
