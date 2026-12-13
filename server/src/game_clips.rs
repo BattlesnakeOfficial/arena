@@ -312,8 +312,7 @@ fn game_clip_roster_entries(
 /// body/head/tail, the in-window death fade, and the dark halo all
 /// match). Snakes whose colour is unchanged keep their original
 /// declared frame string (byte-stability for e.g. uppercase hex).
-/// Pure — no DB, no I/O; `render_and_store` calls only this.
-pub(crate) fn resolve_clip_colors(
+fn resolve_full_roster(
     db_snakes: &[crate::models::game_battlesnake::GameBattlesnakeWithDetails],
     frames: &mut [EngineGameFrame],
     first_turn: i32,
@@ -363,17 +362,25 @@ pub(crate) fn resolve_clip_colors(
             }
         }
     }
-    cap_roster(
-        entries
-            .into_iter()
-            .zip(resolved)
-            .map(|(e, color)| RosterSnake {
-                name: e.name,
-                color,
-                death: deaths.remove(e.id.as_str()),
-                id: Some(e.id),
-            }),
-    )
+    entries
+        .into_iter()
+        .zip(resolved)
+        .map(|(e, color)| RosterSnake {
+            name: e.name,
+            color,
+            death: deaths.remove(e.id.as_str()),
+            id: Some(e.id),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_clip_colors(
+    db_snakes: &[crate::models::game_battlesnake::GameBattlesnakeWithDetails],
+    frames: &mut [EngineGameFrame],
+    first_turn: i32,
+) -> Vec<RosterSnake> {
+    cap_roster(resolve_full_roster(db_snakes, frames, first_turn).into_iter())
 }
 
 /// DEV-3066: rewrite the frames' snake colour strings to the resolved
@@ -852,6 +859,68 @@ async fn fail_game_clip(
     Ok(())
 }
 
+async fn prepare_game_clip(
+    state: &AppState,
+    row: &GameClipRow,
+    record: &GameRow,
+) -> cja::Result<(Vec<EngineGameFrame>, Vec<RosterSnake>)> {
+    // The render re-decides DB vs archive at render time: a window
+    // resolved against DB turns still renders from the archive after a
+    // prune.
+    let mut frames: Vec<EngineGameFrame> =
+        crate::clips::load_frames_for_window(state, record, row.from_turn, row.to_turn).await?;
+    if frames.is_empty() {
+        return Err(eyre!("No frames in the clip window"));
+    }
+    // DEV-3052: the window's first RENDERED turn — the out predicate
+    // and the board filter both key on what the viewer actually sees,
+    // not row.from_turn (a pruned window can overstate it).
+    let first_turn = frames[0].turn;
+    // The roster: arena roster rows when present, else the window's
+    // first frame. Carries every snake in the game, with pre-window
+    // eliminations marked out (DEV-3052). Game facts only.
+    let db_snakes =
+        crate::models::game_battlesnake::get_battlesnakes_by_game_id(&state.db, row.game_id)
+            .await?;
+    // DEV-3066: resolve once per clip — the roster the cards paint and
+    // the frames the board paints both come out of this call wearing
+    // the resolved colours (keyed by frame snake id).
+    let full = resolve_full_roster(&db_snakes, &mut frames, first_turn);
+    Ok((frames, full))
+}
+
+pub(crate) async fn timeline_for_clip(
+    state: &AppState,
+    row: &GameClipRow,
+) -> cja::Result<Option<crate::video::GameClipTimeline>> {
+    if row.status != "rendered" || row.render_version != GAME_CLIP_RENDER_VERSION {
+        return Ok(None);
+    }
+    if crate::routes::achievements::game_is_hidden(&state.db, row.game_id).await? {
+        return Ok(None);
+    }
+    let record = crate::models::game::get_game_row_by_any_id(&state.db, row.game_id)
+        .await?
+        .ok_or_else(|| eyre!("Missing game {}", row.game_id))?;
+    let (frames, full) = prepare_game_clip(state, row, &record).await?;
+    // Only the displayed roster affects animation cuts. Avoid reloading the archive for card text.
+    let game = GameCardContent {
+        roster: cap_roster(full.iter().cloned()),
+        result: None,
+        kicker: String::new(),
+        title: String::new(),
+        url: String::new(),
+    };
+    crate::video::game_clip_timeline(
+        row.render_version,
+        &frames,
+        game_clip_frame_plan(),
+        game,
+        &full,
+    )
+    .map(Some)
+}
+
 /// Paint + encode + store. Returns (bytes, render_ms), where render_ms
 /// measures encode + object put only (the clock starts just before the
 /// blocking render, not at job start). On failure the error carries the
@@ -870,33 +939,11 @@ async fn render_and_store(
             "Object store not configured: cannot store game clip"
         )));
     }
-    // The render re-decides DB vs archive at render time: a window
-    // resolved against DB turns still renders from the archive after a
-    // prune.
-    let mut frames: Vec<EngineGameFrame> =
-        crate::clips::load_frames_for_window(state, record, row.from_turn, row.to_turn)
-            .await
-            .map_err(GameClipRenderFailure::before_render)?;
-    if frames.is_empty() {
-        return Err(GameClipRenderFailure::before_render(eyre!(
-            "No frames in the clip window"
-        )));
-    }
-    // DEV-3052: the window's first RENDERED turn — the out predicate
-    // and the board filter both key on what the viewer actually sees,
-    // not row.from_turn (a pruned window can overstate it).
+    let (frames, full) = prepare_game_clip(state, row, record)
+        .await
+        .map_err(GameClipRenderFailure::before_render)?;
     let first_turn = frames[0].turn;
-    // The roster: arena roster rows when present, else the window's
-    // first frame. Carries every snake in the game, with pre-window
-    // eliminations marked out (DEV-3052). Game facts only.
-    let db_snakes =
-        crate::models::game_battlesnake::get_battlesnakes_by_game_id(&state.db, row.game_id)
-            .await
-            .map_err(GameClipRenderFailure::before_render)?;
-    // DEV-3066: resolve once per clip — the roster the cards paint and
-    // the frames the board paints both come out of this call wearing
-    // the resolved colours (keyed by frame snake id).
-    let roster = resolve_clip_colors(&db_snakes, &mut frames, first_turn);
+    let roster = cap_roster(full.into_iter());
     let last_turn = game_last_turn(state, record)
         .await
         .map_err(GameClipRenderFailure::before_render)?;
@@ -915,7 +962,7 @@ async fn render_and_store(
     let (board_width, board_height) = crate::routes::og::board_sides(&record.game.board_size);
     // The final position lingers 1 s before the end card — the "photo
     // finish" beat; no pill (the hold frame is the bare board).
-    let clear_index = frames.len().saturating_sub(1);
+    let clear_index = crate::video::game_hold_index(&frames);
     // The clock starts at the render: on success and failure alike, ms
     // reports the paint/encode/put work that actually ran.
     let started = std::time::Instant::now();
@@ -3217,6 +3264,58 @@ mod tests {
         assert!(clip_result(&Solo, Some(0), &solo, &[]).is_none());
     }
 
+    fn project_roster(
+        frames: &[EngineGameFrame],
+        full: &[RosterSnake],
+    ) -> crate::video::GameClipTimeline {
+        let game = GameCardContent {
+            roster: cap_roster(full.iter().cloned()),
+            result: None,
+            kicker: String::new(),
+            title: String::new(),
+            url: String::new(),
+        };
+        crate::video::game_clip_timeline(
+            GAME_CLIP_RENDER_VERSION,
+            frames,
+            game_clip_frame_plan(),
+            game,
+            full,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn timeline_keeps_victim_beyond_cap_and_excludes_snapshot() {
+        let mut first = frame_snakes(5).unwrap();
+        first.turn = 3;
+        first.snakes[0].death = Some(crate::engine_models::Death {
+            turn: 3,
+            cause: "hazard".into(),
+            eliminated_by: None,
+        });
+        let mut last = first.clone();
+        last.turn = 9;
+        last.snakes[4].death = Some(crate::engine_models::Death {
+            turn: 7,
+            cause: "snake-on-snake".into(),
+            eliminated_by: Some("s1".into()),
+        });
+        let mut frames = [first, last];
+        let full = resolve_full_roster(&[], &mut frames, 3);
+        assert_eq!(full[4].id.as_deref(), Some("s4"));
+        let capped = cap_roster(full.iter().cloned());
+        assert_eq!(capped[4].name, "…");
+        assert!(capped[4].id.is_none());
+        let timeline = project_roster(&frames, &full);
+        assert_eq!(
+            serde_json::to_value(timeline.eliminations).unwrap(),
+            serde_json::json!([
+                {"snake_name":"Frame Snake 4","turn":7,"cause":"snake-on-snake","t_s":0.167}
+            ])
+        );
+    }
+
     #[test]
     fn timeline_and_result_follow_frame_ids() {
         use crate::models::game::GameType::{Solo, Standard};
@@ -3240,6 +3339,13 @@ mod tests {
         assert_eq!(
             (d.turn, d.frame_index, d.cause.as_str()),
             (4, Some(1), "hazard")
+        );
+        let timeline = project_roster(&frames, &roster);
+        assert_eq!(timeline.eliminations.len(), 1);
+        let cue = &timeline.eliminations[0];
+        assert_eq!(
+            (cue.turn, cue.cause.as_str(), cue.t_s),
+            (4, "hazard", timeline.turns[1].start_s)
         );
         assert!(roster[1].death.is_none());
         assert!(clip_result(&Standard, Some(0), &first, &roster).is_none());
