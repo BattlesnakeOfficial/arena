@@ -171,6 +171,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/rankings",
             get(api::leaderboards::get_rankings),
         )
+        // Public game discovery (no auth): a leaderboard's games, one entry's games
+        .route(
+            "/leaderboards/{id}/games",
+            get(api::leaderboard_games::list_leaderboard_games),
+        )
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/games",
+            get(api::leaderboard_games::list_entry_games),
+        )
         .route(
             "/leaderboards/{id}/entries",
             post(api::leaderboards::create_entry),

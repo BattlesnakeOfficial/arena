@@ -444,6 +444,7 @@ impl Render for Page {
                     script src=(asset_url("viewTransition.js")) {}
                     script src=(asset_url("ui-actions.js")) {}
                     script src=(asset_url("theme.js")) defer {}
+                    script src=(asset_url("local-time.js")) defer {}
                     @if self.user.is_some() { script src=(asset_url("notifications.js")) defer {} }
                 }
 

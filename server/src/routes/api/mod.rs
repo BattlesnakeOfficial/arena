@@ -2,6 +2,7 @@ pub mod challenges;
 pub mod discord_links;
 pub mod game_clips;
 pub mod games;
+pub mod leaderboard_games;
 pub mod leaderboards;
 pub mod me;
 pub mod snakes;
