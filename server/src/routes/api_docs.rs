@@ -843,6 +843,88 @@ fn leaderboards_section() -> Markup {
             ))
 
             (endpoint(
+                "GET",
+                "/api/leaderboards/{id}/games",
+                None,
+                html! {
+                    p {
+                        "One leaderboard's recent and live games in a single
+                         season, newest first. Failed games are never listed.
+                         A league that only has future seasons returns "
+                        code { "[]" } ". " code { "winner" } " is "
+                        code { "null" } " until the game finishes and for a
+                         draw; each snake's " code { "placement" } " is "
+                        code { "null" } " until the game finishes."
+                    }
+                    (params_table(&[
+                        ("status", "\"waiting\" | \"running\" | \"finished\"", "Omit to list all three"),
+                        ("limit", "1–50, default 20", "Out-of-range values are clamped"),
+                        ("season", "season UUID", "Defaults to the current or last season, as for rankings"),
+                    ]))
+                    (example(
+                        r#"curl -s \
+    "https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../games?status=finished&limit=1""#,
+                        r#"[
+  {
+    "id": "5a1c3e7b-0000-4a2b-8b9c-1e2f3a4b5c6d",
+    "status": "finished",
+    "winner": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
+    "snakes": [
+      {
+        "id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
+        "name": "my-snake",
+        "owner": "my-login",
+        "owner_name": "My Name",
+        "deleted": false,
+        "placement": 1
+      },
+      { "…": "…" }
+    ],
+    "board": "11x11",
+    "game_type": "Standard",
+    "created_at": "2026-12-12T18:00:00Z",
+    "updated_at": "2026-12-12T18:03:10Z",
+    "finished_at": "2026-12-12T18:03:10Z"
+  }
+]"#,
+                    ))
+                    p class="guide-muted" { "Errors: " code { "400" } " (bad " code { "status" } ", " code { "limit" } ", or " code { "season" } "), " code { "404" } " " code { "Leaderboard not found" } " / " code { "Season not found" } "." }
+                },
+            ))
+
+            (endpoint(
+                "GET",
+                "/api/leaderboards/{id}/entries/{battlesnake_id}/games",
+                None,
+                html! {
+                    p {
+                        "One entry's games on this leaderboard, newest first. It takes the
+                         same " code { "status" } ", " code { "limit" } ", and "
+                        code { "season" } " params and returns the same shape as
+                         the leaderboard's games list above."
+                    }
+                    (example(
+                        r#"curl -s \
+    "https://arena.battlesnake.com/api/leaderboards/3c8d1e2f-.../entries/9b2f6c1e-.../games?status=running""#,
+                        r#"[
+  {
+    "id": "7d2e4f6a-0000-4a2b-8b9c-1e2f3a4b5c6d",
+    "status": "running",
+    "winner": null,
+    "snakes": [ { "…": "…" } ],
+    "board": "11x11",
+    "game_type": "Standard",
+    "created_at": "2026-12-12T18:10:00Z",
+    "updated_at": "2026-12-12T18:10:42Z",
+    "finished_at": null
+  }
+]"#,
+                    ))
+                    p class="guide-muted" { "Errors: " code { "400" } ", " code { "404" } " " code { "Entry not found" } " when the snake has no entry in the selected season; " code { "Leaderboard not found" } " / " code { "Season not found" } " as above." }
+                },
+            ))
+
+            (endpoint(
                 "POST",
                 "/api/leaderboards/{id}/entries",
                 Some("snake.compete"),
@@ -1050,7 +1132,7 @@ fn endpoint(
     }
 }
 
-/// Anchor slug, e.g. ("GET", "/api/games") -> "get-api-games". All 24 ids
+/// Anchor slug, e.g. ("GET", "/api/games") -> "get-api-games". All 26 ids
 /// in the endpoint inventory are distinct under this derivation.
 fn endpoint_id(method: &str, path: &str) -> String {
     format!(
