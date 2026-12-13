@@ -1161,6 +1161,61 @@ fn readable_on(color: tiny_skia::Color, background: tiny_skia::Color) -> tiny_sk
     lab_to_color_fitted(hi, a, b)
 }
 
+fn visible_death(snake: &RosterSnake, age: Option<u32>) -> Option<&ClipDeath> {
+    snake
+        .death
+        .as_ref()
+        .filter(|d| d.frame_index.is_none() || age.is_some())
+}
+
+fn draw_live_roster_line(
+    canvas: &mut Canvas,
+    snake: &RosterSnake,
+    health: i32,
+    width: f32,
+    baseline: f32,
+) {
+    const TRACK: f32 = 160.;
+    const EXTRA: f32 = 20. + TRACK + 12. + 84.;
+    let color = roster_name_color(snake.color);
+    let name = canvas.ellipsize(
+        &snake.name,
+        TextStyle::new(Font::Strong, 40., color),
+        width - 160. - EXTRA,
+    );
+    let x = (width - EXTRA - name.width) / 2.;
+    canvas.draw(&name, x, baseline);
+
+    let health = health.clamp(0, 100);
+    let (font, fill) = if health <= 15 {
+        (Font::Display, crate::og::canvas::rgb(255, 69, 69))
+    } else {
+        (Font::Mono, color)
+    };
+    let track_x = x + name.width + 20.;
+    canvas.rect(
+        track_x,
+        baseline - 20.,
+        TRACK,
+        12.,
+        with_alpha(palette::ink(), 0.20),
+    );
+    if health > 0 {
+        canvas.rect(
+            track_x,
+            baseline - 20.,
+            TRACK * health as f32 / 100.,
+            12.,
+            fill,
+        );
+    }
+    let digits = canvas.shape(
+        &health.to_string(),
+        TextStyle::new(font, 38., palette::ink()),
+    );
+    canvas.draw(&digits, width - x - digits.width, baseline);
+}
+
 /// Dim eliminated names but keep the cause and turn readable.
 fn draw_game_roster_line(
     canvas: &mut Canvas,
@@ -1171,10 +1226,7 @@ fn draw_game_roster_line(
     size: f32,
     age: Option<u32>,
 ) {
-    let visible = snake
-        .death
-        .as_ref()
-        .filter(|d| d.frame_index.is_none() || age.is_some());
+    let visible = visible_death(snake, age);
     // DEV-3066: a name below card-readable contrast (dark, or a
     // saturated mid/dark colour) is lifted by `roster_name_color`;
     // the out-dim still applies on top of the lift.
@@ -1211,13 +1263,33 @@ fn draw_game_roster_line(
 /// out markers) beside the board for the whole replay, not just the
 /// 1.5 s intro. Square: footer band under the shrunk board; vertical:
 /// header band above the board.
-fn paint_game_replay_roster(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) {
+fn paint_game_replay_roster(
+    canvas: &mut Canvas,
+    variant: VideoVariant,
+    rows: &[ReplayRow<'_>],
+    frame: &EngineGameFrame,
+) {
     let layout = variant.layout();
     let width = variant.dimensions().0 as f32;
     let margin = width - 160.0;
     let mut baseline = layout.game_roster_y;
     for &(snake, age) in rows {
-        draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0, age);
+        let health = snake
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty() && visible_death(snake, age).is_none())
+            .and_then(|id| {
+                frame
+                    .snakes
+                    .iter()
+                    .find(|s| s.id == id && s.death.is_none())
+            })
+            .map(|s| s.health);
+        if let Some(health) = health {
+            draw_live_roster_line(canvas, snake, health, width, baseline);
+        } else {
+            draw_game_roster_line(canvas, snake, width, baseline, margin, 40.0, age);
+        }
         baseline += GAME_ROSTER_LINE_HEIGHT;
     }
 }
@@ -1685,7 +1757,7 @@ fn paint_scene(
                     .collect::<Vec<_>>();
                 canvas.paint_board(&art, bx, by, side, &opacity);
                 paint_live_head_rings(&mut canvas, &art, bx, by, side);
-                paint_game_replay_roster(&mut canvas, variant, &rows);
+                paint_game_replay_roster(&mut canvas, variant, &rows, &frame);
                 paint_callouts(&mut canvas, variant, &rows);
             } else {
                 canvas.board(&art, bx, by, side);
@@ -3777,44 +3849,49 @@ mod tests {
         reading: Option<i32>,
     ) {
         let y = variant.layout().game_roster_y as usize + 44 * index;
-        let mut expected = Canvas::with_dimensions(1080, 44).unwrap();
+        let mut expected = Canvas::with_dimensions(1080, y as u32 + 10).unwrap();
         if let Some(value) = reading {
             let color = roster_name_color(snake.color);
             let name =
                 expected.ellipsize(&snake.name, TextStyle::new(Font::Strong, 40., color), 644.);
             let right = 678. + name.width / 2.;
             assert!(right <= 1000.);
-            expected.draw(&name, 1080. - right, 34.);
+            expected.draw(&name, 1080. - right, y as f32);
             let (font, fill) = match value {
                 0..=15 => (Font::Display, crate::og::canvas::rgb(255, 69, 69)),
                 _ => (Font::Mono, color),
             };
             expected.rect(
                 right - 256.,
-                14.,
+                y as f32 - 20.,
                 160.,
                 12.,
                 with_alpha(palette::ink(), 0.2),
             );
             if value > 0 {
-                expected.rect(right - 256., 14., (value * 160) as f32 / 100., 12., fill);
+                expected.rect(
+                    right - 256.,
+                    y as f32 - 20.,
+                    (value * 160) as f32 / 100.,
+                    12.,
+                    fill,
+                );
             }
             let digits = expected.shape(
                 &value.to_string(),
                 TextStyle::new(font, 38., palette::ink()),
             );
-            expected.draw(&digits, right - digits.width, 34.);
+            expected.draw(&digits, right - digits.width, y as f32);
         } else {
-            draw_game_roster_line(&mut expected, snake, 1080., 34., 920., 40., Some(0));
+            draw_game_roster_line(&mut expected, snake, 1080., y as f32, 920., 40., Some(0));
         }
         let reference = expected.into_rgba();
         let stride = 1080 * 4;
         for line in 2..41 {
             let start = (y - 34 + line) * stride;
-            let offset = line * stride;
             if let Some(byte) = actual[start..start + stride]
                 .iter()
-                .zip(&reference[offset..offset + stride])
+                .zip(&reference[start..start + stride])
                 .position(|(a, b)| a != b)
             {
                 panic!(
