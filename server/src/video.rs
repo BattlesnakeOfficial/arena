@@ -1,4 +1,4 @@
-//! Branded share videos (DEV-2870): paints an intro card, a replay
+//! Branded share videos (DEV-2870): paints an optional intro card, a replay
 //! window, a clearing-turn beat and an end card at 1080p, encodes H.264
 //! in-process (OpenH264, Constrained Baseline), and muxes a faststart
 //! MP4. Clear-agnostic: callers bring frames and card content (DEV-2886
@@ -104,7 +104,7 @@ pub(crate) struct ClipDeath {
     pub(crate) opponent: Option<ClipOpponent>,
     pub(crate) turn: i32,
     pub(crate) cause: String,
-    /// First displayed position showing this death, or None for the intro snapshot.
+    /// First displayed position showing this death, or None for the opening snapshot.
     pub(crate) frame_index: Option<usize>,
 }
 
@@ -166,14 +166,14 @@ fn replay_cuts(game: &GameCardContent, repeat: u32, end: u32) -> cja::Result<Vec
 }
 
 // Age is absent for both future and pre-window deaths. Only the latter
-// have a permanent intro marker.
+// have a permanent out marker.
 type ReplayRow<'a> = (&'a RosterSnake, Option<u32>);
 
 fn ghost_opacity(age: u32) -> f32 {
     ((CALLOUT_SAMPLES + FADE_SAMPLES).saturating_sub(age) as f32 / FADE_SAMPLES as f32).min(1.0)
 }
 
-fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) {
+fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<'_>]) -> bool {
     let active: Vec<_> = rows
         .iter()
         .filter_map(|(s, age)| {
@@ -187,7 +187,7 @@ fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<
         .collect();
     let count = active.len();
     if count == 0 {
-        return;
+        return false;
     }
     let (top, height, single, lines) = match variant {
         VideoVariant::Square => (0., 100., 67., [38., 86.]),
@@ -224,6 +224,7 @@ fn paint_callouts(canvas: &mut Canvas, variant: VideoVariant, rows: &[ReplayRow<
             Font::Strong,
         );
     }
+    true
 }
 
 fn fit_collision_line(
@@ -313,7 +314,7 @@ fn paint_named_line(
         size -= 2.;
     }
 }
-/// How many output frames each phase gets. Production: 1.5 s intro,
+/// How many output frames each phase gets. Clear production: 1.5 s intro,
 /// 200 ms per board frame (the GIF's pacing), 1.0 s cleared hold,
 /// 2.5 s end card. Tests: [`FramePlan::short`] keeps pipeline tests
 /// from paying for a full 300-frame 1080p encode — the machinery is
@@ -348,13 +349,21 @@ impl FramePlan {
         }
     }
 
-    /// The game-clip plan (DEV-2886): 1.5 s intro, 8 frames per board
+    #[cfg(test)]
+    pub(crate) const fn short_game() -> Self {
+        Self {
+            intro_frames: 0,
+            ..Self::short()
+        }
+    }
+
+    /// The game-clip plan (DEV-2886): 8 frames per board
     /// turn (30 fps ÷ 8 ≈ 3.75 turns/sec ≈ the task's ~4), 1.0 s
-    /// final-position hold, 2.5 s end card. A 30-turn window ≈ 12.7 s;
-    /// the 150-turn clamp ≈ 44.7 s (inside Bluesky's 3 min / 100 MB).
+    /// final-position hold, 2.5 s end card. A 30-turn window ≈ 11.23 s;
+    /// the 150-turn clamp ≈ 43.23 s (inside Bluesky's 3 min / 100 MB).
     pub(crate) const fn game() -> Self {
         Self {
-            intro_frames: 45,
+            intro_frames: 0,
             board_frame_repeat: 8,
             cleared_hold_frames: 30,
             end_frames: 75,
@@ -423,9 +432,9 @@ pub(crate) struct RosterSnake {
 /// construction.
 #[derive(Debug, Clone)]
 pub(crate) struct GameCardContent {
-    /// Intro kicker: `TURNS {from_turn}-{to_turn}`.
+    /// Replay kicker: `TURNS {from_turn}-{to_turn}`.
     pub(crate) kicker: String,
-    /// Intro title: the game type's display name (`GameType::as_str()`,
+    /// Replay title: the game type's display name (`GameType::as_str()`,
     /// e.g. "Standard", "Royale", "Snail Mode").
     pub(crate) title: String,
     /// Optional end-card message at the last displayed turn.
@@ -665,8 +674,7 @@ fn patch_fixed_entries(box_bytes: &mut [u8], delta: i64, width: usize) -> cja::R
 /// The vertical replay's stacked framing (DEV-2870 review round 1):
 /// the 9:16 task contract is "title above, board centered, URL
 /// below", and the replay is 60% of the video — a board alone would
-/// float in ~44% blank canvas. Square stays board-only (the board
-/// fills the frame).
+/// float in ~44% blank canvas. Square uses no vertical stack.
 #[derive(Debug, Clone, Copy)]
 struct ReplayStack {
     kicker_y: f32,
@@ -701,7 +709,7 @@ struct Layout {
     /// board).
     game_roster_y: f32,
     /// The replay's stacked pieces — None for the square variant
-    /// (board-only); Some for the vertical variant's title-above /
+    /// and Some for the vertical variant’s title-above /
     /// URL-below framing.
     replay_stack: Option<ReplayStack>,
     end_board_x: f32,
@@ -996,7 +1004,7 @@ fn delta_e(a: tiny_skia::Color, b: tiny_skia::Color) -> f32 {
 /// OTHER snakes (earlier resolved + later original colours; ties break
 /// to the earliest palette entry). Deterministic and pure — resolved
 /// once per clip by `game_clips::resolve_full_roster` and applied
-/// everywhere (board body/head/tail, death fade, intro roster, replay
+/// everywhere (board body/head/tail, death fade, replay
 /// roster), keyed by frame snake id. Game clips only; clear videos
 /// never call this.
 pub(crate) fn video_snake_colors(colors: &[tiny_skia::Color]) -> Vec<tiny_skia::Color> {
@@ -1295,9 +1303,7 @@ fn draw_game_roster_line(
 }
 
 /// DEV-3052: the persistent replay roster — every snake's name (with
-/// out markers) beside the board for the whole replay, not just the
-/// 1.5 s intro. Square: footer band under the shrunk board; vertical:
-/// header band above the board.
+/// out markers) beside the board throughout replay. Square uses a footer and vertical a header.
 fn paint_game_replay_roster(
     canvas: &mut Canvas,
     variant: VideoVariant,
@@ -1351,17 +1357,6 @@ fn draw_wordmark_centered(
     Ok(())
 }
 
-fn paint_intro(
-    canvas: &mut Canvas,
-    variant: VideoVariant,
-    content: &VideoContent,
-) -> cja::Result<()> {
-    match content {
-        VideoContent::Clear(c) => paint_clear_intro(canvas, variant, c),
-        VideoContent::Game(c) => paint_game_intro(canvas, variant, c),
-    }
-}
-
 /// DEV-2870's clear intro card, verbatim (moved into the Clear arm of
 /// the enum wrap: same fonts, sizes, colours, and positions, so clear
 /// output bytes do not move).
@@ -1390,47 +1385,6 @@ fn paint_clear_intro(
         let style = TextStyle::new(Font::Body, 44.0, palette::muted());
         let line = canvas.ellipsize(&format!("Cleared by {name}"), style, margin);
         draw_centered(canvas, &line, width, layout.intro_snake_y);
-    }
-
-    draw_wordmark_centered(
-        canvas,
-        width,
-        layout.intro_wordmark_cy,
-        layout.intro_wordmark_h,
-    )
-}
-
-/// DEV-2886's game intro card: kicker, the game type, the roster
-/// (each name in its own colour, so viewers match names to board
-/// snakes — pre-window eliminations dimmed and marked out, DEV-3052),
-/// and the wordmark. Game facts only — never an achievement,
-/// challenge, or moment name. An empty roster paints no lines (kicker +
-/// title + wordmark carry the card).
-fn paint_game_intro(
-    canvas: &mut Canvas,
-    variant: VideoVariant,
-    content: &GameCardContent,
-) -> cja::Result<()> {
-    let layout = variant.layout();
-    let width = variant.dimensions().0 as f32;
-    let margin = width - 160.0;
-
-    let kicker = TextStyle::new(Font::Mono, 34.0, palette::pink()).tracking(0.06);
-    let line = canvas.ellipsize(&content.kicker.to_uppercase(), kicker, margin);
-    draw_centered(canvas, &line, width, layout.intro_kicker_y);
-
-    let title = TextStyle::new(Font::Display, 88.0, palette::ink()).tracking(-0.02);
-    let line = canvas.fit_line(&content.title, title, margin, 40.0);
-    draw_centered(canvas, &line, width, layout.intro_title_y);
-
-    // Roster lines stacked under the title (56 px line height, capped
-    // at 4 + "…" by the builder — `game_clips::cap_roster`), through
-    // the shared roster painter (DEV-3052: out markers render here
-    // too).
-    let mut baseline = layout.intro_tier_y;
-    for snake in &content.roster {
-        draw_game_roster_line(canvas, snake, width, baseline, margin, 44.0, None);
-        baseline += 56.0;
     }
 
     draw_wordmark_centered(
@@ -1599,7 +1553,7 @@ fn paint_game_end_card(
 /// board, URL and wordmark below (the task's "title above, board
 /// centered, URL below" for 9:16 — the replay is 60% of the video,
 /// so the board alone would float in ~44% blank canvas). Square
-/// replays stay board-only.
+/// replays omit this stack.
 fn paint_replay_stack(
     canvas: &mut Canvas,
     stack: ReplayStack,
@@ -1737,7 +1691,12 @@ fn paint_clip_scene(
     let (w, h) = variant.dimensions();
     let mut canvas = Canvas::with_dimensions(w, h)?;
     match scene {
-        Scene::Intro => paint_intro(&mut canvas, variant, content)?,
+        Scene::Intro => match content {
+            VideoContent::Clear(c) => paint_clear_intro(&mut canvas, variant, c)?,
+            VideoContent::Game(_) => {
+                bail!("Unexpected intro in game clip");
+            }
+        },
         Scene::Board {
             frame,
             cleared,
@@ -1797,7 +1756,13 @@ fn paint_clip_scene(
                 let columns = health_columns
                     .get_or_init(|| HealthColumns::measure(&canvas, &game.roster, w as f32));
                 paint_game_replay_roster(&mut canvas, variant, &rows, &frame, columns);
-                paint_callouts(&mut canvas, variant, &rows);
+                let showing_callout = paint_callouts(&mut canvas, variant, &rows);
+                if variant == VideoVariant::Square && !showing_callout {
+                    let context = format!("{} · {}", game.kicker, game.title).to_uppercase();
+                    let style = TextStyle::new(Font::Mono, 32., palette::pink()).tracking(0.06);
+                    let line = canvas.ellipsize(&context, style, w as f32 - 120.);
+                    draw_centered(&mut canvas, &line, w as f32, by / 2. + 11.);
+                }
             } else {
                 canvas.board(&art, bx, by, side);
             }
@@ -1805,8 +1770,7 @@ fn paint_clip_scene(
                 paint_cleared_pill(&mut canvas, variant);
             }
             // The vertical variant stacks the title above and the URL
-            // below the board (the 9:16 task contract); square is
-            // board-only.
+            // below the board.
             if let Some(stack) = layout.replay_stack {
                 paint_replay_stack(&mut canvas, stack, content)?;
             }
@@ -1837,7 +1801,6 @@ pub(crate) struct GameClipTimeline {
     pub(crate) render_version: i32,
     pub(crate) duration_s: f64,
     pub(crate) fps: u32,
-    pub(crate) intro_end_s: f64,
     pub(crate) turns: Vec<TimelineTurn>,
     pub(crate) eliminations: Vec<TimelineElimination>,
     pub(crate) end_card_start_s: f64,
@@ -1869,10 +1832,12 @@ fn scheduled_scenes<'a>(
     }
     let clear_index = clear_index.min(frames.len() - 1);
     // The distinct visual frames, in play order, each with its repeat
-    // count: intro, board frames before the clear, the cleared hold
+    // count: optional intro, board frames before the clear, the cleared hold
     // (with the pill), board frames after the clear, end card.
     let mut scenes: Vec<(Scene<'_>, u32)> = Vec::with_capacity(frames.len() + 2);
-    scenes.push((Scene::Intro, plan.intro_frames));
+    if matches!(content, VideoContent::Clear(_)) {
+        scenes.push((Scene::Intro, plan.intro_frames));
+    }
     let board_frame_repeat = plan.board_frame_repeat;
     let cuts = if let VideoContent::Game(game) = content {
         let end = u32::try_from(frames.len() - 1)?
@@ -1941,7 +1906,6 @@ pub(crate) fn game_clip_timeline(
     let mut cursor = 0u32;
     let mut previous: Option<&EngineGameFrame> = None;
     let mut turns = Vec::with_capacity(frames.len());
-    let mut intro_end_s = 0.0;
     let mut end_card_start_s = 0.0;
     for (scene, repeats) in scenes {
         let start = cursor;
@@ -1949,7 +1913,9 @@ pub(crate) fn game_clip_timeline(
             .checked_add(repeats)
             .ok_or_else(|| eyre!("clip sample overflow"))?;
         match scene {
-            Scene::Intro => intro_end_s = seconds(cursor),
+            Scene::Intro => {
+                bail!("Unexpected intro in game timeline");
+            }
             Scene::Board { frame, .. } => {
                 // Animation cuts split a position without advancing the turn.
                 if previous.is_none_or(|prev| !std::ptr::eq(prev, frame)) {
@@ -1990,7 +1956,6 @@ pub(crate) fn game_clip_timeline(
         render_version,
         duration_s: seconds(cursor),
         fps: VIDEO_FPS,
-        intro_end_s,
         turns,
         eliminations: cues.into_iter().map(|(_, cue)| cue).collect(),
         end_card_start_s,
@@ -3308,6 +3273,108 @@ mod tests {
     // ---- DEV-2886: game-clip tests ----
 
     #[test]
+    fn square_context_yields_to_active_callouts() {
+        let frames = game_frames(3);
+        for (x, top, side, baseline) in [(130., 40usize, 820., 31.), (160., 100, 760., 61.)] {
+            let mut game = game_content(3);
+            game.kicker = "TURNS 160-230".into();
+            let samples: &[u32] = if top == 100 {
+                game.roster[0].death = Some(ClipDeath {
+                    opponent: None,
+                    turn: 2,
+                    cause: "out-of-health".into(),
+                    frame_index: Some(2),
+                });
+                &[15, 16, 60, 61]
+            } else {
+                &[0]
+            };
+            let mut changed = game.clone();
+            changed.kicker = "Turns 1-2".into();
+            changed.title = "long title ".repeat(20);
+            let reference = |text: Option<&str>| {
+                let mut expected = Canvas::with_dimensions(1080, 1080).unwrap();
+                expected.panel(x, top as f32, side).unwrap();
+                if let Some(text) = text {
+                    let style = TextStyle::new(Font::Mono, 32., palette::pink()).tracking(0.06);
+                    let line = expected.ellipsize(text, style, 960.);
+                    draw_centered(&mut expected, &line, 1080., baseline);
+                }
+                expected.into_rgba()
+            };
+            let blank = reference(None);
+            let normal = reference(Some("TURNS 160-230 · STANDARD"));
+            let long = reference(Some(&format!("TURNS 1-2 · {}", "LONG TITLE ".repeat(20))));
+            let end = top * 1080 * 4;
+            for &sample in samples {
+                let paint = |content: &GameCardContent| {
+                    paint_scene(
+                        VideoVariant::Square,
+                        &VideoContent::Game(content.clone()),
+                        11,
+                        11,
+                        Scene::Board {
+                            sample,
+                            board_frame_repeat: 8,
+                            frame: &frames[2],
+                            cleared: false,
+                        },
+                        Some(0),
+                    )
+                    .unwrap()
+                };
+                let original = paint(&game);
+                let alternate = paint(&changed);
+                let compare = |a: &[u8], b: &[u8], offset: usize| {
+                    if let Some(i) = a.iter().zip(b).position(|(l, r)| l != r) {
+                        let pixel = (offset + i) / 4;
+                        panic!(
+                            "sample {sample} differs at ({}, {})",
+                            pixel % 1080,
+                            pixel / 1080
+                        );
+                    }
+                };
+                assert!(original[..end] != blank[..end], "blank at sample {sample}");
+                compare(&original[end..], &alternate[end..], end);
+                if (16..=60).contains(&sample) {
+                    compare(&original[..end], &alternate[..end], 0);
+                } else {
+                    compare(&original[..end], &normal[..end], 0);
+                    compare(&alternate[..end], &long[..end], 0);
+                    assert!(original[..end] != alternate[..end]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_clear_videos_open_with_an_intro() {
+        let frames = fixture_frames();
+        for (plan, count) in [(FramePlan::full(), 45), (FramePlan::short(), 3)] {
+            let scenes = scheduled_scenes(&frames, plan, 20, &fixture_content()).unwrap();
+            assert!(matches!(scenes.first(), Some((Scene::Intro, n)) if *n == count));
+            assert!(
+                scenes
+                    .iter()
+                    .skip(1)
+                    .all(|(scene, _)| !matches!(scene, Scene::Intro))
+            );
+            assert_eq!(
+                scenes.iter().map(|(_, n)| *n).sum::<u32>(),
+                plan.total_frames(26)
+            );
+        }
+        let game = VideoContent::Game(game_content(26));
+        let scenes = scheduled_scenes(&frames, FramePlan::short(), 25, &game).unwrap();
+        assert!(
+            scenes
+                .iter()
+                .all(|(scene, _)| !matches!(scene, Scene::Intro))
+        );
+    }
+
+    #[test]
     fn timeline_matches_expanded_game_samples() {
         fn check(time: f64, index: usize) {
             let raw = index as f64 / f64::from(VIDEO_FPS);
@@ -3343,36 +3410,57 @@ mod tests {
                     .count()
                     > 30
             );
+            assert!(
+                matches!(scenes.first(), Some((Scene::Board { sample: 0, cleared: false, frame, .. }, _)) if frame.turn == 867)
+            );
             let mut samples = Vec::new();
             for (scene, count) in scenes {
                 let turn = match scene {
-                    Scene::Intro => -1,
-                    Scene::Board { frame, .. } => frame.turn,
+                    Scene::Intro => panic!("unexpected game intro"),
+                    Scene::Board { frame, sample, .. } => {
+                        assert_eq!(sample as usize, samples.len());
+                        frame.turn
+                    }
                     Scene::EndCard => -2,
                 };
                 samples.extend(std::iter::repeat_n(turn, count as usize));
             }
-            let timeline =
-                game_clip_timeline(8, &frames, spec.frame_plan, game.clone(), &game.roster)
-                    .unwrap();
+            let timeline = game_clip_timeline(
+                crate::game_clips::GAME_CLIP_RENDER_VERSION,
+                &frames,
+                spec.frame_plan,
+                game.clone(),
+                &game.roster,
+            )
+            .unwrap();
             assert_eq!(timeline.fps, 30);
             assert_eq!(timeline.turns.len(), 30);
             for (entry, turn) in timeline.turns.iter().zip(867..=896) {
                 assert_eq!(entry.turn, turn);
                 let first = samples.iter().position(|&t| t == turn).unwrap();
-                assert_eq!(first, 45 + 8 * (turn - 867) as usize);
+                assert_eq!(first, 8 * (turn - 867) as usize);
                 check(entry.start_s, first);
             }
-            check(timeline.intro_end_s, 45);
+            assert_eq!(timeline.turns[0].start_s, 0.0);
+            assert!(
+                serde_json::to_value(&timeline)
+                    .unwrap()
+                    .get("intro_end_s")
+                    .is_none()
+            );
+            assert_eq!(
+                samples.len(),
+                spec.frame_plan.total_frames(frames.len()) as usize
+            );
             let card = samples.iter().position(|&t| t == -2).unwrap();
-            assert_eq!((card, samples.len()), (307, 382));
+            assert_eq!((card, samples.len()), (262, 337));
             check(timeline.end_card_start_s, card);
             check(timeline.duration_s, samples.len());
             assert_eq!(
                 serde_json::to_value(timeline.eliminations).unwrap(),
                 serde_json::json!([
-                    {"snake_name":"Bluebird","turn":869,"t_s":2.033,"cause":"out-of-health"},
-                    {"snake_name":"Rufus","turn":896,"t_s":9.233,"cause":"out-of-health"}
+                    {"snake_name":"Bluebird","turn":869,"t_s":0.533,"cause":"out-of-health"},
+                    {"snake_name":"Rufus","turn":896,"t_s":7.733,"cause":"out-of-health"}
                 ])
             );
         }
@@ -3385,7 +3473,13 @@ mod tests {
         frames[1].turn = 7;
         let mut game = game_content(2);
         let project = |frames: &[EngineGameFrame], game: &GameCardContent| {
-            game_clip_timeline(8, frames, FramePlan::game(), game.clone(), &game.roster)
+            game_clip_timeline(
+                crate::game_clips::GAME_CLIP_RENDER_VERSION,
+                frames,
+                FramePlan::game(),
+                game.clone(),
+                &game.roster,
+            )
         };
         assert!(project(&[], &game).is_err());
         let one = project(&frames[..1], &game).unwrap();
@@ -3393,7 +3487,7 @@ mod tests {
         assert!(one.eliminations.is_empty());
         assert_eq!(
             (one.turns[0].start_s, one.end_card_start_s, one.duration_s),
-            (1.5, 2.5, 5.0)
+            (0.0, 1.0, 3.5)
         );
         for snake in &mut game.roster {
             snake.death = Some(ClipDeath {
@@ -3412,12 +3506,12 @@ mod tests {
                 .iter()
                 .map(|e| (e.snake_name.as_str(), e.turn, e.t_s))
                 .collect::<Vec<_>>(),
-            [("Rufus", 5, 1.767), ("Bluebird", 5, 1.767)]
+            [("Rufus", 5, 0.267), ("Bluebird", 5, 0.267)]
         );
     }
 
     /// A1: a game clip is a faststart MP4 with the game plan's frame
-    /// count (382 for 30 turns: 45 intro + 29×8 board + 30 hold + 75 end).
+    /// count (337 for 30 turns: 29×8 board + 30 hold + 75 end).
     #[test]
     fn game_clip_encodes_faststart_mp4() {
         for variant in [VideoVariant::Square, VideoVariant::Vertical] {
@@ -3454,13 +3548,13 @@ mod tests {
             assert_eq!(track.length_size_minus_one, 3);
 
             let expected = FramePlan::game().total_frames(30);
-            assert_eq!(expected, 382, "the plan arithmetic the PR cites");
+            assert_eq!(expected, 337, "the plan arithmetic the PR cites");
             assert_eq!(track.sample_count, expected, "{variant:?}");
-            // 382 frames at 30 fps = 12.7333 s: exact in the 3000
-            // timescale (382 × 100).
+            // Each sample spans 100 movie ticks.
             assert_eq!(parsed.mvhd_timescale, 3000);
             assert_eq!(parsed.mvhd_duration, u64::from(expected) * 100);
-            assert!(!track.stts.is_empty());
+            assert_eq!(track.stts.iter().map(|&(count, _)| count).sum::<u32>(), 337);
+            assert!(track.stts.iter().all(|&(_, delta)| delta == 1));
             assert!(!track.stco.is_empty());
             assert!(!track.stsc.is_empty());
 
@@ -3470,6 +3564,7 @@ mod tests {
             let mp4 = mp4::Mp4Reader::read_header(reader, size).unwrap();
             assert_eq!(mp4.tracks().len(), 1);
             let t = mp4.tracks().get(&1).unwrap();
+            assert_eq!(t.timescale(), 30);
             assert_eq!(
                 (u32::from(t.width()), u32::from(t.height())),
                 variant.dimensions()
@@ -3489,7 +3584,7 @@ mod tests {
             VideoVariant::Square,
             game_content(10),
             &frames,
-            FramePlan::short(),
+            FramePlan::short_game(),
         );
         let bytes = encode_video(&spec).unwrap();
         let parsed = parse_mp4(&bytes);
@@ -3850,7 +3945,7 @@ mod tests {
     #[test]
     fn game_clip_hold_and_end_card_carry_no_clear_content() {
         let frames = game_frames(10);
-        let plan = FramePlan::short();
+        let plan = FramePlan::short_game();
         let spec = fixture_game_spec(VideoVariant::Square, game_content(10), &frames, plan);
         let bytes = encode_video(&spec).unwrap();
 
@@ -3881,13 +3976,13 @@ mod tests {
         );
     }
 
-    /// A4: the plan-count arithmetic (150 / 382 / 1342 — the clamp
+    /// A4: the plan-count arithmetic (105 / 337 / 1297 — the clamp
     /// sizing the PR cites).
     #[test]
     fn game_frame_plan_counts() {
-        assert_eq!(FramePlan::game().total_frames(1), 150);
-        assert_eq!(FramePlan::game().total_frames(30), 382);
-        assert_eq!(FramePlan::game().total_frames(150), 1342);
+        assert_eq!(FramePlan::game().total_frames(1), 105);
+        assert_eq!(FramePlan::game().total_frames(30), 337);
+        assert_eq!(FramePlan::game().total_frames(150), 1297);
     }
 
     /// A5: variant parsing round-trips.
@@ -4093,7 +4188,7 @@ mod tests {
             let frames = game_frames(6);
             let content = game_content(6);
             assert_eq!(content.url, url);
-            let plan = FramePlan::short();
+            let plan = FramePlan::short_game();
             let spec = fixture_game_spec(variant, content, &frames, plan);
             let bytes = encode_video(&spec).unwrap();
             let last = plan.total_frames(frames.len()) as usize - 1;
@@ -4381,30 +4476,21 @@ mod tests {
 
     /// The roster renders on the replay frames of BOTH variants
     /// (square: footer band under the shrunk board; vertical: header
-    /// band above the board) and on the intro card, and the out marker
+    /// band above the board) from the opening sample, and the out marker
     /// paints (differential). Container sanity: the short plan over 6
-    /// frames is 21 samples.
+    /// frames is 18 samples.
     #[test]
-    fn game_clip_roster_renders_on_replay_and_intro() {
+    fn game_clip_roster_renders_on_opening_and_mid_replay() {
         for variant in [VideoVariant::Square, VideoVariant::Vertical] {
             let frames = late_window_frames();
             let content = late_window_content();
-            let plan = FramePlan::short();
+            let plan = FramePlan::short_game();
             let spec = fixture_game_spec(variant, content, &frames, plan);
             let bytes = encode_video(&spec).unwrap();
             let parsed = parse_mp4(&bytes);
-            assert_eq!(
-                parsed.tracks[0].sample_count, 21,
-                "{variant:?}: 3 + 3 + 5 + 5×2"
-            );
-
-            // Sample indices from the plan (never hand-arithmetic):
-            // the intro first, a mid-replay board frame (index 2), the
-            // end card last.
-            let mid = plan.intro_frames as usize + 2 * plan.board_frame_repeat as usize;
-            let last = plan.total_frames(frames.len()) as usize - 1;
-            let scenes = decode_samples(&bytes, &[0, mid, last]);
-            let (intro, replay, _end_card) = (&scenes[0], &scenes[1], &scenes[2]);
+            assert_eq!(parsed.tracks[0].sample_count, 18, "{variant:?}");
+            let mid = 2 * plan.board_frame_repeat as usize;
+            let scenes = decode_samples(&bytes, &[0, mid]);
 
             // Replay bands: square footer (baselines 900–1032), vertical
             // header (baselines 310–442; the game replay stack paints no
@@ -4413,23 +4499,13 @@ mod tests {
                 VideoVariant::Square => (rect(40, 865, 1040, 1050), 300),
                 VideoVariant::Vertical => (rect(40, 280, 1040, 455), 300),
             };
-            let bright = bright_pixels(replay, &band);
-            assert!(
-                bright >= min,
-                "{variant:?}: the replay roster band must paint ({bright} bright pixels)"
-            );
-
-            // Intro bands: the roster at intro_tier_y (560 square / 900
-            // vertical), 4 lines at 56 px line height.
-            let (band, min) = match variant {
-                VideoVariant::Square => (rect(40, 525, 1040, 760), 400),
-                VideoVariant::Vertical => (rect(40, 865, 1040, 1090), 400),
-            };
-            let bright = bright_pixels(intro, &band);
-            assert!(
-                bright >= min,
-                "{variant:?}: the intro roster band must paint ({bright} bright pixels)"
-            );
+            for (frame, sample) in scenes.iter().zip([0, mid]) {
+                let bright = bright_pixels(frame, &band);
+                assert!(
+                    bright >= min,
+                    "{variant:?} roster at sample {sample}: {bright} bright pixels"
+                );
+            }
         }
 
         // Out-marker differential: the dimming and cause suffix
@@ -4779,8 +4855,7 @@ mod tests {
     }
 
     /// DEV-3066, pixel-level: a dark snake's roster name paints bright
-    /// pixels on BOTH cards that draw it — the intro roster band and
-    /// the square replay footer band (raw `paint_scene` RGBA, no
+    /// pixels on the opening square replay footer (raw RGBA, no
     /// codec). Pre-fix the name renders ~#25272b over #171117 (max
     /// channel 43, avg ~40), so the >= 100 predicate counts ZERO
     /// pixels by construction; post-fix the tinted name renders
@@ -4792,7 +4867,7 @@ mod tests {
     /// above the wordmark — the board glow reaching ~958 paints
     /// board-palette darks (avg <= 41), which the predicate ignores.
     #[test]
-    fn dark_roster_name_paints_bright_pixels_on_intro_and_replay() {
+    fn dark_roster_name_paints_bright_pixels_on_opening_board() {
         let content = VideoContent::Game(GameCardContent {
             result: None,
             kicker: "TURNS 0-25".into(),
@@ -4821,21 +4896,6 @@ mod tests {
             count
         };
 
-        let intro = paint_scene(
-            VideoVariant::Square,
-            &content,
-            11,
-            11,
-            Scene::Intro,
-            Some(0),
-        )
-        .unwrap();
-        let intro_bright = bright(&intro, 515, 660);
-        assert!(
-            intro_bright >= 150,
-            "the tinted name must paint bright pixels on the intro card ({intro_bright})"
-        );
-
         let frames = game_frames(3);
         let replay = paint_scene(
             VideoVariant::Square,
@@ -4845,7 +4905,7 @@ mod tests {
             Scene::Board {
                 sample: 0,
                 board_frame_repeat: 8,
-                frame: &frames[2],
+                frame: &frames[0],
                 cleared: false,
             },
             Some(0),
@@ -5116,11 +5176,11 @@ mod tests {
                     color,
                 }),
             });
-            paint_callouts(
+            assert!(paint_callouts(
                 &mut canvas,
                 VideoVariant::Square,
                 &[(&game.roster[0], Some(0))],
-            );
+            ));
             canvas.into_rgba()
         };
         let fallback = render(None);
@@ -5260,11 +5320,19 @@ mod tests {
         game.result = Some((9, GameClipResult::Winner("rufus".into())));
         let spec = fixture_game_spec(VideoVariant::Square, game, &frames, FramePlan::game());
         let bytes = encode_video(&spec).unwrap();
-        assert_eq!(demux_samples(&bytes).len(), 222);
-        let kept = decode_samples(&bytes, &[60, 61, 105, 106, 146, 147, 221]);
+        assert_eq!(demux_samples(&bytes).len(), 177);
+        let kept = decode_samples(&bytes, &[15, 16, 60, 61, 101, 102, 176]);
         let top = rect(20, 0, 1060, 95);
+        // Bluebird's callout replaces the pink context for samples 16 through 60.
+        let pink = expected_yuv([0xFF, 0x3D, 0x8A, 0xFF]);
         for (i, s) in kept.iter().take(5).enumerate() {
-            assert_eq!(bright_pixels(s, &top) > 100, matches!(i, 1 | 2));
+            assert!(bright_pixels(s, &top) > 100);
+            let kicker_pixels = pixels_within(s, &top, pink, 30, 32);
+            if matches!(i, 1 | 2) {
+                assert!(kicker_pixels < 50);
+            } else {
+                assert!(kicker_pixels > 100);
+            }
         }
         for s in &kept[5..] {
             assert!(bright_pixels(s, &rect(60, 440, 1020, 630)) > 200);
@@ -5309,7 +5377,7 @@ mod tests {
             cause: "snake-on-snake".into(),
             frame_index: Some(2),
         });
-        for (plan, start) in [(FramePlan::game(), 16u32), (FramePlan::short(), 4)] {
+        for (plan, start) in [(FramePlan::game(), 16u32), (FramePlan::short_game(), 4)] {
             let paint = |frame: &EngineGameFrame, sample| {
                 paint_scene(
                     VideoVariant::Square,
@@ -5458,7 +5526,6 @@ mod tests {
                 )
                 .unwrap()
             };
-            let intro = render(&game, Scene::Intro);
             let plain = render(&game, Scene::EndCard);
             let height = variant.dimensions().1 as usize;
             let (y, board): (usize, std::ops::Range<usize>) = match variant {
@@ -5518,7 +5585,6 @@ mod tests {
                     }
                 }
             }
-            assert!(intro == render(&game, Scene::Intro));
             game.result = Some((7, GameClipResult::Winner("missing".into())));
             assert!(plain == render(&game, Scene::EndCard));
             game.result = Some((7, GameClipResult::Winner("zero-entropy".into())));
