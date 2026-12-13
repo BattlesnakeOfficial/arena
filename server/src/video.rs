@@ -4686,6 +4686,30 @@ mod tests {
         write_late_window_sample(VideoVariant::Square, "sample-game-late-window-square.mp4");
     }
 
+    /// Keep both fills warning red so the weight change has to stand on its own.
+    #[test]
+    #[ignore = "clip evidence: writes both MP4s to ARENA_VIDEO_SAMPLES_DIR"]
+    fn render_red_health_samples() {
+        const RED: &str = "#FF4545";
+        let dir = std::env::var("ARENA_VIDEO_SAMPLES_DIR").expect("set ARENA_VIDEO_SAMPLES_DIR");
+        let mut game = game_content(2);
+        game.roster[0].color = crate::og::canvas::snake_color(RED);
+        assert_eq!(
+            roster_name_color(game.roster[0].color),
+            crate::og::canvas::rgb(255, 69, 69)
+        );
+        let mut frames = game_frames(2);
+        for (frame, health) in frames.iter_mut().zip([16, 15]) {
+            frame.snakes[0].color = Some(RED.into());
+            frame.snakes[0].health = health;
+        }
+        for variant in [VideoVariant::Square, VideoVariant::Vertical] {
+            let spec = fixture_game_spec(variant, game.clone(), &frames, FramePlan::game());
+            let path = std::path::Path::new(&dir).join(format!("rufus-{}.mp4", variant.key()));
+            std::fs::write(path, encode_video(&spec).unwrap()).unwrap();
+        }
+    }
+
     /// Render a public board API slice for the clip evidence workflow.
     #[test]
     #[ignore = "manual: renders the prod window; needs ARENA_PROD_WINDOW_FRAMES + ARENA_VIDEO_SAMPLES_DIR"]
