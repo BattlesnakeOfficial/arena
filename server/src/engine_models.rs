@@ -9,6 +9,16 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
+// Play archives can store proto3 empties as explicit nulls. Match the viewer's
+// normalize_public_frame defaults while still rejecting malformed values.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Deserialize a value that could be either a string or an integer into an Option<String>.
 /// Older games stored Latency as an integer, newer ones as a string.
 fn deserialize_string_or_int<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -128,9 +138,9 @@ pub struct EngineGameFrame {
     pub food: Vec<Point>,
     #[serde(rename = "Hazards", default)]
     pub hazards: Vec<Point>,
-    #[serde(rename = "GameState", default)]
+    #[serde(rename = "GameState", default, deserialize_with = "null_as_default")]
     pub game_state: HashMap<String, String>,
-    #[serde(rename = "PointState", default)]
+    #[serde(rename = "PointState", default, deserialize_with = "null_as_default")]
     pub point_state: Vec<PointState>,
 }
 
@@ -183,7 +193,7 @@ pub struct EngineSnake {
     pub status_code: Option<i32>,
     #[serde(rename = "Error")]
     pub error: Option<String>,
-    #[serde(rename = "TimingMicros", default)]
+    #[serde(rename = "TimingMicros", default, deserialize_with = "null_as_default")]
     pub timing_micros: HashMap<String, i32>,
     #[serde(rename = "IsBot")]
     pub is_bot: Option<bool>,
@@ -196,7 +206,7 @@ pub struct EngineSnake {
 /// Death information for a snake.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Death {
-    #[serde(rename = "Cause", default)]
+    #[serde(rename = "Cause", default, deserialize_with = "null_as_default")]
     pub cause: String,
     #[serde(rename = "Turn", default)]
     pub turn: i32,
@@ -267,6 +277,28 @@ pub struct GameExport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_frame_defaults_only_empty_metadata() {
+        let mut raw = serde_json::json!({
+            "Turn": 0, "GameState": null, "PointState": null,
+            "Snakes": [
+                {"ID": "a", "Name": "A", "TimingMicros": null},
+                {"ID": "b", "Name": "B", "TimingMicros": {"DNS": 12}, "Death": {"Cause": null}},
+                {"ID": "c", "Name": "C"}
+            ]
+        });
+        let frame: EngineGameFrame = serde_json::from_value(raw.clone()).unwrap();
+        assert!(frame.game_state.is_empty());
+        assert!(frame.point_state.is_empty());
+        assert!(frame.snakes[0].timing_micros.is_empty());
+        assert_eq!(frame.snakes[1].timing_micros["DNS"], 12);
+        assert!(frame.snakes[1].death.as_ref().unwrap().cause.is_empty());
+        assert!(frame.snakes[2].timing_micros.is_empty());
+
+        raw["Snakes"][0]["TimingMicros"] = serde_json::json!({"DNS": "invalid"});
+        assert!(serde_json::from_value::<EngineGameFrame>(raw).is_err());
+    }
 
     /// Go's `omitempty` omits zero coordinates, so archived frames look like
     /// `{"X":1}` or `{}`. `Point`'s `#[serde(default)]` handles it — pinned

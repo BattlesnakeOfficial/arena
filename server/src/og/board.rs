@@ -49,12 +49,12 @@ pub fn layers(shape: &CatalogShape) -> &'static [catalog_layers::CatalogLayer] {
 }
 
 /// A catalog shape's path, in its 100×100 box.
-pub(super) fn shape_path(shape: &CatalogShape) -> Option<Path> {
+pub(crate) fn shape_path(shape: &CatalogShape) -> Option<Path> {
     path_from_d(shape.d)
 }
 
 /// Absolute `M`/`L`/`Q`/`C`/`Z` commands as a tiny-skia path.
-fn path_from_d(d: &str) -> Option<Path> {
+pub(crate) fn path_from_d(d: &str) -> Option<Path> {
     let mut pb = PathBuilder::new();
     for segment in SimplifyingPathParser::from(d) {
         match segment.ok()? {
@@ -79,7 +79,7 @@ fn path_from_d(d: &str) -> Option<Path> {
     pb.finish()
 }
 
-pub(super) fn fill_rule(rule: FillRule) -> SkiaFillRule {
+pub(crate) fn fill_rule(rule: FillRule) -> SkiaFillRule {
     match rule {
         FillRule::NonZero => SkiaFillRule::Winding,
         FillRule::EvenOdd => SkiaFillRule::EvenOdd,

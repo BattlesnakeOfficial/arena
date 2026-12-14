@@ -1,0 +1,3070 @@
+{
+  "cases": [
+    {
+      "age": null,
+      "body_file": "ascii--bad-frame.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "ascii--bad-frame",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/bad.txt",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "43"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:37:52 GMT"
+        ],
+        "etag": [
+          "\"7c0b4c28a2649a980046f3aa7b9018d8\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "64bbc3c85c581381744bef697d2ddf62af2ffbea49def903797cbcfb75ca69f8",
+      "size": 43,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "ascii--missing-game.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "ascii--missing-game",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/00000000-0000-4000-8000-000000003124/frames/0.txt",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "18"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:38:13 GMT"
+        ],
+        "etag": [
+          "\"96171034028af2c695b9a4477971da50\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "772e32615a6574c3720fe0dc1a853b307d91d67a637f99b5f59b3c2d3fcd65b3",
+      "size": 18,
+      "slot": null,
+      "status": 404,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--accent1--png.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--accent1--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:beach-puffin-special/tail:alligator/color:12ABEF/128x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:49 GMT"
+        ],
+        "etag": [
+          "\"8e3b62d57d061bd1cab926f43a691fe3\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--accent1--svg.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--accent1--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:beach-puffin-special/tail:alligator/color:12ABEF/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:47 GMT"
+        ],
+        "etag": [
+          "\"5ca32c5b7f7adfe492f649d5e089eaff\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--accent2--png.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--accent2--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:cosmic-horror-special/tail:alligator/color:12ABEF/128x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:50 GMT"
+        ],
+        "etag": [
+          "\"1580591bd1fed8a8fe2bff1f9859197b\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--accent2--svg.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--accent2--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:cosmic-horror-special/tail:alligator/color:12ABEF/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:48 GMT"
+        ],
+        "etag": [
+          "\"0fc2d1b33eeb6b0549127a647d22c3a6\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--bad-color.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--bad-color",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/color:ZZZZZZ/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:50 GMT"
+        ],
+        "etag": [
+          "\"d2a0e14f756922e993e099dad20b7a13\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--bad-dimensions.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--bad-dimensions",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/1x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:53 GMT"
+        ],
+        "etag": [
+          "\"df69e2a54a740c260bce9de915c47e66\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--bad-ext.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--bad-ext",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/128x128.xyz",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:53 GMT"
+        ],
+        "etag": [
+          "\"7fa5ce3744a40da6e2ee5b754f470638\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--bad-key.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--bad-key",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/oops:x/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:52 GMT"
+        ],
+        "etag": [
+          "\"79f878b4067c55f8229a5720ad46e2bb\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--default--png.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--default--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/128x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:48 GMT"
+        ],
+        "etag": [
+          "\"5ea8872889eb5d7e5323c5e2f6675491\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--default--svg.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--default--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:46 GMT"
+        ],
+        "etag": [
+          "\"717d500b5f92ac49cbe87a9bf91364d8\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "avatar--unknown-head.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "avatar--unknown-head",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:missing-dev3124/128x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:51 GMT"
+        ],
+        "etag": [
+          "\"6f7ca78a35e509af75c08a0ff9793c69\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--bad-color.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--bad-color",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/invalid-dev3124.svg?color=ZZZZZZ",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "46"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:36:01 GMT"
+        ],
+        "etag": [
+          "\"3e96983e94e95a2808ed7cf2bee0fb51\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "b2a9c3279fcc377070ca7df2a870a26b0dadc9f3fa633bb7ba28b6e955bd6bb1",
+      "size": 46,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--bad-ext.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--bad-ext",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/test.xyz",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:38:33 GMT"
+        ],
+        "etag": [
+          "\"84b9e817cc0ebdd134666b81a108344f\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--bad-type.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--bad-type",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/body/test.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "11"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:32:44 GMT"
+        ],
+        "etag": [
+          "\"57ffd1ef756815b382ab221034d1a422\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c7ccdfa9e9321e06af510e64d6bea6d7b93c6cc48667db5387644abbfae24c90",
+      "size": 11,
+      "slot": null,
+      "status": 400,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--head--both.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--head--both",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/baseball.svg?color=12ABEF&flipped=1",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "1986"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:06:30 GMT"
+        ],
+        "etag": [
+          "\"5d0603cd6e704a7e5924513828fdc51c\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "a0d2d586ec92282799d3ab022e282a6505b97548602311d1653606f561c2143c",
+      "size": 1986,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--head--color.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--head--color",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/alligator.svg?color=12ABEF",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "769"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:05:22 GMT"
+        ],
+        "etag": [
+          "\"dacfde979c128254bb6f92d92515ac4e\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "972f698e8a3b10c5e025af56169fc6b8fdff1f3a18426d04307fe567d4d8c20f",
+      "size": 769,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--head--flipped.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--head--flipped",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/antelope.svg?flipped=1",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "2016"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:30:17 GMT"
+        ],
+        "etag": [
+          "\"376342035e7fb5f665744c4c79693c42\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "246c2ea5be04e565766436f2e8aed45a7c5ba41eda1f9d8552b7fe36c6588ef4",
+      "size": 2016,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--head--plain.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--head--plain",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/all-seeing.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:29:57 GMT"
+        ],
+        "etag": [
+          "\"ae18fae4d872390ea97654e63967a19e\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "7ab9fae6c31211068f99d0bc06f8d80e2f5a6ad56de433856c82578ace29d7d7",
+      "size": 3296,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--tail--both.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--tail--both",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/tail/beach-puffin.svg?color=12ABEF&flipped=1",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:32:03 GMT"
+        ],
+        "etag": [
+          "\"515bb76c3408e380a89548111d676ee1\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "2503986ecc7c415877c28b424465eea1fea2054890f0fe6a484277c0dc8bac72",
+      "size": 2946,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--tail--color.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--tail--color",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/tail/antelope.svg?color=12ABEF",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "434"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:06:54 GMT"
+        ],
+        "etag": [
+          "\"bcf2d47aee6273ea7ce876411cc77928\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "527651de15942aabdb09769d08e3946349c67aa4a7e623fb348900610bbc2e0e",
+      "size": 434,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--tail--flipped.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--tail--flipped",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/tail/beach-puffin-special.svg?flipped=1",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:30:37 GMT"
+        ],
+        "etag": [
+          "\"bfcb149748b9646a43ad77363d431b55\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "c85fb82456e9c27382fc65315f982b368c47ed26c92d63a92dba5434aa73b567",
+      "size": 4816,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--tail--plain.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--tail--plain",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/tail/alligator.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "313"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:06:42 GMT"
+        ],
+        "etag": [
+          "\"a69a009cb927cef27bb29dc934a756f3\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "8bf67947c0f5fb1725df67a05fbe77c2b31bb136e8490fb15a423a229cf5cf97",
+      "size": 313,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "custom--unknown.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "custom--unknown",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/customizations/head/missing-dev3124.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "18"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:32:24 GMT"
+        ],
+        "etag": [
+          "\"b71510f71eb600342222e7344fc1f528\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "772e32615a6574c3720fe0dc1a853b307d91d67a637f99b5f59b3c2d3fcd65b3",
+      "size": 18,
+      "slot": null,
+      "status": 404,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "gif--bad-size.txt",
+      "cache_state": "cached",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "gif--bad-size",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/bad.gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "61"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Mon, 14 Dec 2026 02:33:45 GMT"
+        ],
+        "etag": [
+          "\"54258834acad903e9e3d85fd520a8882\""
+        ]
+      },
+      "sha256": "92845b0e834d44b1d54a1cf6815a96923c43ddcf56d007635690b071dc038ccf",
+      "size": 61,
+      "slot": "gif--bad-size",
+      "source": "local-exporter@71bed8aa690e2afc3919598eed2ffe9fdf66ad50",
+      "status": 400,
+      "unverified": true,
+      "x_cache_hit": null
+    },
+    {
+      "age": null,
+      "body_file": "gif--missing-game.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "gif--missing-game",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/00000000-0000-4000-8000-000000003124/gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "18"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:45:03 GMT"
+        ],
+        "etag": [
+          "\"d36f9bd0bb45141b4ecf03376dd75c67\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "772e32615a6574c3720fe0dc1a853b307d91d67a637f99b5f59b3c2d3fcd65b3",
+      "size": 18,
+      "slot": "gif--missing-game",
+      "source": "prod",
+      "status": 404,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "native--ascii.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "native--ascii",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/0/ascii",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "182"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:39:27 GMT"
+        ],
+        "etag": [
+          "\"24fca7956be272a4b30a4af4b43b7454\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "85a3429dba9e3f0977f7cdb3bc47af9af4aa9404e943ebbcc4db01be086b6b25",
+      "size": 182,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "native--frame.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "native--frame",
+      "incomplete": "unexpected status 429",
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/0/gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "14"
+        ],
+        "content-type": [
+          "text/html"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:41:05 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "467622e2f17f01d302d6c790b13078569f17d71cd83910558535019a594e07c1",
+      "size": 14,
+      "slot": "native--frame",
+      "status": 429,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "miss",
+      "gif": {
+        "delays_cs": [
+          0
+        ],
+        "frames": 1,
+        "height": 224,
+        "loop": null,
+        "width": 224
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "native--frame--replacement",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/1/gif",
+      "replaces": "native--frame",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:45:34 GMT"
+        ],
+        "etag": [
+          "\"a60a1e159eb3dbc978c892d968ae68ca\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "2609d6c691d6c76f845cbf55414831d3a06a1ae6fafeedaf39cd32a066718e72",
+      "size": 8133,
+      "slot": "native--frame",
+      "source": "prod",
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "native--frame-sized.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "native--frame-sized",
+      "incomplete": "unexpected status 429",
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/0/114x114.gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "14"
+        ],
+        "content-type": [
+          "text/html"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:41:41 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "467622e2f17f01d302d6c790b13078569f17d71cd83910558535019a594e07c1",
+      "size": 14,
+      "slot": "native--frame-sized",
+      "status": 429,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "miss",
+      "gif": {
+        "delays_cs": [
+          0
+        ],
+        "frames": 1,
+        "height": 224,
+        "loop": null,
+        "width": 224
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "native--frame-sized--replacement",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/0/224x224.gif",
+      "replaces": "native--frame-sized",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:45:55 GMT"
+        ],
+        "etag": [
+          "\"9133723c5bb57f5eafed07eaf3d07b83\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "de1f9b602039efe1c33c00b0fb97a2ac5cc13e72091a97c8fe06f2f469cbeeb9",
+      "size": 7773,
+      "slot": "native--frame-sized",
+      "source": "prod",
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "native--txt.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "native--txt",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames/0.txt",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "182"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:36:21 GMT"
+        ],
+        "etag": [
+          "\"9a6a04b99368c76656de463cb4233da4\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "85a3429dba9e3f0977f7cdb3bc47af9af4aa9404e943ebbcc4db01be086b6b25",
+      "size": 182,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "cached",
+      "gif": {
+        "delays_cs": [
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          200
+        ],
+        "frames": 23,
+        "height": 224,
+        "loop": 0,
+        "width": 224
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "native--whole",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Mon, 14 Dec 2026 02:33:46 GMT"
+        ],
+        "etag": [
+          "\"a4609ae7267e7d4163da29f42cdd8127\""
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ]
+      },
+      "sha256": "fc8565ca2b77d4be6b81848c6fb5071c2280a775849f27b85a31ecd927d0d088",
+      "size": 173269,
+      "slot": "native--whole",
+      "source": "local-exporter@71bed8aa690e2afc3919598eed2ffe9fdf66ad50",
+      "status": 200,
+      "unverified": true,
+      "x_cache_hit": null
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "miss",
+      "gif": {
+        "delays_cs": [
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          200
+        ],
+        "frames": 23,
+        "height": 114,
+        "loop": 0,
+        "width": 114
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "native--whole-sized",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/04e473b4-a40b-4c59-9c90-3557bc889db1/114x114.gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:40:43 GMT"
+        ],
+        "etag": [
+          "\"246fca2f4035168e78106031a2de288a\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "9d1385a5d7cc705f0f1ab6595c6bdb562cf4ed21d214e0e68f07ebf9d442fd73",
+      "size": 73919,
+      "slot": "native--whole-sized",
+      "source": "prod",
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "play--ascii.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "play--ascii",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/frames/0/ascii",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "182"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:37:32 GMT"
+        ],
+        "etag": [
+          "\"d7f6c3c4064cfb893fc2e69c9cb632b8\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "f17a230f9ec0f56cd69438d534d11a34b4d3aec9fa1095671a02f01483b59ac3",
+      "size": 182,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "cached",
+      "gif": {
+        "delays_cs": [
+          0
+        ],
+        "frames": 1,
+        "height": 224,
+        "loop": null,
+        "width": 224
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "play--frame",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/frames/0/gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Mon, 14 Dec 2026 02:33:41 GMT"
+        ],
+        "etag": [
+          "\"f47ed56a49c4d8cd775692de2e0a449e\""
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ]
+      },
+      "sha256": "3938ff7444d7ab17440b519d3900f0d98fca64e020d86f6a851f1a2f7beb0955",
+      "size": 8185,
+      "slot": "play--frame",
+      "source": "local-exporter@71bed8aa690e2afc3919598eed2ffe9fdf66ad50",
+      "status": 200,
+      "unverified": true,
+      "x_cache_hit": null
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "miss",
+      "gif": {
+        "delays_cs": [
+          0
+        ],
+        "frames": 1,
+        "height": 114,
+        "loop": null,
+        "width": 114
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "play--frame-sized",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/frames/0/114x114.gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:44:12 GMT"
+        ],
+        "etag": [
+          "\"6a34d273cc08e2488747d5a9c0be078c\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "61db75c601f3b2f2aa0a362886466c69767a1e56e5f3bf0ef89f3c4c7d42491c",
+      "size": 3438,
+      "slot": "play--frame-sized",
+      "source": "prod",
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "play--txt.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "play--txt",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/frames/0.txt",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "182"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:37:12 GMT"
+        ],
+        "etag": [
+          "\"c49b24c4512535277e1d65083738dfbc\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "f17a230f9ec0f56cd69438d534d11a34b4d3aec9fa1095671a02f01483b59ac3",
+      "size": 182,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "miss",
+      "gif": {
+        "delays_cs": [
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          200
+        ],
+        "frames": 78,
+        "height": 224,
+        "loop": 0,
+        "width": 224
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "play--whole",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:42:22 GMT"
+        ],
+        "etag": [
+          "\"fd2dab157a30ad950d5c71938d25927c\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "49855a9ae4f6ec206835413d50c0c1fe3efe6f88455678880e94924ed36c5f37",
+      "size": 621787,
+      "slot": "play--whole",
+      "source": "prod",
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": null,
+      "cache_state": "cached",
+      "gif": {
+        "delays_cs": [
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          8,
+          200
+        ],
+        "frames": 78,
+        "height": 114,
+        "loop": 0,
+        "width": 114
+      },
+      "host": "exporter.battlesnake.com",
+      "id": "play--whole-sized",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/games/addedb91-93ef-4889-a936-d0caef728a8c/114x114.gif",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/gif"
+        ],
+        "date": [
+          "Mon, 14 Dec 2026 02:33:42 GMT"
+        ],
+        "etag": [
+          "\"bb0caf98f64193389e343b52e32a5520\""
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ]
+      },
+      "sha256": "d7e748b8598f56c720d3c48876a382e53f0142a30f13b1b52444a3c39a2acd67",
+      "size": 267537,
+      "slot": "play--whole-sized",
+      "source": "local-exporter@71bed8aa690e2afc3919598eed2ffe9fdf66ad50",
+      "status": 200,
+      "unverified": true,
+      "x_cache_hit": null
+    },
+    {
+      "age": null,
+      "body_file": "system--alive.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--alive",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/healthz/alive",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "5"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:43 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "135fc7a09da25f03e44f7a2c700efd4a9d0a989af4d4704eabfe9ada71b26590",
+      "size": 5,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "system--ready.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--ready",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/healthz/ready",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "5"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:44 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "b24d6d33736ecd5604a4b17bc9c6481039fac362bb7df044ef1c10a2bfd21db6",
+      "size": 5,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "system--robots.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--robots",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/robots.txt",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "26"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:45 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "331ea9090db0c9f6f597bd9840fd5b171830f6e0b3ba1cb24dfa91f0c95aedc1",
+      "size": 26,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "system--root.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--root",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "6"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:36 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "b29cf0fa76cdef8bf0e29854ada44b39d766664ad46647196fc0baa3a7dd594f",
+      "size": 6,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "system--unknown.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--unknown",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/missing-dev3124",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "19"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:45 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ],
+        "x-content-type-options": [
+          "nosniff"
+        ]
+      },
+      "sha256": "b16e15764b8bc06c5c3f9f19bc8b99fa48e7894aa5a6ccdad65da49bbf564793",
+      "size": 19,
+      "slot": null,
+      "status": 404,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "system--version.txt",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "system--version",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/version",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "content-length": [
+          "6"
+        ],
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:04:43 GMT"
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "b29cf0fa76cdef8bf0e29854ada44b39d766664ad46647196fc0baa3a7dd594f",
+      "size": 6,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--accent1--png.png",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--accent1--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:beach-puffin-special/tail:alligator/color:12ABEF/384x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/png"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:28:47 GMT"
+        ],
+        "etag": [
+          "\"01d81530c9aaa82cf9b2e0316591189a\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "ca6de0cdb1a0f90d09b1153c5f9a93595221d78d6803a4acef8f5eca1d0a2be8",
+      "size": 4115,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--accent1--svg.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--accent1--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:beach-puffin-special/tail:alligator/color:12ABEF/384x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:12:12 GMT"
+        ],
+        "etag": [
+          "\"8fb90bccc5b68f1ff402b13aed1bc626\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "6ce2c34d031d7c87697bb3e8ccd3587ce7f4868da3555c43493a0844452ec8a7",
+      "size": 2337,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--accent2--png.png",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--accent2--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:cosmic-horror-special/tail:alligator/color:12ABEF/384x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/png"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:29:37 GMT"
+        ],
+        "etag": [
+          "\"53d2a0b20897ed7a699b460fa79ee576\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "93481313bdb81fc0882d23f8ef397066d59b301911ca8de99a76db607db30a89",
+      "size": 6640,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--accent2--svg.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--accent2--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/head:cosmic-horror-special/tail:alligator/color:12ABEF/384x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:26:19 GMT"
+        ],
+        "etag": [
+          "\"e57bafc317a1f0ea6842997d5897fdec\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "transfer-encoding": [
+          "chunked"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "8ce443f03be7bbbd5811afe71e4a35d8823dedbf327ba18e6a1879127fe8862f",
+      "size": 3103,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--default--png.png",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--default--png",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/384x128.png",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "516"
+        ],
+        "content-type": [
+          "image/png"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:26:40 GMT"
+        ],
+        "etag": [
+          "\"e278e4fd260a7233f7937109634819ab\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "7bf05c30ff1508134b10175ba87a60f80f157a987dfa7c6f8505c00ce0b6c68f",
+      "size": 516,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    },
+    {
+      "age": null,
+      "body_file": "wide--default--svg.svg",
+      "cache_state": "miss",
+      "gif": null,
+      "host": "exporter.battlesnake.com",
+      "id": "wide--default--svg",
+      "incomplete": null,
+      "method": "GET",
+      "path": "/avatars/384x128.svg",
+      "request_headers": {
+        "Accept-Encoding": "identity",
+        "Host": "exporter.battlesnake.com",
+        "User-Agent": "ArenaCompatibility/1"
+      },
+      "response_headers": {
+        "alt-svc": [
+          "h3=\":443\"; ma=2592000"
+        ],
+        "cache-control": [
+          "public, max-age=604800"
+        ],
+        "content-length": [
+          "515"
+        ],
+        "content-type": [
+          "image/svg+xml"
+        ],
+        "date": [
+          "Sun, 13 Dec 2026 23:25:59 GMT"
+        ],
+        "etag": [
+          "\"60f440735b415b75f4b16e7f6ac0f35c\""
+        ],
+        "server": [
+          "Google Frontend"
+        ],
+        "via": [
+          "1.1 google"
+        ],
+        "x-cache-hit": [
+          "miss"
+        ],
+        "x-cache-id": [
+          "IAD"
+        ]
+      },
+      "sha256": "74bb47b7a6eed5897bacf157a12d0d240c2ef038b7e34dc608f8b089e5c27aef",
+      "size": 515,
+      "slot": null,
+      "status": 200,
+      "unverified": false,
+      "x_cache_hit": "miss"
+    }
+  ],
+  "inventory": {
+    "accents": [
+      "beach-puffin-special",
+      "cosmic-horror-special"
+    ],
+    "head": [
+      "all-seeing",
+      "alligator",
+      "antelope",
+      "baseball"
+    ],
+    "native": "04e473b4-a40b-4c59-9c90-3557bc889db1",
+    "play": "addedb91-93ef-4889-a936-d0caef728a8c",
+    "tail": [
+      "alligator",
+      "antelope",
+      "beach-puffin-special",
+      "beach-puffin"
+    ]
+  },
+  "preflight": {
+    "native": {
+      "frames": 23,
+      "resolved_id": "04e473b4-a40b-4c59-9c90-3557bc889db1"
+    },
+    "play": {
+      "frames": 78,
+      "resolved_id": "0c46ed3e-7de8-4d51-94f6-2eefdb764ab3"
+    }
+  },
+  "run": {
+    "base_url": null,
+    "insecure": false,
+    "resolve": null
+  }
+}

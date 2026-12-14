@@ -1,32 +1,21 @@
+pub use arena::rating_math::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, rate_game, rating_config};
+use arena::rating_math::{inflate, tau_for};
 use async_trait::async_trait;
 use color_eyre::eyre::Context as _;
-use skillratings::MultiTeamOutcome;
-use skillratings::weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::models::leaderboard::{self, LeaderboardEntry};
 
 use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 
-/// TrueSkill's per-game dynamics factor τ, applied once to each participant
-/// immediately before rating a game, independently of inactivity.
-/// The 2026-10-11 production replay selected 0.05: Standard pairwise log-loss
-/// improved from 0.5606 to 0.5520, with improvements on Duels and Royale too.
-/// Recurring four-snake play approaches an equilibrium σ of about 0.96.
-pub const DYNAMICS_FACTOR: f64 = 0.05;
-
-/// The Weng-Lin configuration (including β) every rating update uses.
-pub fn rating_config() -> WengLinConfig {
-    WengLinConfig::new()
-}
-
 /// The uncertainty a rating update actually feeds the model for a snake whose
 /// stored (pre-game) σ is `sigma`: σ inflated by [`DYNAMICS_FACTOR`]. Stored
 /// `sigma_before` values are the un-inflated σ, so anything that models a
 /// pre-game prediction must go through this.
 pub fn pre_game_sigma(sigma: f64) -> f64 {
-    (sigma.powi(2) + DYNAMICS_FACTOR.powi(2)).sqrt()
+    inflate(sigma, DYNAMICS_FACTOR)
 }
 
 /// Computed rating update for a single snake in a game.
@@ -40,6 +29,10 @@ pub struct RatingUpdate {
     pub old_sigma: f64,
     pub new_mu: f64,
     pub new_sigma: f64,
+    pub new_public_mu: f64,
+    pub new_public_sigma: f64,
+    pub public_tau: f64,
+    pub public_sequence: i64,
     pub new_display_score: f64,
     pub display_score_change: f64,
     pub is_first_place: bool,
@@ -49,27 +42,28 @@ pub struct RatingUpdate {
 /// No DB access — fully testable.
 pub fn calculate_rating_updates(
     entries_with_placements: &[(LeaderboardEntry, i32)],
+    ends: &HashMap<Uuid, i64>,
 ) -> Vec<RatingUpdate> {
-    let config = rating_config();
-
-    let ratings: Vec<Vec<WengLinRating>> = entries_with_placements
+    let live: Vec<_> = entries_with_placements
         .iter()
-        .map(|(entry, _)| {
-            vec![WengLinRating {
-                rating: entry.mu,
-                uncertainty: pre_game_sigma(entry.sigma),
-            }]
+        .map(|(e, p)| (e.mu, e.sigma, *p, DYNAMICS_FACTOR))
+        .collect();
+    let public: Vec<_> = entries_with_placements
+        .iter()
+        .map(|(e, p)| {
+            (
+                e.public_mu,
+                e.public_sigma,
+                *p,
+                ends.get(&e.leaderboard_entry_id)
+                    .map_or(PUBLIC_DYNAMICS_FACTOR, |&end| {
+                        tau_for(i64::from(e.games_played) + 1, end)
+                    }),
+            )
         })
         .collect();
-
-    let teams_and_ranks: Vec<(&[WengLinRating], MultiTeamOutcome)> = ratings
-        .iter()
-        .zip(entries_with_placements.iter())
-        .map(|(team, (_, placement))| (team.as_slice(), MultiTeamOutcome::new(*placement as usize)))
-        .collect();
-
-    // Equal placements are scored as a draw between those snakes.
-    let new_ratings = weng_lin_multi_team(&teams_and_ranks, &config);
+    let new_ratings = rate_game(&live);
+    let published = rate_game(&public);
     let winner = crate::placement::outright_winner(entries_with_placements, |(_, placement)| {
         Some(*placement)
     })
@@ -79,7 +73,7 @@ pub fn calculate_rating_updates(
         .iter()
         .enumerate()
         .map(|(i, (entry, placement))| {
-            let new_rating = &new_ratings[i][0];
+            let new_rating = &new_ratings[i];
             let new_mu = new_rating.rating;
             let new_sigma = new_rating.uncertainty;
             let new_display_score = new_mu - 3.0 * new_sigma;
@@ -89,6 +83,10 @@ pub fn calculate_rating_updates(
                 leaderboard_entry_id: entry.leaderboard_entry_id,
                 battlesnake_id: entry.battlesnake_id,
                 placement: *placement,
+                new_public_mu: published[i].rating,
+                new_public_sigma: published[i].uncertainty,
+                public_tau: public[i].3,
+                public_sequence: i64::from(entry.games_played) + 1,
                 old_mu: entry.mu,
                 old_sigma: entry.sigma,
                 new_mu,
@@ -181,8 +179,9 @@ impl ScoringAlgorithm for WengLinScoring {
                 // Not read by calculate_rating_updates; keeps the struct
                 // coherent with its display_score sibling.
                 smoothed_score: mu - 3.0 * sigma,
-                // These fields are not used by calculate_rating_updates
-                games_played: 0,
+                public_mu: result.public_mu,
+                public_sigma: result.public_sigma,
+                games_played: result.games_played,
                 first_place_finishes: 0,
                 non_first_finishes: 0,
                 disabled_at: None,
@@ -196,7 +195,12 @@ impl ScoringAlgorithm for WengLinScoring {
             return Ok(true);
         }
 
-        let updates = calculate_rating_updates(&entries_with_placements);
+        let ends:HashMap<_,_>=sqlx::query!("SELECT leaderboard_entry_id,boost_until_sequence FROM leaderboard_entries WHERE leaderboard_entry_id=ANY($1)",&entry_ids).fetch_all(&mut *conn).await?.into_iter().map(|e|(e.leaderboard_entry_id,e.boost_until_sequence)).collect();
+        color_eyre::eyre::ensure!(
+            entry_ids.iter().all(|id| ends.contains_key(id)),
+            "missing rating endpoint"
+        );
+        let updates = calculate_rating_updates(&entries_with_placements, &ends);
 
         for update in &updates {
             // Upsert weng_lin_ratings
@@ -222,6 +226,7 @@ impl ScoringAlgorithm for WengLinScoring {
                 update.new_sigma,
                 update.new_display_score,
                 update.is_first_place,
+                (update.new_public_mu, update.new_public_sigma),
             )
             .await
             .wrap_err("Failed to write-through to leaderboard_entries")?;
@@ -230,6 +235,9 @@ impl ScoringAlgorithm for WengLinScoring {
             let result = leaderboard::create_game_result(
                 &mut *conn,
                 leaderboard::CreateGameResult {
+                    public_score_after: update.new_public_mu - 3. * update.new_public_sigma,
+                    public_tau: update.public_tau,
+                    public_sequence: update.public_sequence,
                     leaderboard_game_id: event.leaderboard_game_id,
                     leaderboard_entry_id: update.leaderboard_entry_id,
                     placement: update.placement,
@@ -328,7 +336,78 @@ impl ScoringAlgorithm for WengLinScoring {
 mod tests {
     use super::*;
     use crate::scoring::ScoringAlgorithm;
+    use skillratings::{
+        MultiTeamOutcome,
+        weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team},
+    };
     use uuid::Uuid;
+    #[test]
+    fn independent_dynamics_across_games() {
+        for ranks in [vec![1, 2], vec![1, 1, 3], vec![1, 2, 2, 4]] {
+            let mut entries: Vec<_> = ranks
+                .iter()
+                .map(|&rank| (make_entry(25., 8.333), rank))
+                .collect();
+            for round in 0..3 {
+                let updates = calculate_rating_updates(&entries, &HashMap::new());
+                for (public, tau) in [(false, 0.05_f64), (true, 0.01_f64)] {
+                    let teams: Vec<_> = entries
+                        .iter()
+                        .map(|(e, _)| {
+                            let (rating, sigma) = if public {
+                                (e.public_mu, e.public_sigma)
+                            } else {
+                                (e.mu, e.sigma)
+                            };
+                            [WengLinRating {
+                                rating,
+                                uncertainty: (sigma * sigma + tau * tau).sqrt(),
+                            }]
+                        })
+                        .collect();
+                    let ranked: Vec<_> = teams
+                        .iter()
+                        .zip(&ranks)
+                        .map(|(t, &r)| (t.as_slice(), MultiTeamOutcome::new(r as usize)))
+                        .collect();
+                    for (u, team) in updates
+                        .iter()
+                        .zip(weng_lin_multi_team(&ranked, &WengLinConfig::new()))
+                    {
+                        let (m, s) = if public {
+                            (u.new_public_mu, u.new_public_sigma)
+                        } else {
+                            (u.new_mu, u.new_sigma)
+                        };
+                        assert!(
+                            (m - team[0].rating).abs() < 1e-12
+                                && (s - team[0].uncertainty).abs() < 1e-12
+                        );
+                    }
+                }
+                if round == 0 {
+                    assert!((updates[0].new_sigma - updates[0].new_public_sigma).abs() > 1e-8);
+                    if ranks[1] == 1 {
+                        assert!(updates.iter().all(|u| !u.is_first_place));
+                        assert!(
+                            (updates[0].new_public_mu - updates[1].new_public_mu).abs() < 1e-12
+                        );
+                    } else {
+                        assert!(
+                            updates[0].new_public_mu > 25.
+                                && updates.last().unwrap().new_public_mu < 25.
+                        );
+                    }
+                }
+                for ((entry, _), u) in entries.iter_mut().zip(updates) {
+                    entry.mu = u.new_mu;
+                    entry.sigma = u.new_sigma;
+                    entry.public_mu = u.new_public_mu;
+                    entry.public_sigma = u.new_public_sigma;
+                }
+            }
+        }
+    }
 
     fn make_entry(mu: f64, sigma: f64) -> LeaderboardEntry {
         LeaderboardEntry {
@@ -340,6 +419,8 @@ mod tests {
             sigma,
             display_score: mu - 3.0 * sigma,
             smoothed_score: mu - 3.0 * sigma,
+            public_mu: mu,
+            public_sigma: sigma,
             games_played: 5,
             first_place_finishes: 2,
             non_first_finishes: 3,
@@ -432,7 +513,7 @@ mod tests {
             (make_entry(25.0, 8.333), 4),
         ];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
         assert_eq!(updates.len(), 4);
     }
 
@@ -445,7 +526,7 @@ mod tests {
             (make_entry(25.0, 8.333), 4),
         ];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         assert!(
             updates[0].new_mu > updates[0].old_mu,
@@ -466,7 +547,7 @@ mod tests {
             (make_entry(25.0, 8.333), 4),
         ];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         assert!(
             updates[3].new_mu < updates[3].old_mu,
@@ -487,7 +568,7 @@ mod tests {
             (make_entry(25.0, 8.333), 4),
         ];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         for update in &updates {
             assert!(
@@ -535,7 +616,7 @@ mod tests {
                 })
                 .collect();
             let expected = weng_lin_multi_team(&teams, &WengLinConfig::new());
-            let updates = calculate_rating_updates(&entries);
+            let updates = calculate_rating_updates(&entries, &HashMap::new());
 
             assert_eq!(updates.len(), entries.len());
             for ((update, (entry, placement)), expected_team) in
@@ -561,7 +642,7 @@ mod tests {
     }
 
     fn tracked_rating(entries: &[(LeaderboardEntry, i32)]) -> WengLinRating {
-        let update = &calculate_rating_updates(entries)[0];
+        let update = &calculate_rating_updates(entries, &HashMap::new())[0];
         WengLinRating {
             rating: update.new_mu,
             uncertainty: update.new_sigma,
@@ -696,7 +777,7 @@ mod tests {
     fn test_display_score_calculation() {
         let entries = vec![(make_entry(25.0, 8.333), 1), (make_entry(25.0, 8.333), 2)];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         for update in &updates {
             let expected_display = update.new_mu - 3.0 * update.new_sigma;
@@ -713,11 +794,11 @@ mod tests {
         let weak = make_entry(15.0, 5.0);
 
         let expected_win = vec![(strong.clone(), 1), (weak.clone(), 2)];
-        let updates = calculate_rating_updates(&expected_win);
+        let updates = calculate_rating_updates(&expected_win, &HashMap::new());
         let strong_gain = updates[0].new_mu - updates[0].old_mu;
 
         let upset_win = vec![(weak, 1), (strong, 2)];
-        let upset_updates = calculate_rating_updates(&upset_win);
+        let upset_updates = calculate_rating_updates(&upset_win, &HashMap::new());
         let weak_upset_gain = upset_updates[0].new_mu - upset_updates[0].old_mu;
 
         assert!(
@@ -732,7 +813,7 @@ mod tests {
     fn test_preserves_entry_ids() {
         let entries = vec![(make_entry(25.0, 8.333), 1), (make_entry(25.0, 8.333), 3)];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         assert_eq!(
             updates[0].leaderboard_entry_id,
@@ -752,10 +833,15 @@ mod tests {
     fn test_shared_first_place_is_a_draw() {
         let entries = vec![(make_entry(25.0, 8.333), 1), (make_entry(25.0, 8.333), 1)];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         for update in &updates {
             assert!(!update.is_first_place, "a draw is nobody's win");
+            assert!(
+                (update.new_public_mu - 25.0).abs() < 1e-9,
+                "a draw between equals should leave public mu at 25, got {}",
+                update.new_public_mu
+            );
             assert!(
                 (update.new_mu - update.old_mu).abs() < 1e-9,
                 "a draw between equals should not move mu: {} -> {}",
@@ -777,7 +863,7 @@ mod tests {
             vec![(strong.clone(), 1), (weak.clone(), 1)],
             vec![(weak.clone(), 1), (strong.clone(), 1)],
         ] {
-            let updates = calculate_rating_updates(&entries);
+            let updates = calculate_rating_updates(&entries, &HashMap::new());
             let mu_change = |id: Uuid| {
                 let update = updates
                     .iter()
@@ -799,10 +885,60 @@ mod tests {
             (make_entry(25.0, 8.333), 4),
         ];
 
-        let updates = calculate_rating_updates(&entries);
+        let updates = calculate_rating_updates(&entries, &HashMap::new());
 
         assert!(updates[0].is_first_place);
         assert!(updates[1..].iter().all(|u| !u.is_first_place));
         assert!((updates[1].new_mu - updates[2].new_mu).abs() < 1e-9);
+    }
+    #[test]
+    fn mixed_draw_preserves_seats() {
+        let mut seats: Vec<_> = [1, 1, 3, 4]
+            .into_iter()
+            .map(|rank| (make_entry(25., 2.), rank))
+            .collect();
+        let boosted = seats[0].0.leaderboard_entry_id;
+        let ends = HashMap::from([(boosted, 6)]);
+        let first = calculate_rating_updates(&seats, &ends);
+        for _ in 0..2 {
+            seats.reverse();
+            let teams: Vec<_> = seats
+                .iter()
+                .map(|(e, _)| {
+                    let tau = if e.leaderboard_entry_id == boosted {
+                        arena::rating_math::PEAK_TAU
+                    } else {
+                        0.01
+                    };
+                    [WengLinRating {
+                        rating: e.public_mu,
+                        uncertainty: (e.public_sigma.powi(2) + tau.powi(2)).sqrt(),
+                    }]
+                })
+                .collect();
+            let ranked: Vec<_> = teams
+                .iter()
+                .zip(&seats)
+                .map(|(t, (_, p))| (t.as_slice(), MultiTeamOutcome::new(*p as usize)))
+                .collect();
+            for (u, team) in calculate_rating_updates(&seats, &ends)
+                .iter()
+                .zip(weng_lin_multi_team(&ranked, &rating_config()))
+            {
+                assert!(!u.is_first_place);
+                let prev = first
+                    .iter()
+                    .find(|v| v.leaderboard_entry_id == u.leaderboard_entry_id)
+                    .unwrap();
+                assert!((prev.new_public_mu - u.new_public_mu).abs() < 1e-9);
+                assert!((prev.new_public_sigma - u.new_public_sigma).abs() < 1e-9);
+                assert_eq!(
+                    (u.new_public_mu, u.new_public_sigma),
+                    (team[0].rating, team[0].uncertainty)
+                );
+                assert_eq!(u.old_sigma, 2.);
+                assert_eq!(pre_game_sigma(u.old_sigma), (4. + 0.05_f64.powi(2)).sqrt());
+            }
+        }
     }
 }

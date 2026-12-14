@@ -9,6 +9,7 @@ use axum::{
 use chrono_humanize::HumanTime;
 use color_eyre::eyre::Context as _;
 use maud::{Markup, PreEscaped, html};
+use ring::hmac;
 use uuid::Uuid;
 
 use crate::{
@@ -29,9 +30,12 @@ use crate::{
         game::GameType,
         leaderboard::{self, MIN_GAMES_FOR_RANKING},
         leaderboard_season::{self, SeasonLookup, SeasonPhase},
-        private_leaderboard, tag, user,
+        private_leaderboard,
+        rating_boost::{self, BoostAction},
+        tag, user,
     },
-    routes::auth::{CurrentUser, OptionalUser},
+    routes::auth::{CurrentSession, CurrentUser, OptionalUser},
+    routes::oauth::{mint_consent_csrf, verify_consent_csrf},
     routes::scoring_guide::SCORING_GUIDE_PATH,
     routes::{UuidPath, UuidPath2},
     scoring::EntryScore,
@@ -628,7 +632,11 @@ pub async fn show_leaderboard(
                                 @if let Some(snake) = user_snakes.iter().find(|s| s.battlesnake_id == entry.battlesnake_id) {
                                     div class="mine" {
                                         (snake_avatar(&snake.head, &snake.tail, &snake.color, crate::customizations::challenges::production_registry(), chrono::Utc::now()))
-                                        span class="mname" { (snake.name) }
+                                        @if let Some(entry_id) = entry.leaderboard_entry_id {
+                                            a class="mname" href={"/leaderboards/"(leaderboard_id)"/entries/"(entry_id)} { (snake.name) }
+                                        } @else {
+                                            span class="mname" { (snake.name) }
+                                        }
                                         @if snake.retired_at.is_some() {
                                             span class="badge" { "Retired" }
                                         }
@@ -734,12 +742,97 @@ pub async fn show_leaderboard(
     .with_noindex(is_private)
     .into_response())
 }
+#[derive(serde::Deserialize)]
+pub struct BoostForm {
+    action: BoostAction,
+    csrf: String,
+}
+
+impl BoostAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::EnableAuto => "enable_auto",
+            Self::DisableAuto => "disable_auto",
+        }
+    }
+    fn message(self, session: Uuid, user: Uuid, board: Uuid, entry: Uuid) -> String {
+        format!("{session}\n{user}\n{board}\n{entry}\n{}", self.name())
+    }
+}
+fn boost_key(state: &AppState) -> hmac::Key {
+    let root = hmac::Key::new(hmac::HMAC_SHA256, state.cookie_key.master());
+    hmac::Key::new(
+        hmac::HMAC_SHA256,
+        hmac::sign(&root, b"arena.rating-boost.v1").as_ref(),
+    )
+}
+pub async fn rating_boost(
+    State(state): State<AppState>,
+    CurrentSession { session, user }: CurrentSession,
+    UuidPath2(board, entry): UuidPath2,
+    form: Result<Form<BoostForm>, axum::extract::rejection::FormRejection>,
+) -> ServerResult<axum::response::Response, StatusCode> {
+    let (Some(user), Ok(Form(form))) = (user, form) else {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    };
+    if !verify_consent_csrf(
+        &boost_key(&state),
+        &form
+            .action
+            .message(session.session_id, user.user_id, board, entry),
+        &form.csrf,
+    ) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Some(status) =
+        rating_boost::owner_action(&state.db, user.user_id, board, entry, form.action).await?
+    {
+        return Ok(status.into_response());
+    }
+    Ok(Redirect::to(&format!("/leaderboards/{board}/entries/{entry}")).into_response())
+}
+
+async fn boost_controls(
+    state: &AppState,
+    session: Uuid,
+    user: Uuid,
+    board: Uuid,
+    entry: Uuid,
+) -> cja::Result<Markup> {
+    let status = rating_boost::status(&state.db, entry).await?;
+    let next = status.next.filter(|t| *t > chrono::Utc::now());
+    let form = |action: BoostAction, label: &str, disabled: bool| {
+        let token = mint_consent_csrf(
+            &boost_key(state),
+            &action.message(session, user, board, entry),
+        );
+        html! {
+        form method="post" action={"/leaderboards/"(board)"/entries/"(entry)"/boost"} {
+        input type="hidden" name="action" value=(action.name());
+        input type="hidden" name="csrf" value=(token);
+        button class="btn" type="submit" disabled[disabled] {(label)}
+        }
+        }
+    };
+    Ok(html! {
+    section class="card" {
+    h2 {"Rating boost"}
+    p {"A boost speeds up rating updates on the experimental track for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. Even an improved version can see its conservative score dip as uncertainty rises. Boosts do not affect current displayed scores or matchmaking. " (status.remaining) " boosted games left here."}
+    p {"One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
+    @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
+    @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
+    @if let Some(time)=next {p {"Next boost available " (time.to_rfc3339()) "."}}
+    @if status.eligible {(form(BoostAction::Manual,"Boost rating adaptation",next.is_some()))}
+    }
+    })
+}
 
 /// GET /leaderboards/:id/entries/:entry_id — snake detail on leaderboard
 #[allow(clippy::too_many_lines)]
 pub async fn show_leaderboard_entry(
     State(state): State<AppState>,
-    OptionalUser(_user): OptionalUser,
+    CurrentSession { session, user }: CurrentSession,
     UuidPath2(leaderboard_id, entry_id): UuidPath2,
     Query(pagination): Query<PaginationParams>,
     page_factory: PageFactory,
@@ -774,6 +867,18 @@ pub async fn show_leaderboard_entry(
         .await?);
     };
 
+    let controls = if user.is_some_and(|u| u.user_id == snake.user_id) {
+        boost_controls(
+            &state,
+            session.session_id,
+            snake.user_id,
+            leaderboard_id,
+            entry_id,
+        )
+        .await?
+    } else {
+        html! {}
+    };
     let owner = user::get_user_by_id(&state.db, snake.user_id)
         .await
         .wrap_err("Failed to fetch owner")?;
@@ -824,6 +929,19 @@ pub async fn show_leaderboard_entry(
         .await
         .wrap_err("Failed to fetch rating history")?;
 
+    let versions = if let [first, .., last] = rating_points.as_slice() {
+        leaderboard::get_entry_chart_versions(
+            &state.db,
+            entry.battlesnake_id,
+            first.game_created_at,
+            last.game_created_at,
+        )
+        .await
+        .wrap_err("Failed to fetch chart versions")?
+    } else {
+        Vec::new()
+    };
+
     // Rank within the entry's own season, so an old entry link keeps its
     // standing after a rollover.
     let rank = leaderboard::get_rank_for_entry(
@@ -860,6 +978,7 @@ pub async fn show_leaderboard_entry(
         y_labels,
         x_labels,
         trajectory_json,
+        layout,
     ) = if rating_points.len() >= 2 {
         let scores = || {
             rating_points
@@ -951,9 +1070,18 @@ pub async fn show_leaderboard_entry(
             labels,
             Some(x_labels),
             Some(trajectory_data_json(&rating_points, &xs, window_days)),
+            version_layout(&rating_points, &xs, &versions),
         )
     } else {
-        (String::new(), String::new(), vec![], vec![], None, None)
+        (
+            String::new(),
+            String::new(),
+            vec![],
+            vec![],
+            None,
+            None,
+            VersionLayout::default(),
+        )
     };
 
     // Recent form: always the 5 most recent games (independent of current page)
@@ -1032,7 +1160,7 @@ pub async fn show_leaderboard_entry(
                 a href={"/battlesnakes/"(entry.battlesnake_id)"/profile"} class="btn head-cta" { "Snake Profile" }
             }
 
-            div class="stats" {
+            (controls) div class="stats" {
                 div class="stat" {
                     div class="label" { "Rating (" (window_days) "-day avg)" }
                     div class="value" { (format!("{:.1}", entry.smoothed_score)) }
@@ -1085,6 +1213,14 @@ pub async fn show_leaderboard_entry(
                             @for y_line in &grid_y_positions {
                                 line class="grid" x1="40" y1=(y_line) x2="600" y2=(y_line) stroke-width="1" {}
                             }
+                            @for marker in &layout.markers {
+                                @let time = local_time::utc_text(rating_points[marker.index].game_created_at, LocalTimeStyle::Short);
+                                @let title = format!("Version {} · {time}", marker.label);
+                                g class="version-marker" role="img" data-index=(marker.index) aria-label=(&title) {
+                                    title { (title) }
+                                    line x1=(marker.x) x2=(marker.x) y1="10" y2="210" {}
+                                }
+                            }
                             polyline class="line raw" points=(raw_points_str) fill="none" stroke-width="1" {}
                             polyline class="line" points=(smoothed_points_str) fill="none" stroke-width="2" {}
                             @for (label, y_pos) in &y_labels {
@@ -1109,6 +1245,19 @@ pub async fn show_leaderboard_entry(
                         div class="rating-chart-legend" {
                             span class="key" { span class="swatch" {} (window_days) "-day average (ranks by this)" }
                             span class="key" { span class="swatch raw" {} "Live rating after each game" }
+                            @if !layout.markers.is_empty() {
+                                span class="key" { span class="version-tick" {} "Version change" }
+                            }
+                            @if let Some(caption) = &layout.caption {
+                                span class="version-caption" {
+                                    @match caption {
+                                        VersionCaption::AtStart(label) => { "Version at start " bdi { (label) } }
+                                        VersionCaption::FirstRecorded(label, at) => {
+                                            "Version " bdi { (label) } " (first recorded " (local_time::utc_text(*at, LocalTimeStyle::Short)) ")"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } @else {
                         p class="empty" { "Not enough games yet to chart a trajectory." }
@@ -1533,6 +1682,71 @@ struct TrajectoryXLabels {
     games: String,
 }
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct VersionMarker<'a> {
+    index: usize,
+    x: f64,
+    label: &'a str,
+}
+
+#[derive(Debug, PartialEq)]
+enum VersionCaption<'a> {
+    AtStart(&'a str),
+    FirstRecorded(&'a str, chrono::DateTime<chrono::Utc>),
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct VersionLayout<'a> {
+    caption: Option<VersionCaption<'a>>,
+    markers: Vec<VersionMarker<'a>>,
+}
+
+/// Games and observations are oldest first, with one ascending x per game.
+fn version_layout<'a>(
+    points: &[leaderboard::RatingPoint],
+    xs: &[f64],
+    versions: &'a [(chrono::DateTime<chrono::Utc>, String)],
+) -> VersionLayout<'a> {
+    let [first, .., last] = points else {
+        return VersionLayout::default();
+    };
+    let start = first.game_created_at;
+    let end = last.game_created_at;
+    let caption = versions
+        .iter()
+        .rev()
+        .find(|(at, _)| *at <= start)
+        .map(|(_, label)| VersionCaption::AtStart(label))
+        .or_else(|| {
+            versions
+                .first()
+                .filter(|(at, _)| *at <= end)
+                .map(|(at, label)| VersionCaption::FirstRecorded(label, *at))
+        });
+
+    let mut markers = Vec::<VersionMarker>::new();
+    for pair in versions.windows(2) {
+        let (at, label) = &pair[1];
+        if *at <= start || *at > end || label == &pair[0].1 {
+            continue;
+        }
+        let index = points.partition_point(|game| game.game_created_at < *at);
+        // Match the polyline's zero-decimal formatting. Only the newest
+        // observation survives when games share a rendered column.
+        let x = xs[index].round_ties_even();
+        if markers.last().is_some_and(|previous| previous.x == x) {
+            markers.pop();
+        }
+        markers.push(VersionMarker { index, x, label });
+    }
+    // Sample evenly by ordinal, including both endpoints (especially newest).
+    let n = markers.len();
+    if n > 8 {
+        markers = (0..8).map(|k| markers[k * (n - 1) / 7]).collect();
+    }
+    VersionLayout { caption, markers }
+}
+
 /// Compact hover payload for the entry-page trajectory chart; parsed by
 /// server/frontend/src/rating-trajectory.ts. `xs[i]` is the viewBox x of
 /// plotted game i (the same x the polylines draw); `points[i]` is
@@ -1637,6 +1851,142 @@ pub(crate) fn render_feed_place(placement: i32, is_draw: bool) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::{placement_badge, render_feed_place, render_score_delta};
+
+    use super::{
+        VersionCaption::*, VersionLayout, VersionMarker, leaderboard::RatingPoint, version_layout,
+    };
+
+    fn game(ms: i64) -> RatingPoint {
+        RatingPoint {
+            game_created_at: chrono::DateTime::from_timestamp_millis(ms).unwrap(),
+            display_score_after: 25.0,
+            smoothed_score_after: 25.0,
+        }
+    }
+
+    fn observation(ms: i64, label: &str) -> (chrono::DateTime<chrono::Utc>, String) {
+        (game(ms).game_created_at, label.to_owned())
+    }
+
+    #[test]
+    fn version_layout_window_and_baseline() {
+        let games = [game(10), game(20), game(30)];
+        let xs = [40., 320., 600.];
+        let versions = [
+            observation(1, "old"),
+            observation(5, "base"),
+            observation(10, "start"),
+            observation(30, "end"),
+            observation(31, "future"),
+        ];
+        for n in 0..2 {
+            assert_eq!(
+                version_layout(&games[..n], &xs[..n], &versions),
+                VersionLayout::default()
+            );
+        }
+        for rows in [&versions[..0], &versions[4..]] {
+            assert_eq!(version_layout(&games, &xs, rows), VersionLayout::default());
+        }
+        for (rows, label) in [
+            (&versions[..2], "base"),
+            (&versions[..3], "start"),
+            (&versions[2..3], "start"),
+        ] {
+            assert_eq!(
+                version_layout(&games, &xs, rows),
+                VersionLayout {
+                    caption: Some(AtStart(label)),
+                    markers: vec![]
+                }
+            );
+        }
+        assert_eq!(
+            version_layout(&games, &xs, &versions).markers,
+            [VersionMarker {
+                index: 2,
+                x: 600.,
+                label: "end"
+            }]
+        );
+        let late = [observation(11, "a"), observation(16, "b")];
+        for n in 1..=2 {
+            let layout = version_layout(&games, &xs, &late[..n]);
+            assert_eq!(layout.caption, Some(FirstRecorded("a", late[0].0)));
+            assert_eq!(
+                layout.markers,
+                &[VersionMarker {
+                    index: 1,
+                    x: 320.,
+                    label: "b"
+                }][..n - 1]
+            );
+        }
+    }
+
+    #[test]
+    fn version_layout_snaps_before_collapsing_columns() {
+        let games = [game(10), game(20), game(20), game(21), game(30)];
+        let rows = [
+            observation(0, "a"),
+            observation(11, "temp"),
+            observation(20, "b"),
+            observation(21, "a"),
+            observation(22, "a"),
+        ];
+        let layout = version_layout(&games, &[40., 100.5, 101., 102.7, 600.], &rows);
+        assert_eq!(
+            layout.markers,
+            [
+                VersionMarker {
+                    index: 1,
+                    x: 100.,
+                    label: "b"
+                },
+                VersionMarker {
+                    index: 3,
+                    x: 103.,
+                    label: "a"
+                },
+            ]
+        );
+        assert_eq!(
+            version_layout(&games, &[40., 100., 100.1, 100.4, 600.], &rows).markers,
+            [VersionMarker {
+                index: 3,
+                x: 100.,
+                label: "a"
+            }]
+        );
+    }
+
+    #[test]
+    fn version_layout_thins_after_collisions_and_keeps_newest() {
+        let games: Vec<_> = (0..=10).map(game).collect();
+        let xs: Vec<_> = (0..=10).map(f64::from).collect();
+        let mut rows = vec![observation(-1, "base")];
+        rows.extend((1..=10).map(|i| observation(i, &i.to_string())));
+        rows.push(observation(10, "latest"));
+        for (n, expected) in [
+            (8, [1, 2, 3, 4, 5, 6, 7, 8]),
+            (9, [1, 2, 3, 4, 5, 6, 7, 9]),
+            (10, [1, 2, 3, 4, 6, 7, 8, 10]),
+        ] {
+            let layout = version_layout(&games[..=n], &xs[..=n], &rows);
+            assert_eq!(
+                layout.markers.iter().map(|m| m.index).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        assert_eq!(
+            version_layout(&games, &xs, &rows)
+                .markers
+                .last()
+                .unwrap()
+                .label,
+            "latest"
+        );
+    }
 
     #[test]
     fn deltas_from_a_hundredth_up_show_two_decimals() {
@@ -1837,6 +2187,9 @@ mod owner_name_route_tests {
             leaderboard::create_game_result(
                 pool,
                 leaderboard::CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
+                    public_score_after: 0.001,
+                    public_sequence: 1,
                     leaderboard_game_id: lb_game.leaderboard_game_id,
                     leaderboard_entry_id: entry_id,
                     placement,
@@ -2290,6 +2643,12 @@ mod tombstone_route_tests {
 
 #[cfg(test)]
 mod column_route_tests {
+    use super::{BoostAction, boost_key, mint_consent_csrf};
+    use crate::models::session::SESSION_COOKIE_NAME;
+    use crate::routes::test_support::{
+        create_user_session, session_user_id, signed_session_cookie,
+    };
+
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -2305,6 +2664,264 @@ mod column_route_tests {
     };
     use crate::state::AppState;
 
+    #[sqlx::test(migrations = "../migrations")]
+    async fn future_entry_can_opt_out(pool: PgPool) -> cja::Result<()> {
+        let (board, id) = ranked_entry(&pool, 31322, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let (user,snake,season):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id,season_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let sid: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id")
+                .bind(user)
+                .fetch_one(&pool)
+                .await?;
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={}",
+            signed_session_cookie(&state, sid)
+        );
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()+interval '1 day',ends_at=NULL WHERE season_id=$1").bind(season).execute(&pool).await?;
+        let html = request(&state, &path, &cookie, None, StatusCode::OK).await;
+        assert!(!html.contains("value=\"manual\""));
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&form(&html, "disable_auto")),
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+        let token = mint_consent_csrf(
+            &boost_key(&state),
+            &BoostAction::Manual.message(sid, user, board, id),
+        );
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&format!("action=manual&csrf={token}")),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE leaderboard_seasons SET starts_at=now()-interval '1 day' WHERE season_id=$1",
+        )
+        .bind(season)
+        .execute(&pool)
+        .await?;
+        let game: Uuid = sqlx::query_scalar(
+            "INSERT INTO games(board_size,game_type) VALUES('11x11','Standard') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        for v in ["A", "B"] {
+            crate::models::battlesnake_version::record_battlesnake_version(
+                &pool,
+                snake,
+                game,
+                Some(v),
+            )
+            .await?;
+        }
+        let state = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(state.eligible && !state.auto);
+        assert_eq!((state.next, state.remaining), (None, 0));
+        Ok(())
+    }
+    async fn boost_snapshot(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT ROW(auto_rating_boost,last_rating_boost_at,boost_until_sequence,games_played,public_mu,public_sigma,public_score)::text FROM leaderboard_entries JOIN battlesnakes USING(battlesnake_id) ORDER BY leaderboard_entry_id").fetch_all(pool).await.unwrap()
+    }
+    async fn request(
+        state: &AppState,
+        path: &str,
+        cookie: &str,
+        body: Option<&str>,
+        expected: StatusCode,
+    ) -> String {
+        let before = boost_snapshot(&state.db).await;
+        let mut req = Request::builder().uri(path);
+        if !cookie.is_empty() {
+            req = req.header("cookie", cookie);
+        }
+        if body.is_some() {
+            req = req
+                .method("POST")
+                .header("content-type", "application/x-www-form-urlencoded");
+        }
+        let res = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router()
+            .oneshot(
+                req.body(Body::from(body.unwrap_or_default().to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        if expected == StatusCode::SEE_OTHER {
+            assert_eq!(
+                res.headers()["location"],
+                path.strip_suffix("/boost").unwrap()
+            );
+        } else {
+            assert_eq!(before, boost_snapshot(&state.db).await);
+        }
+        String::from_utf8(
+            to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+    fn form(html: &str, action: &str) -> String {
+        let token = html
+            .split_once(&format!("name=\"action\" value=\"{action}\""))
+            .unwrap()
+            .1
+            .split_once("name=\"csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        format!("action={action}&csrf={token}")
+    }
+    #[sqlx::test(migrations = "../migrations")]
+    async fn owner_boost_forms(pool: PgPool) -> cja::Result<()> {
+        use StatusCode as S;
+        let (board, id) = ranked_entry(&pool, 31320, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        let (user,snake):(Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let session = || {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+        };
+        let sid = session().await?;
+        let expired = session().await?;
+        sqlx::query("UPDATE sessions SET expires_at=now()-interval '1 hour' WHERE session_id=$1")
+            .bind(expired)
+            .execute(&pool)
+            .await?;
+        let admin = create_user_session(&pool, 31321, true).await;
+        let admin_id = session_user_id(&pool, admin).await;
+        let cookie = |s| format!("{SESSION_COOKIE_NAME}={}", signed_session_cookie(&state, s));
+        let owner = cookie(sid);
+        let signed = |s, u, b, a: BoostAction| {
+            format!(
+                "action={}&csrf={}",
+                a.name(),
+                mint_consent_csrf(&boost_key(&state), &a.message(s, u, b, id))
+            )
+        };
+        for (header, s, u) in [
+            (String::new(), sid, user),
+            (format!("{SESSION_COOKIE_NAME}=bad"), sid, user),
+            (cookie(expired), expired, user),
+            (cookie(admin), admin, admin_id),
+        ] {
+            let page = request(&state, &path, &header, None, S::OK).await;
+            assert!(!page.contains(&post));
+            for a in [
+                BoostAction::Manual,
+                BoostAction::EnableAuto,
+                BoostAction::DisableAuto,
+            ] {
+                request(
+                    &state,
+                    &post,
+                    &header,
+                    Some(&signed(s, u, board, a)),
+                    S::FORBIDDEN,
+                )
+                .await;
+            }
+        }
+        sqlx::query("UPDATE sessions SET flash_message='boost flash',flash_type='success' WHERE session_id=$1").bind(sid).execute(&pool).await?;
+        let html = request(&state, &path, &owner, None, S::OK).await;
+        assert!(html.contains("boost flash"));
+        assert!(html.contains(&format!(
+            "next {} rated games",
+            arena::rating_math::WINDOW_GAMES
+        )));
+        assert!(html.contains("Even an improved version"));
+        assert!(html.contains("do not affect current displayed scores"));
+        assert!(html.contains("Boost rating adaptation"));
+        assert!(!html.contains("next 50 rated games"));
+        assert!(!html.contains(&sid.to_string()));
+        assert!(
+            !request(&state, &path, &owner, None, S::OK)
+                .await
+                .contains("boost flash")
+        );
+        let manual = form(&html, "manual");
+        let disable = form(&html, "disable_auto");
+        assert!(!html.contains("value=\"enable_auto\""));
+        request(&state, &post, &owner, None, S::METHOD_NOT_ALLOWED).await;
+        for body in [
+            "",
+            "action=manual",
+            "action=manual&csrf=bad",
+            &manual.replace("manual", "disable_auto"),
+        ] {
+            request(&state, &post, &owner, Some(body), S::FORBIDDEN).await;
+        }
+        request(
+            &state,
+            &post,
+            &cookie(session().await?),
+            Some(&manual),
+            S::FORBIDDEN,
+        )
+        .await;
+        let wrong = Uuid::new_v4();
+        request(
+            &state,
+            &format!("/leaderboards/{wrong}/entries/{id}/boost"),
+            &owner,
+            Some(&signed(sid, user, wrong, BoostAction::Manual)),
+            S::NOT_FOUND,
+        )
+        .await;
+        request(&state, &post, &owner, Some(&disable), S::SEE_OTHER).await;
+        let off = request(&state, &path, &owner, None, S::OK).await;
+        assert!(!off.contains("value=\"disable_auto\""));
+        let enable = form(&off, "enable_auto");
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        let snapshot = boost_snapshot(&pool).await;
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        assert_eq!(snapshot, boost_snapshot(&pool).await);
+        let page = request(&state, &path, &owner, None, S::OK).await;
+        assert!(page.contains("Next boost available"));
+        assert!(page.contains("disabled>Boost rating adaptation"));
+        let status = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(!status.auto);
+        assert_eq!(status.remaining, arena::rating_math::WINDOW_GAMES);
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()-interval '2 days',ends_at=now()-interval '1 day' WHERE season_id=(SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1)").bind(id).execute(&pool).await?;
+        request(&state, &post, &owner, Some(&manual), S::CONFLICT).await;
+        request(&state, &post, &owner, Some(&enable), S::SEE_OTHER).await;
+        let after = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(after.auto);
+        assert_eq!(
+            (after.next, after.remaining),
+            (status.next, status.remaining)
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM battlesnake_versions WHERE battlesnake_id=$1"
+            )
+            .bind(snake)
+            .fetch_one(&pool)
+            .await?,
+            0
+        );
+        Ok(())
+    }
     /// GET `path` with the production scoring algorithms registered.
     async fn get(pool: &PgPool, path: &str) -> String {
         let mut state = AppState::test_from_pool(pool.clone());
@@ -2516,8 +3133,8 @@ mod column_route_tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn entry_page_embeds_trajectory_point_data(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30721, "Standard 11x11").await;
-        let season_id: Uuid = sqlx::query_scalar(
-            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        let (season_id, snake_id) = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT season_id, battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)
         .fetch_one(&pool)
@@ -2565,11 +3182,62 @@ mod column_route_tests {
             .unwrap();
         }
 
-        let body = get(
-            &pool,
-            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
-        )
-        .await;
+        let path = format!("/leaderboards/{leaderboard_id}/entries/{entry_id}");
+        let escaped = "v&lt;/title&gt;&lt;script&gt;&amp;";
+        for (day, label) in [(6, "v</title><script>&"), (4, "base&old"), (10, "future")] {
+            sqlx::query("INSERT INTO battlesnake_versions (battlesnake_version_id,battlesnake_id,version,first_seen_at)
+                         VALUES ($1,$2,$3,$4::timestamptz)")
+                .bind(Uuid::new_v4()).bind(snake_id).bind(label).bind(format!("2026-12-{day:02} 00:00:00+00"))
+                .execute(&pool).await.unwrap();
+            if day == 6 {
+                let body = get(&pool, &path).await;
+                assert!(body.contains(&format!(
+                    "Version <bdi>{escaped}</bdi> (first recorded Dec 6 00:00 UTC)"
+                )));
+                for absent in ["Version at start", "version-marker", "Version change"] {
+                    assert!(!body.contains(absent));
+                }
+            }
+        }
+
+        let body = get(&pool, &path).await;
+        let chart = body
+            .split_once(r#"class="rating-chart""#)
+            .unwrap()
+            .1
+            .split_once("</div>")
+            .unwrap()
+            .0;
+        assert!(chart.contains("Version at start <bdi>base&amp;old</bdi>"));
+        assert!(chart.contains("Version change"));
+        for absent in ["first recorded", "future", "v</title><script>"] {
+            assert!(!chart.contains(absent));
+        }
+        let marker = r#"<g class="version-marker""#;
+        assert_eq!(chart.matches(marker).count(), 1);
+        let group = chart
+            .split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</g>")
+            .unwrap()
+            .0;
+        let title = format!("Version {escaped} · Dec 7 12:00 UTC");
+        assert!(group.contains(r#"data-index="1""#));
+        assert!(group.contains(&format!(r#"aria-label="{title}"><title>{title}</title>"#)));
+        let x = chart
+            .split_once(r#"<polyline class="line" points=""#)
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split_once(',')
+            .unwrap()
+            .0;
+        assert!(group.contains(&format!(
+            r#"<line x1="{x}" x2="{x}" y1="10" y2="210"></line>"#
+        )));
         assert_eq!(
             body.matches(r#"id="rating-trajectory-data""#).count(),
             1,
@@ -2584,6 +3252,7 @@ mod column_route_tests {
             .nth(1)
             .and_then(|rest| rest.split("</script>").next())
             .expect("trajectory data block");
+        assert!(!json.contains(escaped) && !json.contains("base") && !json.contains("v</title>"));
         let data: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
         assert_eq!(data["windowDays"], serde_json::json!(7));
         assert_eq!(data["xs"], serde_json::json!([40.0, 324.6, 600.0]));
@@ -2985,5 +3654,86 @@ mod cosmetics_route_tests {
             .expect("alligator in catalog")
             .d;
         assert!(body.contains(head_d), "home ladder avatar missing");
+    }
+}
+
+#[cfg(test)]
+mod your_snakes_rail_tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use sqlx::PgPool;
+    use tower::ServiceExt as _;
+    use uuid::Uuid;
+
+    use crate::models::leaderboard;
+    use crate::routes::test_support::signed_session_cookie;
+    use crate::state::AppState;
+
+    /// The signed-in "Your Snakes" rail links each snake with an
+    /// active-season entry to that entry's page (rating trajectory).
+    #[sqlx::test(migrations = "../migrations")]
+    async fn your_snakes_rail_links_to_entry_page(pool: PgPool) {
+        let leaderboard_id: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username) VALUES ('rail-owner') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let battlesnake_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url)
+             VALUES ($1, 'Rail Snake', 'http://snake') RETURNING battlesnake_id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let entry_id = leaderboard::get_or_create_entry(&pool, leaderboard_id, battlesnake_id)
+            .await
+            .unwrap()
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+
+        let state = AppState::test_from_pool(pool.clone());
+        let session_id: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session_id)
+        );
+        let app = crate::routes::routes(state)
+            .expect("asset router")
+            .into_router();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/leaderboards/{leaderboard_id}"))
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+
+        let rail = &body[body.find("Your Snakes").expect("rail rendered")..];
+        let link = format!(
+            r#"<a class="mname" href="/leaderboards/{leaderboard_id}/entries/{entry_id}">Rail Snake</a>"#
+        );
+        assert!(rail.contains(&link), "rail snake not linked to its entry");
     }
 }

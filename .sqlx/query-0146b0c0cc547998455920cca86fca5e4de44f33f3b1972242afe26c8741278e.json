@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.battlesnake_id,b.user_id FROM battlesnakes b JOIN leaderboard_entries e USING(battlesnake_id) WHERE e.leaderboard_id=$1 AND e.leaderboard_entry_id=$2 FOR NO KEY UPDATE OF b",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0146b0c0cc547998455920cca86fca5e4de44f33f3b1972242afe26c8741278e"
+}

@@ -1,5 +1,6 @@
 pub mod api_token;
 pub mod battlesnake;
+pub mod battlesnake_version;
 pub mod claim_email_token;
 pub mod customization_unlock_code;
 pub mod discord_identity;
@@ -20,6 +21,7 @@ pub mod oauth;
 pub mod passkey;
 pub mod private_leaderboard;
 pub mod rate_limit;
+pub mod rating_boost;
 pub mod recovery;
 pub mod resume_state;
 pub mod saved_game;

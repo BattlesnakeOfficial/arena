@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT e.leaderboard_entry_id FROM leaderboard_entries e\n        LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)\n        GROUP BY e.leaderboard_entry_id\n        HAVING NOT (abs(e.public_score) < 'Infinity'::float8)\n            OR count(r.leaderboard_game_result_id)<>e.games_played\n            OR count(DISTINCT r.public_sequence)<>e.games_played\n            OR count(r.public_score_after)<>e.games_played\n            OR max(abs(r.public_score_after)) >= 'Infinity'::float8\n            OR min(r.public_sequence)<>1 OR max(r.public_sequence)<>e.games_played\n            OR abs(max(r.public_score_after) FILTER (WHERE r.public_sequence=e.games_played)-e.public_score)>1e-9\n        LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "df892e6bbc575a084d4fd5258478c5e5e5871140a455fcceba7f279f8a1c0a79"
+}

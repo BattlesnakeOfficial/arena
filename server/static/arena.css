@@ -261,6 +261,16 @@ main { flex: 1; width: 100%; }
   border-radius: 999px;
 }
 
+/* --- game history league filter pills (DEV-3074) --------------------- */
+.filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.filter-row a, .filter-row span.on {
+  font-size: 13px; font-weight: 600; color: var(--muted);
+  padding: 6px 12px;
+  border: 1px solid var(--hairline); border-radius: 999px;
+}
+.filter-row a:hover { color: var(--ink); border-color: var(--hairline-dark); }
+.filter-row span.on { color: var(--pink); border-color: var(--pink); }
+
 /* stat band */
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--hairline); }
 .stat { padding: 26px 28px 24px 0; }
@@ -398,10 +408,11 @@ html[data-app-theme="dark"] .snake-avatar:has(> .snake.dim) {
    (34px chip + 12px gap = 46px) so names wrap exactly as before: at 375px a
    48px avatar with the 12px gap cost the placement rows an extra line and
    broke owner logins mid-word. Same tightened-gap pattern as
-   .global-rankings on phones. */
+   .global-rankings on phones, including the home snake rows. */
 @media (max-width: 640px) {
   .snake-avatar { width: 40px; height: 13.333px; }
   .snake-cell:has(> .snake-avatar) { gap: 6px; }
+  .home .srow:has(> .snake-avatar) { gap: 6px; }
 }
 .snake-cell .name { font-weight: 600; letter-spacing: -.01em; }
 .snake-cell .name:hover { color: var(--pink); }
@@ -508,6 +519,7 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 /* rail: user snake rows + join form */
 .rail .mine { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .rail .mine .mname { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .mine a.mname:hover { color: var(--pink-deep); }
 .rail .mine form { display: inline; }
 .rail .mstats { font-family: var(--mono); font-size: 12px; color: var(--muted); margin: 4px 0 0 44px; }
 .rail .railp { font-size: 14px; color: var(--muted); margin-top: 10px; }
@@ -583,7 +595,12 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-chart-legend .swatch { display: inline-block; width: 16px; height: 2px; background: var(--pink); }
 .rating-chart-legend .swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
 .rating-chart .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.rating-chart .version-marker line { stroke: var(--ink); stroke-width: 1px; stroke-dasharray: 6 3; vector-effect: non-scaling-stroke; }
+.rating-chart-legend .version-tick { height: 14px; border-left: 1px dashed var(--ink); }
+.rating-chart-legend .version-caption, .version-caption bdi { min-width: 0; overflow-wrap: anywhere; }
+.trajectory-tip .tip-version { white-space: normal; overflow-wrap: anywhere; }
 .trajectory-tip {
+  box-sizing: border-box; max-width: 100%;
   position: absolute; z-index: 20; pointer-events: none; white-space: nowrap;
   background: var(--card); border: 1px solid var(--hairline-dark); border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 8px 10px;

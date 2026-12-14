@@ -274,7 +274,7 @@ struct Asset {
 fn catalog() -> Vec<Asset> {
     let mut out = Vec::new();
     for kind in [AssetKind::Head, AssetKind::Tail] {
-        let dir = fixture_path(&format!("catalog/{}", kind_dir(kind)));
+        let dir = catalog_dir(kind);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
             .map(|e| e.expect("dir entry").path())

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_games SET public_apply_order=nextval('public_rating_apply_seq') WHERE leaderboard_game_id=$1 AND public_apply_order IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cc70f34e317bd5df4bc88e59d01c8f8abc1d9f393b96cc19c88b1b5f43bbee32"
+}

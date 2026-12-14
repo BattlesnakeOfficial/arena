@@ -30,7 +30,7 @@ use crate::video::{
 
 /// Default window: the game's last 30 turns.
 pub(crate) const GAME_CLIP_DEFAULT_TURNS: i32 = 30;
-/// Window clamp: renders stay bounded (150 turns ≈ 1,342 frames ≈ 45 s).
+/// Window clamp: renders stay bounded (150 turns ≈ 1,297 frames ≈ 43.23 s).
 pub(crate) const GAME_CLIP_MAX_TURNS: i32 = 150;
 /// Bound on DROPPED attempts (MAX_RUNTIME expiry, process death) a
 /// pending row may accumulate: a stale pending row with no live job at
@@ -51,7 +51,7 @@ pub(crate) const GAME_CLIP_JOB_PRIORITY: i32 = -6;
 /// (DEV-2870 uses 600 s for ~300 frames).
 pub(crate) const GAME_CLIP_ATTEMPT_LEASE_SECS: f64 = 2400.0;
 /// CPU-time budget for one render (4× DEV-2870's 600 s: the 150-turn
-/// clamp is ~1,342 frames vs a clear video's ~300). CPU time, not wall:
+/// clamp is ~1,297 frames vs a clear video's ~300). CPU time, not wall:
 /// the render thread runs at nice 19 and starves under load by design.
 pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// Cache-invalidation version: bump to re-render (new rows, new object
@@ -63,7 +63,8 @@ pub(crate) const GAME_CLIP_MAX_RENDER_CPU_SECS: u64 = 2400;
 /// v6 adds cliffhanger end cards for unfinished windows (DEV-3106).
 /// v7 highlights live heads on game replay boards (DEV-3054).
 /// v8 adds live health meters to game replay rosters (DEV-3056).
-pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 8;
+/// v9 opens on the board and adds square replay context (DEV-3117).
+pub(crate) const GAME_CLIP_RENDER_VERSION: i32 = 9;
 
 /// The columns every game_clips lookup returns (the API status JSON
 /// derives from this shape).
@@ -177,7 +178,7 @@ pub(crate) fn game_clip_object_path(
 /// this game: DB `MAX(turn_number)` (`frame_data IS NOT NULL`), or the
 /// archived object's last frame's `Turn` (pruned native games, imported
 /// Play stubs). `None` = nothing to clip.
-async fn game_last_turn(state: &AppState, record: &GameRow) -> cja::Result<Option<i32>> {
+pub(crate) async fn game_last_turn(state: &AppState, record: &GameRow) -> cja::Result<Option<i32>> {
     if crate::routes::game::api::serves_from_archive(record) {
         let archived = match crate::routes::game::api::load_archive_for_row(state, record).await {
             Ok(archived) => archived,
@@ -1024,13 +1025,16 @@ async fn render_and_store(
 }
 
 /// The frame plan the game pipeline renders with: `game()` in
-/// production, `short()` under cfg(test) (the DEV-2870 test-cost
-/// pattern — pipeline tests must not pay for a 1,342-frame 1080p
+/// production, `short_game()` under cfg(test) (the DEV-2870 test-cost
+/// pattern — pipeline tests must not pay for a 1,297-frame 1080p
 /// encode; video.rs's own unit tests exercise the game plan).
 fn game_clip_frame_plan() -> FramePlan {
-    if cfg!(test) {
-        FramePlan::short()
-    } else {
+    #[cfg(test)]
+    {
+        FramePlan::short_game()
+    }
+    #[cfg(not(test))]
+    {
         FramePlan::game()
     }
 }
@@ -2068,14 +2072,14 @@ mod tests {
         assert_eq!(fallback[3].death.as_ref().map(|d| d.turn), Some(5));
     }
 
-    /// The cache-invalidation pin: v8 = DEV-3056. Any later
+    /// The cache-invalidation pin: v9 = DEV-3117. Any later
     /// render-affecting change (including a geometry fast-follow)
     /// bumps the const AND this pin together — the cache key is
     /// (game, window, variant, render_version), so old rows keep
     /// serving old bytes.
     #[test]
-    fn game_clip_render_version_is_8() {
-        assert_eq!(GAME_CLIP_RENDER_VERSION, 8);
+    fn game_clip_render_version_is_9() {
+        assert_eq!(GAME_CLIP_RENDER_VERSION, 9);
     }
 
     // ---- B2: request creates a row and enqueues a job ----
@@ -2952,10 +2956,10 @@ mod tests {
         );
         let bytes = store.get(&path).await.unwrap().expect("stored object");
         let parsed = crate::video::parse_mp4(&bytes);
-        // The short plan under cfg(test): 3 + 3 + 5 + 18*2 = 44.
+        // The short plan under cfg(test): 3 + 5 + 18*2 = 44.
         assert_eq!(
             parsed.tracks[0].sample_count,
-            crate::video::FramePlan::short().total_frames(19)
+            game_clip_frame_plan().total_frames(19)
         );
     }
 
@@ -3311,7 +3315,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(timeline.eliminations).unwrap(),
             serde_json::json!([
-                {"snake_name":"Frame Snake 4","turn":7,"cause":"snake-on-snake","t_s":0.167}
+                {"snake_name":"Frame Snake 4","turn":7,"cause":"snake-on-snake","t_s":0.067}
             ])
         );
     }

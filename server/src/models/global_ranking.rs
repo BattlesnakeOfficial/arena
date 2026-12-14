@@ -545,10 +545,26 @@ mod tests {
         let (_, first_entry) = entry(&pool, first, board_id, 10.0, 10).await?;
         let (_, second_entry) = entry(&pool, second, board_id, 10.0, 10).await?;
         let mut tx = pool.begin().await?;
-        super::super::leaderboard::update_rating(&mut *tx, first_entry, 30.0, 5.0, 15.0, true)
-            .await?;
-        super::super::leaderboard::update_rating(&mut *tx, second_entry, 27.0, 5.0, 12.0, false)
-            .await?;
+        super::super::leaderboard::update_rating(
+            &mut *tx,
+            first_entry,
+            30.0,
+            5.0,
+            15.0,
+            true,
+            (30., 5.),
+        )
+        .await?;
+        super::super::leaderboard::update_rating(
+            &mut *tx,
+            second_entry,
+            27.0,
+            5.0,
+            12.0,
+            false,
+            (27., 5.),
+        )
+        .await?;
         // The public global score is the smoothed one; the raw write-through
         // alone does not move it, so carry the change on as the pipeline does.
         for (entry_id, score) in [(first_entry, 15.0_f64), (second_entry, 12.0_f64)] {

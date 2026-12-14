@@ -27,6 +27,10 @@ pub const ARENA_PUBLIC_BASE_URL: &str = "https://arena.battlesnake.com";
 /// Default hosts routed to the legacy-engine read API
 /// ([`AppConfig::engine_api_hosts`]).
 pub const DEFAULT_ENGINE_API_HOSTS: &[&str] = &["engine.battlesnake.com"];
+pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &["exporter.battlesnake.com"];
+pub const DEFAULT_MEDIA_HOSTS: &[&str] = &["media.battlesnake.com"];
+const DEFAULT_MEDIA_BUCKET_ORIGIN: &str = "https://storage.googleapis.com/tf-media";
+const DEFAULT_MEDIA_SEND_IDLE_SECS: u64 = 30;
 
 /// Default hosts answered by the play.battlesnake.com redirect router
 /// ([`AppConfig::play_redirect_hosts`]).
@@ -249,10 +253,18 @@ pub struct AppConfig {
     /// Host values routed to the legacy-engine read API (env `ENGINE_API_HOSTS`,
     /// comma-separated; unset/empty = default; set `disabled.invalid` to disable).
     pub engine_api_hosts: Vec<String>,
+    /// EXPORTER_HOSTS unset or "" selects the default, " , " disables dispatch,
+    /// and disabled.invalid replaces the public host.
+    pub exporter_hosts: Vec<String>,
     /// Host values whose requests are redirected from old play.battlesnake.com
     /// paths to this site (env `PLAY_REDIRECT_HOSTS`, same format and kill
     /// switch as `ENGINE_API_HOSTS`). Never contains `base_url`'s host.
     pub play_redirect_hosts: Vec<String>,
+    /// Unset or empty `MEDIA_HOSTS` uses `DEFAULT_MEDIA_HOSTS`. " , " disables it,
+    /// and "disabled.invalid" replaces the default host.
+    pub media_hosts: Vec<String>,
+    pub media_bucket_origin: String,
+    pub media_send_idle_secs: u64,
 
     // Optional services
     pub gcs_bucket: Option<String>,
@@ -312,6 +324,9 @@ pub struct AppConfig {
     /// retains for serving archived games. Env `ARCHIVE_CACHE_MAX_BYTES`;
     /// 0 disables caching.
     pub archive_cache_max_bytes: usize,
+    pub exporter_render_concurrency: usize,
+    pub exporter_render_queue: usize,
+    pub exporter_cache_ttl_secs: u64,
     pub gcp_logging: bool,
     pub gcp_project_id: Option<String>,
     /// `ARENA_STDOUT_LOG`: extra `EnvFilter` directives for the JSON stdout
@@ -480,7 +495,21 @@ impl AppConfig {
             parse_play_redirect_hosts(std::env::var("PLAY_REDIRECT_HOSTS").ok());
         check_play_redirect_hosts(&base_url, &play_redirect_hosts)?;
 
+        let exporter_render_concurrency = parse_env("EXPORTER_RENDER_CONCURRENCY", 4usize);
+        let exporter_render_queue = parse_env("EXPORTER_RENDER_QUEUE", 40usize);
+        let exporter_cache_ttl_secs = parse_env("EXPORTER_CACHE_TTL_SECS", 604800u64);
+        if exporter_render_concurrency == 0
+            || exporter_cache_ttl_secs == 0
+            || exporter_render_concurrency
+                .checked_add(exporter_render_queue)
+                .is_none_or(|n| n > tokio::sync::Semaphore::MAX_PERMITS)
+        {
+            return Err(cja::color_eyre::eyre::eyre!("Invalid exporter limits"));
+        }
         Ok(Self {
+            exporter_render_concurrency,
+            exporter_render_queue,
+            exporter_cache_ttl_secs,
             database_url,
             pg_max_connections: parse_env("ARENA_PG_MAX_CONNECTIONS", 5),
             play_grant_reconcile_interval_secs: parse_env(
@@ -491,7 +520,15 @@ impl AppConfig {
             play_shutdown_notices_enabled: parse_env("PLAY_SHUTDOWN_NOTICES_ENABLED", false),
             base_url,
             engine_api_hosts: engine_api_hosts_from_env(),
+            exporter_hosts: parse_hosts(
+                std::env::var("EXPORTER_HOSTS").ok(),
+                DEFAULT_EXPORTER_HOSTS,
+            ),
             play_redirect_hosts,
+            media_hosts: parse_hosts(std::env::var("MEDIA_HOSTS").ok(), DEFAULT_MEDIA_HOSTS),
+            media_bucket_origin: std::env::var("MEDIA_BUCKET_ORIGIN")
+                .unwrap_or_else(|_| DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned()),
+            media_send_idle_secs: parse_env("MEDIA_SEND_IDLE_SECS", DEFAULT_MEDIA_SEND_IDLE_SECS),
 
             gcs_bucket: optional_env("GCS_BUCKET"),
             github: github_config_from_env(),
@@ -561,10 +598,14 @@ impl AppConfig {
             play_grant_reconcile_interval_secs: 3600,
             play_shutdown_notices_enabled: false,
             base_url: LOCAL_BASE_URL.to_string(),
+            exporter_hosts: parse_hosts(None, DEFAULT_EXPORTER_HOSTS),
             engine_api_hosts: DEFAULT_ENGINE_API_HOSTS
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
+            media_hosts: parse_hosts(None, DEFAULT_MEDIA_HOSTS),
+            media_bucket_origin: DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned(),
+            media_send_idle_secs: DEFAULT_MEDIA_SEND_IDLE_SECS,
             play_redirect_hosts: DEFAULT_PLAY_REDIRECT_HOSTS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -587,6 +628,9 @@ impl AppConfig {
             signup_global_max_per_hour: 600,
             home_feed_cache_secs: 0,
             stats_cache_secs: 0,
+            exporter_render_concurrency: 4,
+            exporter_render_queue: 40,
+            exporter_cache_ttl_secs: 604800,
             archive_cache_max_bytes: crate::archive::DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
             tokio_worker_multiplier: 2,
             gcp_logging: false,
@@ -833,6 +877,39 @@ mod tests {
     }
 
     #[test]
+    fn exporter_defaults() {
+        let config = AppConfig::test_default();
+        assert_eq!(
+            (
+                config.exporter_render_concurrency,
+                config.exporter_render_queue,
+                config.exporter_cache_ttl_secs
+            ),
+            (4, 40, 604800)
+        );
+        assert_eq!(
+            DEFAULT_EXPORTER_HOSTS,
+            [["exporter", "battlesnake", "com"].join(".")]
+        );
+        for raw in [None, Some("")] {
+            assert_eq!(
+                parse_hosts(raw.map(String::from), DEFAULT_EXPORTER_HOSTS),
+                DEFAULT_EXPORTER_HOSTS
+            );
+        }
+        for raw in [",", " , ", " "] {
+            assert!(parse_hosts(Some(raw.into()), DEFAULT_EXPORTER_HOSTS).is_empty());
+        }
+        for raw in ["disabled.invalid", " A , b "] {
+            assert_eq!(
+                parse_hosts(Some(raw.into()), DEFAULT_EXPORTER_HOSTS),
+                raw.split(',')
+                    .map(|v| v.trim().to_lowercase())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    #[test]
     fn parse_engine_api_hosts_semantics() {
         let default = vec!["engine.battlesnake.com".to_string()];
         // Unset or empty → the default list.
@@ -860,6 +937,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn media_hosts() {
+        let parse = |raw: Option<&str>| parse_hosts(raw.map(str::to_owned), DEFAULT_MEDIA_HOSTS);
+        assert_eq!(parse(None), [["media", "battlesnake", "com"].join(".")]);
+        assert_eq!(parse(Some("")), parse(None));
+        assert!(parse(Some(" , ")).is_empty());
+        assert_eq!(parse(Some("disabled.invalid")), ["disabled.invalid"]);
+        assert_eq!(parse(Some(" A.COM , B.com ")), ["a.com", "b.com"]);
+        let config = AppConfig::test_default();
+        assert_eq!(config.media_hosts, parse(None));
+        assert_eq!(config.media_send_idle_secs, 30);
+        assert_eq!(
+            config.media_bucket_origin,
+            "https://storage.googleapis.com/tf-media"
+        );
+    }
     #[test]
     fn parse_play_redirect_hosts_semantics() {
         let default = vec!["play.battlesnake.com".to_string()];

@@ -78,3 +78,99 @@ jobs:
           path: ${{ runner.temp }}/evidence
           if-no-files-found: error
       - run: echo "[Clip evidence](${{ steps.evidence.outputs.artifact-url }})" >> "$GITHUB_STEP_SUMMARY"
+  exporter-measurements:
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_INCREMENTAL: '0'
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+    runs-on: ubicloud-standard-8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: arena_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install sqlx-cli
+        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+
+      - name: Run migrations
+        run: sqlx migrate run
+
+      - name: Measure cold GIF exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq time
+          out="$RUNNER_TEMP/exporter-measurements"
+          mkdir -p "$out"
+          echo "$HEAD_SHA" > "$out/commit"
+          lscpu > "$out/cpu"
+          cargo test -p arena --bin arena --release --no-run --message-format=json > "$RUNNER_TEMP/export-build.json"
+          jq -er 'select(.reason=="compiler-artifact" and .target.name=="arena" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/export-build.json" > "$out/bin"
+          test "$(wc -l < "$out/bin")" -eq 1
+          bin=$(realpath "$(cat "$out/bin")")
+          cd server
+          "$bin" --list --ignored > "$out/list"
+          for game in native play; do
+            grep "::measure_export_${game}: test$" "$out/list" | sed 's/: test$//' > "$out/$game"
+            test "$(wc -l < "$out/$game")" -eq 1
+            name=$(cat "$out/$game")
+            for trial in 1 2 3; do
+              for renders in 0 1; do
+                unset EXPORT_SEED_ONLY
+                if [[ $renders == 0 ]]; then export EXPORT_SEED_ONLY=1; fi
+                log="$out/$game-$trial-$renders"
+                echo "EXPORT_SEED_ONLY=${EXPORT_SEED_ONLY-unset} /usr/bin/time -v $bin $name --exact --ignored --nocapture --test-threads=1" >> "$out/commands"
+                /usr/bin/time -v "$bin" "$name" --exact --ignored --nocapture --test-threads=1 > "$log.stdout" 2> "$log.stderr"
+                grep -F 'test result: ok. 1 passed' "$log.stdout"
+                grep -F "measurement renders=$renders" "$log.stdout"
+              done
+            done
+          done
+          cd "$out"
+          python3 - <<'PY' | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+          import pathlib, re, statistics
+          for game in ["native", "play"]:
+              seconds, elapsed, peaks, seeds, sizes = [], [], [], [], []
+              for i in range(1, 4):
+                  def field(mode, stream, pattern):
+                      return re.search(pattern, pathlib.Path(f"{game}-{i}-{mode}.{stream}").read_text())[1]
+                  peaks.append(int(field(1, "stderr", r"Maximum resident set size .*: (\d+)")))
+                  seeds.append(int(field(0, "stderr", r"Maximum resident set size .*: (\d+)")))
+                  seconds.append(int(field(1, "stdout", r"render_us=(\d+)"))/1e6)
+                  elapsed.append(float(field(1, "stdout", r"elapsed_s=([\d.]+)")))
+                  sizes.append(int(field(1, "stdout", r"bytes=(\d+)")))
+              t = statistics.median(seconds)
+              daily = 5893*t
+              extra = max(p-s for p,s in zip(peaks,seeds))
+              print(f"### {game} before cache hits")
+              print(f"Median render {t:.6f}s, median request {statistics.median(elapsed):.6f}s, bytes {sizes}.")
+              print(f"Peak RSS {max(peaks)} KiB, seed RSS {seeds} KiB, max paired difference {extra} KiB. Four workers ~{4*extra} KiB incremental. Separate process peaks are approximate.")
+              print(f"5893 × {t:.6f} = {daily:.2f} worker-seconds/day, /3600 = {daily/3600:.3f} worker-hours, /86400 = {daily/86400:.4f} workers of 4.")
+          print("1004² × 4 × 500 = 2,016,032,000 cumulative RGBA bytes before quantization. Four long games can occupy all slots after disconnect. Profile large boards before choosing a pixel-turn budget.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exporter-measurements-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/exporter-measurements
+          if-no-files-found: error

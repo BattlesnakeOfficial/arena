@@ -1,0 +1,1 @@
+Invalid dimensions: "bad" not of the format <WIDTH>x<HEIGHT>.

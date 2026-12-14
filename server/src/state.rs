@@ -15,6 +15,7 @@ pub struct AppState {
     /// All resolved configuration, read once at boot. Deep code reads
     /// settings from here instead of reaching for `std::env`.
     pub config: Arc<AppConfig>,
+    pub(crate) exports: Arc<crate::routes::ExportPool>,
     pub idle_poll_gate: IdlePollGate,
     pub db: sqlx::Pool<sqlx::Postgres>,
     pub cookie_key: cja::server::cookies::CookieKey,
@@ -314,6 +315,10 @@ impl AppState {
             idle_poll_gate: IdlePollGate::new(
                 NonZeroUsize::new(config.job.idle_pollers).unwrap_or(NonZeroUsize::MIN),
             ),
+            exports: Arc::new(crate::routes::ExportPool::new(
+                config.exporter_render_concurrency,
+                config.exporter_render_queue,
+            )),
             config: Arc::new(config),
             db: pool,
             cookie_key,
@@ -357,6 +362,10 @@ impl AppState {
         );
         Self {
             idle_poll_gate: IdlePollGate::new(NonZeroUsize::MIN),
+            exports: Arc::new(crate::routes::ExportPool::new(
+                config.exporter_render_concurrency,
+                config.exporter_render_queue,
+            )),
             config: Arc::new(config),
             db,
             cookie_key: cja::server::cookies::CookieKey::from_env_or_generate()

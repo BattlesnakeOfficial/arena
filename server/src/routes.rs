@@ -17,7 +17,6 @@ use crate::{
         page_factory::PageFactory,
         snake_board::{Direction, snake_geometry},
     },
-    customizations::chip_color,
     errors::ServerResult,
     models::{
         battlesnake as battlesnake_model,
@@ -58,6 +57,10 @@ mod discord_auth_tests;
 pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod exporter_host;
+pub(crate) use exporter_host::pool::ExportPool;
+#[cfg(test)]
+mod exporter_host_tests;
 pub mod game;
 pub mod github_auth;
 #[cfg(test)]
@@ -68,6 +71,7 @@ pub mod leaderboard;
 pub mod login;
 #[cfg(test)]
 mod login_tests;
+mod media_host;
 #[cfg(test)]
 mod moment_leak_tests;
 #[cfg(test)]
@@ -82,6 +86,11 @@ pub mod passkey_auth;
 #[cfg(test)]
 mod passkey_auth_tests;
 pub mod play_host;
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct FixedNow(pub chrono::DateTime<chrono::Utc>);
+#[cfg(test)]
+mod media_host_tests;
 #[cfg(test)]
 mod play_host_tests;
 pub mod play_links;
@@ -190,6 +199,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/entries/{battlesnake_id}",
             delete(api::leaderboards::delete_entry),
         )
+        // An entry's rating trajectory (DEV-3073): the entry page chart's
+        // data, keyed by battlesnake_id like the DELETE above.
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
+            get(api::leaderboards::get_entry_ratings),
+        )
         .layer(cors.clone());
     // API-ROUTES-END
 
@@ -209,6 +224,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/media/customizations/{kind}/{file}",
             get(og::customization_art),
+        )
+        .route(
+            "/games/{id}/gif",
+            get(exporter_host::game::serve)
+                .layer(axum::middleware::from_fn(exporter_host::head_aware)),
+        )
+        .route(
+            "/media/avatars/{*params}",
+            get(exporter_host::art).layer(axum::middleware::from_fn(exporter_host::head_aware)),
         )
         .route("/og/games/{file}", get(og::game_card))
         .route("/og/battlesnakes/{file}", get(og::snake_card))
@@ -620,6 +644,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/entries/{entry_id}",
             get(leaderboard::show_leaderboard_entry),
         )
+        .route(
+            "/leaderboards/{id}/entries/{entry_id}/boost",
+            post(leaderboard::rating_boost),
+        )
         // Tournament routes
         .route("/tournaments", get(tournament::list_tournaments))
         .route(
@@ -771,6 +799,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         let engine = engine_host::engine_router(app_state.clone(), cors);
         app = app.host(engine_hosts, engine);
     }
+    let hosts = app_state.config.exporter_hosts.clone();
+    if !hosts.is_empty() {
+        app = app.host(hosts, exporter_host::exporter_router(app_state.clone()));
+    }
 
     // Play hosts (default play.battlesnake.com) get redirects from old play
     // URLs to this site, and nothing else: no pages, no sessions. Same
@@ -778,6 +810,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let play_hosts = app_state.config.play_redirect_hosts.clone();
     if !play_hosts.is_empty() {
         app = app.host(play_hosts, play_host::play_router(app_state.clone()));
+    }
+    let media_hosts = app_state.config.media_hosts.clone();
+    if !media_hosts.is_empty() {
+        app = app.host(media_hosts, media_host::media_router(&app_state.config)?);
     }
     Ok(app)
 }
@@ -992,6 +1028,8 @@ async fn root_page(
         Vec::new()
     };
 
+    let now = chrono::Utc::now();
+    let registry = crate::customizations::challenges::production_registry();
     Ok(page_factory.create_page(
         "Home".to_string(),
         Box::new(html! {
@@ -1030,7 +1068,9 @@ async fn root_page(
                             div class="rows" {
                                 @for snake in &user_snakes {
                                     a class="srow" href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} {
-                                        span class="chip" style={"background:"(chip_color(&snake.color))} {}
+                                        (crate::components::snake_avatar::snake_avatar(
+                                            &snake.head, &snake.tail, &snake.color, registry, now,
+                                        ))
                                         span class="sname" { (snake.name) }
                                         @if snake.retired_at.is_some() {
                                             span class="badge retired" { "Retired" }
@@ -1158,7 +1198,7 @@ const HERO_CREAM: &str = "#F4EFEA";
 /// The heads and tails are the real catalog art — `smile`/`curled` for the
 /// pink snake, `fang`/`sharp` for the cream one, as on the default OG card —
 /// drawn as inline SVG from the embedded shape table (`og::board::shape`), so
-/// nothing requests media.battlesnake.com. Each art cell keeps the plain dark
+/// no external image request is needed. Each art cell keeps the plain dark
 /// `.cell` background: it shows through the art's cut-out eyes and teeth.
 fn home_board() -> Markup {
     const N: usize = 11;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE battlesnakes SET last_rating_boost_at=$2 WHERE battlesnake_id=$1 AND (NOT $3 OR auto_rating_boost) AND (last_rating_boost_at IS NULL OR last_rating_boost_at <= $2::timestamptz - interval '24 hours') RETURNING battlesnake_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b84e790e2bb09436f823a58bf1352eebbcff3012002ea074dd971ba77cac267b"
+}

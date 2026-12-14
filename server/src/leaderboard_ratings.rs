@@ -158,6 +158,9 @@ pub async fn update_ratings(app_state: &AppState, leaderboard_game_id: Uuid) -> 
         return Ok(());
     }
 
+    // Shared seats now serialize application order. Disjoint games commute.
+    sqlx::query!("UPDATE leaderboard_games SET public_apply_order=nextval('public_rating_apply_seq') WHERE leaderboard_game_id=$1 AND public_apply_order IS NULL",leaderboard_game_id).execute(&mut *tx).await?;
+
     // Build a GameResultEvent for the scoring algorithms
     let event = GameResultEvent {
         leaderboard_game_id,
@@ -166,6 +169,9 @@ pub async fn update_ratings(app_state: &AppState, leaderboard_game_id: Uuid) -> 
         results: entries_with_placements
             .iter()
             .map(|(entry, placement, game_battlesnake_id)| GameResultEntry {
+                public_mu: entry.public_mu,
+                public_sigma: entry.public_sigma,
+                games_played: entry.games_played,
                 leaderboard_entry_id: entry.leaderboard_entry_id,
                 battlesnake_id: entry.battlesnake_id,
                 placement: *placement,
@@ -213,7 +219,7 @@ pub async fn update_ratings(app_state: &AppState, leaderboard_game_id: Uuid) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::game::{self, CreateGame, GameBoardSize, GameType};
     use crate::scoring::{
@@ -223,7 +229,7 @@ mod tests {
     use sqlx::PgPool;
     use std::time::Duration;
 
-    async fn create_user(pool: &PgPool, github_id: i64) -> cja::Result<Uuid> {
+    pub(crate) async fn create_user(pool: &PgPool, github_id: i64) -> cja::Result<Uuid> {
         let row = sqlx::query!(
             "INSERT INTO users (username)
              VALUES ($1)
@@ -235,7 +241,11 @@ mod tests {
         Ok(row.user_id)
     }
 
-    async fn create_snake(pool: &PgPool, user_id: Uuid, name: &str) -> cja::Result<Uuid> {
+    pub(crate) async fn create_snake(
+        pool: &PgPool,
+        user_id: Uuid,
+        name: &str,
+    ) -> cja::Result<Uuid> {
         let id = sqlx::query_scalar!(
             "INSERT INTO battlesnakes (user_id, name, url)
              VALUES ($1, $2, 'http://example.com/snake')
@@ -249,7 +259,7 @@ mod tests {
     }
 
     /// A leaderboard game the given entries finished in the given places.
-    async fn finished_game(
+    pub(crate) async fn finished_game(
         pool: &PgPool,
         leaderboard_id: Uuid,
         placements: &[(Uuid, i32)],
@@ -263,7 +273,7 @@ mod tests {
     /// A leaderboard game the given entries finished in the given places,
     /// with an explicit leaderboard_game_id (the repair migration is keyed
     /// to one specific prod game id).
-    async fn finished_game_with_lb_game_id(
+    pub(crate) async fn finished_game_with_lb_game_id(
         pool: &PgPool,
         leaderboard_id: Uuid,
         leaderboard_game_id: Uuid,
@@ -301,11 +311,12 @@ mod tests {
     }
 
     /// Wait until `n` sessions in this test's database are blocked on a lock.
-    async fn wait_for_lock_waiters(pool: &PgPool, n: i64) -> cja::Result<()> {
+    pub(crate) async fn wait_for_lock_waiters(pool: &PgPool, n: i64) -> cja::Result<()> {
         for _ in 0..500 {
-            let waiting = sqlx::query_scalar!(
+            let waiting: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*) AS "count!" FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = 'Lock'"#
+                   WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND query ILIKE '%leaderboard_%FOR UPDATE%'"#,
             )
             .fetch_one(pool)
             .await?;
@@ -344,6 +355,12 @@ mod tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
 
+        sqlx::query(
+            "UPDATE leaderboard_entries SET boost_until_sequence=1 WHERE leaderboard_entry_id=$1",
+        )
+        .bind(a)
+        .execute(&pool)
+        .await?;
         let a_won = finished_game(&pool, leaderboard_id, &[(a, 1), (b, 2)]).await?;
         let b_won = finished_game(&pool, leaderboard_id, &[(b, 1), (a, 2)]).await?;
         let mut state = AppState::test_from_pool(pool.clone());
@@ -373,6 +390,8 @@ mod tests {
         .await?;
         first??;
         second??;
+        let applied:Vec<(i64,f64)>=sqlx::query_as("SELECT public_sequence,public_tau FROM leaderboard_game_results JOIN leaderboard_games USING(leaderboard_game_id) WHERE leaderboard_entry_id=$1 ORDER BY public_apply_order").bind(a).fetch_all(&pool).await?;
+        assert_eq!(applied, vec![(1, arena::rating_math::PEAK_TAU), (2, 0.01)]);
 
         assert_eq!(
             leaderboard::count_game_results_for_entry(&pool, a).await?,
@@ -415,6 +434,10 @@ mod tests {
 
         let lb_game = finished_game(&pool, leaderboard_id, &[(a, 1), (b, 2)]).await?;
 
+        sqlx::query("UPDATE game_battlesnakes SET food_eaten = CASE WHEN leaderboard_entry_id=$1 THEN 2 ELSE 3 END
+                     WHERE game_id=(SELECT game_id FROM leaderboard_games WHERE leaderboard_game_id=$2)")
+            .bind(a).bind(lb_game).execute(&pool).await?;
+
         let mut state = AppState::test_from_pool(pool.clone());
         let mut scoring = ScoringRegistry::new();
         scoring.register(Box::new(WengLinScoring));
@@ -443,6 +466,27 @@ mod tests {
         first??;
         second??;
 
+        let expected =
+            crate::scoring::weng_lin::rate_game(&[(25., 8.333, 1, 0.01), (25., 8.333, 2, 0.01)]);
+        for (id, rating) in [a, b].into_iter().zip(expected) {
+            let actual:(f64,f64,i64,f64)=sqlx::query_as("SELECT public_mu,public_sigma,public_sequence,public_score_after FROM leaderboard_entries JOIN leaderboard_game_results USING(leaderboard_entry_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+            assert_eq!(
+                actual,
+                (
+                    rating.rating,
+                    rating.uncertainty,
+                    1,
+                    rating.rating - 3. * rating.uncertainty
+                )
+            );
+        }
+        for (entry, expected) in [(a, 2_i32), (b, 3)] {
+            let (score,food):(i64,i32)=sqlx::query_as(
+                "SELECT food_score,food_eaten FROM food_eaten_stats JOIN leaderboard_game_results USING (leaderboard_entry_id)
+                 WHERE leaderboard_entry_id=$1 AND leaderboard_game_id=$2")
+                .bind(entry).bind(lb_game).fetch_one(&pool).await?;
+            assert_eq!((score, food), (i64::from(expected), expected));
+        }
         // One application: exactly one result row per snake...
         for id in [a, b] {
             assert_eq!(
@@ -547,6 +591,97 @@ mod tests {
         .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(wins[&a], (1, 1));
         assert_eq!(wins[&b], (0, 0));
+        Ok(())
+    }
+
+    async fn rating_state(pool: &PgPool) -> cja::Result<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT ROW(e.*,r.*)::text FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING(leaderboard_entry_id) ORDER BY e.leaderboard_entry_id,r.leaderboard_game_result_id").fetch_all(pool).await?)
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn pipeline_dual_writes_once_per_game(pool: PgPool) -> cja::Result<()> {
+        let user_id = create_user(&pool, 30200).await?;
+        let snake_a = create_snake(&pool, user_id, "smoothed-a").await?;
+        let snake_b = create_snake(&pool, user_id, "smoothed-b").await?;
+        let leaderboard_id = sqlx::query_scalar!(
+            "INSERT INTO leaderboards (name) VALUES ($1) RETURNING leaderboard_id",
+            "Smoothed Board",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let mut scoring = ScoringRegistry::new();
+        scoring.register(Box::new(WengLinScoring));
+        scoring.register(Box::new(WinRateScoring));
+        scoring.register(Box::new(FoodEatenScoring));
+        state.scoring = std::sync::Arc::new(scoring);
+        let a = leaderboard::get_or_create_entry(&pool, leaderboard_id, snake_a)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+        let b = leaderboard::get_or_create_entry(&pool, leaderboard_id, snake_b)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+
+        let mut entries = vec![
+            (leaderboard::get_entry_by_id(&pool, a).await?.unwrap(), 1),
+            (leaderboard::get_entry_by_id(&pool, b).await?.unwrap(), 2),
+        ];
+        for round in 1..=3 {
+            let end = if round == 3 { 3_i64 } else { 1 };
+            sqlx::query("UPDATE leaderboard_entries SET boost_until_sequence=$2 WHERE leaderboard_entry_id=$1").bind(a).bind(end).execute(&pool).await?;
+            let control =
+                crate::scoring::weng_lin::calculate_rating_updates(&entries, &Default::default());
+            let expected = crate::scoring::weng_lin::calculate_rating_updates(
+                &entries,
+                &std::collections::HashMap::from([(a, end)]),
+            );
+            let game = finished_game(
+                &pool,
+                leaderboard_id,
+                &[(a, entries[0].1), (b, entries[1].1)],
+            )
+            .await?;
+            update_ratings(&state, game).await?;
+            for ((entry, rank), update) in entries.iter_mut().zip(expected) {
+                let id = entry.leaderboard_entry_id;
+                *entry = leaderboard::get_entry_by_id(&pool, id).await?.unwrap();
+                assert_eq!(entry.games_played, round);
+                let live = control
+                    .iter()
+                    .find(|u| u.leaderboard_entry_id == id)
+                    .unwrap();
+                assert_eq!((entry.mu, entry.sigma), (live.new_mu, live.new_sigma));
+                let tau:f64=sqlx::query_scalar("SELECT public_tau FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(&pool).await?;
+                assert_eq!(
+                    tau,
+                    if id == a && round != 2 {
+                        arena::rating_math::PEAK_TAU
+                    } else {
+                        0.01
+                    }
+                );
+                assert_eq!((entry.mu, entry.sigma), (update.new_mu, update.new_sigma));
+                assert_eq!(
+                    (entry.public_mu, entry.public_sigma),
+                    (update.new_public_mu, update.new_public_sigma)
+                );
+                let snapshot:(i64,f64)=sqlx::query_as("SELECT public_sequence, public_score_after FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(&pool).await?;
+                assert_eq!(
+                    snapshot,
+                    (
+                        i64::from(round),
+                        update.new_public_mu - 3. * update.new_public_sigma
+                    )
+                );
+                *rank = 3 - *rank;
+            }
+            let before = rating_state(&pool).await?;
+            assert_eq!(before.len(), 2 * round as usize);
+            update_ratings(&state, game).await?;
+            assert_eq!(before, rating_state(&pool).await?);
+        }
         Ok(())
     }
 
@@ -755,9 +890,11 @@ mod tests {
         let mut scoring = ScoringRegistry::new();
         scoring.register(Box::new(WengLinScoring));
         scoring.register(Box::new(WinRateScoring));
+        scoring.register(Box::new(FoodEatenScoring));
         state.scoring = std::sync::Arc::new(scoring);
         update_ratings(&state, lb_game).await?;
 
+        let original = rating_state(&pool).await?;
         let before: Vec<(Uuid, i32, i32, i32, f64)> = sqlx::query_as(
             "SELECT leaderboard_entry_id, games_played, first_place_finishes, \
                     non_first_finishes, mu \
@@ -801,6 +938,9 @@ mod tests {
                         sigma,
                         game_battlesnake_id,
                     )| GameResultEntry {
+                        public_mu: 25.,
+                        public_sigma: 8.333,
+                        games_played: 0,
                         leaderboard_entry_id,
                         battlesnake_id,
                         placement: placement.unwrap_or(2),
@@ -820,6 +960,7 @@ mod tests {
         );
         tx.rollback().await?;
 
+        assert_eq!(original, rating_state(&pool).await?);
         let after: Vec<(Uuid, i32, i32, i32, f64)> = sqlx::query_as(
             "SELECT leaderboard_entry_id, games_played, first_place_finishes, \
                     non_first_finishes, mu \
@@ -839,6 +980,24 @@ mod tests {
                 1
             );
         }
+        // Force the conflict on the second participant after the first insert succeeds.
+        let first_id = event.results[0].leaderboard_entry_id;
+        sqlx::query("DELETE FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2")
+            .bind(lb_game).bind(first_id).execute(&pool).await?;
+        let partial = rating_state(&pool).await?;
+        let mut tx = pool.begin().await?;
+        assert!(!WengLinScoring.process_game_result(&mut tx, &event).await?);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM leaderboard_game_results WHERE leaderboard_game_id=$1"
+            )
+            .bind(lb_game)
+            .fetch_one(&mut *tx)
+            .await?,
+            2
+        );
+        tx.rollback().await?;
+        assert_eq!(partial, rating_state(&pool).await?);
         Ok(())
     }
 
