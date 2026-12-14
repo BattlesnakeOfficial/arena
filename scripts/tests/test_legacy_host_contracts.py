@@ -23,6 +23,128 @@ class CapturePolicyTest(unittest.TestCase):
         self.root = Path(scratch.name)
         self.mod.BUDGET = self.root / "attempts.json"
 
+    def test_check_cli(self):
+        for args in ([], [str(self.goldens)]):
+            with (
+                mock.patch("sys.argv", ["capture", "check", *args]),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.mod.main()
+                self.assertEqual(err.getvalue(), "")
+
+    def test_slot_contract(self):
+        mod = self.mod
+        out = shutil.copytree(self.goldens, self.root / "actual")
+        file = out / "exporter/manifest.json"
+        args = SimpleNamespace(expected=out, catalog=None)
+
+        @contextlib.contextmanager
+        def reject(name, error="source"):
+            doc = mod.read(self.goldens / "exporter/manifest.json")
+            rows = mod.index(doc)
+            row = rows[name]
+            cases = mod.attempts(mod.EXPORTER, doc["inventory"], rows)
+            with self.subTest(name=name, error=error):
+                yield row, rows, cases[name]
+                mod.save(file, doc)
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    mod.check(args)
+
+        for name in ("native--whole", "gif--bad-size"):
+            for source in (None, "unknown", "local-exporter@abc123"):
+                with reject(name) as (row, _, _):
+                    row.pop("source")
+                    if source:
+                        row["source"] = source
+        for name in ("native--frame", "system--version"):
+            with reject(name) as (row, _, _):
+                row["source"] = None
+        for name, keys in (
+            ("native--whole", ("via", "age", "x-cache-hit")),
+            ("play--whole", ("age", "x-cache-hit", None)),
+        ):
+            for key in keys:
+                with reject(name) as (row, _, _):
+                    headers = row["response_headers"]
+                    if key:
+                        headers[key] = ["hit" if key == "x-cache-hit" else "0"]
+                    else:
+                        del headers["x-cache-hit"]
+                    row.update(mod.cache(headers))
+                    mod.validate(file.parent, row)
+        for name in ("native--whole", "native--frame--replacement"):
+            with reject(
+                name, "unresolved slots: " + name.removesuffix("--replacement") + "$"
+            ) as (row, _, case):
+                row.clear()
+                row.update(case, incomplete="unsent")
+        for name in ("native--whole", "gif--bad-size"):
+            body = file.parent / (name + ".txt")
+            with reject(name, "unresolved slots: " + name + "$") as (row, rows, case):
+                row.clear()
+                row.update(rows["native--frame"])
+                row.update(case, body_file=body.name)
+                shutil.copyfile(file.parent / "native--frame.txt", body)
+            body.unlink()
+        shutil.copyfile(self.goldens / "exporter/manifest.json", file)
+        body.write_bytes(
+            b"X" + (self.goldens / "exporter" / body.name).read_bytes()[1:]
+        )
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "gif--bad-size"),
+        ):
+            mod.check(args)
+
+    def test_capture_source(self):
+        mod = self.mod
+        meta = mod.read(self.goldens / "exporter/manifest.json")["inventory"]
+        name = "gif--missing-game"
+        cases = mod.matrix(mod.EXPORTER, meta)
+        selected = {i: cases[i] for i in ("system--alive", name)}
+        for mode in ("direct", "base", "pin"):
+            args = SimpleNamespace(
+                out=self.root / mode,
+                source=None,
+                insecure=False,
+                include_gifs=True,
+                base_url="http://127.0.0.1" if mode == "base" else None,
+                resolve=mod.EXPORTER + ":443:127.0.0.1" if mode == "pin" else None,
+            )
+            conn = mock.Mock()
+            conn.getresponse.side_effect = [
+                mock.Mock(
+                    status=status,
+                    **{"getheaders.return_value": [], "read.return_value": b"test"},
+                )
+                for status in (200, 404)
+            ]
+            with (
+                mock.patch.object(mod, "attempts", return_value=selected),
+                mock.patch.object(mod, "preflight", return_value={}),
+                mock.patch.object(mod, "reserve"),
+                mock.patch.object(mod.time, "monotonic", side_effect=[0, 21, 22, 43]),
+                mock.patch.object(mod.socket, "create_connection"),
+                mock.patch.object(mod.ssl, "create_default_context"),
+                mock.patch.object(mod.http.client, "HTTPConnection", return_value=conn),
+            ):
+                file = args.out / "exporter/manifest.json"
+                for _ in range(2):
+                    mod.capture(args, mod.EXPORTER, meta)
+                    doc = mod.read(file)
+                    rows = mod.index(doc)
+                    self.assertNotIn("source", rows["system--alive"])
+                    self.assertEqual(rows[name]["status"], 404)
+                    if mode == "direct":
+                        self.assertEqual(rows[name].pop("source"), "prod")
+                    else:
+                        self.assertNotIn("source", rows[name])
+                    mod.save(file, doc)
+
     def test_only_matrix_errors_get_separate_reservations(self):
         mod = self.mod
         meta = mod.read(self.goldens / "exporter/manifest.json")["inventory"]
@@ -90,6 +212,9 @@ class CapturePolicyTest(unittest.TestCase):
             for name in ("native--whole", "play--whole"):
                 with self.assertRaisesRegex(ValueError, "stopped " + name):
                     mod.capture(args, mod.EXPORTER, meta)
+                self.assertNotIn(
+                    "source", mod.index(mod.read(folder / "manifest.json"))[name]
+                )
         self.assertEqual(
             [call.args[1] for call in conn.request.call_args_list],
             [cases[name]["path"] for name in ("native--whole", "play--whole")],
@@ -205,10 +330,13 @@ class CapturePolicyTest(unittest.TestCase):
             include_gifs=False,
         )
         folder = self.root / "exporter"
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
-            mod.socket,
-            "create_connection",
-            side_effect=AssertionError("unexpected request"),
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(
+                mod.socket,
+                "create_connection",
+                side_effect=AssertionError("unexpected request"),
+            ),
         ):
             folder.mkdir()
             mod.save(
@@ -237,8 +365,9 @@ class CapturePolicyTest(unittest.TestCase):
         row = mod.index(doc)["system--version"]
         row.update(status=429, incomplete="transient 429")
         mod.save(file, doc)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-            io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             with self.assertRaisesRegex(ValueError, "PARTIAL.*system--version"):
                 mod.check(SimpleNamespace(expected=out, catalog=None))
@@ -247,8 +376,9 @@ class CapturePolicyTest(unittest.TestCase):
         row.clear()
         row.update(case, incomplete="unsent")
         mod.save(file, doc)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
-            io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             with self.assertRaisesRegex(ValueError, "PARTIAL.*system--version"):
                 mod.check(SimpleNamespace(expected=out, catalog=None))
