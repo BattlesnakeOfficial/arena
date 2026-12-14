@@ -39,6 +39,20 @@ If rehearsal approaches nine minutes, profile the replay page query first. Run `
 
 ## Expansion and replay
 
+Before Corey decides on DEV-3135, review the DEV-3163 split simulation and rerun
+`backtest-ratings` on a read-only snapshot. Compare improvers and regressors
+separately on μ and raw μ−3σ. Increased uncertainty can lower the conservative
+score even when μ improves. Distinguish this from seven-day smoothed ranks.
+Check for ten distinct snakes and ten versions at 50 games and again among
+improvers completing 200 with held-out pairs. Below either threshold, flag thin
+evidence and treat the enabled choice as provisional. Review disabled alongside
+eligible enabled policies and record both snapshot exposure counts.
+
+Keep every stored `public_tau` and absolute `boost_until_sequence` through replay.
+The new peak applies to future games including unexpired boosts. Only subsequent
+activations use the new duration. Until Corey approves cutover, matchmaking,
+smoothing and displayed scores stay on τ=0.05.
+
 Corey merges for normal deployment. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with writer DATABASE_URL injected at runtime. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
 
 On failure keep PR 1 and smoothing active. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.

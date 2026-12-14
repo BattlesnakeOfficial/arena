@@ -1,5 +1,6 @@
 mod metrics;
 mod report;
+mod sweep;
 #[cfg(test)]
 mod tests;
 
@@ -82,9 +83,10 @@ pub(crate) async fn run(pool: &PgPool) -> cja::Result<String> {
     let mut tx = begin_snapshot(pool).await?;
     let report = simulate(&mut tx, 2000).await?;
     tx.rollback().await?;
-    Ok(report.render())
+    report.render()
 }
 struct EntryState {
+    sweep: sweep::State,
     snake: Uuid,
     start: Time,
     end: Option<Time>,
@@ -148,6 +150,8 @@ struct Dispatch {
     fallback: u64,
 }
 struct Report {
+    sweep: sweep::Totals,
+    exposures: (i64, i64),
     inventory: replay::Inventory,
     boundary: Option<Time>,
     range: Option<(Time, Time)>,
@@ -204,6 +208,7 @@ async fn load(
                 ratings: [(25., 8.333); 3],
                 ordinal: 0,
                 until: 0,
+                sweep: Default::default(),
                 windows: Default::default(),
             },
         );
@@ -296,6 +301,13 @@ impl Dispatch {
             e.until = activation_end(played, last, at)
                 .ok_or_else(|| eyre!("inconsistent activation {id}"))?;
         }
+        e.sweep.change(
+            id,
+            e.snake,
+            e.ordinal,
+            e.ratings,
+            eligible && matches!(c.decision, Decision::Accepted(_)),
+        );
         // Every change follows the first observation, so both cuts start a window.
         let scores = e.scores();
         for windows in &mut e.windows {
@@ -391,6 +403,7 @@ impl Report {
         if rows.len() == 1 {
             return Ok(());
         }
+        self.sweep.game(s, rows, &inputs[0], &inputs[1])?;
         let mut focal = vec![[Mean::default(); 2]; rows.len()];
         for (policy, input) in inputs.iter().enumerate() {
             let (prediction, incident) = predict(input)?;
@@ -448,6 +461,7 @@ impl Report {
             )
         }
         for e in s.entries.values_mut() {
+            self.sweep.finish(&mut e.sweep);
             for stats in [&mut s.stats, &mut self.overall] {
                 stats.drift.record(e)
             }
@@ -465,7 +479,18 @@ impl Report {
 }
 async fn simulate(conn: &mut PgConnection, page_size: i64) -> cja::Result<Report> {
     replay::validate_participants(conn).await?;
+    let stored =
+        sqlx::query_scalar("SELECT count(*) FROM leaderboard_game_results WHERE public_tau > 0.01")
+            .fetch_one(&mut *conn)
+            .await?;
+    let active = sqlx::query_scalar(
+        "SELECT count(*) FROM leaderboard_entries WHERE boost_until_sequence > games_played",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     let mut report = Report {
+        sweep: Default::default(),
+        exposures: (stored, active),
         inventory: replay::inventory(conn).await?,
         boundary: sqlx::query_scalar!("SELECT min(first_seen_at) FROM battlesnake_versions")
             .fetch_one(&mut *conn)

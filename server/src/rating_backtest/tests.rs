@@ -71,6 +71,8 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     version(&pool, a, 301, 10, true).await?;
     check_states(&pool, Some(a)).await?;
     let report = read(&pool, 1).await?;
+    let boosted = arena::rating_math::WINDOW_GAMES.min(50) as u64;
+    report.sweep.assert_jump();
     assert_eq!(report.dispatch.linked, 1);
     assert_eq!(report.dispatch.fallback, 0);
     for ((cut, follow), pairs) in report
@@ -81,15 +83,13 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         .zip([351, 151])
     {
         assert_eq!(cut.seats, [2 * pairs, 0]);
-        assert_eq!(cut.boosted, [50, 0]);
+        assert_eq!(cut.boosted, [boosted, 0]);
         assert_eq!(follow.len(), 1);
         assert_eq!(cut.responses.len(), 1);
         let r = cut.responses.values().next().unwrap();
         assert_eq!(r.counts, [0, 0, 1]);
         assert_eq!(r.complete[0].n, 50);
         assert!(r.complete[1].sum < r.complete[0].sum);
-        // Improver asymmetry (DEV-3163): C's higher σ keeps its μ−3σ gain below B's at game 50.
-        assert!(r.signed[1].sum < r.signed[0].sum);
         assert_eq!(r.hit[1].n, 1);
         for prediction in &cut.predictions {
             assert_eq!(prediction.loss.n, pairs);
@@ -103,10 +103,12 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         );
     }
     let text = run(&pool).await?;
-    assert_eq!(text, report.render());
+    assert_eq!(text, report.render()?);
     assert_eq!(text, run(&pool).await?);
     assert!(text.contains("| Pairs | 351 | 151 |"));
-    assert!(text.contains("| Boosted / rated seats | 50 / 702 | 50 / 302 |"));
+    assert!(text.contains(&format!(
+        "| Boosted / rated seats | {boosted} / 702 | {boosted} / 302 |"
+    )));
     let [full, recent] = &report.overall.cuts;
     let deltas = |cut: &Cut| {
         let [a, b, c] = cut
@@ -130,6 +132,39 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         2
     );
     assert!(!text.contains(&a.to_string()));
+    // Game 350 has unequal pre-game means. The new opponents in 351 would
+    // predict 50/50 for any stored τ, hiding its effect on C's log-loss.
+    let game = Uuid::from_u128(350);
+    sqlx::query("UPDATE leaderboard_games SET public_apply_order=1 WHERE leaderboard_game_id=$1")
+        .bind(game)
+        .execute(&pool)
+        .await?;
+    let baseline = read(&pool, 10).await?;
+    sqlx::query("UPDATE leaderboard_game_results SET public_tau=0.07 WHERE leaderboard_game_id=$1")
+        .bind(game)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE leaderboard_entries SET boost_until_sequence = CASE
+            WHEN leaderboard_entry_id = $1 THEN games_played + 1
+            WHEN leaderboard_entry_id = $2 THEN games_played
+            ELSE greatest(games_played - 1, 0) END",
+    )
+    .bind(a)
+    .bind(c)
+    .execute(&pool)
+    .await?;
+    let changed = read(&pool, 2000).await?;
+    assert_eq!(changed.exposures, (2, 1));
+    assert_eq!(baseline.exposures, (0, 0));
+    assert_eq!(
+        baseline.sweep.render((0, 0))?,
+        changed.sweep.render((0, 0))?
+    );
+    let before = &baseline.overall.cuts[0].predictions;
+    let after = &changed.overall.cuts[0].predictions;
+    assert_eq!(before[1].loss.sum, after[1].loss.sum);
+    assert!(after[2].loss.sum > before[2].loss.sum);
     Ok(())
 }
 #[sqlx::test(migrations = "../migrations")]
@@ -143,7 +178,8 @@ async fn snapshot_and_no_versions(pool: PgPool) -> cja::Result<()> {
         .await?;
     assert_eq!(mode, "on");
     let r = simulate(&mut tx, 1).await?;
-    assert_eq!(r.render(), before);
+    assert_eq!(r.render()?, before);
+    assert!(before.contains("Improver 200 — 0 samples, N/A"));
     assert!(before.contains("No in-lifetime version changes"));
     assert!(!before.contains("Snake 1 complete"));
     let [full, recent] = &r.overall.cuts;
@@ -180,7 +216,7 @@ async fn stored_order_and_singleton(pool: PgPool) -> cja::Result<()> {
     assert!(next_page(&mut tx, None, 2001).await.is_err());
     tx.rollback().await?;
     let r = read(&pool, 1).await?;
-    assert_eq!(r.render(), run(&pool).await?);
+    assert_eq!(r.render()?, run(&pool).await?);
     assert_eq!(r.regressions, 1);
     assert_eq!(r.overall.drift.mismatches, 1);
     let cut = &r.overall.cuts[0];
@@ -232,7 +268,7 @@ async fn linked_and_fallback_timing(pool: PgPool) -> cja::Result<()> {
     assert_eq!(r.overall.cuts[0].boosted, [3, 0]);
     Ok(())
 }
-fn entry(snake: Uuid, ordinal: i64) -> EntryState {
+pub(super) fn entry(snake: Uuid, ordinal: i64) -> EntryState {
     EntryState {
         snake,
         ordinal,
@@ -242,6 +278,7 @@ fn entry(snake: Uuid, ordinal: i64) -> EntryState {
         live: [0.; 4],
         ratings: [(25., 8.333); 3],
         until: 0,
+        sweep: Default::default(),
         windows: Default::default(),
     }
 }
@@ -419,7 +456,7 @@ async fn shared_change_on_two_boards(pool: PgPool) -> cja::Result<()> {
                 assert_eq!(board.boosted, [boosted, 0]);
             }
         }
-        let text = report.render();
+        let text = report.render()?;
         assert!(text.contains("| Distinct changes with follow-up | 1 | 1 |"));
         assert!(text.contains(
             "| Estimated missing-registration skips / in-lifetime changes | 0 / 1 | 0 / 1 |"
@@ -448,7 +485,7 @@ async fn season_without_entries(pool: PgPool) -> cja::Result<()> {
         .position(|&key| key == (board, season))
         .unwrap()
         + 1;
-    let text = report.render();
+    let text = report.render()?;
     let (_, rest) = text
         .split_once(&format!("## Board season {index}\n"))
         .unwrap();
@@ -492,7 +529,8 @@ async fn check_states(pool: &PgPool, focus: Option<Uuid>) -> cja::Result<()> {
             .iter()
             .map(|r| {
                 let (mu, sigma) = season.entries[&r.leaderboard_entry_id].ratings[2];
-                let boosted = Some(r.leaderboard_entry_id) == focus && (301..=350).contains(&k);
+                let boosted = Some(r.leaderboard_entry_id) == focus
+                    && (301..=300 + arena::rating_math::WINDOW_GAMES as u128).contains(&k);
                 (
                     mu,
                     sigma,
