@@ -269,6 +269,8 @@ fn render_public_battlesnake_list(
     total_pages: i64,
     total: i64,
 ) -> Markup {
+    let now = chrono::Utc::now();
+    let registry = crate::customizations::challenges::production_registry();
     html! {
         div class="page-head" {
             h1 { "Public Battlesnakes" }
@@ -317,7 +319,9 @@ fn render_public_battlesnake_list(
                                 tr {
                                     td {
                                         div class="snake-cell" {
-                                            span class="chip" style={"background:"(chip_color(&snake.color))} {}
+                                            (crate::components::snake_avatar::snake_avatar(
+                                                &snake.head, &snake.tail, &snake.color, registry, now,
+                                            ))
                                             span {
                                                 a class="name" href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} {
                                                     (snake.name)
@@ -428,6 +432,8 @@ pub async fn list_battlesnakes(
     .await
     .wrap_err("Failed to get hosting clients for snakes")?;
 
+    let now = chrono::Utc::now();
+    let registry = crate::customizations::challenges::production_registry();
     // Use flash from page_factory (already extracted and cleared from DB)
     let flash = page_factory.flash.clone();
 
@@ -461,7 +467,9 @@ pub async fn list_battlesnakes(
                                 tr {
                                     td {
                                         div class="snake-cell" {
-                                            span class="chip" style={"background:" (chip_color(&snake.color))} {}
+                                            (crate::components::snake_avatar::snake_avatar(
+                                                &snake.head, &snake.tail, &snake.color, registry, now,
+                                            ))
                                             span class="snake-details" {
                                                 a class="name" href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} { (snake.name) }
                                                 @if snake.retired_at.is_some() {
@@ -2209,6 +2217,8 @@ mod public_list_tests {
             battlesnake_id: Uuid::nil(),
             name: name.to_string(),
             color: "#ff0000".to_string(),
+            head: "alligator".to_owned(),
+            tail: "bolt".to_owned(),
             owner_login: owner.to_string(),
             owner_name: owner.to_string(),
             retired_at: None,
@@ -3608,6 +3618,75 @@ mod hosting_route_tests {
         // The unchanged self-host form is still there, under its own header.
         assert!(body.contains("Host it yourself"));
         assert!(body.contains("Create Battlesnake"));
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn snake_lists_render_custom_avatar(pool: PgPool) {
+        use crate::og::board::shape;
+        use crate::routes::test_support::{
+            create_user_session, session_user_id, signed_session_cookie,
+        };
+        use arena::design_kit::AssetKind;
+
+        let session = create_user_session(&pool, 9304, false).await;
+        let user = session_user_id(&pool, session).await;
+        let snake: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, visibility, head, tail, color)
+             VALUES ($1, 'Art Snake', 'https://example.com/art', 'public', 'alligator', 'bolt', '#FF4F86')
+             RETURNING battlesnake_id",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let state = AppState::test_from_pool(pool.clone());
+        let app = app(&state);
+        let cookie = format!(
+            "{}={}",
+            crate::models::session::SESSION_COOKIE_NAME,
+            signed_session_cookie(&state, session)
+        );
+        for (path, auth) in [
+            ("/battlesnakes", Some(cookie.as_str())),
+            ("/", Some(cookie.as_str())),
+            ("/snakes", None),
+        ] {
+            let (status, body) = send(&app, Method::GET, path, auth, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            let (start, end) = if path == "/" {
+                (r#"<section class="section snakes">"#, "</a>")
+            } else {
+                ("<tbody><tr>", "</tr>")
+            };
+            let row = body.split_once(start).unwrap().1.split_once(end).unwrap().0;
+            assert!(row.contains("Art Snake"), "{path}");
+            assert!(
+                row.contains(&format!(r#"href="/battlesnakes/{snake}/profile""#)),
+                "{path}"
+            );
+            assert!(!row.contains(r#"class="chip""#), "{path}");
+            assert!(
+                row.to_ascii_lowercase().contains("--snake: #ff4f86"),
+                "{path}"
+            );
+            for tag in [
+                r#"<svg class="snake-avatar""#,
+                r#"<svg class="head""#,
+                r#"<rect class="body""#,
+                r#"<svg class="tail""#,
+            ] {
+                assert!(row.contains(tag), "{path} missing {tag}");
+            }
+            for (kind, slug) in [(AssetKind::Head, "alligator"), (AssetKind::Tail, "bolt")] {
+                let d = shape(kind, slug).unwrap().d;
+                assert_ne!(d, shape(kind, "default").unwrap().d);
+                assert!(
+                    row.contains(&format!(r#"d="{d}""#)),
+                    "{path} missing {slug}"
+                );
+            }
+        }
     }
 
     #[sqlx::test(migrations = "../migrations")]
