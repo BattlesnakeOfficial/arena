@@ -2,7 +2,9 @@
 
 import contextlib
 import io
+import itertools
 import shutil
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +105,85 @@ class CapturePolicyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unmatched pin"):
                 self.mod.destination(args, host)
 
+    def test_tls_replay_routes_and_verifies_each_request(self):
+        host = self.mod.EXPORTER
+        pin = ["--resolve", f"{host}:443:192.0.2.1"]
+        base = ["--base-url", "https://arena.test:8443"]
+        for label, flags, address, sni, insecure in (
+            ("default", [], (host, 443), host, False),
+            ("pinned", pin, ("192.0.2.1", 443), host, False),
+            ("base", base, ("arena.test", 8443), "arena.test", False),
+            ("insecure-pin", [*pin, "--insecure"], ("192.0.2.1", 443), host, True),
+            ("insecure-base", [*base, "--insecure"], ("arena.test", 8443), host, True),
+        ):
+            with self.subTest(label=label):
+                self.assert_tls_replay(self.root / label, flags, address, sni, insecure)
+
+    def assert_tls_replay(self, out, flags, address, sni, insecure):
+        mod = self.mod
+        host = mod.EXPORTER
+        argv = [
+            "capture-legacy-hosts.py",
+            "capture",
+            "--from",
+            str(self.goldens),
+            "--host",
+            host,
+            "--out",
+            str(out),
+            *flags,
+        ]
+        stderr = io.StringIO()
+        requests = []
+
+        # Keep the real SSLContext and HTTPConnection up to the wire.
+        def wrap_socket(ctx, sock, *, server_hostname):
+            self.assertIs(sock, connect.return_value)
+            self.assertEqual(server_hostname, sni)
+            self.assertIs(ctx.check_hostname, not insecure)
+            self.assertEqual(
+                ctx.verify_mode, ssl.CERT_NONE if insecure else ssl.CERT_REQUIRED
+            )
+            tls = mock.Mock()
+            tls.sendall.side_effect = requests.append
+            tls.makefile.return_value = io.BytesIO(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            )
+            return tls
+
+        with (
+            mock.patch.object(mod.sys, "argv", argv),
+            mock.patch.object(mod.socket, "create_connection") as connect,
+            mock.patch.object(ssl.SSLContext, "wrap_socket", wrap_socket),
+            mock.patch.object(
+                mod.time, "monotonic", side_effect=itertools.count(step=21)
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            mod.main()
+
+        doc = mod.read(out / "exporter/manifest.json")
+        self.assertIs(doc["run"]["insecure"], insecure)
+        self.assertEqual(
+            stderr.getvalue().splitlines(),
+            ["WARNING: TLS verification disabled"] if insecure else [],
+        )
+        rows = [r for r in doc["cases"] if not r["slot"]]
+        self.assertGreater(len(rows), 1)
+        self.assertTrue(all(r["status"] == 200 and not r["incomplete"] for r in rows))
+        self.assertEqual(
+            [call.args[0] for call in connect.call_args_list], [address] * len(rows)
+        )
+        self.assertEqual(len(requests), len(rows))
+        for request in requests:
+            hosts = [
+                line
+                for line in request.splitlines()
+                if line.lower().startswith(b"host:")
+            ]
+            self.assertEqual(hosts, [f"Host: {host}".encode()])
+
     def test_gif_truncation_and_delay_reset(self):
         header = bytes.fromhex("474946383961 0100 0100 800000 000000 ffffff")
         image = bytes.fromhex("2c 0000 0000 0100 0100 00 02 02 4401 00")
@@ -176,10 +257,12 @@ class CapturePolicyTest(unittest.TestCase):
         mod = self.mod
         out = self.root / "actual"
         shutil.copytree(self.goldens / "media", out / "media")
+        args = SimpleNamespace(expected=self.goldens, actual=out, include_gifs=True)
+        mod.compare(args, [mod.MEDIA])
+
         file = out / "media/manifest.json"
         doc = mod.read(file)
         mod.index(doc)["cors--head"]["response_headers"]["cache-control"] = ["no-store"]
         mod.save(file, doc)
-        args = SimpleNamespace(expected=self.goldens, actual=out, include_gifs=True)
         with self.assertRaisesRegex(ValueError, "cors--head.*cache-control"):
             mod.compare(args, [mod.MEDIA])
