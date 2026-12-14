@@ -90,9 +90,16 @@ fn anonymous(headers: &HeaderMap) {
     );
 }
 
-fn assert_headers(row: &Value, headers: &HeaderMap) {
+fn assert_no_store(headers: &HeaderMap) {
+    assert_eq!(headers.get_all("cache-control").iter().count(), 1);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(!headers.contains_key("etag"));
+}
+
+fn assert_headers(row: &Value, status: StatusCode, headers: &HeaderMap) {
     anonymous(headers);
-    for name in ["content-type", "cache-control"] {
+    let path = row["path"].as_str().unwrap().split('?').next().unwrap();
+    let assert_matches_fixture = |name: &str| {
         let actual: Vec<_> = headers
             .get_all(name)
             .iter()
@@ -103,11 +110,18 @@ fn assert_headers(row: &Value, headers: &HeaderMap) {
             .cloned()
             .unwrap_or_else(|| serde_json::json!([]));
         assert_eq!(serde_json::json!(actual), expected, "{}", row["id"]);
+    };
+    assert_matches_fixture("content-type");
+    if !status.is_success()
+        && (path.starts_with("/avatars/") || path.starts_with("/customizations/"))
+    {
+        assert_no_store(headers);
+        return;
     }
+    assert_matches_fixture("cache-control");
     if row["response_headers"]["etag"].is_null() {
         assert!(!headers.contains_key("etag"));
     } else {
-        let path = row["path"].as_str().unwrap().split('?').next().unwrap();
         let digest = md5::compute(format!("{}/{path}", env!("VERGEN_GIT_SHA")));
         assert_eq!(headers.get_all("etag").iter().count(), 1);
         assert_eq!(headers["etag"], format!("\"{digest:x}\""));
@@ -277,7 +291,7 @@ async fn replay(pool: PgPool) {
                 }
                 let (status, headers, body) = send(&router, req).await;
                 assert_eq!(row["status"], status.as_u16(), "{id}");
-                assert_headers(row, &headers);
+                assert_headers(row, status, &headers);
                 if method == "GET" {
                     length = Some(body.len().to_string());
                     compare_body(&router, row, &expected, &body).await;
@@ -407,6 +421,8 @@ async fn gates_and_profile(pool: PgPool) {
             let hidden = send(&router, request(host, &path, "GET")).await;
             anonymous(&hidden.1);
             assert_eq!((hidden.0, &hidden.2), (unknown.0, &unknown.2));
+            assert_no_store(&unknown.1);
+            assert_no_store(&hidden.1);
             if path.starts_with("/customizations") {
                 assert_eq!(hidden.0, 404);
                 assert_eq!(hidden.2, b"resource not found");
@@ -419,6 +435,8 @@ async fn gates_and_profile(pool: PgPool) {
                 .insert(season1::RELEASE_JAN_01 + chrono::Duration::hours(1));
             let live = send(&router, req).await;
             assert_eq!(live.0, 200, "{path}");
+            assert_eq!(live.1["cache-control"], "public, max-age=604800");
+            assert!(live.1.contains_key("etag"));
             assert!(!live.2.is_empty());
         }
     }
@@ -441,8 +459,9 @@ async fn parsing_and_query_variants(pool: PgPool) {
         "384x128.SVG",
         "384x128.xyz",
     ] {
-        let (status, _, body) = get(&router, &format!("/avatars/{suffix}")).await;
+        let (status, headers, body) = get(&router, &format!("/avatars/{suffix}")).await;
         assert_eq!(status, 400, "{suffix}");
+        assert_no_store(&headers);
         assert_eq!(body, b"bad request");
     }
     let valid = get(
@@ -487,9 +506,11 @@ async fn parsing_and_query_variants(pool: PgPool) {
     assert_ne!(plain.2, xml.as_bytes());
     let bad = get(&router, &format!("{path}?color=bad")).await;
     assert_eq!(bad.0, 400);
+    assert_no_store(&bad.1);
     assert_eq!(bad.2, b"color parameter should have the format #FFFFFF");
     let repeat = get(&router, path).await;
-    for h in [colored.1, bad.1, repeat.1] {
+    for h in [&plain.1, &colored.1, &repeat.1] {
+        assert_eq!(h["cache-control"], "public, max-age=604800");
         assert_eq!(h["etag"], plain.1["etag"]);
     }
     assert_eq!(plain.2, repeat.2);
@@ -564,11 +585,19 @@ async fn credentials_never_bypass_ip_limits(pool: PgPool) {
         }
         let throttled = send(&router, forwarded("/version", "GET", ip)).await;
         assert_eq!(throttled.0, 429);
-        for path in ["/version", "/avatars/384x128.png", "/api/unknown"] {
+        for path in [
+            "/version",
+            "/avatars/384x128.png",
+            "/customizations/head/viper.svg",
+            "/api/unknown",
+        ] {
             for method in ["GET", "HEAD"] {
                 let denied = send(&router, credential(forwarded(path, method, ip))).await;
                 assert_eq!(denied.0, 429);
                 anonymous(&denied.1);
+                if path.starts_with("/avatars/") || path.starts_with("/customizations/") {
+                    assert_no_store(&denied.1);
+                }
                 if method == "HEAD" {
                     assert!(denied.2.is_empty());
                     assert_eq!(denied.1["content-length"], throttled.2.len().to_string());

@@ -56,9 +56,20 @@ async fn strip_credentials(mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(header::AUTHORIZATION);
     req.extensions_mut()
         .insert(tower_cookies::Cookies::default());
+    // The limiter can reject an art request before the handler runs.
+    let art_route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|route| {
+            route.as_str().starts_with("/avatars/")
+                || route.as_str().starts_with("/customizations/")
+        });
     let mut res = next.run(req).await;
     res.headers_mut()
         .remove(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+    if art_route && res.status() == Status::TOO_MANY_REQUESTS {
+        return no_store(res);
+    }
     res
 }
 
@@ -101,6 +112,15 @@ fn svg(body: String) -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml")], body).into_response()
 }
 
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    res.headers_mut().remove(header::ETAG);
+    res
+}
+
 pub(super) async fn art(req: Request) -> Response {
     if req.method() != Method::GET {
         return exporter_miss().await;
@@ -141,18 +161,20 @@ pub(super) async fn art(req: Request) -> Response {
             None => bad(),
         }
     };
-    if res.status() != Status::SERVICE_UNAVAILABLE {
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("public, max-age=604800"),
-        );
-        // Legacy validators ignore the query, even for recolored art.
-        let tag = format!("\"{:x}\"", md5::compute(format!("{VERSION}/{path}")));
-        let Ok(tag) = header::HeaderValue::from_str(&tag) else {
-            return Status::INTERNAL_SERVER_ERROR.into_response();
-        };
-        res.headers_mut().insert(header::ETAG, tag);
+    // A release can turn an unknown-looking slug into live art at any time.
+    if !res.status().is_success() {
+        return no_store(res);
     }
+    // Legacy validators ignore the query, even for recolored art.
+    let tag = format!("\"{:x}\"", md5::compute(format!("{VERSION}/{path}")));
+    let Ok(tag) = header::HeaderValue::from_str(&tag) else {
+        return no_store(Status::INTERNAL_SERVER_ERROR.into_response());
+    };
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("public, max-age=604800"),
+    );
+    res.headers_mut().insert(header::ETAG, tag);
     res
 }
 // The unescaped dot before the extension is intentional in the Go grammar.
@@ -681,10 +703,8 @@ mod tests {
                     assert_eq!(res.status(), 503);
                     assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
                     assert_eq!(res.headers()["content-length"], "19");
-                    assert!(
-                        !res.headers().contains_key("cache-control")
-                            && !res.headers().contains_key("etag")
-                    );
+                    assert_eq!(res.headers()["cache-control"], "no-store");
+                    assert!(!res.headers().contains_key("etag"));
                     let body = axum::body::to_bytes(res.into_body(), 100).await.unwrap();
                     assert_eq!(
                         body.as_ref(),

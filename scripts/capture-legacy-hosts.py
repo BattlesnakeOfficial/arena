@@ -951,6 +951,11 @@ def compare(a, hosts):
                     else:
                         errors.append((i, key))
             h, j = x["response_headers"], y["response_headers"]
+            if art and x["path"].startswith(("/avatars/", "/customizations/")) and not 200 <= x["status"] < 300:
+                # Arena's release gate makes even a missing slug time-dependent.
+                # Require the new policy on the actual response, including ETag absence.
+                h = {**h, "cache-control": ["no-store"]}
+                h.pop("etag", None)
             for k in sorted(h.keys() | j.keys()):
                 if h.get(k) == j.get(k):
                     continue
