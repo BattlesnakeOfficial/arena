@@ -24,6 +24,18 @@ Whole starts approximate cold work including failed lookups, not misses or cold 
 
 ## Media
 
+### Arena host behavior
+
+Unset or empty `MEDIA_HOSTS` selects `media.battlesnake.com`. A comma-separated list replaces it, so `disabled.invalid` moves the branch and `MEDIA_HOSTS=" , "` disables it. This branch has no site pages or sessions. GET and HEAD serve exact catalog filenames after release checks, including conditional requests and single byte ranges. Hidden files get the legacy XML miss without contacting storage.
+
+Other objects stream from `MEDIA_BUCKET_ORIGIN` (default `https://storage.googleapis.com/tf-media`). Direct GCS errors can include the requested key. For both GET and HEAD, Arena replaces upstream 403 and 404 responses with the same legacy 404 used for hidden files (129 bytes on GET, the same advertised length on HEAD). Arena removes whitespace after Cache-Control directive separators to match the CDN's `public,max-age=3600`.
+
+Object keys retain case, repeated slashes and escaping. Queries are discarded. Dot segments and embedded separators are rejected after one decoding pass. Arena deliberately returns a local 404 if `Url` would rewrite the path, including raw `{` and `}`. The current parser preserves a raw `|`. No known `tf-media` keys contain these characters. Only Range, If-None-Match and If-Modified-Since travel upstream.
+
+The router allows 32 concurrent streams across aliases, returns 503 when full and uses 3 seconds to connect and 30 seconds per read. OPTIONS returns the legacy GET,HEAD preflight. Other methods deliberately return 405 because no legacy goldens exist for them.
+
+### Captured behavior
+
 Infrastructure dfc8fb04c1576b6b0ce97b86a7d0e68412f753b7, gcp/terraform/media.tf. CDN backend bucket tf-media, literal case-sensitive object paths. No application query parser. GCS-specific query overrides untested. GET and HEAD, wildcard Origin and exposed headers, OPTIONS advertises GET,HEAD for 3600 seconds. X-Cache-ID and X-Cache-Hit come from the LB. Snake SVGs return image/svg+xml with public,max-age=3600 and strong quoted validators. HEAD stores the empty digest separately from advertised length. Missing SVG returned 404 application/xml with private, max-age=0, no ETag and [NoSuchKey bytes](../server/tests/fixtures/legacy_hosts/media/missing--svg.txt). OPTIONS returned 200 empty text/html with private, max-age=0 and no validator.
 
 Listing totals include directory markers. 3,374 listed vs 3,375 previously reported. The 107 head and 88 tail records include one marker each. That leaves 106 + 87 SVGs. icons/ has only the marker so HEAD targets that. Other prefix samples are the first non-directory keys. Counts below include all statuses, zeros denote no classified rows. See daily data below for method, status and consumer breakdowns.

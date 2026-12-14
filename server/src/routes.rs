@@ -71,6 +71,7 @@ pub mod leaderboard;
 pub mod login;
 #[cfg(test)]
 mod login_tests;
+mod media_host;
 #[cfg(test)]
 mod moment_leak_tests;
 #[cfg(test)]
@@ -85,6 +86,11 @@ pub mod passkey_auth;
 #[cfg(test)]
 mod passkey_auth_tests;
 pub mod play_host;
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct FixedNow(pub chrono::DateTime<chrono::Utc>);
+#[cfg(test)]
+mod media_host_tests;
 #[cfg(test)]
 mod play_host_tests;
 pub mod play_links;
@@ -798,6 +804,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let play_hosts = app_state.config.play_redirect_hosts.clone();
     if !play_hosts.is_empty() {
         app = app.host(play_hosts, play_host::play_router(app_state.clone()));
+    }
+    let media_hosts = app_state.config.media_hosts.clone();
+    if !media_hosts.is_empty() {
+        app = app.host(media_hosts, media_host::media_router(&app_state.config)?);
     }
     Ok(app)
 }

@@ -718,12 +718,11 @@ fn check_source(path: &std::path::Path) -> std::io::Result<()> {
                     if !line.contains(&domain) {
                         continue;
                     }
-                    if file.file_name().unwrap() == "config.rs"
+                    let name = host.to_ascii_uppercase();
+                    if file
+                        == std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config.rs")
                         && line
-                            == format!(
-                                "pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &[\"{domain}\"];"
-                            )
-                        && host == "exporter"
+                            == format!("pub const DEFAULT_{name}_HOSTS: &[&str] = &[\"{domain}\"];")
                     {
                         continue;
                     }
