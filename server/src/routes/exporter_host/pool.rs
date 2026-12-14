@@ -130,7 +130,8 @@ impl ExportPool {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => tracing::warn!("export cache read failed for {key}"),
+                Err(_) => tracing::warn!("export cache read failed for {key}: timed out"),
+                Ok(Err(e)) => tracing::warn!("export cache read failed for {key}: {e:#}"),
             }
         }
         let permits = if gif {
@@ -173,17 +174,17 @@ impl ExportPool {
         })
         .await
         .map_err(|_| Failure::Unavailable)??;
-        if persist
-            && !matches!(
-                timeout(
-                    IO,
-                    store.put(key, envelope(&bytes, seconds().saturating_add(ttl)))
-                )
-                .await,
-                Ok(Ok(()))
+        if persist {
+            match timeout(
+                IO,
+                store.put(key, envelope(&bytes, seconds().saturating_add(ttl))),
             )
-        {
-            tracing::warn!("export cache write failed for {key}");
+            .await
+            {
+                Ok(Ok(())) => {}
+                Err(_) => tracing::warn!("export cache write failed for {key}: timed out"),
+                Ok(Err(e)) => tracing::warn!("export cache write failed for {key}: {e:#}"),
+            }
         }
         Ok(bytes)
     }
