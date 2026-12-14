@@ -49,26 +49,6 @@ pub fn boost_grid() -> Vec<(i64, f64)> {
         .flat_map(|n| [0., 0.02, 0.03, 0.05, 0.07, 0.10].map(|p| (n, p)))
         .collect()
 }
-/// Return the extra window and peak required by a boundary winner.
-pub fn extension((n, p): (i64, f64)) -> (Option<i64>, Option<f64>) {
-    if p == 0. {
-        return (None, None);
-    }
-    (
-        match n {
-            25 => Some(10),
-            100 => Some(150),
-            _ => None,
-        },
-        if p == 0.03 {
-            Some(0.02)
-        } else if p == 0.10 {
-            Some(0.15)
-        } else {
-            None
-        },
-    )
-}
 pub fn outer(grid: &[(i64, f64)], (n, p): (i64, f64)) -> bool {
     p > 0.
         && [true, false].into_iter().any(|lower| {
@@ -78,8 +58,8 @@ pub fn outer(grid: &[(i64, f64)], (n, p): (i64, f64)) -> bool {
         })
 }
 /// Sort unrounded errors or losses, collapsing only redundant disabled controls.
-pub fn ranked(grid: &[(i64, f64)], values: &[f64]) -> Vec<usize> {
-    assert_eq!(grid.len(), values.len());
+pub fn ranked(grid: &[(i64, f64)], values: &[f64]) -> color_eyre::Result<Vec<usize>> {
+    color_eyre::eyre::ensure!(grid.len() == values.len(), "missing boost ranking values");
     let mut order: Vec<_> = (0..grid.len())
         .filter(|&i| grid[i].1 != 0. || grid[i].0 == 50)
         .collect();
@@ -89,7 +69,7 @@ pub fn ranked(grid: &[(i64, f64)], values: &[f64]) -> Vec<usize> {
             .then(grid[i].1.total_cmp(&grid[j].1))
             .then(grid[i].0.cmp(&grid[j].0))
     });
-    order
+    Ok(order)
 }
 pub fn step(next: i64, until: i64, peak: f64) -> f64 {
     if peak > 0. && (1..=until).contains(&next) {
@@ -109,11 +89,107 @@ pub fn activation_end(played: i32, last: Option<DateTime<Utc>>, at: DateTime<Utc
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::index};
+
+    /// Return the extra window and peak required by a winner on the initial grid.
+    fn extension((n, p): (i64, f64)) -> (Option<i64>, Option<f64>) {
+        if p == 0. {
+            return (None, None);
+        }
+        (
+            match n {
+                25 => Some(10),
+                100 => Some(150),
+                _ => None,
+            },
+            if p == 0.03 {
+                Some(0.02)
+            } else if p == 0.10 {
+                Some(0.15)
+            } else {
+                None
+            },
+        )
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct Candidate {
+        improver_error: f64,
+        over_budget: bool,
+    }
+
+    impl Candidate {
+        fn observe(&mut self, shift: f64, error: f64, reduction: f64, score_gap: f64) {
+            if shift == 5. {
+                self.improver_error += error / 4.;
+            } else if shift == 0. {
+                self.over_budget |= !(reduction >= -0.5 && score_gap.abs() <= 0.5);
+            }
+        }
+    }
+
+    fn select(
+        grid: &[(i64, f64)],
+        candidates: &[Candidate],
+        expanded: bool,
+    ) -> (usize, Option<usize>) {
+        let errors: Vec<_> = candidates.iter().map(|c| c.improver_error).collect();
+        let order = ranked(grid, &errors).unwrap();
+        let mut eligible = order
+            .into_iter()
+            .filter(|&i| !(candidates[i].over_budget || expanded && outer(grid, grid[i])));
+        let leader = eligible.clone().next().unwrap();
+        let enabled = eligible.find(|&i| grid[i].1 > 0.);
+        (leader, enabled)
+    }
+
     #[test]
     fn ranking() {
         let arms = [(25, 0.), (50, 0.), (50, 0.03), (100, 0.03)];
-        assert_eq!(ranked(&arms, &[1.; 4]), [1, 2, 3]);
-        assert_eq!(ranked(&arms, &[1., 1., 0.9, 0.8]), [3, 2, 1]);
+        assert_eq!(ranked(&arms, &[1.; 4]).unwrap(), [1, 2, 3]);
+        assert!(ranked(&arms, &[1.; 3]).is_err());
+        let mut candidates = [Candidate::default(); 4];
+        for (candidate, errors) in
+            candidates
+                .iter_mut()
+                .zip([[1.; 4], [1.; 4], [1., 1., 0.9, 0.9], [1., 1., 0.8, 0.8]])
+        {
+            for error in errors {
+                candidate.observe(5., error, 1. - error, 0.);
+            }
+        }
+        assert_eq!(select(&arms, &candidates, false), (3, Some(3)));
+        // A large regression benefit cannot offset a worse improver score.
+        candidates[2].observe(-5., 0., 5., 0.);
+        assert_eq!(select(&arms, &candidates, false), (3, Some(3)));
+        // The unchanged snake meets both limits through 100, then fails at 200.
+        for (reduction, gap) in [(-0.51, 0.), (0., -0.51), (0., 0.51)] {
+            let mut trial = candidates;
+            for _ in 0..3 {
+                trial[3].observe(0., 1.5, -0.5, 0.5);
+            }
+            assert_eq!(select(&arms, &trial, false), (3, Some(3)));
+            trial[3].observe(0., 1. - reduction, reduction, gap);
+            assert_eq!(select(&arms, &trial, false), (2, Some(2)));
+        }
+    }
+
+    #[test]
+    fn expanded_selection_excludes_edges_and_keeps_enabled_alternative() {
+        let grid = boost_grid();
+        let index = |arm| grid.iter().position(|&a| a == arm).unwrap();
+        let disabled = index((50, 0.));
+        let edge = index((10, 0.03));
+        let interior = index((25, 0.03));
+        let mut candidates = vec![Candidate::default(); grid.len()];
+        for (i, arm) in grid.iter().enumerate() {
+            candidates[i].improver_error = if arm.1 == 0. { 1. } else { 2. };
+        }
+        candidates[edge].improver_error = 0.5;
+        candidates[interior].improver_error = 1.1;
+        assert_eq!(select(&grid, &candidates, false), (edge, Some(edge)));
+        assert_eq!(select(&grid, &candidates, true), (disabled, Some(interior)));
+        candidates[interior].improver_error = 0.9;
+        assert_eq!(select(&grid, &candidates, true), (interior, Some(interior)));
     }
     #[test]
     fn boundaries() {
@@ -229,8 +305,7 @@ mod tests {
         let mut arms = vec![(0, 0.01), (0, 0.05)];
         let grid = boost_grid();
         arms.extend_from_slice(&grid);
-        let mut errors = vec![0.; arms.len()];
-        let mut ok = vec![true; arms.len()];
+        let mut candidates = vec![Candidate::default(); arms.len()];
         println!(
             "window/peak; checkpoints 25 50 100 200 each score error / μ error / score error reduction / μ error reduction / signed score gap vs B / focal RMS / opponent RMS"
         );
@@ -293,11 +368,7 @@ mod tests {
                 print!("{arm:?} ");
                 for (j, s) in stats[a].iter().enumerate() {
                     let diff = stats[0][j][0] - s[0];
-                    if shift == 0. {
-                        ok[a] &= diff >= -0.5 && s[2].abs() <= 0.5;
-                    } else if shift == 5. {
-                        errors[a] += s[0] / 4.;
-                    }
+                    candidates[a].observe(shift, s[0], diff, s[2]);
                     print!(
                         "{:.5}/{:.5}/{diff:.5}/{:.5}/{:.5}/{:.5}/{:.5} ",
                         s[0],
@@ -312,29 +383,23 @@ mod tests {
             }
         }
 
-        let order = ranked(&grid, &errors[2..]);
         let expanded = grid.len() > 15;
-        let mut leader = None;
-        let mut enabled = None;
-        for index in order {
-            let i = index + 2;
-            let edge = outer(&grid, arms[i]);
+        let baseline = candidates[0].improver_error;
+        let policies = &candidates[2..];
+        let errors: Vec<_> = policies.iter().map(|c| c.improver_error).collect();
+        for i in ranked(&grid, &errors).unwrap() {
             println!(
                 "{:?} error {:.10} reduction {:.10} budget {} edge {}",
-                arms[i],
+                grid[i],
                 errors[i],
-                errors[0] - errors[i],
-                ok[i],
-                edge
+                baseline - errors[i],
+                !policies[i].over_budget,
+                outer(&grid, grid[i])
             );
-            if ok[i] && !(expanded && edge) {
-                leader.get_or_insert(i);
-                if arms[i].1 > 0. {
-                    enabled.get_or_insert(arms[i]);
-                }
-            }
         }
-        let pick = arms[leader.unwrap()];
+        let (leader, enabled) = select(&grid, policies, expanded);
+        let pick = grid[leader];
+        let enabled = enabled.map(|i| grid[i]);
         println!("leader {pick:?}, eligible enabled {enabled:?}");
         if let Some(arm) = enabled
             && !expanded
@@ -348,7 +413,7 @@ mod tests {
         assert!(
             arms.iter()
                 .enumerate()
-                .any(|(i, &arm)| arm == (WINDOW_GAMES, PEAK_TAU) && ok[i])
+                .any(|(i, &arm)| arm == (WINDOW_GAMES, PEAK_TAU) && !candidates[i].over_budget)
         );
     }
 }

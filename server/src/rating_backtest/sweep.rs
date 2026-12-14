@@ -136,7 +136,11 @@ impl Totals {
         }
         let mut late = false;
         for (i, r) in rows.iter().enumerate() {
-            let state = &mut s.entries.get_mut(&r.leaderboard_entry_id).unwrap().sweep;
+            let state = &mut s
+                .entries
+                .get_mut(&r.leaderboard_entry_id)
+                .ok_or_else(|| eyre!("unknown sweep entry {}", r.leaderboard_entry_id))?
+                .sweep;
             if !state.prior {
                 state.ratings = vec![(25., 8.333); self.grid.len()];
                 state.prior = true
@@ -171,7 +175,9 @@ impl Totals {
                     inputs.clear();
                     let (window, peak) = self.grid[k - 2];
                     for r in rows {
-                        let e = &s.entries[&r.leaderboard_entry_id];
+                        let e = s.entries.get(&r.leaderboard_entry_id).ok_or_else(|| {
+                            eyre!("unknown sweep entry {}", r.leaderboard_entry_id)
+                        })?;
                         let (m, sigma) = e.sweep.ratings[k - 2];
                         let end = match e.sweep.activated {
                             None => 0,
@@ -192,7 +198,11 @@ impl Totals {
                     u.rating.is_finite() && u.uncertainty.is_finite(),
                     "invalid sweep update"
                 );
-                let state = &mut s.entries.get_mut(&r.leaderboard_entry_id).unwrap().sweep;
+                let state = &mut s
+                    .entries
+                    .get_mut(&r.leaderboard_entry_id)
+                    .ok_or_else(|| eyre!("unknown sweep entry {}", r.leaderboard_entry_id))?
+                    .sweep;
                 if k >= 2 {
                     state.ratings[k - 2] = (u.rating, u.uncertainty)
                 }
@@ -204,7 +214,11 @@ impl Totals {
                     x.loss[k].n += losses[i].n
                 }
                 if CHECKS.contains(&x.games) {
-                    let arm = &mut self.groups.get_mut(&(x.direction(), x.games)).unwrap().arms[k];
+                    let arm = self
+                        .groups
+                        .get_mut(&(x.direction(), x.games))
+                        .and_then(|group| group.arms.get_mut(k))
+                        .ok_or_else(|| eyre!("missing sweep checkpoint arm {k}"))?;
                     let (m, sigma) = x.before[k];
                     arm.mu += u.rating - m;
                     arm.score += u.rating - m - 3. * (u.uncertainty - sigma);
@@ -218,14 +232,16 @@ impl Totals {
         }
         Ok(())
     }
-    fn supported(&self) -> bool {
-        self.snakes.len() >= 10
-            && self.versions.len() >= 10
-            && self.groups.get(&("Improver", 200)).is_some_and(|g| {
-                g.snakes.len() >= 10 && g.versions.len() >= 10 && g.arms[1].loss.n > 0
-            })
+    fn supported(&self) -> Option<&Group> {
+        self.groups.get(&("Improver", 200)).filter(|g| {
+            self.snakes.len() >= 10
+                && self.versions.len() >= 10
+                && g.snakes.len() >= 10
+                && g.versions.len() >= 10
+                && g.arms.get(1).is_some_and(|b| b.loss.n > 0)
+        })
     }
-    pub(super) fn render(&self, (stored, active): (i64, i64)) -> String {
+    pub(super) fn render(&self, (stored, active): (i64, i64)) -> cja::Result<String> {
         let mut out = format!(
             "\n## Counterfactual version sweep\n\nSnapshot including manual boosts — {stored} stored elevated rows, {active} unexpired entries. Sweep ignores stored τ and manual actions.\n\nSkipped {} · no prior multiplayer {} · censored at 0/1–24/25–49/50–99/100–199 games {:?}. At 50 games {} snakes and {} versions.\n\n",
             self.skipped,
@@ -235,14 +251,17 @@ impl Totals {
             self.versions.len()
         );
         out.push_str("Direction uses first 25 multiplayer placement residuals against frozen pre-change B and evolving opponents. Game 25 movement is in-sample (label window). Later cumulative movement overlaps classification. Positive movement favors improvers and negative favors regressors. Held-out natural log-loss uses sequential pre-game predictions from 26 through each checkpoint, lower is better. Each entry-change weighs equally for movement. Incident pairs weight loss and count both changed perspectives. Pairs are correlated, boards overlap, opponents are fixed and cohorts shrink at version changes. Outcome selection and opponent drift limit inference. Δ means arm minus B.\n\n");
-        if self.supported() {
-            let group = &self.groups[&("Improver", 200)];
+        if let Some(group) = self.supported() {
             let losses: Vec<_> = group.arms[2..]
                 .iter()
-                .map(|a| a.loss.value().unwrap())
-                .collect();
+                .map(|a| {
+                    a.loss
+                        .value()
+                        .ok_or_else(|| eyre!("missing held-out sweep loss"))
+                })
+                .collect::<cja::Result<_>>()?;
             out.push_str("Coverage screen passed. Improver 26–200 loss order before simulation budgets. Extend an eligible enabled edge leader once, then exclude residual edges.\n");
-            for i in ranked(&self.grid, &losses) {
+            for i in ranked(&self.grid, &losses)? {
                 let policy = self.grid[i];
                 writeln!(
                     out,
@@ -250,8 +269,7 @@ impl Totals {
                     policy,
                     losses[i],
                     outer(&self.grid, policy)
-                )
-                .unwrap();
+                )?;
             }
         } else {
             out.push_str("Insufficient coverage for ranking. Use provisional split simulation.\n")
@@ -259,11 +277,24 @@ impl Totals {
         for label in ["Improver", "Regressor", "Neutral"] {
             for n in CHECKS {
                 let Some(g) = self.groups.get(&(label, n)) else {
-                    writeln!(out, "\n{label} {n} — 0 samples, N/A").unwrap();
+                    writeln!(out, "\n{label} {n} — 0 samples, N/A")?;
                     continue;
                 };
-                writeln!(out,"\n### {label} {n} — {} samples, {} snakes, {} versions, {} focal pairs\n\n|peak/window|μ movement|Δμ|μ−3σ movement|Δscore|−3Δσ|held-out loss|Δloss|\n|---|---|---|---|---|---|---|---|",g.samples,g.snakes.len(),g.versions.len(),g.arms[1].loss.n).unwrap();
+                ensure!(
+                    g.arms.len() == self.grid.len() + 2,
+                    "incomplete sweep checkpoint"
+                );
                 let b = &g.arms[1];
+                writeln!(
+                    out,
+                    "\n### {label} {n} — {} samples, {} snakes, {} versions, {} focal pairs\n\n\
+                     |peak/window|μ movement|Δμ|μ−3σ movement|Δscore|−3Δσ|held-out loss|Δloss|\n\
+                     |---|---|---|---|---|---|---|---|",
+                    g.samples,
+                    g.snakes.len(),
+                    g.versions.len(),
+                    b.loss.n
+                )?;
                 let count = g.samples as f64;
                 for (k, a) in g.arms.iter().enumerate() {
                     let name = match k {
@@ -286,12 +317,11 @@ impl Totals {
                         a.mu / count,
                         a.score / count,
                         ds - dm
-                    )
-                    .unwrap();
+                    )?;
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -312,7 +342,7 @@ impl Totals {
                 )
             }
         }
-        assert!(!self.supported());
+        assert!(self.supported().is_none());
     }
 }
 #[cfg(test)]
@@ -379,11 +409,8 @@ mod tests {
 #[cfg(test)]
 mod follow_up {
     use super::*;
-    #[test]
-    fn sequential_cohort() -> cja::Result<()> {
-        let mut season = Season::default();
-        let mut totals = Totals::default();
-        let rows = [1, 2].map(|placement| {
+    fn duel(season: &mut Season) -> [SeatRow; 2] {
+        [1, 2].map(|placement| {
             let id = Uuid::from_u128(placement as u128);
             season.entries.insert(id, super::super::tests::entry(id, 0));
             SeatRow {
@@ -398,7 +425,46 @@ mod follow_up {
                 public_tau: 0.15,
                 rated_at: Time::UNIX_EPOCH,
             }
-        });
+        })
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn singleton_consumes_ordinal_without_completing_checkpoint(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let mut tx = begin_snapshot(&pool).await?;
+        let mut report = simulate(&mut tx, 1).await?;
+        tx.rollback().await?;
+        let mut season = Season::default();
+        let rows = duel(&mut season);
+        let id = rows[0].leaderboard_entry_id;
+        report.game(&mut season, &rows)?;
+        let e = season.entries.get_mut(&id).unwrap();
+        e.sweep.change(id, id, e.ordinal, e.ratings, true);
+        for _ in 0..49 {
+            report.game(&mut season, &rows)?;
+        }
+        // Only the focal result survives deletion of the opponent.
+        report.game(&mut season, &rows[..1])?;
+        let e = &season.entries[&id];
+        let sample = e.sweep.current.as_ref().unwrap();
+        assert_eq!(e.ordinal, 51);
+        assert_eq!(sample.games, 49);
+        assert!(sample.loss.iter().all(|loss| loss.n == 24));
+        assert_eq!(report.overall.cuts[0].predictions[1].loss.n, 50);
+        assert_eq!(report.sweep.groups.len(), 1);
+        assert!(report.sweep.groups.contains_key(&("Improver", 25)));
+        report.game(&mut season, &rows)?;
+        let group = &report.sweep.groups[&("Improver", 50)];
+        assert_eq!((group.samples, group.arms[1].loss.n), (1, 25));
+        Ok(())
+    }
+
+    #[test]
+    fn sequential_cohort() -> cja::Result<()> {
+        let mut season = Season::default();
+        let mut totals = Totals::default();
+        let rows = duel(&mut season);
         let a = [(25., 8.333, 1, 0.05), (25., 8.333, 2, 0.05)];
         let b = a.map(|(m, s, r, _)| (m, s, r, 0.01));
         for n in 0..=201 {
@@ -433,17 +499,39 @@ mod follow_up {
             totals.snakes.insert(id);
             totals.versions.insert(id);
         }
-        assert!(!totals.supported());
+        assert!(totals.supported().is_none());
+        assert!(
+            totals
+                .render((0, 0))?
+                .contains("Use provisional split simulation")
+        );
         for i in 1..=10 {
             let id = Uuid::from_u128(i);
             let g = totals.groups.get_mut(&("Improver", 200)).unwrap();
             g.snakes.insert(id);
             g.versions.insert(id);
-            assert_eq!(totals.supported(), i == 10);
+            assert_eq!(totals.supported().is_some(), i == 10);
         }
-        let before = totals.render((0, 0));
+        // Same peak and identical losses through 50. Only later predictions
+        // distinguish these windows, before any exclusion of grid edges.
+        let arm = |window| {
+            2 + totals
+                .grid
+                .iter()
+                .position(|&p| p == (window, 0.03))
+                .unwrap()
+        };
+        let (short, long) = (arm(50), arm(100));
+        let early = &totals.groups[&("Improver", 50)].arms;
+        assert_eq!(early[short].loss.sum, early[long].loss.sum);
+        let late = &mut totals.groups.get_mut(&("Improver", 200)).unwrap().arms;
+        late[long].loss.sum = late[short].loss.sum - 1.;
+        let before = totals.render((0, 0))?;
+        assert!(
+            before.find("- (100, 0.03) loss").unwrap() < before.find("- (50, 0.03) loss").unwrap()
+        );
         totals.groups.get_mut(&("Improver", 25)).unwrap().arms[2].score += 100.;
-        let after = totals.render((0, 0));
+        let after = totals.render((0, 0))?;
         assert_eq!(before.split("###").next(), after.split("###").next());
         assert_ne!(before, after);
         Ok(())

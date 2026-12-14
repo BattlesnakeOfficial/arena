@@ -12,7 +12,7 @@ fn row(out: &mut String, label: &str, cuts: &[Cut; 2], f: impl Fn(&Cut) -> Strin
     writeln!(out, "| {label} | {} | {} |", f(&cuts[0]), f(&cuts[1])).unwrap()
 }
 impl Report {
-    pub(super) fn render(&self) -> String {
+    pub(super) fn render(&self) -> cja::Result<String> {
         let mut out = String::from("# Rating backtest\n\n");
         out.push_str(TABLE);
         let cuts = &self.overall.cuts;
@@ -81,8 +81,8 @@ Final absolute drift includes zero-game entries and applies to both cuts. A comp
         for (i, stats) in self.boards.values().enumerate() {
             stats.write(&mut out, &format!("Board season {}", i + 1), &snakes)
         }
-        out.push_str(&self.sweep.render(self.exposures));
-        out
+        out.push_str(&self.sweep.render(self.exposures)?);
+        Ok(out)
     }
 }
 impl Stats {

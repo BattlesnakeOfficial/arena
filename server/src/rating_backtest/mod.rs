@@ -83,7 +83,7 @@ pub(crate) async fn run(pool: &PgPool) -> cja::Result<String> {
     let mut tx = begin_snapshot(pool).await?;
     let report = simulate(&mut tx, 2000).await?;
     tx.rollback().await?;
-    Ok(report.render())
+    report.render()
 }
 struct EntryState {
     sweep: sweep::State,
@@ -479,10 +479,19 @@ impl Report {
 }
 async fn simulate(conn: &mut PgConnection, page_size: i64) -> cja::Result<Report> {
     replay::validate_participants(conn).await?;
+    let stored =
+        sqlx::query_scalar("SELECT count(*) FROM leaderboard_game_results WHERE public_tau > 0.01")
+            .fetch_one(&mut *conn)
+            .await?;
+    let active = sqlx::query_scalar(
+        "SELECT count(*) FROM leaderboard_entries WHERE boost_until_sequence > games_played",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     let mut report = Report {
-        sweep:Default::default(),
-exposures:(sqlx::query_scalar("SELECT count(*) FROM leaderboard_game_results WHERE public_tau > 0.01").fetch_one(&mut *conn).await?,sqlx::query_scalar("SELECT count(*) FROM leaderboard_entries WHERE boost_until_sequence > games_played").fetch_one(&mut *conn).await?),
-inventory: replay::inventory(conn).await?,
+        sweep: Default::default(),
+        exposures: (stored, active),
+        inventory: replay::inventory(conn).await?,
         boundary: sqlx::query_scalar!("SELECT min(first_seen_at) FROM battlesnake_versions")
             .fetch_one(&mut *conn)
             .await?,
