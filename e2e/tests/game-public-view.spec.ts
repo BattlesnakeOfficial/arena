@@ -144,17 +144,16 @@ test.describe('Public Game Viewing', () => {
     await expect(meta.getByText('Cause of Death', { exact: true })).not.toBeVisible();
   });
 
-  test('finished game page shows an Export GIF link pointing at the exporter', async ({ page, baseURL }) => {
+  test('finished game page shows an Export GIF link relative to Arena', async ({ page }) => {
     const gameId = await createGameViaDb();
 
     await page.goto(`/games/${gameId}`);
 
-    // The exporter uses the explicitly configured public origin.
     const link = page.getByRole('link', { name: 'Export GIF' });
     await expect(link).toHaveCount(1);
     await expect(link).toHaveAttribute(
       'href',
-      `https://exporter.battlesnake.com/games/${gameId}/gif?engine_url=${baseURL}/api`
+      `/games/${gameId}/gif`
     );
     await expect(link).toHaveAttribute('target', '_blank');
     await expect(link).toHaveAttribute('rel', 'noopener');

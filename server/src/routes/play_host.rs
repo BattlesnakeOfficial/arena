@@ -85,9 +85,6 @@ const MOVED: &[(&str, &str)] = &[
     ("/about/conduct", "/conduct"),
 ];
 
-/// Where old play GIF links go: the exporter renders any game it can load.
-const EXPORTER_GAMES_URL: &str = "https://exporter.battlesnake.com/games";
-
 /// Build the play-host router (state applied). The fallback is registered
 /// before the trace layer so it covers every path.
 pub fn play_router(app_state: AppState) -> Router {
@@ -158,8 +155,12 @@ async fn game(State(state): State<AppState>, uri: Uri) -> Redirect {
 }
 
 /// `/game/{id}/gif`, `/g/{id}/gif`: old GIF links, often embedded as images.
-async fn game_gif(uri: Uri) -> Redirect {
-    Redirect::temporary(&format!("{EXPORTER_GAMES_URL}/{}/gif", segment(&uri, 1)))
+async fn game_gif(State(state): State<AppState>, uri: Uri) -> Redirect {
+    to_arena(
+        &state,
+        &format!("/games/{}/gif", segment(&uri, 1)),
+        uri.query(),
+    )
 }
 
 /// `/leaderboard/{slug}`: a play ladder's arena leaderboard. Slugs play never

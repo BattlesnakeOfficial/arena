@@ -124,9 +124,16 @@ pub(crate) fn clip_window(earning_turn: Option<i32>, last_turn: i32) -> (i32, i3
 }
 
 /// One painted frame as straight-alpha RGBA bytes.
-fn frame_rgba(art: &BoardArt, side: u16) -> cja::Result<Vec<u8>> {
-    let mut canvas = crate::og::canvas::Canvas::with_dimensions(u32::from(side), u32::from(side))?;
-    canvas.board(art, 0.0, 0.0, f32::from(side));
+fn frame_rgba(art: &BoardArt, width: u16, height: u16) -> cja::Result<Vec<u8>> {
+    let mut canvas =
+        crate::og::canvas::Canvas::with_dimensions(u32::from(width), u32::from(height))?;
+    let side = width.min(height);
+    canvas.board(
+        art,
+        f32::from(width - side) / 2.,
+        f32::from(height - side) / 2.,
+        f32::from(side),
+    );
     Ok(canvas.into_rgba())
 }
 
@@ -135,24 +142,39 @@ fn frame_rgba(art: &BoardArt, side: u16) -> cja::Result<Vec<u8>> {
 /// its iteration); quantization runs in place via
 /// [`gif::Frame::from_rgba_speed`].
 fn encode_clip_gif(arts: &[BoardArt], side: u16, delay_cs: u16) -> cja::Result<Vec<u8>> {
+    encode_gif(arts, side, side, Some((delay_cs, delay_cs)))
+}
+
+pub(crate) fn encode_gif(
+    arts: &[BoardArt],
+    width: u16,
+    height: u16,
+    timing: Option<(u16, u16)>,
+) -> cja::Result<Vec<u8>> {
     if arts.is_empty() {
         bail!("Cannot encode a clip with no frames");
     }
     let mut bytes = Vec::new();
     {
-        let mut encoder = gif::Encoder::new(&mut bytes, side, side, &[])
+        let mut encoder = gif::Encoder::new(&mut bytes, width, height, &[])
             .wrap_err("Failed to create clip GIF encoder")?;
-        encoder
-            .set_repeat(gif::Repeat::Infinite)
-            .wrap_err("Failed to set clip GIF repeat")?;
-        for art in arts {
-            let mut rgba = frame_rgba(art, side)?;
-            let mut frame = gif::Frame::from_rgba_speed(side, side, &mut rgba, CLIP_QUANT_SPEED);
-            frame.delay = delay_cs;
+        if timing.is_some() {
+            encoder
+                .set_repeat(gif::Repeat::Infinite)
+                .wrap_err("Failed to set clip GIF repeat")?;
+        }
+        for (i, art) in arts.iter().enumerate() {
+            let mut rgba = frame_rgba(art, width, height)?;
+            let mut frame = gif::Frame::from_rgba_speed(width, height, &mut rgba, CLIP_QUANT_SPEED);
+            frame.delay = timing.map_or(
+                0,
+                |(regular, last)| if i + 1 == arts.len() { last } else { regular },
+            );
             encoder
                 .write_frame(&frame)
                 .wrap_err("Failed to write clip GIF frame")?;
         }
+        encoder.into_inner()?;
     }
     Ok(bytes)
 }
@@ -4279,14 +4301,14 @@ mod tests {
             // frame (bodies start at column 2), food sits in the corners.
             let probe = cell_center_pixel(side, 1, side / 2);
             let raw_probe: [u8; 4] = {
-                let rgba = frame_rgba(&arts[0], CLIP_SIDE).unwrap();
+                let rgba = frame_rgba(&arts[0], CLIP_SIDE, CLIP_SIDE).unwrap();
                 let idx = (probe.1 as usize * usize::from(CLIP_SIDE) + probe.0 as usize) * 4;
                 [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
             };
             assert_eq!(
                 raw_probe,
                 {
-                    let rgba = frame_rgba(&arts[25], CLIP_SIDE).unwrap();
+                    let rgba = frame_rgba(&arts[25], CLIP_SIDE, CLIP_SIDE).unwrap();
                     let idx = (probe.1 as usize * usize::from(CLIP_SIDE) + probe.0 as usize) * 4;
                     [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
                 },

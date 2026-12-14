@@ -1,4 +1,20 @@
 const IDS: &[&str] = &[
+    "ascii--bad-frame",
+    "ascii--missing-game",
+    "gif--bad-size",
+    "gif--missing-game",
+    "native--ascii",
+    "native--frame--replacement",
+    "native--frame-sized--replacement",
+    "native--txt",
+    "native--whole",
+    "native--whole-sized",
+    "play--ascii",
+    "play--frame",
+    "play--frame-sized",
+    "play--txt",
+    "play--whole",
+    "play--whole-sized",
     "avatar--accent1--png",
     "avatar--accent1--svg",
     "avatar--accent2--png",
@@ -50,7 +66,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::{collections::BTreeSet, sync::Arc};
 use tower::ServiceExt;
-const HOST: &str = "exporter.battlesnake.com";
+const HOST: &str = crate::config::DEFAULT_EXPORTER_HOSTS[0];
 const SITE: &str = "localhost";
 const BEFORE: DateTime<Utc> = release::utc(1_797_000_000);
 
@@ -250,7 +266,9 @@ async fn compare_body(router: &Router, row: &Value, expected: &[u8], body: &[u8]
 
 #[sqlx::test(migrations = "../migrations")]
 async fn replay(pool: PgPool) {
-    let router = app(AppState::test_from_pool(pool));
+    let router = app(seed(&pool).await);
+    let mut incomplete = BTreeSet::new();
+    let mut slots = BTreeSet::new();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/legacy_hosts/exporter");
     let manifest: Value =
@@ -258,22 +276,18 @@ async fn replay(pool: PgPool) {
     let mut seen = BTreeSet::new();
     for row in manifest["cases"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
-        if !row["slot"].is_null()
-            || matches!(
-                id,
-                "ascii--bad-frame"
-                    | "ascii--missing-game"
-                    | "native--ascii"
-                    | "native--txt"
-                    | "play--ascii"
-                    | "play--txt"
-            )
-        {
+        if !row["incomplete"].is_null() {
+            assert!(incomplete.insert(id));
             continue;
         }
-        assert!(seen.insert(id) && row["incomplete"].is_null());
+        if let Some(slot) = row["slot"].as_str() {
+            assert!(slots.insert(slot));
+        }
+        assert!(seen.insert(id));
         assert_eq!(row["host"], HOST);
-        let expected = std::fs::read(dir.join(row["body_file"].as_str().unwrap())).unwrap();
+        let expected = row["body_file"]
+            .as_str()
+            .map(|file| std::fs::read(dir.join(file)).unwrap());
         for origin in [false, true] {
             let mut length = None;
             for method in ["GET", "HEAD"] {
@@ -294,7 +308,11 @@ async fn replay(pool: PgPool) {
                 assert_headers(row, status, &headers);
                 if method == "GET" {
                     length = Some(body.len().to_string());
-                    compare_body(&router, row, &expected, &body).await;
+                    if let Some(expected) = &expected {
+                        compare_body(&router, row, expected, &body).await;
+                    } else {
+                        assert_eq!(metadata(&body), row["gif"], "{id}");
+                    }
                 } else {
                     assert_eq!(headers["content-length"], length.as_ref().unwrap().as_str());
                     assert!(body.is_empty());
@@ -302,6 +320,12 @@ async fn replay(pool: PgPool) {
             }
         }
     }
+    assert_eq!(
+        incomplete,
+        BTreeSet::from(["native--frame", "native--frame-sized"])
+    );
+    assert_eq!(slots.len(), 10);
+    assert_eq!(seen.len(), IDS.len());
     assert_eq!(seen, IDS.iter().copied().collect());
 }
 
@@ -318,8 +342,8 @@ async fn isolation(pool: PgPool) {
         "/auth/github",
         "/login",
         "/media/avatars/384x128.svg",
-        "/games/a/gif",
-        "/games/a/frames/0.txt",
+        "/games/a/gifs",
+        "/games/a/frames/0.txtx",
         "/customizations/head/default",
     ] {
         for method in ["GET", "HEAD"] {
@@ -620,4 +644,507 @@ async fn credentials_never_bypass_ip_limits(pool: PgPool) {
             );
         }
     }
+}
+
+const NATIVE: &str = "04e473b4-a40b-4c59-9c90-3557bc889db1";
+const PLAY: &str = "addedb91-93ef-4889-a936-d0caef728a8c";
+async fn seed(pool: &PgPool) -> AppState {
+    let (state, id) = super::game::api::fixtures::capture_fixture(pool)
+        .await
+        .unwrap();
+    assert_ne!(id.to_string(), PLAY);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns WHERE game_id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+    // Public engine GET /games/04e473b4-a40b-4c59-9c90-3557bc889db1/frames?offset=0&limit=100
+    // Board inputs only, with anonymized names.
+    let data: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/exporter-native-04e473b4.json"
+    ))
+    .unwrap();
+    let id = uuid::Uuid::parse_str(NATIVE).unwrap();
+    sqlx::query(
+        "INSERT INTO games (game_id,board_size,game_type,status) VALUES ($1,'11x11',$2,'finished')",
+    )
+    .bind(id)
+    .bind(crate::models::game::GameType::Standard.as_str())
+    .execute(pool)
+    .await
+    .unwrap();
+    let frames = data["Frames"].as_array().unwrap();
+    assert_eq!(data["Count"], 23);
+    assert_eq!(frames.len(), 23);
+    for (i, f) in frames.iter().enumerate() {
+        assert_eq!(f["Turn"], i);
+        sqlx::query("INSERT INTO turns (game_id,turn_number,frame_data) VALUES ($1,$2,$3)")
+            .bind(id)
+            .bind(i32::try_from(i).unwrap())
+            .bind(f)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    state
+}
+fn metadata(bytes: &[u8]) -> Value {
+    let mut reader = gif::DecodeOptions::new().read_info(bytes).unwrap();
+    let mut delays = vec![];
+    while let Some(f) = reader.read_next_frame().unwrap() {
+        delays.push(f.delay);
+    }
+    let repeat = match reader.repeat() {
+        gif::Repeat::Infinite => Some(0),
+        gif::Repeat::Finite(0) => None,
+        gif::Repeat::Finite(n) => Some(n),
+    };
+    serde_json::json!({"width":reader.width(),"height":reader.height(),"frames":delays.len(),"delays_cs":delays,"loop":repeat})
+}
+
+fn check_source(path: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(path)? {
+        let file = entry?.path();
+        if file.is_dir() {
+            check_source(&file)?;
+        } else if file.extension().is_some_and(|x| x == "rs") {
+            let source = std::fs::read_to_string(&file)?;
+            for (i, line) in source.lines().enumerate() {
+                for host in ["media", "exporter"] {
+                    let domain = format!("{host}.battlesnake.com");
+                    if !line.contains(&domain) {
+                        continue;
+                    }
+                    let name = host.to_ascii_uppercase();
+                    if file
+                        == std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config.rs")
+                        && line
+                            == format!("pub const DEFAULT_{name}_HOSTS: &[&str] = &[\"{domain}\"];")
+                    {
+                        continue;
+                    }
+                    let prefix = source.lines().take(i + 1).collect::<Vec<_>>().join("\n");
+                    assert!(negative(&prefix, &domain), "{}:{}", file.display(), i + 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn negative(prefix: &str, domain: &str) -> bool {
+    let Some((context, body)) = prefix.rsplit_once("assert!(") else {
+        return false;
+    };
+    context.contains("#[cfg(test)]")
+        && !body.trim_end_matches(';').contains(';')
+        && body.split("&&").any(|part| {
+            part.trim().starts_with('!') && part.contains(&format!(".contains(\"{domain}\")"))
+        })
+}
+#[test]
+fn no_legacy_links() {
+    assert!(negative(
+        "#[cfg(test)] assert!(\n !x.contains(\"example\"))",
+        "example"
+    ));
+    assert!(!negative(
+        "#[cfg(test)] assert!(x.contains(\"example\"))",
+        "example"
+    ));
+    assert!(!negative("let url=\"example\";", "example"));
+    check_source(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap();
+}
+
+use std::sync::atomic::Ordering::SeqCst;
+fn count(state: &AppState) -> usize {
+    state.exports.probe.renders.load(SeqCst)
+}
+fn rgba(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(data).unwrap();
+    let mut frames = vec![];
+    while let Some(frame) = decoder.read_next_frame().unwrap() {
+        frames.push(frame.buffer.to_vec());
+    }
+    frames
+}
+#[sqlx::test(migrations = "../migrations")]
+async fn variants(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let path = format!("/games/{NATIVE}/gif");
+    for reverse in [false, true] {
+        state.object_store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+        let router = app(state.clone());
+        let start = count(&state);
+        for invalid in [
+            "frames=bad-1",
+            "frames=2-1",
+            "loopDelay=65536",
+            "frameDelay=-1",
+        ] {
+            let (status, h, b) = get(&router, &format!("{path}?{invalid}")).await;
+            assert_eq!(status, 400);
+            assert_no_store(&h);
+            assert!(!b.is_empty());
+        }
+        assert_eq!(count(&state), start);
+        let range = format!("{path}?frames=2-4&loopDelay=12&frameDelay=3");
+        let mut paths = [&path, &range];
+        if reverse {
+            paths.reverse();
+        }
+        for url in paths {
+            assert_eq!(get(&router, url).await.0, 200);
+        }
+        let whole = get(&router, &format!("{path}?frames=1-2-3&engine_url=unused"))
+            .await
+            .2;
+        let slice = get(
+            &router,
+            &format!("{path}?frameDelay=3&frames=2-4&loopDelay=12"),
+        )
+        .await
+        .2;
+        assert_eq!(count(&state), start + 2);
+        assert_eq!(metadata(&slice)["delays_cs"], serde_json::json!([3, 3, 12]));
+        let all = rgba(&whole);
+        let chosen = rgba(&slice);
+        assert_eq!(all.len(), 23);
+        assert_eq!(chosen, all[2..=4]);
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/exporter-native-04e473b4.json"
+        ))
+        .unwrap();
+        for (i, frame) in all.iter().enumerate() {
+            let input = serde_json::from_value(fixture["Frames"][i].clone()).unwrap();
+            let art = super::og::board(11, 11, Some(&input), true);
+            let expected = crate::clips::encode_gif(&[art], 224, 224, None).unwrap();
+            assert_eq!(frame, &rgba(&expected)[0], "turn {i}");
+        }
+        for (i, frame) in all.iter().enumerate().take(6).skip(1) {
+            let still = get(&router, &format!("/games/{NATIVE}/frames/{i}/gif")).await;
+            assert_eq!(frame, &rgba(&still.2)[0]);
+            if (2..=4).contains(&i) {
+                assert!(chosen.contains(frame));
+            } else {
+                assert!(!chosen.contains(frame));
+            }
+        }
+        assert_ne!(chosen[0], chosen[1]);
+        assert_ne!(chosen[1], chosen[2]);
+        for (q, delays) in [
+            ("frames=2-4&loopDelay=12", [8, 8, 12]),
+            ("frames=2-4&frameDelay=3", [3, 3, 200]),
+        ] {
+            assert_eq!(
+                metadata(&get(&router, &format!("{path}?{q}")).await.2)["delays_cs"],
+                serde_json::json!(delays)
+            );
+        }
+        assert_eq!(count(&state), start + 9);
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn storage_and_status(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+    state.object_store = store.clone();
+    let router = app(state.clone());
+    let path = format!("/games/{NATIVE}/gif?frames=0-0");
+    for status in ["running", "finished"] {
+        sqlx::query("UPDATE games SET status=$1 WHERE game_id=$2")
+            .bind(status)
+            .bind(uuid::Uuid::parse_str(NATIVE).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        if status == "finished" {
+            store.fail_next_get();
+            store.fail_next_put();
+        }
+        for _ in 0..2 {
+            let (code, h, data) = get(&router, &path).await;
+            assert_eq!(code, 200);
+            assert_eq!(metadata(&data)["delays_cs"], serde_json::json!([200]));
+            if status == "running" {
+                assert_no_store(&h);
+                assert_eq!((store.get_count(), store.put_count()), (0, 0));
+            }
+        }
+    }
+    assert_eq!(count(&state), 4);
+    state.exports = Arc::new(super::ExportPool::new(1, 0));
+    let router = app(state.clone());
+    let (code, _, gif) = send(&router, request(SITE, &path, "GET")).await;
+    assert_eq!(code, 200);
+    assert_eq!(metadata(&gif)["frames"], 1);
+    assert_eq!(count(&state), 0);
+}
+
+async fn wait_for(condition: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+#[sqlx::test(migrations = "../migrations")]
+async fn admission(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    for queue in [0, 1] {
+        state.exports = Arc::new(super::ExportPool::new(1, queue));
+        let router = app(state.clone());
+        let path = |i| format!("/games/{NATIVE}/frames/{i}/gif");
+        let warm = get(&router, &path(10)).await.2;
+        let (tx, rx) = std::sync::mpsc::channel();
+        *state.exports.probe.barrier.lock().unwrap() = Some(rx);
+        let spawn = |i| {
+            let r = router.clone();
+            let p = path(i);
+            tokio::spawn(async move { get(&r, &p).await })
+        };
+        let leader = spawn(queue * 3);
+        wait_for(|| state.exports.probe.barrier.try_lock().is_err()).await;
+        let follower = spawn(queue * 3);
+        wait_for(|| state.exports.occupancy().2 == 2).await;
+        leader.abort();
+        let queued = if queue == 1 {
+            Some(spawn(4))
+        } else {
+            follower.abort();
+            None
+        };
+        wait_for(|| state.exports.occupancy() == (0, 1 + queue, 2 * queue)).await;
+        let (status, h, b) = get(&router, &path(6)).await;
+        assert_eq!(status, 429);
+        assert_no_store(&h);
+        assert!(b.is_empty() && !h.contains_key("content-type"));
+        assert_eq!(get(&router, &path(10)).await.2, warm);
+        tx.send(()).unwrap();
+        if let Some(q) = queued {
+            assert_eq!(q.await.unwrap().0, 200);
+            assert_eq!(follower.await.unwrap().0, 200);
+        }
+        wait_for(|| state.exports.occupancy() == (1 + queue, 0, 0)).await;
+        assert_eq!(count(&state), 2 + queue);
+        assert_eq!(get(&router, &path(6)).await.0, 200);
+        state.object_store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn hidden_and_redirect(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let resolved =
+        crate::models::game::get_game_row_by_any_id(&pool, uuid::Uuid::parse_str(PLAY).unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .game
+            .game_id;
+    let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+    state.object_store = store.clone();
+    let router = app(state.clone());
+    let path = format!("/games/{PLAY}/gif?frames=1-2");
+    let redirect = send(
+        &router,
+        request(
+            "play.battlesnake.com",
+            &format!("/g/{PLAY}/gif?frames=1-2"),
+            "GET",
+        ),
+    )
+    .await;
+    assert_eq!(redirect.0, 307);
+    assert_eq!(
+        redirect.1["location"],
+        format!("{}{path}", state.config.base_url.trim_end_matches('/'))
+    );
+    let (code, h, b) = send(&router, request(SITE, &path, "GET")).await;
+    assert_eq!(code, 200);
+    assert!(!h.contains_key("location"));
+    assert_eq!(metadata(&b)["frames"], 2);
+    let lb = crate::models::private_leaderboard::create(
+        &pool,
+        &crate::models::private_leaderboard::CreatePrivateLeaderboard {
+            name: "Hidden replay".into(),
+            game_type: crate::models::game::GameType::Standard.as_str().into(),
+            board_size: "11x11".into(),
+            match_size: 2,
+        },
+    )
+    .await
+    .unwrap();
+    crate::models::leaderboard::create_leaderboard_game(&pool, lb, resolved)
+        .await
+        .unwrap();
+    let reads = store.get_count();
+    for host in [SITE, HOST] {
+        let missing = send(&router, request(host, "/games/missing/gif", "GET")).await;
+        assert_eq!(missing.0, 404);
+        assert_eq!(missing.2, b"resource not found");
+        assert!(missing.1.contains_key("etag"));
+        for p in [&path, &path.replace(PLAY, &resolved.to_string())] {
+            for method in ["GET", "HEAD"] {
+                let (code, h, b) = send(&router, request(host, p, method)).await;
+                assert_eq!(code, 404);
+                assert_no_store(&h);
+                if method == "GET" {
+                    assert_eq!(b, missing.2);
+                } else {
+                    assert!(b.is_empty());
+                }
+            }
+        }
+    }
+    assert_eq!(store.get_count(), reads);
+    assert_eq!(count(&state), 1);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn limits_and_recovery(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let router = app(state.clone());
+    let id = uuid::Uuid::parse_str(NATIVE).unwrap();
+    sqlx::query("UPDATE games SET board_size='25x25' WHERE game_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for n in [754, 1004, 1005] {
+        let (status, _, b) = get(&router, &format!("/games/{NATIVE}/frames/1/{n}x{n}.gif")).await;
+        if n == 1005 {
+            assert_eq!(status, 400);
+            assert_eq!(b,b"Dimensions 1005x1005 invalid - valid options are: 254x254, 504x504, 754x754, 1004x1004");
+        } else {
+            assert_eq!(status, 200);
+            assert_eq!(metadata(&b)["width"], n);
+        }
+    }
+    for stem in ["bad", "18446744073709551616x1"] {
+        let (status, _, b) = get(&router, &format!("/games/missing/{stem}.gif")).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            b,
+            format!("Invalid dimensions: {stem:?} not of the format <WIDTH>x<HEIGHT>.").as_bytes()
+        );
+    }
+    for turn in ["99999999999", "-2147483649"] {
+        let (status, _, body) = get(&router, &format!("/games/missing/frames/{turn}/gif")).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            body,
+            format!("strconv.Atoi: parsing {turn:?}: value out of range").as_bytes()
+        );
+    }
+    let path = format!("/games/{NATIVE}/gif?frames=0-2");
+    let frame = sqlx::query_scalar::<_, Value>(
+        "DELETE FROM turns WHERE game_id=$1 AND turn_number=1 RETURNING frame_data",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, h, _) = get(&router, &path).await;
+    assert_eq!(status, 503);
+    assert_no_store(&h);
+    sqlx::query("INSERT INTO turns (game_id,turn_number,frame_data) VALUES ($1,1,$2)")
+        .bind(id)
+        .bind(frame)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(metadata(&get(&router, &path).await.2)["frames"], 3);
+    assert_eq!(send(&router, request(HOST, &path, "POST")).await.0, 404);
+    Arc::make_mut(&mut state.config).exporter_hosts.clear();
+    let disabled = app(state);
+    assert_eq!(
+        get(&disabled, &format!("/games/{NATIVE}/frames/0/ascii"))
+            .await
+            .0,
+        404
+    );
+}
+
+async fn measure(pool: PgPool, id: &str, expected: usize) {
+    let state = seed(&pool).await;
+    let router = app(state.clone());
+    if std::env::var_os("EXPORT_SEED_ONLY").is_some() {
+        assert_eq!(count(&state), 0);
+        println!("measurement renders=0");
+        return;
+    }
+    let start = std::time::Instant::now();
+    let (status, _, body) = get(&router, &format!("/games/{id}/gif")).await;
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(status, 200);
+    assert_eq!(count(&state), 1);
+    assert_eq!(metadata(&body)["frames"], expected);
+    println!(
+        "measurement renders=1 frames={expected} bytes={} render_us={} elapsed_s={elapsed}",
+        body.len(),
+        state.exports.probe.micros.load(SeqCst)
+    );
+}
+#[sqlx::test(migrations = "../migrations")]
+#[ignore]
+async fn measure_export_native(pool: PgPool) {
+    measure(pool, NATIVE, 23).await;
+}
+#[sqlx::test(migrations = "../migrations")]
+#[ignore]
+async fn measure_export_play(pool: PgPool) {
+    measure(pool, PLAY, 78).await;
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn release_filter(pool: PgPool) {
+    let state = seed(&pool).await;
+    let id = uuid::Uuid::parse_str(NATIVE).unwrap();
+    let router = app(state);
+    let mut images = vec![];
+
+    sqlx::query("UPDATE games SET status='running' WHERE game_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for slug in ["default", "survive-box", "viper"] {
+        sqlx::query("UPDATE turns SET frame_data=jsonb_set(frame_data::jsonb,'{Snakes,0,HeadType}',to_jsonb($2::text)) WHERE game_id=$1 AND turn_number=1").bind(id).bind(slug).execute(&pool).await.unwrap();
+        let (status, _, bytes) = get(&router, &format!("/games/{NATIVE}/frames/1/gif")).await;
+        assert_eq!(status, 200);
+        images.push(rgba(&bytes));
+    }
+    assert_eq!(images[0], images[1]);
+    assert_ne!(images[0], images[2]);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn cold_play_reads_archive_once(pool: PgPool) {
+    use crate::object_store::{InMemoryObjectStore, ObjectStore};
+    let mut state = seed(&pool).await;
+    let path =
+        sqlx::query_scalar::<_, String>("SELECT gcs_path FROM games WHERE engine_game_id=$1")
+            .bind(PLAY)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let archive = Arc::new(InMemoryObjectStore::default());
+    archive
+        .put(&path, state.object_store.get(&path).await.unwrap().unwrap())
+        .await
+        .unwrap();
+    state.archive = crate::archive::ArchiveReader::new(archive.clone(), 0);
+    let router = app(state);
+    let (status, _, bytes) = get(&router, &format!("/games/{PLAY}/gif")).await;
+    assert_eq!(status, 200);
+    assert_eq!(metadata(&bytes)["frames"], 78);
+    assert_eq!(archive.get_count(), 1);
 }

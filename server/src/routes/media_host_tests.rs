@@ -19,7 +19,7 @@ use std::{
 };
 use tower::ServiceExt;
 
-const MEDIA: &str = "media.battlesnake.com";
+const MEDIA: &str = crate::config::DEFAULT_MEDIA_HOSTS[0];
 const SITE: &str = "arena.battlesnake.com";
 const ROOT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -688,7 +688,7 @@ async fn forwarding(pool: PgPool) {
     assert!(h["host"].to_str().unwrap().starts_with("127.0.0.1:"));
     let r = send(
         &app,
-        HttpRequest::builder().uri("https://media.battlesnake.com/redirect"),
+        HttpRequest::builder().uri(format!("https://{MEDIA}/redirect")),
     )
     .await;
     assert_eq!(r.status(), 302);

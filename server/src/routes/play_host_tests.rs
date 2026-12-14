@@ -212,10 +212,9 @@ const PLAY_URLS: &[&str] = &[
 
 /// Locations the play host may send people to besides arena itself.
 fn is_listed_external(location: &str) -> bool {
-    location.starts_with("https://exporter.battlesnake.com/games/")
-        || REDIRECTS
-            .iter()
-            .any(|(_, target)| location.starts_with(target))
+    REDIRECTS
+        .iter()
+        .any(|(_, target)| location.starts_with(target))
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -245,11 +244,11 @@ async fn fixed_and_rewritten_routes(pool: PgPool) {
         ),
         (
             format!("/g/{PLAY_GAME}/gif"),
-            format!("https://exporter.battlesnake.com/games/{PLAY_GAME}/gif"),
+            format!("{BASE}/games/{PLAY_GAME}/gif"),
         ),
         (
             format!("/game/{PLAY_GAME}/gif/"),
-            format!("https://exporter.battlesnake.com/games/{PLAY_GAME}/gif"),
+            format!("{BASE}/games/{PLAY_GAME}/gif"),
         ),
         // R5: play pages count from 1, arena's from 0
         ("/rankings?page=3".into(), format!("{BASE}/rankings?page=2")),
