@@ -215,6 +215,42 @@ const TAILS: &[(&str, &str)] = art!(
     "weight",
 );
 
+// A known but hidden slug must never retry as a shared file.
+fn slug_first<'a>(
+    item: Option<Option<&'static str>>,
+    file: impl FnOnce() -> &'a str,
+) -> Option<&'a str> {
+    match item {
+        Some(stem) => stem,
+        None => Some(file()),
+    }
+}
+
+pub(crate) fn live_svg(
+    kind: AssetKind,
+    token: &str,
+    now: DateTime<Utc>,
+) -> Option<(&str, &'static str)> {
+    let resolve = |key, slug, path| {
+        if !release::item_live(challenges::production_registry(), key, slug, now) {
+            return None;
+        }
+        art_stem(kind, slug, path)
+    };
+    let item =
+        match kind {
+            AssetKind::Head => Head::from_slug(token)
+                .map(|h| resolve(Head::KIND, h.slug(), h.def().image_override)),
+            AssetKind::Tail => Tail::from_slug(token)
+                .map(|t| resolve(Tail::KIND, t.slug(), t.def().image_override)),
+        };
+    let stem = slug_first(item, || token)?;
+    if !file_live(kind, stem, now) {
+        return None;
+    }
+    Some((stem, svg(kind, stem)?))
+}
+
 pub fn svg(kind: AssetKind, file: &str) -> Option<&'static str> {
     let files = match kind {
         AssetKind::Head => HEADS,
@@ -260,6 +296,10 @@ pub(crate) fn file_live(kind: AssetKind, stem: &str, now: DateTime<Utc>) -> bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn denied_item_never_tries_file() {
+        assert!(super::slug_first(Some(None), || panic!("file fallback")).is_none());
+    }
     use super::*;
     use AssetKind::{Head as H, Tail as T};
 

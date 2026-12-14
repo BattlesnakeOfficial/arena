@@ -58,6 +58,9 @@ Listing totals include directory markers. 3,374 listed vs 3,375 previously repor
 
 ## Exporter
 
+Arena uses the engine host list rules for `EXPORTER_HOSTS`. Unset or `""` selects `exporter.battlesnake.com`, `" , "` disables dispatch and `disabled.invalid` replaces the real host. Art errors retain the observed seven-day policy even for invalid queries.
+
+
 Source c902da8fef7c6dfe489dd86127eaa22a651c134b differs from deployed /version 1.2.20 only by a funding file relative to that tag. GET routes in http/server.go NewServer dispatch to http/handlers.go. No exporter CORS middleware. System routes bypass withCaching. Other handlers get public, max-age=86400 by default (CACHE_CONTROL_MAX_AGE_SECONDS overrides), plus a strong quoted lowercase MD5 of APP_VERSION (fallback 0.0.0), slash and URL.Path including its leading slash. Observed max-age 604800. Terraform exporter.tf uses a path-only CDN key. A hit can mask a different query for seven days. Handler errors also inherit the wrapper, so dedicated invalid paths matter even for 400/404/500 depending on effective CDN policy. Preserve deterministic path errors, use no-store on transient or query-dependent failures and surface that difference during review. The GIF pool runs outside withCaching and rejects with empty 429. Observed HTML 429s with body `Rate exceeded.` have neither validator nor Cache-Control. Their cause is unattributed.
 
 | GET shape | Handler | Inputs and source behavior |

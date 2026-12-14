@@ -1364,7 +1364,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
         .strip_prefix('#')
         .map_or_else(|| raw_color.to_string(), |hex| format!("%23{hex}"));
     let preview_url = format!(
-        "https://exporter.battlesnake.com/avatars/head:{display_head}/tail:{display_tail}/color:{url_color}/320x100.svg"
+        "/media/avatars/head:{display_head}/tail:{display_tail}/color:{url_color}/320x100.svg"
     );
 
     let health_paused: &[_] = if is_owner { view.health_paused } else { &[] };
@@ -2762,6 +2762,8 @@ mod profile_page_tests {
         let fx = Fixture::new(db, "public").await;
         let path = format!("/battlesnakes/{}/profile", fx.snake_id);
         let before = fx.get(Some(fx.owner_session)).await.1;
+        assert!(before.contains("class=\"snake-preview\" src=\"/media/avatars/head:"));
+        assert!(!before.contains("class=\"snake-preview\" src=\"https://"));
         assert!(
             before.contains("Registrations in unopened tournaments will be withdrawn"),
             "{before}"

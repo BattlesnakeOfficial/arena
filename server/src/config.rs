@@ -27,6 +27,7 @@ pub const ARENA_PUBLIC_BASE_URL: &str = "https://arena.battlesnake.com";
 /// Default hosts routed to the legacy-engine read API
 /// ([`AppConfig::engine_api_hosts`]).
 pub const DEFAULT_ENGINE_API_HOSTS: &[&str] = &["engine.battlesnake.com"];
+pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &["exporter.battlesnake.com"];
 
 /// Default hosts answered by the play.battlesnake.com redirect router
 /// ([`AppConfig::play_redirect_hosts`]).
@@ -249,6 +250,9 @@ pub struct AppConfig {
     /// Host values routed to the legacy-engine read API (env `ENGINE_API_HOSTS`,
     /// comma-separated; unset/empty = default; set `disabled.invalid` to disable).
     pub engine_api_hosts: Vec<String>,
+    /// EXPORTER_HOSTS unset or "" selects the default, " , " disables dispatch,
+    /// and disabled.invalid replaces the public host.
+    pub exporter_hosts: Vec<String>,
     /// Host values whose requests are redirected from old play.battlesnake.com
     /// paths to this site (env `PLAY_REDIRECT_HOSTS`, same format and kill
     /// switch as `ENGINE_API_HOSTS`). Never contains `base_url`'s host.
@@ -491,6 +495,10 @@ impl AppConfig {
             play_shutdown_notices_enabled: parse_env("PLAY_SHUTDOWN_NOTICES_ENABLED", false),
             base_url,
             engine_api_hosts: engine_api_hosts_from_env(),
+            exporter_hosts: parse_hosts(
+                std::env::var("EXPORTER_HOSTS").ok(),
+                DEFAULT_EXPORTER_HOSTS,
+            ),
             play_redirect_hosts,
 
             gcs_bucket: optional_env("GCS_BUCKET"),
@@ -561,6 +569,7 @@ impl AppConfig {
             play_grant_reconcile_interval_secs: 3600,
             play_shutdown_notices_enabled: false,
             base_url: LOCAL_BASE_URL.to_string(),
+            exporter_hosts: parse_hosts(None, DEFAULT_EXPORTER_HOSTS),
             engine_api_hosts: DEFAULT_ENGINE_API_HOSTS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -832,6 +841,27 @@ mod tests {
         assert!(c.features.server && c.features.jobs && c.features.cron);
     }
 
+    #[test]
+    fn exporter_defaults() {
+        assert_eq!(DEFAULT_EXPORTER_HOSTS, ["exporter.battlesnake.com"]);
+        for raw in [None, Some("")] {
+            assert_eq!(
+                parse_hosts(raw.map(String::from), DEFAULT_EXPORTER_HOSTS),
+                DEFAULT_EXPORTER_HOSTS
+            );
+        }
+        for raw in [",", " , ", " "] {
+            assert!(parse_hosts(Some(raw.into()), DEFAULT_EXPORTER_HOSTS).is_empty());
+        }
+        for raw in ["disabled.invalid", " A , b "] {
+            assert_eq!(
+                parse_hosts(Some(raw.into()), DEFAULT_EXPORTER_HOSTS),
+                raw.split(',')
+                    .map(|v| v.trim().to_lowercase())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
     #[test]
     fn parse_engine_api_hosts_semantics() {
         let default = vec!["engine.battlesnake.com".to_string()];
