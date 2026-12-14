@@ -366,7 +366,7 @@ def engine_get(path):
 
 
 def capture(a, host, meta):
-    scheme, name, port, ip = destination(a, host)
+    destination(a, host)
     folder = a.out / host.split(".")[0]
     folder.mkdir(parents=True, exist_ok=True)
     file = folder / "manifest.json"
@@ -413,7 +413,15 @@ def capture(a, host, meta):
                     },
                 )
 
+    collect_cases(a, host, cases, done, folder, flush)
+
+
+def collect_cases(a, host, cases, done, folder, flush):
+    scheme, name, port, ip = destination(a, host)
+    direct = host == EXPORTER and a.base_url is None and a.resolve is None
     for i, c in cases.items():
+        if i in done and direct and c["slot"] and not done[i]["incomplete"]:
+            done[i].setdefault("source", "prod")
         if i not in done:
             done[i] = {**c, "incomplete": "unsent"}
     flush()
@@ -529,6 +537,8 @@ def capture(a, host, meta):
             gif=image,
             incomplete=reason,
         )
+        if direct and gif and not reason:
+            done[i]["source"] = "prod"
         flush()
         old_body = previous.get("body_file")
         if old_body and old_body != body:
@@ -571,8 +581,13 @@ def main():
     for s in [c, d]:
         s.add_argument("--host", choices=[MEDIA, EXPORTER])
         s.add_argument("--include-gifs", action="store_true")
-    for s in [k, d]:
-        s.add_argument("expected", type=Path)
+    k.add_argument(
+        "expected",
+        type=Path,
+        nargs="?",
+        default=ROOT / "server/tests/fixtures/legacy_hosts",
+    )
+    d.add_argument("expected", type=Path)
     d.add_argument("actual", type=Path)
     k.add_argument("--catalog", type=Path)
     c.add_argument("--out", type=Path, required=True)
@@ -763,6 +778,8 @@ def check(a):
         for i, c in cases.items():
             r = rows[i]
             require(all(r[k] == v for k, v in c.items()), i)
+            if r["incomplete"] or not c["slot"]:
+                require("source" not in r, i + " unexpected source")
             if r["incomplete"]:
                 require(
                     host == EXPORTER
@@ -772,7 +789,7 @@ def check(a):
                 )
                 if not c["slot"]:
                     missing.append(i)
-                print("Incomplete attempt", i, r["incomplete"], file=sys.stderr)
+                    print("Incomplete attempt", i, r["incomplete"], file=sys.stderr)
                 if r["incomplete"] == "unsent":
                     require(set(r) == set(c) | {"incomplete"}, i)
                     continue
@@ -784,6 +801,24 @@ def check(a):
                     and bool(r["gif"]) == (r["status"] == 200),
                     i,
                 )
+                source = r.get("source")
+                headers = r["response_headers"]
+                if source == "prod":
+                    require(
+                        headers.get("x-cache-hit") == ["miss"] and "age" not in headers,
+                        i + " stale prod source",
+                    )
+                else:
+                    require(
+                        isinstance(source, str)
+                        and re.fullmatch(r"local-exporter@[0-9a-f]{40}", source),
+                        i + " invalid source",
+                    )
+                    require(
+                        r["x_cache_hit"] is None
+                        and not {"via", "age", "x-cache-hit"}.intersection(headers),
+                        i + " CDN headers on local source",
+                    )
                 resolved.add(r["slot"])
             if not r["incomplete"] and host == EXPORTER:
                 if i.startswith("avatar--") or "--bad-" in i:
@@ -822,12 +857,10 @@ def check(a):
                     require(r["size"] == meta[r["path"][1:]], i)
         require(files == {p.name for p in folder.iterdir()}, "orphan files")
         slots = {c["slot"] for c in cases.values() if c["slot"]}
-        if slots - resolved:
-            print(
-                "WARNING partial GIF coverage, unresolved slots:",
-                ", ".join(sorted(slots - resolved)),
-                file=sys.stderr,
-            )
+        require(
+            not slots - resolved,
+            "unresolved slots: " + ", ".join(sorted(slots - resolved)),
+        )
         if host == MEDIA:
             catalog(folder, rows, a.catalog)
     require(not missing, "PARTIAL: missing non-GIF cases: " + ", ".join(missing))
