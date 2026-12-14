@@ -251,12 +251,19 @@ pub(crate) fn live_svg(
     Some((stem, svg(kind, stem)?))
 }
 
-pub fn svg(kind: AssetKind, file: &str) -> Option<&'static str> {
-    let files = match kind {
+fn files(kind: AssetKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
         AssetKind::Head => HEADS,
         AssetKind::Tail => TAILS,
-    };
-    files
+    }
+}
+
+pub(crate) fn contains(kind: AssetKind, stem: &str) -> bool {
+    files(kind).iter().any(|(key, _)| *key == stem)
+}
+
+pub fn svg(kind: AssetKind, file: &str) -> Option<&'static str> {
+    files(kind)
         .iter()
         .find(|(stem, _)| *stem == file)
         .map(|(_, art)| *art)

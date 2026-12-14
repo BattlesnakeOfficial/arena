@@ -28,6 +28,8 @@ pub const ARENA_PUBLIC_BASE_URL: &str = "https://arena.battlesnake.com";
 /// ([`AppConfig::engine_api_hosts`]).
 pub const DEFAULT_ENGINE_API_HOSTS: &[&str] = &["engine.battlesnake.com"];
 pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &["exporter.battlesnake.com"];
+const DEFAULT_MEDIA_HOSTS: &[&str] = &["media.battlesnake.com"];
+const DEFAULT_MEDIA_BUCKET_ORIGIN: &str = "https://storage.googleapis.com/tf-media";
 
 /// Default hosts answered by the play.battlesnake.com redirect router
 /// ([`AppConfig::play_redirect_hosts`]).
@@ -257,6 +259,10 @@ pub struct AppConfig {
     /// paths to this site (env `PLAY_REDIRECT_HOSTS`, same format and kill
     /// switch as `ENGINE_API_HOSTS`). Never contains `base_url`'s host.
     pub play_redirect_hosts: Vec<String>,
+    /// Unset or empty MEDIA_HOSTS uses media.battlesnake.com. " , " disables it,
+    /// and "disabled.invalid" replaces the default host.
+    pub media_hosts: Vec<String>,
+    pub media_bucket_origin: String,
 
     // Optional services
     pub gcs_bucket: Option<String>,
@@ -500,6 +506,9 @@ impl AppConfig {
                 DEFAULT_EXPORTER_HOSTS,
             ),
             play_redirect_hosts,
+            media_hosts: parse_hosts(std::env::var("MEDIA_HOSTS").ok(), DEFAULT_MEDIA_HOSTS),
+            media_bucket_origin: std::env::var("MEDIA_BUCKET_ORIGIN")
+                .unwrap_or_else(|_| DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned()),
 
             gcs_bucket: optional_env("GCS_BUCKET"),
             github: github_config_from_env(),
@@ -574,6 +583,8 @@ impl AppConfig {
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
+            media_hosts: parse_hosts(None, DEFAULT_MEDIA_HOSTS),
+            media_bucket_origin: DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned(),
             play_redirect_hosts: DEFAULT_PLAY_REDIRECT_HOSTS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -890,6 +901,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn media_hosts() {
+        let parse = |raw: Option<&str>| parse_hosts(raw.map(str::to_owned), DEFAULT_MEDIA_HOSTS);
+        assert_eq!(parse(None), ["media.battlesnake.com"]);
+        assert_eq!(parse(Some("")), parse(None));
+        assert!(parse(Some(" , ")).is_empty());
+        assert_eq!(parse(Some("disabled.invalid")), ["disabled.invalid"]);
+        assert_eq!(parse(Some(" A.COM , B.com ")), ["a.com", "b.com"]);
+        let config = AppConfig::test_default();
+        assert_eq!(config.media_hosts, parse(None));
+        assert_eq!(
+            config.media_bucket_origin,
+            "https://storage.googleapis.com/tf-media"
+        );
+    }
     #[test]
     fn parse_play_redirect_hosts_semantics() {
         let default = vec!["play.battlesnake.com".to_string()];
