@@ -2767,6 +2767,21 @@ mod column_route_tests {
         assert!(chart.contains(">last 3 games<"), "{chart}");
     }
 
+    fn polyline_points(chart: &str, class: &str) -> Vec<(i32, i32)> {
+        let prefix = format!(r#"<polyline class="{class}" points=""#);
+        let (_, rest) = chart
+            .split_once(&prefix)
+            .unwrap_or_else(|| panic!("missing {class} polyline"));
+        let (points, _) = rest.split_once('"').expect("closed points attribute");
+        points
+            .split_whitespace()
+            .map(|point| {
+                let (x, y) = point.split_once(',').expect("SVG coordinate pair");
+                (x.parse().unwrap(), y.parse().unwrap())
+            })
+            .collect()
+    }
+
     /// The entry page embeds the chart's plotted points — timestamps, both
     /// scores, and the x positions the polylines draw — as one numbers-only
     /// JSON block for the hover crosshair (DEV-3072). Order is charting order
@@ -2863,16 +2878,7 @@ mod column_route_tests {
         let title = format!("Version {escaped} · Dec 7 12:00 UTC");
         assert!(group.contains(r#"data-index="1""#));
         assert!(group.contains(&format!(r#"aria-label="{title}"><title>{title}</title>"#)));
-        let x = chart
-            .split_once(r#"<polyline class="line" points=""#)
-            .unwrap()
-            .1
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .split_once(',')
-            .unwrap()
-            .0;
+        let x = polyline_points(chart, "line")[1].0;
         assert!(group.contains(&format!(
             r#"<line x1="{x}" x2="{x}" y1="10" y2="210"></line>"#
         )));
@@ -3056,8 +3062,16 @@ mod column_route_tests {
             .nth(1)
             .and_then(|rest| rest.split("</svg>").next())
             .expect("rating chart renders");
-        assert!(chart.contains(r#"class="line raw""#), "{chart}");
-        assert!(chart.contains(r#"class="line""#), "{chart}");
+        // Both lines share the padded 6.9–32.1 scale. The main line ends
+        // at Rating 29 (y=35), while the faint live line ends at 30 (y=27).
+        assert_eq!(
+            polyline_points(chart, "line"),
+            [(40, 193), (320, 114), (600, 35)]
+        );
+        assert_eq!(
+            polyline_points(chart, "line raw"),
+            [(40, 185), (320, 106), (600, 27)]
+        );
         assert!(chart.contains(">Dec 1 00:00 UTC<"), "{chart}");
         assert!(chart.contains(">Dec 12 00:00 UTC<"), "{chart}");
         assert!(
@@ -3133,6 +3147,8 @@ mod column_route_tests {
         )
         .await;
         assert!(body.contains(">last 500 games<"));
+        assert_eq!(polyline_points(&body, "line").len(), 500);
+        assert_eq!(polyline_points(&body, "line raw").len(), 500);
         assert!(body.contains(">Dec 1 04:00 UTC<"));
         assert!(body.contains(">Dec 21 23:00 UTC<"));
     }
