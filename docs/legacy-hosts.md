@@ -103,33 +103,52 @@ python3 scripts/capture-legacy-hosts.py diff "$G" /tmp/legacy-local --host expor
 
 Replace the documentation IP. As in [engine host](engine-host.md), drop --insecure once certificates match. Pin changes socket only. Base URL controls destination and verified TLS name. Insecure runs use logical SNI. Host always stays logical. Add --include-gifs on both sides only when authorized. One writer, same output for explicit resume. A private /tmp/arena-DEV-3124-UID/attempts.json reserves paths before sending, including errors and timeouts. Ten render-capable paths plus the two preflighted failures maximum. Never remove reservations to retry production. Stop on throttling. Query changes cannot bust this cache.
 
-After a throttle, wait for capacity and explicitly rerun the same capture command against the same scratch output. Completed cases stay untouched. Unsent non-GIF cases run first, followed by incomplete non-GIF cases such as 429s or 5xx responses. An attempted GIF path stays spent. Only the matrix's native bad-size path and confirmed missing-game path get separate reservations. Replay with `--from` skips gaps in its source. To fill gaps in the original capture, resume the bootstrap instead.
+All original GIF paths are spent. Replay skips incomplete attempts. Direct production captures stamp completed exporter slots `prod`, including unlabeled successes on resume. Pinned and base URL captures remain unlabeled until separately verified. Only promotion from a verified build can establish the local commit.
 
-```sh
-# LIST is the original private listing and OUT is the original scratch directory.
-python3 scripts/capture-legacy-hosts.py capture --host exporter.battlesnake.com \
-  --inventory "$LIST" --out "$OUT" \
-  --native 04e473b4-a40b-4c59-9c90-3557bc889db1 \
-  --play addedb91-93ef-4889-a936-d0caef728a8c
-```
-
-The offline tests exercise local HTTP resume, the TLS guard, GIF reservations and truncation, incomplete coverage and diff failures. `check` exits nonzero for any incomplete non-GIF case. A documented GIF gap prints a warning and passes structural validation only.
+The offline tests exercise local HTTP resume, the TLS guard, GIF reservations and truncation, incomplete coverage and diff failures. `check` exits nonzero for any incomplete non-GIF case. Every GIF slot requires exactly one complete observation with valid provenance. Failed attempts still undergo fixture validation.
 
 Diff requires exact status, request, type, encoding, Cache-Control, Location, Vary, CORS, HEAD length and retained bytes. Successful version text may vary. Validators must retain presence and strength, with wrapped MD5 shape. GIF playback metadata must match. Wire hash changes for GIFs, version changes, validator values, CDN diagnostics and incidental headers report drift. Scope future recursive fixture readers carefully since these manifests include GIF metadata.
 
 ## Observations and gaps
 
-**All 41 non-GIF cases are complete.** Each exporter observation was a cache miss without Age. The square avatar cases returned 400. All three wide avatars returned SVG and PNG. The accent SVGs have literal `fill="12ABEF"` without a leading hash. The copyright year can affect byte comparisons. The default SVG includes tab-only lines 5 and 13 from the empty tail and head template slots. Preserve those bytes despite whitespace warnings. For each game, the two frame-zero ASCII routes returned identical 182-byte boards.
+**All 41 non-GIF cases are complete.** Each of these production observations was a cache miss without Age. The square avatar cases returned 400. All three wide avatars returned SVG and PNG. The accent SVGs have literal `fill="12ABEF"` without a leading hash. The copyright year can affect byte comparisons. The default SVG includes tab-only lines 5 and 13 from the empty tail and head template slots. Preserve those bytes despite whitespace warnings. For each game, the two frame-zero ASCII routes returned identical 182-byte boards.
 
-**Partial GIF coverage.** Five of eight playback slots and one of two error probes are complete. The captures cover all four playback route shapes across the two games. Both animations match the preflight counts. Loop 0 means infinite repetition. Single frames have no loop extension. The manifest retains GIF hashes and playback metadata only.
+**All eight playback slots and both errors are complete.** Loop 0 means infinite repetition. Single frames have no loop extension. Only playback metadata and wire fingerprints are retained for GIFs.
 
 Each run stopped on throttling, including with 20 seconds between requests. The ten render-capable reservations covered eight primary paths and two successful native frame replacements (turn 1 unsized and turn 0 at 224×224). The two error paths were reserved separately. All twelve paths are spent. The six 429s returned `Rate exceeded.` without Cache-Control or ETag. The Go pool rejection happens outside withCaching and writes an empty 429, so these responses cannot be attributed to that pool.
 
-Four slots remain unresolved after replacements. Replay excludes the failed attempts.
+The manifest retains both native frame throttles because their replacements depend on them. Four local observations replace the other throttles in place. No production exporter requests were made for DEV-3137. A previous throttle cannot prove the CDN path is still fresh.
 
-- `native--whole` has no equivalent fresh path.
-- `play--whole-sized` and `play--frame` exhausted the available replacement budget.
-- `gif--bad-size` was throttled before the expected error could be observed. From `parseSizeParam` and `handleBadRequest`, the expected status is 400 and the body is `Invalid dimensions: "bad" not of the format <WIDTH>x<HEIGHT>.` The handler inherits the cache wrapper. The missing-game probe did reach the expected 404.
+### Exporter verification on 2026-12-14 UTC
+
+Built the unmodified BattlesnakeOfficial/exporter Dockerfile at tag 1.2.20, commit `71bed8aa690e2afc3919598eed2ffe9fdf66ad50`, using Buildx with APP_VERSION=1.2.20. Build digest and loaded image ID were both `sha256:5deb29854f4eca08bf86177d23760c0affd33483eab56bd38830928a2a93de75` (linux/arm64, Inkscape 1.1 c68e22c387). Production architecture is unknown. Ran with PORT=8000 and CACHE_CONTROL_MAX_AGE_SECONDS=604800, bound to 127.0.0.1:18080 with public engine and media dependencies. Local /version matched the production bytes.
+
+Replayed the original exporter manifest with `capture --from "$G" --host exporter.battlesnake.com --base-url http://127.0.0.1:18080 --include-gifs` into fresh scratch. Six incomplete attempts were skipped. Exporter diff with GIFs enabled passed for all 47 complete IDs. Requests, status, HTTP policy, ETags (including absence), sizes and digests matched. Only alt-svc, date, server, via, x-cache-hit and x-cache-id differed on every pair.
+
+All nine controls below had exactly one production X-Cache-Hit of miss and no Age. Values apply to both responses. GIF comparison requires equal dimensions, frame count, ordered delays in centiseconds and loop value. Playback parity cannot establish depicted turns. Body comparisons used untrimmed bytes.
+
+| Production control | Status | Matching playback or exact bytes and SHA-256 |
+|---|---:|---|
+| ascii--bad-frame | 400 | 43 bytes, `64bbc3c85c581381744bef697d2ddf62af2ffbea49def903797cbcfb75ca69f8` |
+| custom--head--plain | 200 | 3296 bytes, `7ab9fae6c31211068f99d0bc06f8d80e2f5a6ad56de433856c82578ace29d7d7` |
+| gif--missing-game | 404 | 18 bytes, `772e32615a6574c3720fe0dc1a853b307d91d67a637f99b5f59b3c2d3fcd65b3` |
+| native--ascii | 200 | 182 bytes, `85a3429dba9e3f0977f7cdb3bc47af9af4aa9404e943ebbcc4db01be086b6b25` |
+| native--frame--replacement | 200 | 224×224, 1 frame, 0 cs, loop absent |
+| native--frame-sized--replacement | 200 | 224×224, 1 frame, 0 cs, loop absent |
+| native--whole-sized | 200 | 114×114, 23 frames, 8 cs × 22, then 200 cs, loop 0 |
+| play--frame-sized | 200 | 114×114, 1 frame, 0 cs, loop absent |
+| play--whole | 200 | 224×224, 78 frames, 8 cs × 77, then 200 cs, loop 0 |
+
+Additional checks grouped by response Content-Type across all 47 pairs, including the controls above.
+
+- 28 text/plain pairs were byte-identical. Compared `ascii--bad-frame`, `ascii--missing-game`, `avatar--accent1--png`, `avatar--accent1--svg`, `avatar--accent2--png`, `avatar--accent2--svg`, `avatar--bad-color`, `avatar--bad-dimensions`, `avatar--bad-ext`, `avatar--bad-key`, `avatar--default--png`, `avatar--default--svg`, `avatar--unknown-head`, `custom--bad-color`, `custom--bad-ext`, `custom--bad-type`, `custom--unknown`, `gif--missing-game`, `native--ascii`, `native--txt`, `play--ascii`, `play--txt`, `system--alive`, `system--ready`, `system--robots`, `system--root`, `system--unknown`, `system--version`.
+- 11 image/svg+xml pairs were byte-identical. Compared `custom--head--both`, `custom--head--color`, `custom--head--flipped`, `custom--head--plain`, `custom--tail--both`, `custom--tail--color`, `custom--tail--flipped`, `custom--tail--plain`, `wide--accent1--svg`, `wide--accent2--svg`, `wide--default--svg`.
+- 3 image/png pairs were each 384×128 with zero differing decoded RGBA pixels in Pillow, including alpha. Compared `wide--accent1--png`, `wide--accent2--png`, `wide--default--png`.
+
+After verification, the same running image served only the four unresolved matrix requests through the serial collector with fresh state, logical Host and original Play UUID. The bad-size response matched the predicted 400 body exactly, `Invalid dimensions: "bad" not of the format <WIDTH>x<HEIGHT>.` Local rows retain absent CDN headers and unverified cache state. Staged rows and error bytes matched the scratch captures.
+
+- `local-exporter@71bed8aa690e2afc3919598eed2ffe9fdf66ad50` covers `gif--bad-size`, `native--whole`, `play--frame`, `play--whole-sized`.
+- `prod` covers `gif--missing-game`, `native--frame--replacement`, `native--frame-sized--replacement`, `native--whole-sized`, `play--frame-sized`, `play--whole`.
 
 | Case | Status | Content-Type | Cache-Control | ETag | Exact body, playback or gap |
 |---|---:|---|---|---|---|
@@ -158,7 +177,7 @@ Four slots remain unresolved after replacements. Replay excludes the failed atte
 | custom--tail--flipped | 200 | image/svg+xml | public, max-age=604800 | "bfcb149748b9646a43ad77363d431b55" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--flipped.svg) |
 | custom--tail--plain | 200 | image/svg+xml | public, max-age=604800 | "a69a009cb927cef27bb29dc934a756f3" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--tail--plain.svg) |
 | custom--unknown | 404 | text/plain; charset=utf-8 | public, max-age=604800 | "b71510f71eb600342222e7344fc1f528" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/custom--unknown.txt) |
-| gif--bad-size | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/gif--bad-size.txt) (unexpected status 429) |
+| gif--bad-size | 400 | text/plain; charset=utf-8 | public, max-age=604800 | "54258834acad903e9e3d85fd520a8882" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/gif--bad-size.txt) |
 | gif--missing-game | 404 | text/plain; charset=utf-8 | public, max-age=604800 | "d36f9bd0bb45141b4ecf03376dd75c67" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/gif--missing-game.txt) |
 | native--ascii | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "24fca7956be272a4b30a4af4b43b7454" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--ascii.txt) |
 | native--frame | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--frame.txt) (unexpected status 429) |
@@ -166,14 +185,14 @@ Four slots remain unresolved after replacements. Replay excludes the failed atte
 | native--frame-sized | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--frame-sized.txt) (unexpected status 429) |
 | native--frame-sized--replacement | 200 | image/gif | public, max-age=604800 | "9133723c5bb57f5eafed07eaf3d07b83" | 224×224, 1 frame, 0 cs, loop absent |
 | native--txt | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "9a6a04b99368c76656de463cb4233da4" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--txt.txt) |
-| native--whole | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/native--whole.txt) (unexpected status 429) |
+| native--whole | 200 | image/gif | public, max-age=604800 | "a4609ae7267e7d4163da29f42cdd8127" | 224×224, 23 frames, 8 cs × 22, then 200 cs, loop 0 |
 | native--whole-sized | 200 | image/gif | public, max-age=604800 | "246fca2f4035168e78106031a2de288a" | 114×114, 23 frames, 8 cs × 22, then 200 cs, loop 0 |
 | play--ascii | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "d7f6c3c4064cfb893fc2e69c9cb632b8" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--ascii.txt) |
-| play--frame | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--frame.txt) (unexpected status 429) |
+| play--frame | 200 | image/gif | public, max-age=604800 | "f47ed56a49c4d8cd775692de2e0a449e" | 224×224, 1 frame, 0 cs, loop absent |
 | play--frame-sized | 200 | image/gif | public, max-age=604800 | "6a34d273cc08e2488747d5a9c0be078c" | 114×114, 1 frame, 0 cs, loop absent |
 | play--txt | 200 | text/plain; charset=utf-8 | public, max-age=604800 | "c49b24c4512535277e1d65083738dfbc" | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--txt.txt) |
 | play--whole | 200 | image/gif | public, max-age=604800 | "fd2dab157a30ad950d5c71938d25927c" | 224×224, 78 frames, 8 cs × 77, then 200 cs, loop 0 |
-| play--whole-sized | 429 | text/html | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/play--whole-sized.txt) (unexpected status 429) |
+| play--whole-sized | 200 | image/gif | public, max-age=604800 | "bb0caf98f64193389e343b52e32a5520" | 114×114, 78 frames, 8 cs × 77, then 200 cs, loop 0 |
 | system--alive | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--alive.txt) |
 | system--ready | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--ready.txt) |
 | system--robots | 200 | text/plain; charset=utf-8 | — | — | [bytes](../server/tests/fixtures/legacy_hosts/exporter/system--robots.txt) |

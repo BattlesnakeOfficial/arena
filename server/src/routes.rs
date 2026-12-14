@@ -17,7 +17,6 @@ use crate::{
         page_factory::PageFactory,
         snake_board::{Direction, snake_geometry},
     },
-    customizations::chip_color,
     errors::ServerResult,
     models::{
         battlesnake as battlesnake_model,
@@ -1006,6 +1005,8 @@ async fn root_page(
         Vec::new()
     };
 
+    let now = chrono::Utc::now();
+    let registry = crate::customizations::challenges::production_registry();
     Ok(page_factory.create_page(
         "Home".to_string(),
         Box::new(html! {
@@ -1044,7 +1045,9 @@ async fn root_page(
                             div class="rows" {
                                 @for snake in &user_snakes {
                                     a class="srow" href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} {
-                                        span class="chip" style={"background:"(chip_color(&snake.color))} {}
+                                        (crate::components::snake_avatar::snake_avatar(
+                                            &snake.head, &snake.tail, &snake.color, registry, now,
+                                        ))
                                         span class="sname" { (snake.name) }
                                         @if snake.retired_at.is_some() {
                                             span class="badge retired" { "Retired" }
