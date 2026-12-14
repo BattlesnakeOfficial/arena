@@ -22,10 +22,20 @@ struct MediaState {
     client: Client,
     origin: Url,
     slots: Arc<Semaphore>,
+    send_idle: Duration,
     modified: SystemTime,
 }
 
 pub(super) fn media_router(config: &AppConfig) -> cja::Result<Router> {
+    build_media_router(config, Arc::new(Semaphore::new(32)))
+}
+
+pub(super) fn build_media_router(config: &AppConfig, slots: Arc<Semaphore>) -> cja::Result<Router> {
+    if config.media_send_idle_secs == 0 {
+        return Err(cja::color_eyre::eyre::eyre!(
+            "MEDIA_SEND_IDLE_SECS must be nonzero"
+        ));
+    }
     let origin = Url::parse(&config.media_bucket_origin)?;
     if !matches!(origin.scheme(), "http" | "https")
         || origin.host().is_none()
@@ -49,7 +59,8 @@ pub(super) fn media_router(config: &AppConfig) -> cja::Result<Router> {
     Ok(Router::new().fallback(dispatch).with_state(MediaState {
         origin,
         client,
-        slots: Arc::new(Semaphore::new(32)),
+        slots,
+        send_idle: Duration::from_secs(config.media_send_idle_secs),
         modified: SystemTime::now(),
     }))
 }
@@ -238,9 +249,13 @@ fn live(
         .get_all(h::IF_NONE_MATCH)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(str::trim)
-        .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == tag)
+        .any(|field| {
+            field.trim() == "*"
+                || field
+                    .split(',')
+                    .map(str::trim)
+                    .any(|v| v.strip_prefix("W/").unwrap_or(v) == tag)
+        })
     {
         return builder
             .status(StatusCode::NOT_MODIFIED)
@@ -360,16 +375,57 @@ async fn proxy(
         )
         && !status.is_informational()
     {
-        *response.body_mut() = Body::from_stream(futures::stream::try_unfold(
-            (upstream, permit),
-            |(mut upstream, permit)| async move {
-                upstream
-                    .chunk()
-                    .await
-                    .map_err(reqwest::Error::without_url)
-                    .map(|chunk| chunk.map(|bytes| (bytes, (upstream, permit))))
-            },
-        ));
+        *response.body_mut() = streamed_body(upstream, permit, state.send_idle);
     }
     response
+}
+
+/// This spawn streams a single request. Deferred background work belongs in cja jobs.
+/// Receiver drop cancels the producer and each blocked send has its own idle deadline.
+fn streamed_body(
+    mut upstream: reqwest::Response,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    idle: Duration,
+) -> Body {
+    use std::io;
+    let (sender, receiver) = tokio::sync::mpsc::channel::<axum::body::Bytes>(2);
+    let producer = tokio::spawn(async move {
+        let _permit = permit;
+        loop {
+            let chunk = tokio::select! {
+                () = sender.closed() => return Ok(()),
+                result = upstream.chunk() => result.map_err(reqwest::Error::without_url).map_err(io::Error::other)?,
+            };
+            let Some(mut bytes) = chunk else {
+                return Ok(());
+            };
+            while !bytes.is_empty() {
+                let slice = bytes.split_to(bytes.len().min(16 * 1024));
+                match tokio::time::timeout(idle, sender.send(slice)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Ok(()),
+                    Err(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "media reader stalled",
+                        ));
+                    }
+                }
+            }
+        }
+    });
+
+    // Drain buffered bytes before reporting failure, even if the queue was full.
+    Body::from_stream(futures::stream::try_unfold(
+        (receiver, producer),
+        |(mut receiver, producer)| async move {
+            if let Some(bytes) = receiver.recv().await {
+                return Ok::<_, io::Error>(Some((bytes, (receiver, producer))));
+            }
+            producer
+                .await
+                .map_err(|_| io::Error::other("media producer failed"))??;
+            Ok(None)
+        },
+    ))
 }
