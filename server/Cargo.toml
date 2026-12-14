@@ -149,6 +149,7 @@ vergen = { version = "8.3.1", features = [
 ] }
 
 [dev-dependencies]
+tokio = { version = "1.21", features = ["test-util"] }
 cja-secret = { git = "https://github.com/coreyja/cja", rev = "ed0a58ed386c7eff2afd42b39ac9b4c8643c0772", features = ["testing"] }
 tower = { version = "0.4.13", features = ["util"] }
 proptest = "1"
