@@ -28,7 +28,7 @@ pub const ARENA_PUBLIC_BASE_URL: &str = "https://arena.battlesnake.com";
 /// ([`AppConfig::engine_api_hosts`]).
 pub const DEFAULT_ENGINE_API_HOSTS: &[&str] = &["engine.battlesnake.com"];
 pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &["exporter.battlesnake.com"];
-const DEFAULT_MEDIA_HOSTS: &[&str] = &["media.battlesnake.com"];
+pub const DEFAULT_MEDIA_HOSTS: &[&str] = &["media.battlesnake.com"];
 const DEFAULT_MEDIA_BUCKET_ORIGIN: &str = "https://storage.googleapis.com/tf-media";
 const DEFAULT_MEDIA_SEND_IDLE_SECS: u64 = 30;
 
@@ -260,7 +260,7 @@ pub struct AppConfig {
     /// paths to this site (env `PLAY_REDIRECT_HOSTS`, same format and kill
     /// switch as `ENGINE_API_HOSTS`). Never contains `base_url`'s host.
     pub play_redirect_hosts: Vec<String>,
-    /// Unset or empty MEDIA_HOSTS uses media.battlesnake.com. " , " disables it,
+    /// Unset or empty `MEDIA_HOSTS` uses `DEFAULT_MEDIA_HOSTS`. " , " disables it,
     /// and "disabled.invalid" replaces the default host.
     pub media_hosts: Vec<String>,
     pub media_bucket_origin: String,
@@ -324,6 +324,9 @@ pub struct AppConfig {
     /// retains for serving archived games. Env `ARCHIVE_CACHE_MAX_BYTES`;
     /// 0 disables caching.
     pub archive_cache_max_bytes: usize,
+    pub exporter_render_concurrency: usize,
+    pub exporter_render_queue: usize,
+    pub exporter_cache_ttl_secs: u64,
     pub gcp_logging: bool,
     pub gcp_project_id: Option<String>,
     /// `ARENA_STDOUT_LOG`: extra `EnvFilter` directives for the JSON stdout
@@ -492,7 +495,21 @@ impl AppConfig {
             parse_play_redirect_hosts(std::env::var("PLAY_REDIRECT_HOSTS").ok());
         check_play_redirect_hosts(&base_url, &play_redirect_hosts)?;
 
+        let exporter_render_concurrency = parse_env("EXPORTER_RENDER_CONCURRENCY", 4usize);
+        let exporter_render_queue = parse_env("EXPORTER_RENDER_QUEUE", 40usize);
+        let exporter_cache_ttl_secs = parse_env("EXPORTER_CACHE_TTL_SECS", 604800u64);
+        if exporter_render_concurrency == 0
+            || exporter_cache_ttl_secs == 0
+            || exporter_render_concurrency
+                .checked_add(exporter_render_queue)
+                .is_none_or(|n| n > tokio::sync::Semaphore::MAX_PERMITS)
+        {
+            return Err(cja::color_eyre::eyre::eyre!("Invalid exporter limits"));
+        }
         Ok(Self {
+            exporter_render_concurrency,
+            exporter_render_queue,
+            exporter_cache_ttl_secs,
             database_url,
             pg_max_connections: parse_env("ARENA_PG_MAX_CONNECTIONS", 5),
             play_grant_reconcile_interval_secs: parse_env(
@@ -611,6 +628,9 @@ impl AppConfig {
             signup_global_max_per_hour: 600,
             home_feed_cache_secs: 0,
             stats_cache_secs: 0,
+            exporter_render_concurrency: 4,
+            exporter_render_queue: 40,
+            exporter_cache_ttl_secs: 604800,
             archive_cache_max_bytes: crate::archive::DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
             tokio_worker_multiplier: 2,
             gcp_logging: false,
@@ -858,7 +878,19 @@ mod tests {
 
     #[test]
     fn exporter_defaults() {
-        assert_eq!(DEFAULT_EXPORTER_HOSTS, ["exporter.battlesnake.com"]);
+        let config = AppConfig::test_default();
+        assert_eq!(
+            (
+                config.exporter_render_concurrency,
+                config.exporter_render_queue,
+                config.exporter_cache_ttl_secs
+            ),
+            (4, 40, 604800)
+        );
+        assert_eq!(
+            DEFAULT_EXPORTER_HOSTS,
+            [["exporter", "battlesnake", "com"].join(".")]
+        );
         for raw in [None, Some("")] {
             assert_eq!(
                 parse_hosts(raw.map(String::from), DEFAULT_EXPORTER_HOSTS),
@@ -908,7 +940,7 @@ mod tests {
     #[test]
     fn media_hosts() {
         let parse = |raw: Option<&str>| parse_hosts(raw.map(str::to_owned), DEFAULT_MEDIA_HOSTS);
-        assert_eq!(parse(None), ["media.battlesnake.com"]);
+        assert_eq!(parse(None), [["media", "battlesnake", "com"].join(".")]);
         assert_eq!(parse(Some("")), parse(None));
         assert!(parse(Some(" , ")).is_empty());
         assert_eq!(parse(Some("disabled.invalid")), ["disabled.invalid"]);
