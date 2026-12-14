@@ -675,7 +675,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
   // mu 25/26/27, sigma 0, created_at on BOTH leaderboard_games and
   // leaderboard_game_results so the 7-day smoothing window doesn't tie
   // every row together.
-  async function seedTrajectoryEntry() {
+  async function seedTrajectoryEntry(extra: [string, number][] = []) {
     const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const [board] = await query<{ leaderboard_id: string }>(
       "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",
@@ -701,6 +701,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       ['2026-12-05 08:15:00+00', 25],
       ['2026-12-07 12:00:00+00', 26],
       ['2026-12-09 14:05:00+00', 27],
+      ...extra,
     ] as const) {
       const [game] = await query<{ game_id: string }>(
         `INSERT INTO games (board_size, game_type, status)
@@ -724,6 +725,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
     return {
       leaderboardId: board.leaderboard_id,
       entryId: entry.leaderboard_entry_id,
+      snakeId: snake.battlesnake_id,
       userId: user.user_id,
       gameIds,
     };
@@ -830,6 +832,79 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
   // review fix).
   test.describe('phone viewport (375x812)', () => {
     test.use({ viewport: { width: 375, height: 812 } });
+
+    test('version tick selects noon only in the bottom tap strip', async ({ page }, testInfo) => {
+      const seed = await seedTrajectoryEntry(Array.from({ length: 30 }, (_, i) => [
+        new Date(Date.UTC(2026, 11, 7, 12, (i + 1) * 4)).toISOString(), 26,
+      ]));
+      try {
+        const label = '<release>&' + 'x'.repeat(54);
+        await query(
+          `INSERT INTO battlesnake_versions (battlesnake_id, version, first_seen_at)
+           VALUES ($1, 'base', '2026-12-04 00:00+00'), ($1, $2, '2026-12-06 00:00+00')`,
+          [seed.snakeId, label],
+        );
+        await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
+        const chart = page.locator('svg.rating-chart');
+        await chart.evaluate(el => el.scrollIntoView({ block: 'center' }));
+        const marker = chart.locator('g.version-marker');
+        const title = `Version ${label} · Dec 7 12:00 UTC`;
+        await expect(marker).toHaveAccessibleName(title);
+        await expect(marker).toHaveAttribute('data-index', '1');
+        const pos = await marker.locator('line').evaluate((el: SVGLineElement) => {
+          const ctm = el.getScreenCTM()!;
+          const point = (x: number, y: number) => new DOMPoint(x, y).matrixTransform(ctm);
+          const { x, y } = point(el.x1.baseVal.value, 195);
+          const { xs, points } = JSON.parse(document.getElementById('rating-trajectory-data')!.textContent!);
+          const distances = xs.map((v: number) => Math.abs(point(v, 195).x - (x + 6)));
+          return { x, y, control: point(0, 210).y - 40, noon: points[1][0],
+            nearest: distances.indexOf(Math.min(...distances)), last: point(600, 195).x };
+        });
+        expect(pos.noon).toBe(Date.parse('2026-12-07T12:00Z') / 1000);
+        expect(pos.nearest).toBeGreaterThan(1);
+        const tip = page.locator('.trajectory-tip');
+        const version = tip.locator('.tip-version');
+        await page.mouse.move(pos.x, pos.control);
+        await expect(version).toBeVisible();
+        await expect(version).toHaveText(title);
+        await page.mouse.move(1, 1);
+        await expect(tip).toBeHidden();
+
+        const tapTick = async () => {
+          await page.touchscreen.tap(pos.x + 6, pos.y);
+          await expect(version).toBeVisible();
+          await expect(version).toHaveText(title);
+          await expect(tip.locator('.tip-time')).toContainText('7:00 AM');
+        };
+        await tapTick();
+        const box = (await chart.boundingBox())!;
+        const popup = (await tip.boundingBox())!;
+        expect(popup.x).toBeGreaterThanOrEqual(box.x - 1);
+        expect(popup.x + popup.width).toBeLessThanOrEqual(box.x + box.width + 1);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+        await page.touchscreen.tap(pos.x + 6, pos.control);
+        await expect(tip).toBeVisible();
+        await expect(tip.locator('.tip-time')).not.toContainText('7:00 AM');
+        await expect(version).toBeHidden();
+        await tapTick();
+        const legend = page.locator('.rating-chart-legend');
+        await expect(legend).toContainText('Version change');
+        await expect(legend).toContainText('Version at start base');
+        const active = (await tip.boundingBox())!;
+        expect(active.y).toBeGreaterThanOrEqual(0);
+        expect(active.y + active.height).toBeLessThanOrEqual((await legend.boundingBox())!.y);
+        await testInfo.attach('trajectory-375', {
+          body: await page.screenshot({ fullPage: false }), contentType: 'image/png',
+        });
+        await page.touchscreen.tap(pos.last, pos.y);
+        await expect(tip).toBeVisible();
+        await expect(version).toBeHidden();
+        await page.touchscreen.tap(1, 1);
+        await expect(tip).toBeHidden();
+      } finally {
+        await cleanup(seed.userId, seed.gameIds);
+      }
+    });
 
     test('mid-chart tap places the tooltip clear of the pointer', async ({ page }) => {
       const seed = await seedTrajectoryEntry();

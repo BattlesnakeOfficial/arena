@@ -929,12 +929,68 @@ async fn control_headers_not_forwarded() {
     snake.verify().await;
 }
 
-/// Case 15: an inbound request body over the 1 MiB cap is rejected 413.
-/// Deliberate diff vs Go (no request cap): against the Go target the body is
-/// forwarded and the snake's 200 passes through — asserted as-is.
+fn is_early_upload_close(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind;
+
+    let mut cause = Some(error);
+    while let Some(err) = cause {
+        if let Some(io) = err.downcast_ref::<std::io::Error>()
+            && matches!(
+                io.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+            )
+        {
+            return true;
+        }
+        cause = err.source();
+    }
+    false
+}
+
+#[test]
+fn early_upload_close_recognizes_only_peer_disconnects() {
+    use std::io::{Error, ErrorKind};
+
+    #[derive(Debug)]
+    struct Wrapped(Error);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("upload failed")
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    assert!(is_early_upload_close(&Wrapped(
+        ErrorKind::BrokenPipe.into()
+    )));
+    assert!(!is_early_upload_close(&Wrapped(ErrorKind::TimedOut.into())));
+    assert!(is_early_upload_close(&Error::from(
+        ErrorKind::ConnectionReset
+    )));
+    for kind in [
+        ErrorKind::TimedOut,
+        ErrorKind::ConnectionRefused,
+        ErrorKind::UnexpectedEof,
+    ] {
+        assert!(!is_early_upload_close(&Error::from(kind)), "{kind:?}");
+    }
+    assert!(!is_early_upload_close(&Error::other(
+        "BodyWrite BrokenPipe"
+    )));
+}
+
+/// Case 15: the proxy rejects bodies over 1 MiB with 413. It can close while
+/// `reqwest` is still writing, so the upload may fail before it reads the 413.
+/// Neither outcome should reach the snake. Go forwards the body and returns 200.
 #[tokio::test]
 async fn oversized_request_body_rejected() {
-    proxy().await;
+    let docker = matches!(proxy().await, ProxyUnderTest::Docker { .. });
     let snake = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/move"))
@@ -945,17 +1001,30 @@ async fn oversized_request_body_rejected() {
     let res = raw_proxy_request(&format!("{}/move", snake.uri()), "2000", true)
         .body(vec![b'x'; 2 * 1024 * 1024]) // > the proxy's 1 MiB default cap
         .send()
-        .await
-        .unwrap();
-    if matches!(proxy().await, ProxyUnderTest::Docker { .. }) {
+        .await;
+    if docker {
+        let res = res.unwrap();
         assert_eq!(
             res.status(),
             200,
             "Go has no request body cap: the oversized body is forwarded"
         );
-    } else {
-        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        return;
     }
+
+    match res {
+        Ok(response) => assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE),
+        Err(err) => {
+            assert!(
+                !err.is_timeout() && !err.is_connect() && is_early_upload_close(&err),
+                "unexpected upload error: {err:?}"
+            );
+            // Give a forwarded request time to reach the mock after a disconnect.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    let requests = snake.received_requests().await.unwrap();
+    assert!(requests.is_empty(), "proxy forwarded an oversized request");
 }
 
 /// Case 16a (arena-visible leg): a declared oversized body maps to 502+5: ->
