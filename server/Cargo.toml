@@ -8,6 +8,9 @@ default-run = "arena"
 build = "build.rs"
 
 [dependencies]
+md5 = "0.7"
+httpdate = "1"
+percent-encoding = "2"
 tokio = { version = "1.21", features = ["full"] }
 color-eyre = "0.6.2"
 
