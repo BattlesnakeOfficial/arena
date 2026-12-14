@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO battlesnake_versions (battlesnake_id, version, first_seen_game_id, first_seen_at)\n             VALUES ($1, $2, $3, GREATEST(clock_timestamp(), $4::timestamptz + interval '1 microsecond'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "962c1e846a63d92f9eb4100b4a7a4ab52b8b5ced32f06226d96597f9811f7093"
+}

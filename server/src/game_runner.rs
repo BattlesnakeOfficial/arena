@@ -206,6 +206,7 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
             return Ok(());
         }
     };
+    let is_fresh_start = matches!(start, Start::Fresh);
 
     let (battlesnakes, snake_urls, customizations) =
         phase(game_id, Phase::PrepareSnakes, None, async {
@@ -260,6 +261,11 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                     },
                 );
                 if let Some(info) = info_results.get(&snake_id) {
+                    if is_fresh_start && let Err(error) = crate::models::battlesnake_version::record_battlesnake_version(
+                        pool, bs.battlesnake_id, game_id, info.version.as_deref(),
+                    ).await {
+                        tracing::warn!(%game_id, battlesnake_id = %bs.battlesnake_id, %error, "Failed to persist battlesnake version");
+                    }
                     let color = customizations::normalize_color(
                         &info
                             .customizations
@@ -1027,12 +1033,32 @@ mod tests {
         Ok(game_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
-    async fn completed_game_emits_final_turn_once(pool: PgPool) -> cja::Result<()> {
-        let app_state = AppState::test_from_pool(pool.clone());
-        let game_id = fixture_game(&pool, "waiting").await?;
+    fn version_response() -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"apiversion":"1","version":"1.2.3"}))
+    }
+
+    async fn root_gets(server: &wiremock::MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/")
+            .count()
+    }
+
+    async fn version_fixture(
+        pool: &PgPool,
+    ) -> cja::Result<(Uuid, Uuid, Uuid, wiremock::MockServer)> {
+        let game_id = fixture_game(pool, "waiting").await?;
         let snake_server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::any())
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(version_response())
+            .mount(&snake_server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "apiversion": "1" })),
@@ -1044,7 +1070,7 @@ mod tests {
             "INSERT INTO users (username)
              VALUES ('completion-test') RETURNING user_id",
         )
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await?;
         let battlesnake_id: Uuid = sqlx::query_scalar(
             "INSERT INTO battlesnakes (user_id, name, url)
@@ -1052,18 +1078,59 @@ mod tests {
         )
         .bind(user_id)
         .bind(snake_server.uri())
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await?;
         sqlx::query("INSERT INTO game_battlesnakes (game_id, battlesnake_id) VALUES ($1, $2)")
             .bind(game_id)
             .bind(battlesnake_id)
-            .execute(&pool)
+            .execute(pool)
             .await?;
 
+        Ok((game_id, user_id, battlesnake_id, snake_server))
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn version_write_failure_does_not_fail_game(pool: PgPool) -> cja::Result<()> {
+        let app_state = AppState::test_from_pool(pool.clone());
+        let (game_id, _, _, server) = version_fixture(&pool).await?;
+        sqlx::query("ALTER TABLE battlesnake_versions ADD CHECK (version <> '1.2.3')")
+            .execute(&pool)
+            .await?;
+        run_game(&app_state, game_id).await?;
+        assert_eq!(root_gets(&server).await, 1);
+        let status: String = sqlx::query_scalar("SELECT status FROM games WHERE game_id = $1")
+            .bind(game_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, "finished");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM battlesnake_versions")
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn completed_game_emits_final_turn_once(pool: PgPool) -> cja::Result<()> {
+        let app_state = AppState::test_from_pool(pool.clone());
+        let (game_id, user_id, battlesnake_id, snake_server) = version_fixture(&pool).await?;
         let capture = EventCapture::default();
         async { run_game(&app_state, game_id).await }
             .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
             .await?;
+
+        assert_eq!(root_gets(&snake_server).await, 1);
+        let versions: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT battlesnake_id, version, first_seen_game_id FROM battlesnake_versions",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            versions,
+            [(battlesnake_id, "1.2.3".to_owned(), Some(game_id))]
+        );
 
         let status: String = sqlx::query_scalar("SELECT status FROM games WHERE game_id = $1")
             .bind(game_id)
@@ -1642,6 +1709,9 @@ mod tests {
 
     impl wiremock::Respond for ScriptedSnake {
         fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            if request.method.as_str() == "GET" && request.url.path() == "/" {
+                return version_response();
+            }
             if !request.url.path().ends_with("/move") {
                 return wiremock::ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "apiversion": "1" }));
@@ -2392,8 +2462,15 @@ mod tests {
             assert_eq!(row.0, i as i32, "turn numbers must be contiguous");
         }
 
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM battlesnake_versions")
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
         // (6) no /start was received by any snake server.
         for server in &servers {
+            assert!(root_gets(server).await >= 1);
             assert!(
                 received_bodies(server, "/start").await.is_empty(),
                 "resumed game must not send /start"
