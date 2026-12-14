@@ -408,10 +408,11 @@ html[data-app-theme="dark"] .snake-avatar:has(> .snake.dim) {
    (34px chip + 12px gap = 46px) so names wrap exactly as before: at 375px a
    48px avatar with the 12px gap cost the placement rows an extra line and
    broke owner logins mid-word. Same tightened-gap pattern as
-   .global-rankings on phones. */
+   .global-rankings on phones, including the home snake rows. */
 @media (max-width: 640px) {
   .snake-avatar { width: 40px; height: 13.333px; }
   .snake-cell:has(> .snake-avatar) { gap: 6px; }
+  .home .srow:has(> .snake-avatar) { gap: 6px; }
 }
 .snake-cell .name { font-weight: 600; letter-spacing: -.01em; }
 .snake-cell .name:hover { color: var(--pink); }
