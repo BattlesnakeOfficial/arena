@@ -133,9 +133,16 @@ impl ObjectStore for GcsObjectStore {
     }
 }
 
-/// GCS signals a missing object as an HTTP 404 error response.
+/// GCS returns a JSON `ErrorResponse` for a missing object or, for media
+/// downloads, a plain-text body that surfaces as an `Error::HttpClient` status.
 fn is_not_found(err: &google_cloud_storage::http::Error) -> bool {
-    matches!(err, google_cloud_storage::http::Error::Response(resp) if resp.code == 404)
+    match err {
+        google_cloud_storage::http::Error::Response(resp) => resp.code == 404,
+        google_cloud_storage::http::Error::HttpClient(e) => {
+            e.status().is_some_and(|s| s.as_u16() == 404)
+        }
+        _ => false,
+    }
 }
 
 /// GCS signals "object already exists" (ifGenerationMatch=0 refused) as
@@ -360,14 +367,75 @@ mod tests {
         assert_eq!(store.get("q").await.unwrap(), None);
     }
 
+    #[test]
+    fn is_not_found_only_matches_404_responses() {
+        use google_cloud_storage::http::Error;
+        use google_cloud_storage::http::error::ErrorResponse;
+
+        let response = |code: u16| {
+            Error::Response(ErrorResponse {
+                code,
+                errors: vec![],
+                message: String::new(),
+            })
+        };
+        assert!(is_not_found(&response(404)));
+        for code in [403, 412, 500] {
+            assert!(!is_not_found(&response(code)));
+        }
+        let token_error = std::io::Error::other("unauth");
+        assert!(!is_not_found(&Error::TokenSource(Box::new(token_error))));
+    }
+
+    #[tokio::test]
+    async fn classifiers_match_plain_text_media_errors_by_status() {
+        use google_cloud_storage::http::Error;
+        use wiremock::matchers::{method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for status in [404_u16, 403, 412, 500] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(query_param("alt", "media"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_string("No such object: test-bucket/missing.gif"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let client = GcsClient::new(ClientConfig {
+                storage_endpoint: server.uri(),
+                ..ClientConfig::default().anonymous()
+            });
+            let err = client
+                .download_object(
+                    &GetObjectRequest {
+                        bucket: "test-bucket".into(),
+                        object: "missing.gif".into(),
+                        ..Default::default()
+                    },
+                    &Range::default(),
+                )
+                .await
+                .unwrap_err();
+            server.verify().await;
+            assert!(
+                matches!(&err, Error::HttpClient(e) if e.status().is_some_and(|s| s.as_u16() == status))
+            );
+            assert_eq!(is_not_found(&err), status == 404, "HTTP {status}");
+            assert_eq!(is_precondition_failed(&err), status == 412, "HTTP {status}");
+        }
+    }
+
     /// The 412 classifier must accept both shapes google-cloud-storage
     /// 0.22.1 produces: a JSON `ErrorResponse` and a bare reqwest status
     /// error (check_response_status falls back to the latter when the
-    /// error body doesn't parse). The `HttpClient` arm can't be unit-
-    /// tested — `reqwest::Error` has no public constructor — so its
-    /// `as_u16()` comparison is covered by review here.
+    /// error body doesn't parse). This test covers the `ErrorResponse`
+    /// arm; the plain-text media test above covers the `HttpClient` arm.
     #[test]
-    fn is_precondition_failed_matches_both_412_variants() {
+    fn is_precondition_failed_matches_412_error_responses() {
         use google_cloud_storage::http::Error;
         use google_cloud_storage::http::error::ErrorResponse;
 
