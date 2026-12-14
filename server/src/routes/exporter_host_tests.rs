@@ -127,12 +127,11 @@ fn pixels(bytes: &[u8]) -> Vec<u8> {
     data
 }
 
-fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
-    let data = pixels(actual);
+fn compare_pixels(id: &str, data: &[u8], expected: &[u8], max_large: usize) {
+    assert_eq!(data.len(), expected.len(), "{id}");
     let mut sum = 0;
     let mut large = 0;
     let actual_pixels = data.as_chunks::<4>().0;
-    let expected = pixels(expected);
     for (a, b) in actual_pixels.iter().zip(expected.as_chunks::<4>().0) {
         let premul = |p: &[u8; 4], i: usize| {
             if i == 3 {
@@ -150,9 +149,15 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
         large += usize::from(peak > 32);
     }
     assert!(
-        sum <= 384 * 128 * 4 * 2 && large * 50 <= 384 * 128,
+        sum <= 384 * 128 * 4 * 2 && large <= max_large,
         "{id}: {sum} {large}"
     );
+}
+
+fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
+    let data = pixels(actual);
+    compare_pixels(id, &data, &pixels(expected), 384 * 128 / 50);
+    let actual_pixels = data.as_chunks::<4>().0;
     let accent = match id {
         "wide--accent1--png" => [232, 70, 0, 255],
         "wide--accent2--png" => [255, 121, 0, 255],
@@ -162,6 +167,43 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
         }
     };
     assert!(actual_pixels.contains(&accent));
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn hashless_png_preserves_group_clips_and_opacity(pool: PgPool) {
+    let router = app(AppState::test_from_pool(pool));
+    for tile in [
+        "tail:pirate-special",
+        "head:crystal-power",
+        "tail:crystal-power",
+    ] {
+        for (param, fill) in [("", ""), ("color:12ABEF/", "12ABEF")] {
+            let path = format!("/avatars/{tile}/{param}384x128");
+            let (status, _, svg) = get(&router, &format!("{path}.svg")).await;
+            assert_eq!(status, 200, "{path}.svg");
+            // The legacy rasterizer treats an empty or hashless inherited fill
+            // as transparent. Make that explicit for resvg's full-strip render.
+            let svg = String::from_utf8(svg).unwrap().replacen(
+                &format!(r#"fill="{fill}""#),
+                r#"fill="none""#,
+                1,
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let mut expected = tiny_skia::Pixmap::new(384, 128).unwrap();
+            resvg::render(
+                &tree,
+                tiny_skia::Transform::identity(),
+                &mut expected.as_mut(),
+            );
+            assert!(expected.pixels().iter().any(|p| p.alpha() > 0), "{path}");
+
+            let (status, _, png) = get(&router, &format!("{path}.png")).await;
+            assert_eq!(status, 200, "{path}.png");
+            // The pirate clip affects fewer pixels than the golden's 2% allowance.
+            // Both renderers use tiny-skia, so allow only a few edge differences.
+            compare_pixels(&path, &pixels(&png), &expected.take_demultiplied(), 32);
+        }
+    }
 }
 
 async fn compare_body(router: &Router, row: &Value, expected: &[u8], body: &[u8]) {

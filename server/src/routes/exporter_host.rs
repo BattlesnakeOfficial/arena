@@ -290,6 +290,7 @@ fn fixed_fills(
 ) -> Option<()> {
     for node in group.children() {
         match node {
+            usvg::Node::Group(g) if g.should_isolate() => composite_group(image, g, transform)?,
             usvg::Node::Group(g) => fixed_fills(image, g, transform)?,
             usvg::Node::Path(path) if path.is_visible() => {
                 let Some(fill) = path.fill() else { continue };
@@ -312,6 +313,58 @@ fn fixed_fills(
             }
             _ => {}
         }
+    }
+    Some(())
+}
+
+// Clip and fade the combined children once, so overlapping paths don't
+// accumulate opacity. Work in bands to avoid another avatar-sized allocation.
+fn composite_group(
+    image: &mut tiny_skia::Pixmap,
+    group: &usvg::Group,
+    transform: tiny_skia::Transform,
+) -> Option<()> {
+    let canvas = tiny_skia::IntRect::from_xywh(0, 0, image.width(), image.height())?;
+    let bounds = group
+        .abs_layer_bounding_box()
+        .transform(transform)?
+        .to_rect()
+        .round_out()?;
+    let Some(bounds) = bounds.intersect(&canvas) else {
+        return Some(());
+    };
+    let paint = tiny_skia::PixmapPaint {
+        opacity: group.opacity().get(),
+        ..Default::default()
+    };
+    // At most 64 KiB each for the layer and clip, plus 16 KiB of alpha.
+    let rows = (16_384 / bounds.width()).max(1);
+    for offset in (0..bounds.height()).step_by(rows as usize) {
+        let x = bounds.x();
+        let y = bounds.y() + i32::try_from(offset).ok()?;
+        let local = transform.post_translate(-x as f32, -y as f32);
+        let mut layer = tiny_skia::Pixmap::new(bounds.width(), rows.min(bounds.height() - offset))?;
+        fixed_fills(&mut layer, group, local)?;
+        if let Some(clip) = group.clip_path() {
+            // usvg resolves clip geometry to opaque fills using the clip rule.
+            let mut coverage = tiny_skia::Pixmap::new(layer.width(), layer.height())?;
+            let clip_transform = local
+                .pre_concat(group.abs_transform())
+                .pre_concat(clip.transform());
+            fixed_fills(&mut coverage, clip.root(), clip_transform)?;
+            layer.apply_mask(&tiny_skia::Mask::from_pixmap(
+                coverage.as_ref(),
+                tiny_skia::MaskType::Alpha,
+            ));
+        }
+        image.draw_pixmap(
+            x,
+            y,
+            layer.as_ref(),
+            &paint,
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
     Some(())
 }
