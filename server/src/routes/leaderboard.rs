@@ -828,19 +828,6 @@ pub async fn show_leaderboard_entry(
         .await
         .wrap_err("Failed to fetch rating history")?;
 
-    let versions = if let [first, .., last] = rating_points.as_slice() {
-        leaderboard::get_entry_chart_versions(
-            &state.db,
-            entry.battlesnake_id,
-            first.game_created_at,
-            last.game_created_at,
-        )
-        .await
-        .wrap_err("Failed to fetch chart versions")?
-    } else {
-        Vec::new()
-    };
-
     // Rank within the entry's own season, so an old entry link keeps its
     // standing after a rollover.
     let rank = leaderboard::get_rank_for_entry(
@@ -869,6 +856,7 @@ pub async fn show_leaderboard_entry(
 
     // Two series share one y axis: the public ranking score (what the
     // "Rating" stat and rank use) and the raw live rating.
+    let versions;
     let (
         public_points_str,
         raw_points_str,
@@ -877,7 +865,23 @@ pub async fn show_leaderboard_entry(
         x_labels,
         trajectory_json,
         layout,
-    ) = if rating_points.len() >= 2 {
+    ) = if let [first, .., _] = rating_points.as_slice() {
+        // The first and last rating updates need not span all game start times.
+        let first_at = first.game_created_at;
+        let (earliest, latest) = rating_points
+            .iter()
+            .map(|point| point.game_created_at)
+            .fold((first_at, first_at), |(min, max), at| {
+                (min.min(at), max.max(at))
+            });
+        versions = leaderboard::get_entry_chart_versions(
+            &state.db,
+            entry.battlesnake_id,
+            earliest,
+            latest,
+        )
+        .await
+        .wrap_err("Failed to fetch chart versions")?;
         let scores = || {
             rating_points
                 .iter()
@@ -894,10 +898,10 @@ pub async fn show_leaderboard_entry(
         let y_min = min_score - padding;
         let y_max = max_score + padding;
 
-        let first_ts = rating_points.first().unwrap().game_created_at.timestamp() as f64;
-        let last_ts = rating_points.last().unwrap().game_created_at.timestamp() as f64;
-        // Games can finish out of order. Keep x monotone for hover lookup
-        // and put the last applied rating at the right edge even then.
+        let first_ts = earliest.timestamp() as f64;
+        let last_ts = latest.timestamp() as f64;
+        // Keep rating updates left to right even when games overlap or
+        // share a timestamp. Only use elapsed time when it preserves that order.
         let chronological = rating_points
             .windows(2)
             .all(|pair| pair[0].game_created_at.timestamp() < pair[1].game_created_at.timestamp());
@@ -955,16 +959,19 @@ pub async fn show_leaderboard_entry(
 
         // The chart only covers the most recent games (the query is
         // capped), so label the x axis with the span it actually shows.
-        let first_at = rating_points.first().unwrap().game_created_at;
-        let last_at = rating_points.last().unwrap().game_created_at;
         let x_labels = TrajectoryXLabels {
-            start: local_time::utc_text(first_at, LocalTimeStyle::Short),
-            start_iso: local_time::iso(first_at),
-            end: local_time::utc_text(last_at, LocalTimeStyle::Short),
-            end_iso: local_time::iso(last_at),
+            start: local_time::utc_text(earliest, LocalTimeStyle::Short),
+            start_iso: local_time::iso(earliest),
+            end: local_time::utc_text(latest, LocalTimeStyle::Short),
+            end_iso: local_time::iso(latest),
             games: format!(
-                "last {} games",
-                crate::routes::game::view::comma_separate(rating_points.len() as i64)
+                "last {} games{}",
+                crate::routes::game::view::comma_separate(rating_points.len() as i64),
+                if chronological {
+                    ""
+                } else {
+                    " · by update order"
+                },
             ),
         };
 
@@ -1575,9 +1582,7 @@ fn season_notice(
     }
 }
 
-/// Compact relative time for rail feeds ("2m ago"), where HumanTime is too wordy.
-/// X-axis labels for the entry page's rating chart: when its first and last
-/// plotted games were played, and how many games it spans.
+/// Date range and game count for the plotted rating updates.
 struct TrajectoryXLabels {
     /// UTC fallback text; `local-time.js` rewrites it from the `_iso` instant.
     start: String,
@@ -1606,17 +1611,16 @@ struct VersionLayout<'a> {
     markers: Vec<VersionMarker<'a>>,
 }
 
-/// Games and observations are oldest first, with one ascending x per game.
+/// Games are in rating update order. Version observations are chronological.
 fn version_layout<'a>(
     points: &[leaderboard::RatingPoint],
     xs: &[f64],
     versions: &'a [(chrono::DateTime<chrono::Utc>, String)],
 ) -> VersionLayout<'a> {
-    let [first, .., last] = points else {
+    let [first, .., _] = points else {
         return VersionLayout::default();
     };
     let start = first.game_created_at;
-    let end = last.game_created_at;
     let caption = versions
         .iter()
         .rev()
@@ -1625,14 +1629,14 @@ fn version_layout<'a>(
         .or_else(|| {
             versions
                 .first()
-                .filter(|(at, _)| *at <= end)
+                .filter(|(at, _)| points.iter().any(|game| game.game_created_at >= *at))
                 .map(|(at, label)| VersionCaption::FirstRecorded(label, *at))
         });
 
     let mut markers = Vec::<VersionMarker>::new();
     for pair in versions.windows(2) {
         let (at, label) = &pair[1];
-        if *at <= start || *at > end || label == &pair[0].1 {
+        if *at <= start || label == &pair[0].1 {
             continue;
         }
         let Some(index) = points.iter().position(|game| game.game_created_at >= *at) else {
@@ -3022,6 +3026,22 @@ mod column_route_tests {
         assert_eq!(raw, vec![10.0, 20.0, 30.0]);
         assert_eq!(public, vec![9.0, 19.0, 29.0]);
 
+        // The middle game started after the final update's game. Its version
+        // change must still be inside the plotted date range.
+        sqlx::query(
+            "INSERT INTO battlesnake_versions (battlesnake_id, version, first_seen_at)
+             SELECT battlesnake_id, v.label, v.seen
+             FROM leaderboard_entries CROSS JOIN (VALUES
+                 ('base', TIMESTAMPTZ '2026-12-01 00:00:00+00'),
+                 ('next', TIMESTAMPTZ '2026-12-11 12:00:00+00')
+             ) AS v(label, seen)
+             WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let body = get(
             &pool,
             &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
@@ -3038,6 +3058,16 @@ mod column_route_tests {
             .expect("rating chart renders");
         assert!(chart.contains(r#"class="line raw""#), "{chart}");
         assert!(chart.contains(r#"class="line""#), "{chart}");
+        assert!(chart.contains(">Dec 1 00:00 UTC<"), "{chart}");
+        assert!(chart.contains(">Dec 12 00:00 UTC<"), "{chart}");
+        assert!(
+            chart.contains(">Version next · Dec 12 00:00 UTC<"),
+            "{chart}"
+        );
+        assert!(
+            chart.contains(">last 3 games · by update order<"),
+            "{chart}"
+        );
         assert!(body.contains("Public rating (ranks by this)"), "{body}");
         assert!(body.contains("Live rating after each game"), "{body}");
     }

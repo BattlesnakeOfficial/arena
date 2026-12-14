@@ -716,7 +716,9 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
             mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at, public_sequence, public_score_after)
-         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)`,
+         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz,
+                 (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2),
+                 $3::float8 - 1.0)`,
         [lbGame.leaderboard_game_id, entry.leaderboard_entry_id, mu, created_at],
       );
     }

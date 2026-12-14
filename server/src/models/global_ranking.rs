@@ -545,6 +545,7 @@ mod tests {
         let (_, first_entry) = entry(&pool, first, board_id, 10.0, 10).await?;
         let (_, second_entry) = entry(&pool, second, board_id, 10.0, 10).await?;
         let mut tx = pool.begin().await?;
+        // Public scores (25, 8) must win over the live display scores (15, 12).
         super::super::leaderboard::update_rating(
             &mut *tx,
             first_entry,
@@ -552,7 +553,7 @@ mod tests {
             5.0,
             15.0,
             true,
-            (30., 5.),
+            (40.0, 5.0),
         )
         .await?;
         super::super::leaderboard::update_rating(
@@ -562,7 +563,7 @@ mod tests {
             5.0,
             12.0,
             false,
-            (27., 5.),
+            (23.0, 5.0),
         )
         .await?;
         tx.commit().await?;
@@ -571,14 +572,14 @@ mod tests {
                 .await?
                 .unwrap()
                 .best_scores,
-            vec![15.0]
+            vec![25.0]
         );
         assert_eq!(
             get_global_player_score(&pool, second)
                 .await?
                 .unwrap()
                 .best_scores,
-            vec![12.0]
+            vec![8.0]
         );
         Ok(())
     }
