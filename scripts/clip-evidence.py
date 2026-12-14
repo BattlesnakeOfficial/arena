@@ -86,11 +86,11 @@ def window(binary, root, w, game, frames):
                ARENA_LAST_TURN=str(len(frames) - 1), ARENA_GAME_TYPE=game["RulesetName"],
                ARENA_GAME_TITLE=game["RulesetName"].replace("_", " ").title(),
                ARENA_BOARD_WIDTH=str(game["Width"]), ARENA_BOARD_HEIGHT=str(game["Height"]))
-    hold = 45 + 8 * (end - start)
-    samples = {"intro": 20, "hold": hold + 20, "card": hold + 75}
+    hold = 8 * (end - start)
+    samples = {"opening": 0, "hold": hold + 20, "card": hold + 75}
     for turn, _, _ in deaths:
         for delta in (-1, 0, 20, 45, 90):
-            sample = 45 + 8 * (turn - start) + delta
+            sample = 8 * (turn - start) + delta
             if sample < hold + 30:
                 samples[f"T{turn}{delta:+}"] = sample
     for variant, y, height in [("square", 860, 220), ("vertical", 260, 200)]:
@@ -118,7 +118,7 @@ def main(binary, output):
         verify(root / "clear" / f"sample-{name}.mp4", 300)
     render(binary, root / "red-health", "render_red_health_samples", 1)
     # Compare the last sample at 16 to the first at 15 after H.264 decoding.
-    transition = 45 + 8
+    transition = 8
     for variant in ("square", "vertical"):
         clip = root / "red-health" / f"rufus-{variant}.mp4"
         verify(clip, transition + 30 + 75)
