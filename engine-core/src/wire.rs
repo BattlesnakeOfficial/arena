@@ -142,6 +142,17 @@ pub struct SnakeInfoResponse {
     pub tail: Option<String>,
     #[serde(default)]
     pub customizations: Option<InfoCustomizations>,
+    #[serde(default, deserialize_with = "deserialize_version")]
+    pub version: Option<String>,
+}
+
+fn deserialize_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(version) => Some(version),
+        _ => None,
+    })
 }
 
 // --- Conversion from engine types ---
@@ -1016,6 +1027,22 @@ mod tests {
 #[cfg(test)]
 mod seq_shape_tests {
     use super::SnakeInfoResponse;
+
+    #[test]
+    fn version_is_optional_and_independent_of_color() {
+        let info: SnakeInfoResponse =
+            serde_json::from_str(r#"{"apiversion":"1","version":"1.2.3"}"#).unwrap();
+        assert_eq!(info.version.as_deref(), Some("1.2.3"));
+        for body in [
+            r#"{"color":"red"}"#,
+            r#"{"color":"red","version":null}"#,
+            r#"{"color":"red","version":42}"#,
+        ] {
+            let info: SnakeInfoResponse = serde_json::from_str(body).unwrap();
+            assert_eq!(info.version, None);
+            assert_eq!(info.color.as_deref(), Some("red"));
+        }
+    }
 
     /// What counts as a metadata parse failure. Non-JSON and non-object,
     /// non-array bodies fail; a JSON object always parses (all fields
