@@ -48,6 +48,17 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   }
   const { xs, points } = data;
 
+  const markers = new Map<number, { x: number; title: string }>();
+  svg.querySelectorAll<SVGGElement>('g.version-marker').forEach((group) => {
+    const index = Number(group.dataset.index);
+    const x = group.querySelector('line')?.x1.baseVal.value;
+    const title = group.querySelector('title')?.textContent;
+    if (Number.isInteger(index) && index >= 0 && index < points.length &&
+        x !== undefined && Number.isFinite(x) && title) {
+      markers.set(index, { x, title });
+    }
+  });
+
   // Index of the last game show() filled; -1 means nothing shown yet.
   let shownIndex = -1;
 
@@ -84,7 +95,10 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   liveSwatch.className = 'tip-swatch raw';
   const liveText = document.createTextNode('');
   liveRow.append(liveSwatch, liveText);
-  tip.append(tipTime, smoothedRow, liveRow);
+  const version = document.createElement('div');
+  version.className = 'tip-version';
+  version.hidden = true;
+  tip.append(tipTime, smoothedRow, liveRow, version);
   container.appendChild(tip);
 
   // One formatter, built once. Intl throws RangeError under a POSIX locale
@@ -115,6 +129,9 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
       tipTime.textContent = fmt(new Date(ts * 1000));
       smoothedText.textContent = `${data.windowDays}-day average ${smoothed.toFixed(2)}`;
       liveText.textContent = `Live rating ${live.toFixed(2)}`;
+      const marker = markers.get(i);
+      version.textContent = marker?.title ?? '';
+      version.hidden = !marker;
       const x = String(xs[i]);
       crosshair.setAttribute('x1', x);
       crosshair.setAttribute('x2', x);
@@ -147,7 +164,9 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
       // crosshair it is reading.
       left = Math.min(Math.max(0, px - w / 2), Math.max(0, crect.width - w));
       const above = py - h - 16;
-      if (above >= 0) {
+      // A wrapped version can be taller than the phone plot. Let it
+      // extend above the chart when visible, keeping the legend clear.
+      if (above >= 0 || (!version.hidden && crect.top + above >= 4)) {
         top = above;
       } else {
         top = py + 32;
@@ -184,8 +203,25 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   const onPoint = (e: PointerEvent): void => {
     const ctm = svg.getScreenCTM();
     if (!ctm) return;
-    const vbX = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse()).x;
-    show(nearest(vbX), e);
+    const { x, y } = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+    let index = nearest(x);
+    if (y >= 10 && y <= 210) {
+      // Reserve the larger tap target for the bottom strip so games in
+      // dense clusters can still be inspected higher up the plot.
+      const strip = (210 - y) * Math.hypot(ctm.c, ctm.d) <= 24;
+      const hover = e.pointerType === 'mouse' || e.pointerType === 'pen';
+      let radius = strip ? 14 : hover ? 2 : -1;
+      const scale = Math.hypot(ctm.a, ctm.b);
+      markers.forEach((marker, i) => {
+        const distance = Math.abs(marker.x - x) * scale;
+        // DOM order is chronological, so the newer marker wins ties.
+        if (distance <= radius) {
+          radius = distance;
+          index = i;
+        }
+      });
+    }
+    show(index, e);
   };
 
   svg.addEventListener('pointermove', onPoint, { passive: true });
