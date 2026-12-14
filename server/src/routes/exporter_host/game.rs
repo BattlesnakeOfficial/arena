@@ -120,6 +120,19 @@ fn db_error(error: color_eyre::Report) -> Response {
     tracing::error!("export lookup failed: {error:#}");
     no_store(Status::INTERNAL_SERVER_ERROR.into_response())
 }
+
+fn parse_turn(n: &str) -> Result<i32, String> {
+    use std::num::IntErrorKind;
+
+    n.parse::<i32>().map_err(|error| {
+        let reason = match error.kind() {
+            IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => "value out of range",
+            _ => "invalid syntax",
+        };
+        format!("strconv.Atoi: parsing {n:?}: {reason}")
+    })
+}
+
 pub(crate) async fn serve(State(state): State<AppState>, req: Request) -> Response {
     let uri = req.uri();
     let Ok(path) = urlencoding::decode(uri.path()) else {
@@ -157,8 +170,9 @@ pub(crate) async fn serve(State(state): State<AppState>, req: Request) -> Respon
         }
     };
     let spec = if let Some(n) = turn {
-        let Ok(turn) = n.parse() else {
-            return bad(format!("strconv.Atoi: parsing {n:?}: invalid syntax"));
+        let turn = match parse_turn(n) {
+            Ok(turn) => turn,
+            Err(msg) => return bad(msg),
         };
         if file == "ascii" {
             ExportSpec::Ascii { turn }

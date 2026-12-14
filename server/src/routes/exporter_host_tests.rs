@@ -1037,6 +1037,14 @@ async fn limits_and_recovery(pool: PgPool) {
             format!("Invalid dimensions: {stem:?} not of the format <WIDTH>x<HEIGHT>.").as_bytes()
         );
     }
+    for turn in ["99999999999", "-2147483649"] {
+        let (status, _, body) = get(&router, &format!("/games/missing/frames/{turn}/gif")).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            body,
+            format!("strconv.Atoi: parsing {turn:?}: value out of range").as_bytes()
+        );
+    }
     let path = format!("/games/{NATIVE}/gif?frames=0-2");
     let frame = sqlx::query_scalar::<_, Value>(
         "DELETE FROM turns WHERE game_id=$1 AND turn_number=1 RETURNING frame_data",

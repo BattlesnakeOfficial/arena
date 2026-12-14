@@ -169,6 +169,7 @@ jobs:
           print("1004² × 4 × 500 = 2,016,032,000 cumulative RGBA bytes before quantization. Four long games can occupy all slots after disconnect. Profile large boards before choosing a pixel-turn budget.")
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: exporter-measurements-${{ env.HEAD_SHA }}
           path: ${{ runner.temp }}/exporter-measurements
