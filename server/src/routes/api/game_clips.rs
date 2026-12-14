@@ -42,6 +42,8 @@ pub struct CreateGameClipBody {
 /// row's columns; game_id is the canonical arena id).
 #[derive(Serialize)]
 pub struct GameClipStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<crate::video::GameClipTimeline>,
     pub game_clip_id: Uuid,
     pub game_id: Uuid,
     pub from_turn: i32,
@@ -69,7 +71,19 @@ impl From<GameClipRow> for GameClipStatus {
             render_ms: row.render_ms,
             last_attempt_at: row.last_attempt_at,
             rendered_at: row.rendered_at,
+            timeline: None,
         }
+    }
+}
+
+async fn status_json(state: &AppState, row: GameClipRow) -> GameClipStatus {
+    let timeline=game_clips::timeline_for_clip(state,&row).await.unwrap_or_else(|report|{
+        tracing::warn!(game_clip_id=%row.game_clip_id,"Could not reconstruct clip timeline: {report:#}");
+        None
+    });
+    GameClipStatus {
+        timeline,
+        ..row.into()
     }
 }
 
@@ -110,7 +124,7 @@ pub async fn create(
     };
     match game_clips::request_game_clip(&state, body.game_id, &window, variant, body.retry).await {
         Ok(game_clips::GameClipRequestOutcome::Row { row, enqueued: _ }) => {
-            (StatusCode::OK, Json(GameClipStatus::from(row))).into_response()
+            (StatusCode::OK, Json(status_json(&state, row).await)).into_response()
         }
         Ok(game_clips::GameClipRequestOutcome::UnknownGame) => {
             error_status(StatusCode::NOT_FOUND, "unknown game")
@@ -141,7 +155,7 @@ pub async fn show(
     Path(id): Path<Uuid>,
 ) -> Response {
     match game_clips::get_game_clip_row(&state, id).await {
-        Ok(Some(row)) => (StatusCode::OK, Json(GameClipStatus::from(row))).into_response(),
+        Ok(Some(row)) => (StatusCode::OK, Json(status_json(&state, row).await)).into_response(),
         Ok(None) => error_status(StatusCode::NOT_FOUND, "unknown game clip"),
         Err(report) => {
             tracing::error!("Failed to read game clip: {report:#}");
@@ -585,8 +599,21 @@ mod tests {
 
     // ---- C4: the show route ----
 
+    async fn poll_clip(app: &axum::Router, token: &str, id: Uuid) -> serde_json::Value {
+        let (status, body) = send_api(
+            app,
+            "GET",
+            &format!("/api/admin/game-clips/{id}"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
     #[sqlx::test(migrations = "../migrations")]
-    async fn show_status(db: PgPool) {
+    async fn missing_turns_preserve_rendered_clip(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
         let admin = crate::routes::test_support::create_user(&db, ADMIN_GH, true).await;
@@ -602,9 +629,56 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         let clip_id = json["game_clip_id"].as_str().unwrap().to_string();
 
+        let id = Uuid::parse_str(&clip_id).unwrap();
+        crate::game_clips::render_game_clip(&state, id)
+            .await
+            .unwrap();
+        let before = poll_clip(&app, &token, id).await;
+        assert!(before["timeline"].is_object());
+        let deleted = sqlx::query("DELETE FROM turns WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(deleted.rows_affected(), 30);
+        let after = poll_clip(&app, &token, id).await;
+        assert_eq!(after["status"], "rendered");
+        assert_eq!(after["byte_size"], before["byte_size"]);
+        assert!(after.get("timeline").is_none());
+        let response = get_file(&app, &token, id).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len() as u64, before["byte_size"].as_u64().unwrap());
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn show_status(db: PgPool) {
+        let state = crate::state::AppState::test_from_pool(db.clone());
+        let app = api_app(&state);
+        let admin = crate::routes::test_support::create_user(&db, ADMIN_GH, true).await;
+        let token = admin_token(&db, admin).await;
+        let game_id = seeded_game(&db, 30).await;
+
+        let (status, body) = create(
+            &app,
+            &token,
+            serde_json::json!({ "game_id": game_id.to_string() }),
+        )
+        .await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let clip_id = json["game_clip_id"].as_str().unwrap().to_string();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["status"], "pending");
+        assert!(json.get("timeline").is_none());
         // Render it through the pipeline, then show: rendered with
         // byte_size.
         let clip_id = Uuid::parse_str(&clip_id).unwrap();
+        let pending = poll_clip(&app, &token, clip_id).await;
+        assert_eq!(pending["status"], "pending");
+        assert!(pending.get("timeline").is_none());
         crate::game_clips::render_game_clip(&state, clip_id)
             .await
             .unwrap();
@@ -620,6 +694,49 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["status"], "rendered");
         assert!(json["byte_size"].as_i64().unwrap() > 0);
+
+        let timeline = &json["timeline"];
+        let version = crate::game_clips::GAME_CLIP_RENDER_VERSION;
+        assert_eq!(timeline["render_version"], version);
+        assert_eq!(timeline["fps"], 30);
+        assert_eq!(timeline["turns"].as_array().unwrap().len(), 30);
+        assert_eq!(
+            timeline["turns"][0],
+            serde_json::json!({"turn":0,"start_s":0.0})
+        );
+        assert_eq!(timeline["eliminations"], serde_json::json!([]));
+        assert!(timeline.get("intro_end_s").is_none());
+        assert_eq!(timeline["end_card_start_s"], 2.033);
+        assert_eq!(timeline["duration_s"], 2.2);
+        let (status, body) = create(&app, &token, serde_json::json!({"game_id":game_id})).await;
+        assert_eq!(status, StatusCode::OK);
+        let cached: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(cached["game_clip_id"], json["game_clip_id"]);
+        assert_eq!(cached["status"], "rendered");
+        assert_eq!(&cached["timeline"], timeline);
+        for (status, v) in [
+            ("failed", version),
+            ("rendered", version - 1),
+            ("rendered", version),
+        ] {
+            sqlx::query("UPDATE game_clips SET status=$1, render_version=$2 WHERE game_clip_id=$3")
+                .bind(status)
+                .bind(v)
+                .bind(clip_id)
+                .execute(&db)
+                .await
+                .unwrap();
+            let row = poll_clip(&app, &token, clip_id).await;
+            assert_eq!(row["status"], status);
+            assert_eq!(
+                row.get("timeline").is_some(),
+                status == "rendered" && v == version
+            );
+        }
+        hide_game(&db, game_id).await;
+        let hidden = poll_clip(&app, &token, clip_id).await;
+        assert_eq!(hidden["status"], "rendered");
+        assert!(hidden.get("timeline").is_none());
 
         // Unknown id → 404.
         let (status, _) = send_api(
@@ -680,9 +797,16 @@ mod tests {
         let response = get_file(&app, &token, clip_id).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
 
-        // Seed the rendered row + a known object, then serve.
-        let path =
-            crate::game_clips::game_clip_object_path(game_id, 0, 29, VideoVariant::Square, 1);
+        // Seed the rendered row + a known object, then serve. The row
+        // was created through the API's create() — it lives at the
+        // const's version, so the object goes at the const's path.
+        let path = crate::game_clips::game_clip_object_path(
+            game_id,
+            0,
+            29,
+            VideoVariant::Square,
+            crate::game_clips::GAME_CLIP_RENDER_VERSION,
+        );
         let known: Vec<u8> = vec![0x00, 0x00, 0x00, 0x1f, b'f', b't', b'y', b'p'];
         store.put(&path, known.clone()).await.unwrap();
         sqlx::query(

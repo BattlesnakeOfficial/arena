@@ -245,6 +245,16 @@ impl Canvas {
 
     /// Paint `art` in a [`Canvas::panel`]: the grid, hazards, snakes, food.
     pub fn board(&mut self, art: &BoardArt, x: f32, y: f32, side: f32) {
+        self.paint_board(art, x, y, side, &[]);
+    }
+    pub(crate) fn paint_board(
+        &mut self,
+        art: &BoardArt,
+        x: f32,
+        y: f32,
+        side: f32,
+        opacity: &[f32],
+    ) {
         let panel = self.panel(x, y, side);
 
         let (width, height) = (art.width.max(1), art.height.max(1));
@@ -281,10 +291,13 @@ impl Canvas {
         if let Some(panel) = &panel {
             self.clip_to(panel);
         }
-        let eliminated = art.snakes.iter().filter(|s| s.eliminated);
-        let alive = art.snakes.iter().filter(|s| !s.eliminated);
-        for snake in eliminated.chain(alive) {
-            self.snake(&board, snake, to_card);
+        let eliminated = art.snakes.iter().enumerate().filter(|(_, s)| s.eliminated);
+        let alive = art.snakes.iter().enumerate().filter(|(_, s)| !s.eliminated);
+        for (i, snake) in eliminated.chain(alive) {
+            let factor = opacity.get(i).copied().unwrap_or(1.);
+            if !snake.eliminated || factor > 0. {
+                self.snake(&board, snake, to_card, factor);
+            }
         }
 
         let food = solid(palette::food());
@@ -298,12 +311,12 @@ impl Canvas {
     }
 
     /// One snake, in the board's order: tail, body polyline(s), head.
-    fn snake(&mut self, board: &Board, snake: &BoardSnake, to_card: Transform) {
+    fn snake(&mut self, board: &Board, snake: &BoardSnake, to_card: Transform, factor: f32) {
         let Some(geometry) = board.snake(&snake.body) else {
             return;
         };
         let alpha = if snake.eliminated {
-            ELIMINATED_ALPHA
+            ELIMINATED_ALPHA * factor
         } else {
             1.0
         };
@@ -617,5 +630,47 @@ mod tests {
         c.board(&art, 100.0, 100.0, 500.0);
         let board = count(&c);
         assert!(board > 20, "beak pixels on the board: {board}");
+    }
+
+    #[test]
+    fn ghost_fade_preserves_default_pixels_and_panel_mask() {
+        let mut art = BoardArt {
+            width: 11,
+            height: 11,
+            ..BoardArt::default()
+        };
+        for (y, eliminated) in [(2, false), (5, true)] {
+            art.snakes.push(BoardSnake {
+                body: vec![(-1, y), (0, y), (1, y)],
+                color: crate::og::canvas::rgb(0, 255, 0),
+                head: shape(AssetKind::Head, "dragon"),
+                tail: shape(AssetKind::Tail, "bolt"),
+                eliminated,
+            });
+        }
+        let paint = |opacity: Option<&[f32]>| {
+            let mut c = Canvas::new().unwrap();
+            if let Some(f) = opacity {
+                c.paint_board(&art, 100., 100., 200., f)
+            } else {
+                c.board(&art, 100., 100., 200.)
+            }
+            c.into_rgba()
+        };
+        let full = paint(None);
+        assert!(full == paint(Some(&[])));
+        assert!(full == paint(Some(&[1., 1.])));
+        let partial = paint(Some(&[1., 0.5]));
+        let gone = paint(Some(&[1., 0.]));
+        assert!(full != partial && partial != gone);
+        let mut c = Canvas::new().unwrap();
+        c.paint_board(&art, 100., 100., 200., &[1., 0.5]);
+        let mut control = Canvas::new().unwrap();
+        control.paint_board(&art, 100., 100., 200., &[1., 0.]);
+        for x in 75..100 {
+            for y in 180..220 {
+                assert_eq!(c.pixel(x, y), control.pixel(x, y));
+            }
+        }
     }
 }

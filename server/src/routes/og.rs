@@ -155,49 +155,36 @@ pub async fn customization_png(
     Ok(png(bytes.clone(), 2_592_000))
 }
 
-/// GET /media/customizations/{heads|tails}/{slug}.svg — Season 1
-/// (2027 Collection) art (DEV-2742). Arena hosts these items' art in
-/// the repo so a drop goes live with no deploy and no media-CDN upload
-/// step. Release-gated: an item rewarded only by unreleased defs 404s
-/// byte-identically to an unknown file (unreleased and unknown are
-/// indistinguishable). Extractor-free on purpose: art URLs are fetched
-/// anonymously (scrapers, image previews), and session machinery would
-/// write a `sessions` row per cookieless fetch.
+/// GET /media/customizations/{heads|tails}/{file}.svg. Serve catalog art
+/// anonymously without creating sessions. Unknown and unreleased files
+/// return identical empty 404s.
 ///
-/// Known limit: the two EXTERNAL renderers (the board.battlesnake.com
-/// iframe on game pages and the exporter.battlesnake.com avatar on
-/// snake profiles) resolve slugs against the official media-CDN catalog
-/// and cannot follow `image_override` — a worn Season 1 item renders
-/// default art there until the real SVG also reaches the CDN at/after
-/// release (the art-swap runbook). Arena-rendered surfaces paint
-/// Season 1 art natively via `Head::image_url`.
+/// Known limit: the `board.battlesnake.com` game iframe and the
+/// `exporter.battlesnake.com` profile avatar resolve slugs against the
+/// legacy media CDN and cannot follow `image_override`. Items missing
+/// from that CDN show default art there until Arena serves the legacy
+/// media host (DEV-3126) and exporter (DEV-3127).
 pub async fn customization_art(
     Path((kind, file)): Path<(String, String)>,
 ) -> ServerResult<Response, StatusCode> {
-    let asset_kind = match kind.as_str() {
+    customization_art_at(&kind, &file, chrono::Utc::now())
+}
+
+fn customization_art_at(
+    kind: &str,
+    file: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ServerResult<Response, StatusCode> {
+    use crate::customizations::catalog_art;
+    let asset_kind = match kind {
         "heads" => AssetKind::Head,
         "tails" => AssetKind::Tail,
         _ => return Err(not_found()),
     };
-    let slug = file.strip_suffix(".svg").ok_or_else(not_found)?;
-    let Some(art) = crate::customizations::season1_art::svg(asset_kind, slug) else {
-        return Err(not_found());
-    };
-    // DEV-2119's no-leak rule, the same gate `customization_png` makes:
-    // keep it ahead of anything that could allocate or warm a cache
-    // entry (this route has none — preserve the ordering if one is ever
-    // added). The route has no State: read the production registry
-    // directly.
-    let item_kind = match asset_kind {
-        AssetKind::Head => crate::customizations::Head::KIND,
-        AssetKind::Tail => crate::customizations::Tail::KIND,
-    };
-    if !crate::customizations::release::item_live(
-        crate::customizations::challenges::production_registry(),
-        item_kind,
-        slug,
-        chrono::Utc::now(),
-    ) {
+    let stem = file.strip_suffix(".svg").ok_or_else(not_found)?;
+    let art = catalog_art::svg(asset_kind, stem).ok_or_else(not_found)?;
+    // DEV-2119: keep the release gate ahead of anything that allocates or warms a cache.
+    if !catalog_art::file_live(asset_kind, stem, now) {
         return Err(not_found());
     }
     // max-age=3600 (not the OG route's 30 days) because the
@@ -1374,6 +1361,151 @@ mod tests {
     use sqlx::PgPool;
     use tower::ServiceExt as _;
 
+    const ART_PATH: &str = "/media/customizations/{kind}/{file}";
+
+    fn art_router_at(now: chrono::DateTime<chrono::Utc>) -> axum::Router {
+        axum::Router::new().route(
+            ART_PATH,
+            axum::routing::get(
+                move |Path((kind, file)): Path<(String, String)>| async move {
+                    customization_art_at(&kind, &file, now)
+                },
+            ),
+        )
+    }
+
+    async fn art_get(
+        router: &axum::Router,
+        path: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = router
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        assert!(!parts.headers.contains_key(header::SET_COOKIE), "{path}");
+        (
+            parts.status,
+            parts.headers,
+            axum::body::to_bytes(body, usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+    }
+
+    async fn assert_art(router: &axum::Router, path: &str, bytes: &[u8]) {
+        let (status, headers, body) = art_get(router, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .unwrap_or_else(|| panic!("{path}")),
+            "image/svg+xml",
+            "{path}"
+        );
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .unwrap_or_else(|| panic!("{path}")),
+            "public, max-age=3600",
+            "{path}"
+        );
+        assert_eq!(body, bytes, "{path}");
+    }
+
+    #[tokio::test]
+    async fn customization_art_serves_exact_catalog() {
+        const SEASON_ONE: [&str; 14] = [
+            "heads/starter-ladder.svg",
+            "heads/survive-box.svg",
+            "heads/giant-slayer.svg",
+            "heads/max-snake.svg",
+            "heads/clean-sweep.svg",
+            "heads/occupy-corners.svg",
+            "heads/double-kill.svg",
+            "heads/season-one.svg",
+            "tails/survive-box.svg",
+            "tails/giant-slayer.svg",
+            "tails/max-snake.svg",
+            "tails/clean-sweep.svg",
+            "tails/perfect-frame.svg",
+            "tails/double-kill.svg",
+        ];
+        let production = axum::Router::new().route(ART_PATH, axum::routing::get(customization_art));
+        let after = art_router_at(
+            crate::customizations::season1::RELEASE_FEB_05 + chrono::Duration::hours(1),
+        );
+        for (dir, total, legacy) in [("heads", 109, 101), ("tails", 89, 83)] {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/customizations/catalog_art")
+                .join(dir);
+            let mut counts = (0, 0);
+            for entry in std::fs::read_dir(root).unwrap() {
+                let file = entry.unwrap().path();
+                let name = format!("{dir}/{}", file.file_name().unwrap().to_str().unwrap());
+                let path = format!("/media/customizations/{name}");
+                let bytes = std::fs::read(file).unwrap();
+                assert_art(&after, &path, &bytes).await;
+                counts.0 += 1;
+                if !SEASON_ONE.contains(&name.as_str()) {
+                    assert_art(&production, &path, &bytes).await;
+                    counts.1 += 1;
+                }
+            }
+            assert_eq!(counts, (total, legacy), "{dir}");
+        }
+    }
+
+    #[tokio::test]
+    async fn customization_art_hides_unreleased_and_aliases() {
+        let before = art_router_at(crate::customizations::release::utc(1_797_000_000));
+        let missing = art_get(&before, "/media/customizations/heads/not-a-slug.svg").await;
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        assert!(missing.2.is_empty());
+        for file in [
+            "heads/survive-box.svg",
+            "other/antelope.svg",
+            "heads/antelope",
+            "heads/viper.svg",
+            "heads/pruzze-special.svg",
+            "tails/pruzze-special.svg",
+            "tails/rattler.svg",
+        ] {
+            assert_eq!(
+                art_get(&before, &format!("/media/customizations/{file}")).await,
+                missing,
+                "{file}"
+            );
+        }
+        let after = art_router_at(
+            crate::customizations::season1::RELEASE_JAN_01 + chrono::Duration::hours(1),
+        );
+        assert_art(
+            &after,
+            "/media/customizations/heads/survive-box.svg",
+            include_bytes!("../customizations/catalog_art/heads/survive-box.svg"),
+        )
+        .await;
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn customization_art_is_mounted_without_sessions(pool: PgPool) {
+        let router = crate::routes::routes(AppState::test_from_pool(pool))
+            .unwrap()
+            .into_router();
+        assert_art(
+            &router,
+            &Head::Viper.image_url(),
+            include_bytes!("../customizations/catalog_art/heads/rattler.svg"),
+        )
+        .await;
+        let (status, _, body) =
+            art_get(&router, "/media/customizations/heads/not-a-slug.svg").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
     #[sqlx::test(migrations = "../migrations")]
     async fn catalog_pngs_are_public_strict_and_cached(pool: PgPool) {
         let state = AppState::test_from_pool(pool);
@@ -2731,9 +2863,9 @@ mod tests {
         assert!(customization_png_url(AssetKind::Head, "survive-box").is_some());
         assert!(customization_png_url(AssetKind::Tail, "perfect-frame").is_some());
         // The art route hosts the same slugs.
-        assert!(crate::customizations::season1_art::svg(AssetKind::Head, "survive-box").is_some());
+        assert!(crate::customizations::catalog_art::svg(AssetKind::Head, "survive-box").is_some());
         assert!(
-            crate::customizations::season1_art::svg(AssetKind::Tail, "perfect-frame").is_some()
+            crate::customizations::catalog_art::svg(AssetKind::Tail, "perfect-frame").is_some()
         );
     }
 

@@ -5,7 +5,9 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # 32 GB: the arena bin-test rustc outgrew GitHub's free 16 GB runner
+    # (DEV-3115; split tracked in DEV-3047).
+    runs-on: ubicloud-standard-8
     services:
       postgres:
         image: postgres:16
@@ -45,10 +47,11 @@ jobs:
           # [profile.test] debuginfo setting) invalidate every cached artifact;
           # an exact key hit never re-saves, so a Cargo.lock-only key kept
           # restoring a target dir built with the old profile.
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          # The ubicloud- prefix keeps a target dir or ~/.cargo/bin built on
+          # another runner image (different glibc) from being restored here.
+          key: ${{ runner.os }}-ubicloud-cargo-test-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-test-
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-ubicloud-cargo-test-
 
       # Headroom for the arena bin-test rustc, which peaks at ~14.5 GB RSS
       # (2026-12-11, debug = 0 or not) and exhausted the runner's stock 3 GB

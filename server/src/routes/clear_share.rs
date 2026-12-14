@@ -2857,8 +2857,7 @@ mod tests {
             "reward-less def: no reward line"
         );
         assert!(
-            !body.contains("/media/customizations/")
-                && !body.contains("media.battlesnake.com/snakes"),
+            !body.contains("/media/customizations/") && !body.contains("media.battlesnake.com"),
             "reward-less def: no reward art images"
         );
 
@@ -2890,6 +2889,7 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_string(response).await;
+        assert!(!body.contains("media.battlesnake.com"));
         assert!(body.contains("Unlocked the Survive the Box head and Survive the Box tail"));
         assert!(body.contains("/media/customizations/heads/survive-box.svg"));
         assert!(body.contains("/media/customizations/tails/survive-box.svg"));

@@ -1,5 +1,6 @@
 pub mod api_token;
 pub mod battlesnake;
+pub mod battlesnake_version;
 pub mod claim_email_token;
 pub mod customization_unlock_code;
 pub mod discord_identity;

@@ -38,6 +38,7 @@ pub struct UpdateProfileForm {
 pub mod achievements;
 pub mod admin;
 pub mod api;
+pub mod api_docs;
 pub mod api_tokens_page;
 #[cfg(test)]
 mod api_tokens_page_tests;
@@ -97,6 +98,9 @@ pub mod redirects;
 #[cfg(test)]
 mod release_leak_tests;
 pub mod saved_games;
+pub mod scoring_guide;
+#[cfg(test)]
+mod scoring_guide_tests;
 pub mod security;
 #[cfg(test)]
 mod security_tests;
@@ -167,6 +171,15 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/rankings",
             get(api::leaderboards::get_rankings),
         )
+        // Public game discovery (no auth): a leaderboard's games, one entry's games
+        .route(
+            "/leaderboards/{id}/games",
+            get(api::leaderboard_games::list_leaderboard_games),
+        )
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/games",
+            get(api::leaderboard_games::list_entry_games),
+        )
         .route(
             "/leaderboards/{id}/entries",
             post(api::leaderboards::create_entry),
@@ -174,6 +187,12 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/leaderboards/{id}/entries/{battlesnake_id}",
             delete(api::leaderboards::delete_entry),
+        )
+        // An entry's rating trajectory (DEV-3073): the entry page chart's
+        // data, keyed by battlesnake_id like the DELETE above.
+        .route(
+            "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
+            get(api::leaderboards::get_entry_ratings),
         )
         .layer(cors.clone());
     // API-ROUTES-END
@@ -225,6 +244,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             crate::rate_limit::POLICY_PATH,
             get(policy::rate_limits_page),
         )
+        // Public API reference (DEV-3071)
+        .route(api_docs::API_DOCS_PATH, get(api_docs::api_docs_page))
         // Public player directory
         .route("/players", get(users::list_players))
         // Old play.battlesnake.com profile links (DEV-2210)
@@ -586,6 +607,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Leaderboard routes
         .route("/leaderboards", get(leaderboard::list_leaderboards))
+        .route(
+            scoring_guide::SCORING_GUIDE_PATH,
+            get(scoring_guide::scoring_guide_page),
+        )
         .route("/leaderboards/{id}", get(leaderboard::show_leaderboard))
         .route(
             "/leaderboards/{id}/join",
@@ -1137,7 +1162,7 @@ const HERO_CREAM: &str = "#F4EFEA";
 /// The heads and tails are the real catalog art — `smile`/`curled` for the
 /// pink snake, `fang`/`sharp` for the cream one, as on the default OG card —
 /// drawn as inline SVG from the embedded shape table (`og::board::shape`), so
-/// nothing requests media.battlesnake.com. Each art cell keeps the plain dark
+/// no external image request is needed. Each art cell keeps the plain dark
 /// `.cell` background: it shows through the art's cut-out eyes and teeth.
 fn home_board() -> Markup {
     const N: usize = 11;
