@@ -28,7 +28,11 @@ Whole starts approximate cold work including failed lookups, not misses or cold 
 
 Unset or empty `MEDIA_HOSTS` selects `media.battlesnake.com`. A comma-separated list replaces it, so `disabled.invalid` moves the branch and `MEDIA_HOSTS=" , "` disables it. This branch has no site pages or sessions. GET and HEAD serve exact catalog filenames after release checks, including conditional requests and single byte ranges. Hidden files get the legacy XML miss without contacting storage.
 
-Other objects stream from `MEDIA_BUCKET_ORIGIN` (default `https://storage.googleapis.com/tf-media`). Object keys retain case, repeated slashes and escaping. Queries are discarded. Dot segments and embedded separators are rejected after one decoding pass. Only Range, If-None-Match and If-Modified-Since travel upstream. The router allows 32 concurrent streams across aliases, returns 503 when full and uses 3 seconds to connect and 30 seconds per read. OPTIONS returns the legacy GET,HEAD preflight. Other methods deliberately return 405 because no legacy goldens exist for them.
+Other objects stream from `MEDIA_BUCKET_ORIGIN` (default `https://storage.googleapis.com/tf-media`). Direct GCS errors can include the requested key. For both GET and HEAD, Arena replaces upstream 403 and 404 responses with the same legacy 404 used for hidden files (129 bytes on GET, the same advertised length on HEAD). Arena removes whitespace after Cache-Control directive separators to match the CDN's `public,max-age=3600`.
+
+Object keys retain case, repeated slashes and escaping. Queries are discarded. Dot segments and embedded separators are rejected after one decoding pass. Arena deliberately returns a local 404 if `Url` would rewrite the path, including raw `{` and `}`. The current parser preserves a raw `|`. No known `tf-media` keys contain these characters. Only Range, If-None-Match and If-Modified-Since travel upstream.
+
+The router allows 32 concurrent streams across aliases, returns 503 when full and uses 3 seconds to connect and 30 seconds per read. OPTIONS returns the legacy GET,HEAD preflight. Other methods deliberately return 405 because no legacy goldens exist for them.
 
 ### Captured behavior
 

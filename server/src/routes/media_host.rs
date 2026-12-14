@@ -149,7 +149,7 @@ fn preflight(now: DateTime<Utc>) -> Response {
         .header(h::ACCESS_CONTROL_ALLOW_HEADERS, "")
         .header(h::ACCESS_CONTROL_MAX_AGE, "3600")
         .body(Body::empty())
-        .expect("static preflight headers")
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn missing(now: DateTime<Utc>) -> Response {
@@ -163,7 +163,7 @@ fn missing(now: DateTime<Utc>) -> Response {
         .header(h::EXPIRES, fmt_http_date(now.into()))
         .header(h::CONTENT_LENGTH, XML.len())
         .body(Body::from(XML))
-        .expect("static missing object headers")
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 enum Selection {
@@ -245,7 +245,7 @@ fn live(
         return builder
             .status(StatusCode::NOT_MODIFIED)
             .body(bodyless())
-            .expect("valid validators");
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
     let total = bytes.len();
     let data = match selection(headers, total) {
@@ -266,7 +266,7 @@ fn live(
     builder
         .header(h::CONTENT_LENGTH, data.len())
         .body(Body::from(data))
-        .expect("valid catalog headers")
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 // Avoid an inferred Content-Length: 0 on a 304.
@@ -274,6 +274,26 @@ fn bodyless() -> Body {
     Body::from_stream(futures::stream::empty::<
         Result<axum::body::Bytes, std::io::Error>,
     >())
+}
+
+// Match the CDN's directive separators without changing quoted directive values.
+fn legacy_cache_control(value: &h::HeaderValue) -> h::HeaderValue {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in value.as_bytes() {
+        if escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted && bytes.last() == Some(&b',') && matches!(byte, b' ' | b'\t') {
+            continue;
+        }
+        bytes.push(byte);
+    }
+    h::HeaderValue::try_from(bytes).unwrap_or_else(|_| value.clone())
 }
 
 async fn proxy(
@@ -308,6 +328,11 @@ async fn proxy(
         Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
     };
     let status = upstream.status();
+    // Direct GCS errors can name the key. Discard them before copying any
+    // headers so a bucket miss and an unreleased catalog file look identical.
+    if matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
+        return missing(now);
+    }
     let mut response = Response::new(bodyless());
     *response.status_mut() = status;
     for name in [
@@ -315,7 +340,6 @@ async fn proxy(
         h::CONTENT_LENGTH,
         h::CONTENT_RANGE,
         h::ACCEPT_RANGES,
-        h::CACHE_CONTROL,
         h::ETAG,
         h::LAST_MODIFIED,
         h::EXPIRES,
@@ -323,6 +347,11 @@ async fn proxy(
         for value in upstream.headers().get_all(&name) {
             response.headers_mut().append(name.clone(), value.clone());
         }
+    }
+    for value in upstream.headers().get_all(h::CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .append(h::CACHE_CONTROL, legacy_cache_control(value));
     }
     if method == Method::GET
         && !matches!(

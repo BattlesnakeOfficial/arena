@@ -125,6 +125,10 @@ use futures::StreamExt;
 
 const SVG: &str = "/snakes/heads/all-seeing.svg";
 const MISS: &str = "/snakes/heads/missing-dev3124.svg";
+const MISSING_XML: &[u8] =
+    include_bytes!("../../tests/fixtures/legacy_hosts/media/missing--svg.txt");
+const GCS_MISS: &str = "/snakes/heads/zz-review-nonexistent-7731.svg";
+const GCS_DENIED: &str = "/snakes/heads/denied.svg";
 
 struct Seen {
     method: Method,
@@ -151,6 +155,32 @@ impl Bucket {
             .header("vary", "Origin")
             .header("access-control-allow-origin", "bad");
         match path {
+            GCS_MISS | GCS_DENIED => {
+                let (status, xml) = if path == GCS_MISS {
+                    let xml = format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                         <Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message>\
+                         <Details>No such object: tf-media{path}</Details></Error>\n"
+                    );
+                    assert_eq!(xml.len(), 216);
+                    (404, xml)
+                } else {
+                    (
+                        403,
+                        format!(
+                            "<Error><Code>AccessDenied</Code><Details>{path}</Details></Error>"
+                        ),
+                    )
+                };
+                return builder
+                    .status(status)
+                    .header("content-type", "application/xml; charset=UTF-8")
+                    .header("content-length", xml.len())
+                    .header("cache-control", "no-store")
+                    .header("etag", "\"upstream-only\"")
+                    .body(Body::from(xml))
+                    .unwrap();
+            }
             "/events/a%20b.mp4" => {
                 return builder
                     .status(206)
@@ -169,6 +199,7 @@ impl Bucket {
                 return builder
                     .status(304)
                     .header("etag", "\"a\"")
+                    .header("cache-control", "public, \tmax-age=3600, no-cache=\"a, b\"")
                     .body(Body::empty())
                     .unwrap();
             }
@@ -206,9 +237,12 @@ struct Stub {
 }
 impl Stub {
     async fn new() -> Self {
+        Self::from_cases(cases()).await
+    }
+    async fn from_cases(data: Vec<Case>) -> Self {
         let bucket = Bucket {
             log: Arc::default(),
-            data: Arc::new(cases()),
+            data: Arc::new(data),
             release: tokio::sync::watch::channel(false).0,
         };
         let handler = bucket.clone();
@@ -297,7 +331,14 @@ fn check_headers(c: &Case, h: &HeaderMap, proxied: bool) {
             "{label} {key}"
         );
     }
-    if proxied {
+    if c.status == 404 {
+        assert!(!h.contains_key("last-modified"), "{label}");
+        assert_eq!(
+            h["expires"],
+            httpdate::fmt_http_date(before().into()),
+            "{label}"
+        );
+    } else if proxied {
         for key in ["last-modified", "expires"] {
             assert_eq!(
                 h.get(key).map(|v| v.to_str().unwrap()),
@@ -384,6 +425,74 @@ async fn replay(pool: PgPool) {
         }
     }
     assert_eq!(count, 31);
+    stub.stop().await;
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn direct_origin_misses(pool: PgPool) {
+    let stub = Stub::new().await;
+    let app = stub.app(&pool, &[MEDIA]);
+    assert!(!catalog_art::file_live(
+        AssetKind::Head,
+        "survive-box",
+        before()
+    ));
+    assert_eq!(MISSING_XML.len(), 129);
+    for method in ["GET", "HEAD"] {
+        let request = |path: &str| {
+            HttpRequest::builder()
+                .method(method)
+                .uri(path)
+                .header("host", MEDIA)
+                .extension(FixedNow(before()))
+        };
+        let hidden = send(&app, request("/snakes/heads/survive-box.svg")).await;
+        assert!(stub.take().is_empty());
+        assert_eq!(hidden.status(), 404);
+        let headers = hidden.headers().clone();
+        assert_eq!(headers["content-length"], "129");
+        let expected = if method == "GET" { MISSING_XML } else { &[] };
+        assert_eq!(bytes(hidden).await.as_ref(), expected);
+        for path in [GCS_MISS, GCS_DENIED] {
+            let response = send(&app, request(path)).await;
+            let log = stub.take();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].method.as_str(), method);
+            assert_eq!(log[0].uri, format!("/tf-media{path}"));
+            assert_eq!(response.status(), 404, "{method} {path}");
+            assert_eq!(response.headers(), &headers, "{method} {path}");
+            assert_eq!(bytes(response).await.as_ref(), expected, "{method} {path}");
+        }
+    }
+    stub.stop().await;
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn direct_origin_cache_control(pool: PgPool) {
+    let mut data = cases();
+    data.retain(|c| {
+        (c.id.starts_with("heads--") || c.id.starts_with("tails--")) && c.art().is_none()
+    });
+    assert_eq!(data.len(), 9);
+    for c in &mut data {
+        let cache = &mut c.response_headers.get_mut("cache-control").unwrap()[0];
+        assert_eq!(cache.as_str(), "public,max-age=3600");
+        *cache = "public, max-age=3600".to_owned();
+    }
+    let stub = Stub::from_cases(data).await;
+    let app = stub.app(&pool, &[MEDIA]);
+    for c in stub.bucket.data.iter() {
+        let response = send_with_host(&app, "GET", &c.path, MEDIA, &[]).await;
+        assert_eq!(response.status(), 200, "{}", c.path);
+        assert_eq!(
+            response.headers()["cache-control"],
+            "public,max-age=3600",
+            "{}",
+            c.path
+        );
+        assert_eq!(bytes(response).await.as_ref(), c.body(), "{}", c.path);
+    }
+    assert_eq!(stub.take().len(), 9);
     stub.stop().await;
 }
 
@@ -526,13 +635,12 @@ async fn forwarding(pool: PgPool) {
         "/a%5Cb",
         "/a%5cb",
         "/a\\b",
+        "/raw{key",
+        "/raw}key",
     ] {
         let r = send_with_host(&app, "GET", path, MEDIA, &[]).await;
         assert_eq!(r.status(), 404);
-        assert_eq!(
-            bytes(r).await.as_ref(),
-            include_bytes!("../../tests/fixtures/legacy_hosts/media/missing--svg.txt")
-        );
+        assert_eq!(bytes(r).await.as_ref(), MISSING_XML);
     }
     for method in ["POST", "PUT", "DELETE", "PATCH"] {
         let r = send_with_host(&app, method, "/", MEDIA, &[]).await;
@@ -588,11 +696,19 @@ async fn forwarding(pool: PgPool) {
     let r = send_with_host(&app, "GET", "/cached", MEDIA, &[]).await;
     assert_eq!(r.status(), 304);
     assert_eq!(r.headers()["etag"], "\"a\"");
+    assert_eq!(
+        r.headers()["cache-control"],
+        "public,max-age=3600,no-cache=\"a, b\""
+    );
     let r = send_with_host(&app, "GET", "/Snakes//heads/all-seeing.svg", MEDIA, &[]).await;
-    assert_eq!(bytes(r).await, "bucket");
+    assert_eq!(r.status(), 404);
+    assert_eq!(bytes(r).await.as_ref(), MISSING_XML);
+    let r = send_with_host(&app, "GET", "/raw|key", MEDIA, &[]).await;
+    assert_eq!(r.status(), 404);
     let log = stub.take();
-    assert_eq!(log.len(), 3);
+    assert_eq!(log.len(), 4);
     assert_eq!(log[2].uri, "/tf-media/Snakes//heads/all-seeing.svg");
+    assert_eq!(log[3].uri, "/tf-media/raw|key");
     stub.stop().await;
     let r = send_with_host(&app, "GET", "/gone", MEDIA, &[]).await;
     assert_eq!(r.status(), 502);
@@ -667,7 +783,7 @@ async fn isolation(pool: PgPool) {
         let r = send_with_host(&app, "GET", path, MEDIA, &[]).await;
         assert_eq!(r.status(), 404);
         assert!(!r.headers().contains_key("set-cookie"));
-        assert_eq!(bytes(r).await, "bucket");
+        assert_eq!(bytes(r).await.as_ref(), MISSING_XML);
     }
     assert_eq!(sessions(&pool).await, initial);
     assert_eq!(stub.take().len(), 4);
@@ -681,7 +797,8 @@ async fn isolation(pool: PgPool) {
     assert!(sessions(&pool).await > initial);
     let r = send_with_host(&app, "GET", "/", MEDIA, &[("cookie", cookie)]).await;
     assert!(!r.headers().contains_key("set-cookie"));
-    assert_eq!(bytes(r).await, "bucket");
+    assert_eq!(r.status(), 404);
+    assert_eq!(bytes(r).await.as_ref(), MISSING_XML);
     assert!(!stub.take()[0].headers.contains_key("cookie"));
     let disabled = stub.app(&pool, &[]);
     let replacement = stub.app(&pool, &["disabled.invalid"]);
@@ -698,10 +815,9 @@ async fn isolation(pool: PgPool) {
         &send_with_host(&disabled, "GET", "/", "disabled.invalid", &[]).await,
     );
     assert!(stub.take().is_empty());
-    assert_eq!(
-        bytes(send_with_host(&replacement, "GET", "/", "disabled.invalid", &[]).await).await,
-        "bucket"
-    );
+    let r = send_with_host(&replacement, "GET", "/", "disabled.invalid", &[]).await;
+    assert_eq!(r.status(), 404);
+    assert_eq!(bytes(r).await.as_ref(), MISSING_XML);
     assert_eq!(stub.take().len(), 1);
     stub.stop().await;
 }
