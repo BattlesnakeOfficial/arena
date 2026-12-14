@@ -73,7 +73,8 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         assert_eq!(r.counts, [0, 0, 1]);
         assert_eq!(r.complete[0].n, 50);
         assert!(r.complete[1].sum < r.complete[0].sum);
-        assert!(r.signed[1].sum > r.signed[0].sum);
+        // Improver asymmetry (DEV-3163): C's higher σ keeps its μ−3σ gain below B's at game 50.
+        assert!(r.signed[1].sum < r.signed[0].sum);
         assert_eq!(r.hit[1].n, 1);
         assert_eq!(cut.predictions[2].loss.n, 351);
         assert!(
@@ -170,7 +171,9 @@ async fn linked_and_fallback_timing(pool: PgPool) -> cja::Result<()> {
     version(&pool, a, 2, 200, true).await?;
     version(&pool, a, 4, 0, true).await?;
     let r = read(&pool, 1).await?;
-    assert_eq!(r.dispatch.reversals, 1);
+    // g2 dispatches v2 (5:20). At 4:30, g4 dispatches linked v4 (4:00)
+    // before fallback v3 (3:31), so both adjacent timestamps decrease.
+    assert_eq!(r.dispatch.reversals, 2);
     assert_eq!(r.dispatch.reversed.len(), 1);
     assert_eq!(
         r.overall.cuts[0]
