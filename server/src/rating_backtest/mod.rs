@@ -161,18 +161,53 @@ async fn load(
     conn: &mut PgConnection,
     dispatch: &mut Dispatch,
 ) -> cja::Result<BTreeMap<Uuid, Season>> {
-    let mut seasons = BTreeMap::<Uuid, Season>::new();
-    for e in sqlx::query!(r#"SELECT e.leaderboard_entry_id,e.leaderboard_id,e.season_id,e.battlesnake_id,e.created_at,e.games_played,
+    // A season can exist before its first entry. Give it a report scope too.
+    let mut seasons = BTreeMap::new();
+    for row in sqlx::query!("SELECT season_id, leaderboard_id FROM leaderboard_seasons")
+        .fetch_all(&mut *conn)
+        .await?
+    {
+        seasons.insert(
+            row.season_id,
+            Season {
+                board: row.leaderboard_id,
+                ..Season::default()
+            },
+        );
+    }
+    let entries = sqlx::query!(
+        r#"SELECT e.leaderboard_entry_id,e.leaderboard_id,e.season_id,e.battlesnake_id,e.created_at,e.games_played,
  e.mu,e.sigma,e.public_mu,e.public_sigma,s.starts_at AS "starts_at?",s.ends_at
- FROM leaderboard_entries e LEFT JOIN leaderboard_seasons s ON s.season_id=e.season_id ORDER BY e.leaderboard_entry_id"#).fetch_all(&mut *conn).await?{
- let (Some(id),Some(start))=(e.season_id,e.starts_at) else{return Err(eyre!("missing season for {}",e.leaderboard_entry_id))};
- let season=seasons.entry(id).or_default();
- season.board=e.leaderboard_id;
- let live=[e.mu,e.sigma,e.public_mu,e.public_sigma];
- ensure!(live.iter().all(|n|n.is_finite()),"invalid anchor {}",e.leaderboard_entry_id);
- season.entries.insert(e.leaderboard_entry_id,EntryState{snake:e.battlesnake_id,start:start.max(e.created_at),end:e.ends_at,live,played:e.games_played,
- ratings:[(25.,8.333);3],ordinal:0,until:0,windows:Default::default()});
- }
+ FROM leaderboard_entries e LEFT JOIN leaderboard_seasons s ON s.season_id=e.season_id ORDER BY e.leaderboard_entry_id"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for e in entries {
+        let entry = e.leaderboard_entry_id;
+        let (Some(id), Some(start)) = (e.season_id, e.starts_at) else {
+            return Err(eyre!("missing season for {entry}"));
+        };
+        let season = seasons
+            .get_mut(&id)
+            .filter(|s| s.board == e.leaderboard_id)
+            .ok_or_else(|| eyre!("invalid season {id} for entry {entry}"))?;
+        let live = [e.mu, e.sigma, e.public_mu, e.public_sigma];
+        ensure!(live.iter().all(|n| n.is_finite()), "invalid anchor {entry}");
+        season.entries.insert(
+            entry,
+            EntryState {
+                snake: e.battlesnake_id,
+                start: start.max(e.created_at),
+                end: e.ends_at,
+                live,
+                played: e.games_played,
+                ratings: [(25., 8.333); 3],
+                ordinal: 0,
+                until: 0,
+                windows: Default::default(),
+            },
+        );
+    }
     let registrations:BTreeMap<_,_>=sqlx::query!("SELECT e.leaderboard_entry_id,r.disabled_at,b.retired_at,b.deleted_at FROM leaderboard_entries e
  JOIN leaderboard_registrations r ON r.leaderboard_id=e.leaderboard_id AND r.battlesnake_id=e.battlesnake_id
  JOIN battlesnakes b ON b.battlesnake_id=e.battlesnake_id").fetch_all(&mut *conn).await?.into_iter()

@@ -1,5 +1,6 @@
 use super::*;
 use crate::leaderboard_ratings::{tests::finished_game_with_lb_game_id, update_ratings};
+use crate::models::leaderboard;
 use chrono::Duration;
 fn t0() -> Time {
     "2026-12-15T00:00:00Z".parse().unwrap()
@@ -20,21 +21,28 @@ async fn fixture(pool: &PgPool, n: u128) -> cja::Result<[Uuid; 5]> {
         finished_game_with_lb_game_id(pool, board, id, &seats).await?;
         update_ratings(&state, id).await?;
     }
-    sqlx::query("UPDATE leaderboard_seasons SET starts_at=$1,ends_at=NULL WHERE leaderboard_id=$2")
-        .bind(t0() - Duration::days(1))
-        .bind(board)
-        .execute(pool)
-        .await?;
-    sqlx::query("UPDATE leaderboard_entries SET created_at=$1 WHERE leaderboard_id=$2")
+    date_history(pool, &[board]).await?;
+    Ok(ids)
+}
+
+async fn date_history(pool: &PgPool, boards: &[Uuid]) -> cja::Result<()> {
+    sqlx::query(
+        "UPDATE leaderboard_seasons SET starts_at=$1,ends_at=NULL WHERE leaderboard_id=ANY($2)",
+    )
+    .bind(t0() - Duration::days(1))
+    .bind(boards)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE leaderboard_entries SET created_at=$1 WHERE leaderboard_id=ANY($2)")
         .bind(t0() - Duration::hours(1))
-        .bind(board)
+        .bind(boards)
         .execute(pool)
         .await?;
     sqlx::query("WITH ordered AS (SELECT leaderboard_game_id,row_number() OVER(ORDER BY leaderboard_game_id) k FROM leaderboard_games)
  UPDATE leaderboard_games g SET public_apply_order=NULL,created_at=$1::timestamptz+k*interval '1 minute' FROM ordered o WHERE o.leaderboard_game_id=g.leaderboard_game_id").bind(t0()).execute(pool).await?;
     sqlx::query("UPDATE games g SET created_at=l.created_at FROM leaderboard_games l WHERE l.game_id=g.game_id").execute(pool).await?;
     sqlx::query("UPDATE leaderboard_game_results r SET created_at=g.created_at+interval '30 seconds' FROM leaderboard_games g WHERE g.leaderboard_game_id=r.leaderboard_game_id").execute(pool).await?;
-    Ok(ids)
+    Ok(())
 }
 async fn version(
     pool: &PgPool,
@@ -57,15 +65,22 @@ async fn read(pool: &PgPool, size: i64) -> cja::Result<Report> {
 #[sqlx::test(migrations = "../migrations")]
 async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     let [a, _, c, _, _] = fixture(&pool, 351).await?;
-    version(&pool, a, 1, 10, true).await?;
+    // Keep 200 warm-up games in the priors but out of the recent cut.
+    version(&pool, a, 201, 10, true).await?;
     version(&pool, c, 351, 10, true).await?;
     version(&pool, a, 301, 10, true).await?;
     check_states(&pool, Some(a)).await?;
     let report = read(&pool, 1).await?;
     assert_eq!(report.dispatch.linked, 1);
     assert_eq!(report.dispatch.fallback, 0);
-    for (cut, follow) in report.overall.cuts.iter().zip(&report.follow) {
-        assert_eq!(cut.seats, [702, 0]);
+    for ((cut, follow), pairs) in report
+        .overall
+        .cuts
+        .iter()
+        .zip(&report.follow)
+        .zip([351, 151])
+    {
+        assert_eq!(cut.seats, [2 * pairs, 0]);
         assert_eq!(cut.boosted, [50, 0]);
         assert_eq!(follow.len(), 1);
         assert_eq!(cut.responses.len(), 1);
@@ -76,7 +91,9 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         // Improver asymmetry (DEV-3163): C's higher σ keeps its μ−3σ gain below B's at game 50.
         assert!(r.signed[1].sum < r.signed[0].sum);
         assert_eq!(r.hit[1].n, 1);
-        assert_eq!(cut.predictions[2].loss.n, 351);
+        for prediction in &cut.predictions {
+            assert_eq!(prediction.loss.n, pairs);
+        }
         assert!(
             (cut.predictions[2].loss.sum
                 - cut.predictions[1].loss.sum
@@ -88,8 +105,30 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     let text = run(&pool).await?;
     assert_eq!(text, report.render());
     assert_eq!(text, run(&pool).await?);
-    assert!(text.contains("| Boosted / rated seats | 50 / 702 | 50 / 702 |"));
-    assert!(!text.contains("No in-lifetime version changes"));
+    assert!(text.contains("| Pairs | 351 | 151 |"));
+    assert!(text.contains("| Boosted / rated seats | 50 / 702 | 50 / 302 |"));
+    let [full, recent] = &report.overall.cuts;
+    let deltas = |cut: &Cut| {
+        let [a, b, c] = cut
+            .predictions
+            .each_ref()
+            .map(|p| p.loss.sum / p.loss.n as f64);
+        [format!("{:.6}", c - b), format!("{:.6}", b - a)]
+    };
+    for ((label, all), since) in ["C−B", "B−A"]
+        .into_iter()
+        .zip(deltas(full))
+        .zip(deltas(recent))
+    {
+        assert_ne!(all, since);
+        assert!(text.contains(&format!("| {label} log-loss | {all} | {since} |")));
+    }
+    // Overall and the populated season both report the complete window.
+    assert_eq!(
+        text.matches("| Snake 1 complete / partial / zero | 1 / 0 / 0 | 1 / 0 / 0 |")
+            .count(),
+        2
+    );
     assert!(!text.contains(&a.to_string()));
     Ok(())
 }
@@ -299,6 +338,128 @@ fn daily_cut_and_idle_days() {
         assert_eq!(s.cuts[1].churn[2][1].rho.value(), Some(1.));
     }
 }
+#[sqlx::test(migrations = "../migrations")]
+async fn shared_change_on_two_boards(pool: PgPool) -> cja::Result<()> {
+    let (state, first, [a, b, ..]) = replay::tests::setup(&pool).await?;
+    let second: Uuid = sqlx::query_scalar(
+        "INSERT INTO leaderboards(name) VALUES ('Concurrent') RETURNING leaderboard_id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let original = leaderboard::get_entry_by_id(&pool, a).await?.unwrap();
+    let snake = original.battlesnake_id;
+    let other = leaderboard::get_or_create_entry(&pool, second, snake)
+        .await?
+        .unwrap();
+    let opponent = leaderboard::get_entry_by_id(&pool, b).await?.unwrap();
+    let rival = leaderboard::get_or_create_entry(&pool, second, opponent.battlesnake_id)
+        .await?
+        .unwrap();
+    for (k, board, winner, loser) in [
+        (1, first, a, b),
+        (2, first, a, b),
+        (
+            3,
+            second,
+            other.leaderboard_entry_id,
+            rival.leaderboard_entry_id,
+        ),
+    ] {
+        let game = Uuid::from_u128(k);
+        finished_game_with_lb_game_id(&pool, board, game, &[(winner, 1), (loser, 2)]).await?;
+        update_ratings(&state, game).await?;
+    }
+    date_history(&pool, &[first, second]).await?;
+    version(&pool, a, 1, 10, true).await?;
+    version(&pool, a, 2, 10, true).await?;
+    let change: Uuid = sqlx::query_scalar(
+        "SELECT battlesnake_version_id FROM battlesnake_versions
+         WHERE battlesnake_id=$1 AND version='2'",
+    )
+    .bind(snake)
+    .fetch_one(&pool)
+    .await?;
+
+    // Drop the first registration in replay order so an ineligible dispatch
+    // must still consider the other board when deciding the shared cooldown.
+    let mut scopes = [(first, original.season_id), (second, other.season_id)];
+    scopes.sort_by_key(|&(_, season)| season);
+    for (remove_first, expected_boosts) in [(false, [1_u64, 1]), (true, [0, 1])] {
+        if remove_first {
+            sqlx::query(
+                "DELETE FROM leaderboard_registrations WHERE leaderboard_id=$1 AND battlesnake_id=$2",
+            )
+            .bind(scopes[0].0)
+            .bind(snake)
+            .execute(&pool)
+            .await?;
+        }
+        let report = read(&pool, 1).await?;
+        let d = &report.dispatch;
+        assert_eq!((d.linked, d.fallback), (1, 1));
+        assert_eq!(d.changes.len(), 1);
+        assert!(matches!(
+            d.changes[&change].decision,
+            Decision::Accepted(None)
+        ));
+        assert_eq!(
+            d.last,
+            BTreeMap::from([(snake, t0() + Duration::seconds(130))])
+        );
+        assert_eq!(d.missing, 0);
+        for (i, cut) in report.overall.cuts.iter().enumerate() {
+            assert_eq!(report.follow[i], BTreeSet::from([change]));
+            assert_eq!(cut.responses[&snake].counts, [0, 2, 0]);
+            assert_eq!(cut.responses[&snake].available[0].n, 2);
+            assert_eq!(cut.boosted, [expected_boosts.iter().sum::<u64>(), 0]);
+            for (scope, boosted) in scopes.into_iter().zip(expected_boosts) {
+                let board = &report.boards[&scope].cuts[i];
+                assert_eq!(board.responses[&snake].counts, [0, 1, 0]);
+                assert_eq!(board.responses[&snake].available[0].n, 1);
+                assert_eq!(board.boosted, [boosted, 0]);
+            }
+        }
+        let text = report.render();
+        assert!(text.contains("| Distinct changes with follow-up | 1 | 1 |"));
+        assert!(text.contains(
+            "| Estimated missing-registration skips / in-lifetime changes | 0 / 1 | 0 / 1 |"
+        ));
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn season_without_entries(pool: PgPool) -> cja::Result<()> {
+    fixture(&pool, 1).await?;
+    let board: Uuid = sqlx::query_scalar(
+        "INSERT INTO leaderboards(name) VALUES ('Empty') RETURNING leaderboard_id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let season: Uuid =
+        sqlx::query_scalar("SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id=$1")
+            .bind(board)
+            .fetch_one(&pool)
+            .await?;
+    let report = read(&pool, 1).await?;
+    let index = report
+        .boards
+        .keys()
+        .position(|&key| key == (board, season))
+        .unwrap()
+        + 1;
+    let text = report.render();
+    let (_, rest) = text
+        .split_once(&format!("## Board season {index}\n"))
+        .unwrap();
+    let section = rest.split("\n## ").next().unwrap();
+    assert!(section.contains("| Pairs / actual ties | 0 / 0 | 0 / 0 |"));
+    assert!(section.contains("| C loss / accuracy | N/A / N/A | N/A / N/A |"));
+    assert!(section.contains("0 entries, 0 game count mismatches"));
+    assert!(section.contains("- A μ N/A / N/A"));
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn missing_registration_and_trailing_change(pool: PgPool) -> cja::Result<()> {
     let [a, _, _, _, _] = fixture(&pool, 3).await?;
