@@ -969,6 +969,7 @@ fn early_upload_close_recognizes_only_peer_disconnects() {
     assert!(is_early_upload_close(&Wrapped(
         ErrorKind::BrokenPipe.into()
     )));
+    assert!(!is_early_upload_close(&Wrapped(ErrorKind::TimedOut.into())));
     assert!(is_early_upload_close(&Error::from(
         ErrorKind::ConnectionReset
     )));
