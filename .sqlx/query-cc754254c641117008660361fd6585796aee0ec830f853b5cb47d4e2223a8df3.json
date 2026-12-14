@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n                    le.leaderboard_entry_id,\n                    le.battlesnake_id,\n                    b.user_id,\n                    le.display_score,\n                    le.smoothed_score,\n                    le.games_played,\n                    le.first_place_finishes,\n                    le.non_first_finishes,\n                    le.mu,\n                    le.sigma,\n                    (b.deleted_at IS NOT NULL) AS \"deleted!\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.name END AS \"snake_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.color END AS \"snake_color?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.head END AS \"snake_head?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.tail END AS \"snake_tail?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS \"owner_login?\",\n                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS \"owner_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS \"owner_country?\"\n                 FROM leaderboard_entries le\n                 JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id\n                 JOIN users u ON b.user_id = u.user_id\n                 JOIN leaderboard_seasons s ON s.season_id = le.season_id\n                 JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id\n                 WHERE le.leaderboard_id = $1 AND s.season_id = $2\n                   AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)\n                        OR lr.disabled_at IS NULL)\n                   AND le.games_played >= $3\n                 ORDER BY le.smoothed_score DESC\n                 LIMIT $4 OFFSET $5",
+  "query": "SELECT\n                    le.leaderboard_entry_id,\n                    le.battlesnake_id,\n                    b.user_id,\n                    le.display_score,\n                    le.public_score,\n                    le.games_played,\n                    le.first_place_finishes,\n                    le.non_first_finishes,\n                    le.mu,\n                    le.sigma,\n                    (b.deleted_at IS NOT NULL) AS \"deleted!\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.name END AS \"snake_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.color END AS \"snake_color?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.head END AS \"snake_head?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.tail END AS \"snake_tail?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS \"owner_login?\",\n                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS \"owner_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS \"owner_country?\"\n                 FROM leaderboard_entries le\n                 JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id\n                 JOIN users u ON b.user_id = u.user_id\n                 JOIN leaderboard_seasons s ON s.season_id = le.season_id\n                 JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id\n                 WHERE le.leaderboard_id = $1 AND s.season_id = $2\n                   AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)\n                        OR lr.disabled_at IS NULL)\n                   AND le.games_played >= $3\n                 ORDER BY le.public_score DESC\n                 LIMIT 100",
   "describe": {
     "columns": [
       {
@@ -49,12 +49,12 @@
       },
       {
         "ordinal": 4,
-        "name": "smoothed_score",
+        "name": "public_score",
         "type_info": "Float8",
         "origin": {
           "Table": {
             "table": "leaderboard_entries",
-            "name": "smoothed_score"
+            "name": "public_score"
           }
         }
       },
@@ -166,9 +166,7 @@
       "Left": [
         "Uuid",
         "Uuid",
-        "Int4",
-        "Int8",
-        "Int8"
+        "Int4"
       ]
     },
     "nullable": [
@@ -192,5 +190,5 @@
       null
     ]
   },
-  "hash": "228809611a17d934b33bd721536a24e9fe3ed745a07d68854b41841715b2aebb"
+  "hash": "cc754254c641117008660361fd6585796aee0ec830f853b5cb47d4e2223a8df3"
 }

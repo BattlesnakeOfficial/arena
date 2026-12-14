@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score FROM weng_lin_ratings wlr JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id WHERE wlr.leaderboard_entry_id = $1",
+  "query": "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.public_score FROM weng_lin_ratings wlr JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id WHERE wlr.leaderboard_entry_id = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -49,19 +49,19 @@
       },
       {
         "ordinal": 4,
-        "name": "smoothed_score",
+        "name": "public_score",
         "type_info": "Float8",
         "origin": {
           "Table": {
             "table": "leaderboard_entries",
-            "name": "smoothed_score"
+            "name": "public_score"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -72,5 +72,5 @@
       false
     ]
   },
-  "hash": "e1887d15b225ec3a70798d4f45a210e86c365a5f1e018f95a5f938e4e54b0639"
+  "hash": "ef24a4c77107930e07dfd121fd03f0e86845367b29592111e95ab6dd43816e90"
 }

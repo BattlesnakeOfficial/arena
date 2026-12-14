@@ -1222,7 +1222,7 @@ mod tests {
                     .execute(&pool)
                     .await?;
             }
-            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, display_score = 42.5, smoothed_score = 42.5 WHERE leaderboard_entry_id = $1")
+            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, display_score = 42.5, public_sigma = 0, public_mu = 42.5 WHERE leaderboard_entry_id = $1")
                 .bind(entry.leaderboard_entry_id)
                 .execute(&pool)
                 .await?;

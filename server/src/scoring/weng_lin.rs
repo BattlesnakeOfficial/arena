@@ -199,9 +199,7 @@ impl ScoringAlgorithm for WengLinScoring {
                 mu,
                 sigma,
                 display_score: mu - 3.0 * sigma,
-                // Not read by calculate_rating_updates; keeps the struct
-                // coherent with its display_score sibling.
-                smoothed_score: mu - 3.0 * sigma,
+                public_score: result.public_mu - 3.0 * result.public_sigma,
                 public_mu: result.public_mu,
                 public_sigma: result.public_sigma,
                 games_played: result.games_played,
@@ -275,28 +273,18 @@ impl ScoringAlgorithm for WengLinScoring {
             if result.is_none() {
                 return Ok(false);
             }
-
-            // Recompute the smoothed public-ranking score inside the same
-            // transaction (the result row above is in the window). Propagate
-            // the error: a silently-skipped recompute is an invisible stale
-            // ranking score. The entry row is already locked FOR UPDATE by
-            // the orchestrator, so this adds no new lock ordering.
-            leaderboard::update_smoothed_score(&mut *conn, update.leaderboard_entry_id)
-                .await
-                .wrap_err("Failed to update smoothed score")?;
         }
 
         Ok(true)
     }
 
     async fn get_scores(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<Vec<EntryScore>> {
-        // The score the public sees for this algorithm is the smoothed
-        // ranking score (leaderboard_entries.smoothed_score); the raw
+        // Rank by the public track. The raw
         // live rating rides along as a details entry. The INNER JOIN can't
         // drop rows: weng_lin_ratings.leaderboard_entry_id is NOT NULL with
         // ON DELETE CASCADE, so a rating row can't outlive its entry.
         let rows = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
+            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.public_score \
              FROM weng_lin_ratings wlr \
              JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
              WHERE wlr.leaderboard_entry_id = ANY($1)",
@@ -310,7 +298,7 @@ impl ScoringAlgorithm for WengLinScoring {
             .into_iter()
             .map(|r| EntryScore {
                 leaderboard_entry_id: r.leaderboard_entry_id,
-                score: r.smoothed_score,
+                score: r.public_score,
                 details: vec![
                     ("mu".to_string(), format!("{:.2}", r.mu)),
                     ("sigma".to_string(), format!("{:.2}", r.sigma)),
@@ -325,9 +313,8 @@ impl ScoringAlgorithm for WengLinScoring {
         pool: &PgPool,
         leaderboard_entry_id: Uuid,
     ) -> cja::Result<Option<EntryScore>> {
-        // See get_scores: the public score is the smoothed ranking score.
         let row = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
+            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.public_score \
              FROM weng_lin_ratings wlr \
              JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
              WHERE wlr.leaderboard_entry_id = $1",
@@ -339,7 +326,7 @@ impl ScoringAlgorithm for WengLinScoring {
 
         Ok(row.map(|r| EntryScore {
             leaderboard_entry_id: r.leaderboard_entry_id,
-            score: r.smoothed_score,
+            score: r.public_score,
             details: vec![
                 ("mu".to_string(), format!("{:.2}", r.mu)),
                 ("sigma".to_string(), format!("{:.2}", r.sigma)),
@@ -431,7 +418,7 @@ mod tests {
             mu,
             sigma,
             display_score: mu - 3.0 * sigma,
-            smoothed_score: mu - 3.0 * sigma,
+            public_score: mu - 3.0 * sigma,
             public_mu: mu,
             public_sigma: sigma,
             games_played: 5,

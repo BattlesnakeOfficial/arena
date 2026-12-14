@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n            leaderboard_entry_id, leaderboard_id, season_id AS \"season_id!\", battlesnake_id,\n            mu, sigma, public_mu, public_sigma, display_score, smoothed_score, games_played, first_place_finishes, non_first_finishes,\n            disabled_at, disabled_reason, created_at, updated_at\n         FROM leaderboard_entries\n         WHERE season_id = $1 AND battlesnake_id = $2",
+  "query": "SELECT\n            leaderboard_entry_id, leaderboard_id, season_id AS \"season_id!\", battlesnake_id,\n            mu, sigma, public_mu, public_sigma, display_score, public_score, games_played, first_place_finishes, non_first_finishes,\n            disabled_at, disabled_reason, created_at, updated_at\n         FROM leaderboard_entries\n         WHERE leaderboard_entry_id = $1\n         FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -104,12 +104,12 @@
       },
       {
         "ordinal": 9,
-        "name": "smoothed_score",
+        "name": "public_score",
         "type_info": "Float8",
         "origin": {
           "Table": {
             "table": "leaderboard_entries",
-            "name": "smoothed_score"
+            "name": "public_score"
           }
         }
       },
@@ -193,7 +193,6 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
@@ -217,5 +216,5 @@
       false
     ]
   },
-  "hash": "e448bfe0eaf2e1a3b5656bcf8d8db2c1e86e645e31c6238d2f1d90c08e04eae0"
+  "hash": "bdc6019a0030d777616ffe61dc6e4baec38fe7efb16598d40a8b4f69b2cf8da8"
 }

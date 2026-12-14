@@ -660,7 +660,7 @@ pub async fn show_leaderboard(
                                         }
                                     }
                                     div class="mstats" {
-                                        "score " (format!("{:.1}", entry.smoothed_score))
+                                        "score " (format!("{:.1}", entry.public_score))
                                         " · games " (entry.games_played)
                                     }
                                 }
@@ -846,7 +846,7 @@ pub async fn show_leaderboard_entry(
     let rank = leaderboard::get_rank_for_entry(
         &state.db,
         entry.season_id,
-        entry.smoothed_score,
+        entry.public_score,
         entry.games_played,
     )
     .await
@@ -866,12 +866,11 @@ pub async fn show_leaderboard_entry(
     };
 
     // Compute SVG chart data
-    let window_days = leaderboard::SMOOTHED_SCORE_WINDOW_DAYS;
 
-    // Two series share one y axis: the smoothed ranking score (what the
-    // "Rating" stat and rank use) and the raw live rating it averages.
+    // Two series share one y axis: the public ranking score (what the
+    // "Rating" stat and rank use) and the raw live rating.
     let (
-        smoothed_points_str,
+        public_points_str,
         raw_points_str,
         grid_y_positions,
         y_labels,
@@ -882,7 +881,7 @@ pub async fn show_leaderboard_entry(
         let scores = || {
             rating_points
                 .iter()
-                .flat_map(|p| [p.display_score_after, p.smoothed_score_after])
+                .flat_map(|p| [p.display_score_after, p.public_score_after])
         };
         let min_score = scores().fold(f64::INFINITY, f64::min);
         let max_score = scores().fold(f64::NEG_INFINITY, f64::max);
@@ -897,15 +896,22 @@ pub async fn show_leaderboard_entry(
 
         let first_ts = rating_points.first().unwrap().game_created_at.timestamp() as f64;
         let last_ts = rating_points.last().unwrap().game_created_at.timestamp() as f64;
-        let ts_range = if (last_ts - first_ts).abs() < 1.0 {
-            1.0
-        } else {
-            last_ts - first_ts
-        };
-
+        // Games can finish out of order. Keep x monotone for hover lookup
+        // and put the last applied rating at the right edge even then.
+        let chronological = rating_points
+            .windows(2)
+            .all(|pair| pair[0].game_created_at.timestamp() < pair[1].game_created_at.timestamp());
         let xs: Vec<f64> = rating_points
             .iter()
-            .map(|p| 40.0 + (p.game_created_at.timestamp() as f64 - first_ts) / ts_range * 560.0)
+            .enumerate()
+            .map(|(index, point)| {
+                let fraction = if chronological {
+                    (point.game_created_at.timestamp() as f64 - first_ts) / (last_ts - first_ts)
+                } else {
+                    index as f64 / (rating_points.len() - 1) as f64
+                };
+                40.0 + fraction * 560.0
+            })
             .collect();
         let polyline = |score: fn(&leaderboard::RatingPoint) -> f64| {
             rating_points
@@ -918,7 +924,7 @@ pub async fn show_leaderboard_entry(
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let smoothed_points_str = polyline(|p| p.smoothed_score_after);
+        let public_points_str = polyline(|p| p.public_score_after);
         let raw_points_str = polyline(|p| p.display_score_after);
 
         let grid_count = 4;
@@ -963,12 +969,12 @@ pub async fn show_leaderboard_entry(
         };
 
         (
-            smoothed_points_str,
+            public_points_str,
             raw_points_str,
             grid_y,
             labels,
             Some(x_labels),
-            Some(trajectory_data_json(&rating_points, &xs, window_days)),
+            Some(trajectory_data_json(&rating_points, &xs)),
             version_layout(&rating_points, &xs, &versions),
         )
     } else {
@@ -1011,7 +1017,7 @@ pub async fn show_leaderboard_entry(
 
     let description = format!(
         "{} by {} on the {} leaderboard — rating {:.1}, {} games played.",
-        snake.name, owner_name, lb.name, entry.smoothed_score, entry.games_played
+        snake.name, owner_name, lb.name, entry.public_score, entry.games_played
     );
     let social_alt = format!(
         "{} by {} on the {} leaderboard",
@@ -1061,8 +1067,8 @@ pub async fn show_leaderboard_entry(
 
             div class="stats" {
                 div class="stat" {
-                    div class="label" { "Rating (" (window_days) "-day avg)" }
-                    div class="value" { (format!("{:.1}", entry.smoothed_score)) }
+                    div class="label" { "Rating" }
+                    div class="value" { (format!("{:.1}", entry.public_score)) }
                 }
                 div class="stat" {
                     div class="label" { "Rank" }
@@ -1121,7 +1127,7 @@ pub async fn show_leaderboard_entry(
                                 }
                             }
                             polyline class="line raw" points=(raw_points_str) fill="none" stroke-width="1" {}
-                            polyline class="line" points=(smoothed_points_str) fill="none" stroke-width="2" {}
+                            polyline class="line" points=(public_points_str) fill="none" stroke-width="2" {}
                             @for (label, y_pos) in &y_labels {
                                 text class="lbl" x="35" y=(y_pos) text-anchor="end" { (label) }
                             }
@@ -1142,7 +1148,7 @@ pub async fn show_leaderboard_entry(
                             script src=(asset_url("rating-trajectory.js")) {}
                         }
                         div class="rating-chart-legend" {
-                            span class="key" { span class="swatch" {} (window_days) "-day average (ranks by this)" }
+                            span class="key" { span class="swatch" {} "Public rating (ranks by this)" }
                             span class="key" { span class="swatch raw" {} "Live rating after each game" }
                             @if !layout.markers.is_empty() {
                                 span class="key" { span class="version-tick" {} "Version change" }
@@ -1629,7 +1635,9 @@ fn version_layout<'a>(
         if *at <= start || *at > end || label == &pair[0].1 {
             continue;
         }
-        let index = points.partition_point(|game| game.game_created_at < *at);
+        let Some(index) = points.iter().position(|game| game.game_created_at >= *at) else {
+            continue;
+        };
         // Match the polyline's zero-decimal formatting. Only the newest
         // observation survives when games share a rendered column.
         let x = xs[index].round_ties_even();
@@ -1649,24 +1657,19 @@ fn version_layout<'a>(
 /// Compact hover payload for the entry-page trajectory chart; parsed by
 /// server/frontend/src/rating-trajectory.ts. `xs[i]` is the viewBox x of
 /// plotted game i (the same x the polylines draw); `points[i]` is
-/// [unix_seconds, smoothed_score_after, display_score_after], scores
+/// [unix_seconds, public_score_after, display_score_after], scores
 /// rounded to 2 decimals, xs to 1. Numbers only: the payload cannot break
 /// out of its <script type="application/json"> element.
-fn trajectory_data_json(
-    points: &[leaderboard::RatingPoint],
-    xs: &[f64],
-    window_days: i32,
-) -> String {
+fn trajectory_data_json(points: &[leaderboard::RatingPoint], xs: &[f64]) -> String {
     let round2 = |v: f64| (v * 100.0).round() / 100.0;
     serde_json::json!({
-        "windowDays": window_days,
         "xs": xs.iter().map(|x| (x * 10.0).round() / 10.0).collect::<Vec<_>>(),
         "points": points
             .iter()
             .map(|p| {
                 serde_json::json!([
                     p.game_created_at.timestamp(),
-                    round2(p.smoothed_score_after),
+                    round2(p.public_score_after),
                     round2(p.display_score_after),
                 ])
             })
@@ -1759,7 +1762,7 @@ mod tests {
         RatingPoint {
             game_created_at: chrono::DateTime::from_timestamp_millis(ms).unwrap(),
             display_score_after: 25.0,
-            smoothed_score_after: 25.0,
+            public_score_after: 25.0,
         }
     }
 
@@ -2421,7 +2424,7 @@ mod tombstone_route_tests {
         // Rank order: the live snake leads the frozen standings.
         for (entry_id, score) in [(live, 50.0), (ghost_ranked, 40.0)] {
             sqlx::query(
-                "UPDATE leaderboard_entries SET display_score = $2, smoothed_score = $2
+                "UPDATE leaderboard_entries SET display_score = $2, public_sigma = 0, public_mu = $2
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry_id)
@@ -2660,13 +2663,13 @@ mod column_route_tests {
     }
 
     /// The entry page shows both numbers (DEV-3020): the big "Rating" stat
-    /// is the smoothed ranking score (matching the rank shown next to it),
+    /// is the public ranking score (matching the rank shown next to it),
     /// and the Weng-Lin details row carries the raw live rating.
     #[sqlx::test(migrations = "../migrations")]
-    async fn entry_page_shows_smoothed_stat_and_raw_live_rating(pool: PgPool) {
+    async fn entry_page_shows_public_stat_and_raw_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
         sqlx::query(
-            "UPDATE leaderboard_entries SET display_score = 30.0, smoothed_score = 39.1
+            "UPDATE leaderboard_entries SET display_score = 30.0, public_sigma = 0, public_mu = 39.1
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)
@@ -2687,7 +2690,7 @@ mod column_route_tests {
             &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
         )
         .await;
-        // Big stat = the smoothed ranking score, not the raw one: the raw
+        // Big stat = the public ranking score, not the raw one: the raw
         // 30.0 must not own the `value` div that the 39.1 stat renders into.
         assert!(body.contains(r#"class="value">39.1<"#), "{body}");
         assert!(!body.contains(r#"class="value">30.0<"#), "{body}");
@@ -2734,8 +2737,8 @@ mod column_route_tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
-                      mu_before, mu_after, sigma_before, sigma_after, display_score_change)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0)",
+                      mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_sequence, public_score_after)
+                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0,(SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
@@ -2774,9 +2777,6 @@ mod column_route_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        // Same shape as entry_page_charts_smoothed_score_beside_live_rating:
-        // sigma 0 so display = mu; created_at on both lg and lgr so the 7-day
-        // window doesn't tie the rows together.
         for (created_at, mu) in [
             ("2026-12-05 08:15:00+00", 25.0),
             ("2026-12-07 12:00:00+00", 26.0),
@@ -2804,8 +2804,8 @@ mod column_route_tests {
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
                       mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                      created_at)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)",
+                      created_at, public_sequence, public_score_after)
+                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
@@ -2888,13 +2888,12 @@ mod column_route_tests {
             .expect("trajectory data block");
         assert!(!json.contains(escaped) && !json.contains("base") && !json.contains("v</title>"));
         let data: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
-        assert_eq!(data["windowDays"], serde_json::json!(7));
         assert_eq!(data["xs"], serde_json::json!([40.0, 324.6, 600.0]));
         assert_eq!(
             data["points"],
             serde_json::json!([
-                [1796458500, 25.0, 25.0],
-                [1796644800, 25.5, 26.0],
+                [1796458500, 24.0, 25.0],
+                [1796644800, 25.0, 26.0],
                 [1796825100, 26.0, 27.0],
             ]),
             "{json}"
@@ -2938,8 +2937,8 @@ mod column_route_tests {
             "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
                   mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                  created_at)
-             VALUES ($1, $2, 1, 25.0, 25.0, 0.0, 0.0, 0.0, '2026-12-09 14:05:00+00')",
+                  created_at, public_sequence, public_score_after)
+             VALUES ($1, $2, 1, 25.0, 25.0, 0.0, 0.0, 0.0, '2026-12-09 14:05:00+00', 1, 24)",
         )
         .bind(leaderboard_game_id)
         .bind(entry_id)
@@ -2961,12 +2960,10 @@ mod column_route_tests {
         assert!(!body.contains("rating-trajectory."), "{body}");
     }
 
-    /// The trajectory chart draws the smoothed ranking score next to the raw
+    /// The trajectory chart draws the public ranking score next to the raw
     /// live rating, so the big "Rating" stat lands on a line in the chart.
-    /// Each smoothed point averages the trailing 7 days of results, the same
-    /// window `update_smoothed_score` writes.
     #[sqlx::test(migrations = "../migrations")]
-    async fn entry_page_charts_smoothed_score_beside_live_rating(pool: PgPool) {
+    async fn entry_page_charts_public_score_beside_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30203, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
             "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
@@ -2975,10 +2972,9 @@ mod column_route_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        // Day 0, day 3, day 10: the day-10 window (7 days back) drops day 0.
         for (created_at, mu) in [
             ("2026-12-01 00:00:00+00", 10.0),
-            ("2026-12-04 00:00:00+00", 20.0),
+            ("2026-12-12 00:00:00+00", 20.0),
             ("2026-12-11 00:00:00+00", 30.0),
         ] {
             let game_id: Uuid = sqlx::query_scalar(
@@ -3003,8 +2999,8 @@ mod column_route_tests {
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
                       mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                      created_at)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)",
+                      created_at, public_sequence, public_score_after)
+                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
@@ -3015,20 +3011,26 @@ mod column_route_tests {
             .unwrap();
         }
 
+        // Simulate the replayed entry at rest before the next game.
+        sqlx::query("UPDATE leaderboard_entries SET public_mu = 35, public_sigma = 2, display_score = 30 WHERE leaderboard_entry_id = $1")
+            .bind(entry_id).execute(&pool).await.unwrap();
         let points = leaderboard::get_rating_history_for_entry(&pool, entry_id)
             .await
             .unwrap();
         let raw: Vec<f64> = points.iter().map(|p| p.display_score_after).collect();
-        let smoothed: Vec<f64> = points.iter().map(|p| p.smoothed_score_after).collect();
+        let public: Vec<f64> = points.iter().map(|p| p.public_score_after).collect();
         assert_eq!(raw, vec![10.0, 20.0, 30.0]);
-        assert_eq!(smoothed, vec![10.0, 15.0, 25.0]);
+        assert_eq!(public, vec![9.0, 19.0, 29.0]);
 
         let body = get(
             &pool,
             &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
         )
         .await;
-        assert!(body.contains("Rating (7-day avg)"), "{body}");
+        assert!(body.contains(">Rating<"), "{body}");
+        assert!(body.contains(r#"class="value">29.0<"#));
+        assert!(body.contains("rating 29.0,"));
+        assert!(body.contains(r#""xs":[40.0,320.0,600.0]"#));
         let chart = body
             .split(r#"class="rating-chart""#)
             .nth(1)
@@ -3036,16 +3038,12 @@ mod column_route_tests {
             .expect("rating chart renders");
         assert!(chart.contains(r#"class="line raw""#), "{chart}");
         assert!(chart.contains(r#"class="line""#), "{chart}");
-        assert!(body.contains("7-day average (ranks by this)"), "{body}");
+        assert!(body.contains("Public rating (ranks by this)"), "{body}");
         assert!(body.contains("Live rating after each game"), "{body}");
     }
 
-    /// The chart keeps only the 500 most recent games, and the smoothed
-    /// window's input is bounded to start one window before the oldest of
-    /// them. The oldest plotted points must still average the games just
-    /// before the cap, exactly as an unbounded window would.
     #[sqlx::test(migrations = "../migrations")]
-    async fn rating_history_smooths_across_the_500_game_cap(pool: PgPool) {
+    async fn rating_history_keeps_the_500_game_cap(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30204, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
             "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
@@ -3072,12 +3070,14 @@ mod column_route_tests {
              INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
                   mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                  created_at)
+                  created_at, public_sequence, public_score_after)
              SELECT leaderboard_game_id, $3, 1,
                     0.0,
                     (EXTRACT(EPOCH FROM created_at - TIMESTAMPTZ '2026-12-01 00:00:00+00')
                         / 3600)::float8,
-                    0.0, 0.0, 0.0, created_at
+                    0.0, 0.0, 0.0, created_at,
+                    (EXTRACT(EPOCH FROM created_at - TIMESTAMPTZ '2026-12-01 00:00:00+00') / 3600)::bigint,
+                    (EXTRACT(EPOCH FROM created_at - TIMESTAMPTZ '2026-12-01 00:00:00+00') / 3600)::float8 + 1
              FROM lg",
         )
         .bind(leaderboard_id)
@@ -3091,22 +3091,20 @@ mod column_route_tests {
             .await
             .unwrap();
         assert_eq!(points.len(), 500);
-        let window_hours = i64::from(leaderboard::SMOOTHED_SCORE_WINDOW_DAYS) * 24;
         for (idx, point) in points.iter().enumerate() {
             // Games 1-3 fall outside the cap, so the first plotted game is 4.
             let i = idx as i64 + 4;
             assert_eq!(point.display_score_after, i as f64, "game {i}");
-            // The trailing window holds the consecutive scores lo..=i, whose
-            // mean is (lo + i) / 2.
-            let lo = (i - window_hours).max(1);
-            assert_eq!(
-                point.smoothed_score_after,
-                (lo + i) as f64 / 2.0,
-                "game {i}"
-            );
+            assert_eq!(point.public_score_after, i as f64 + 1.0);
         }
-        // Spelled out: the oldest plotted game still averages games 1-3.
-        assert_eq!(points[0].smoothed_score_after, 2.5);
+        let body = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
+        )
+        .await;
+        assert!(body.contains(">last 500 games<"));
+        assert!(body.contains(">Dec 1 04:00 UTC<"));
+        assert!(body.contains(">Dec 21 23:00 UTC<"));
     }
 }
 

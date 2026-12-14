@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n            le.leaderboard_entry_id AS \"leaderboard_entry_id?\",\n            s.season_id AS \"season_id?\",\n            r.leaderboard_id,\n            l.name as leaderboard_name,\n            l.visibility as \"leaderboard_visibility: Visibility\",\n            le.smoothed_score AS \"smoothed_score?\",\n            le.games_played AS \"games_played?\",\n            le.first_place_finishes AS \"first_place_finishes?\",\n            le.non_first_finishes AS \"non_first_finishes?\",\n            r.disabled_at,\n            r.disabled_reason\n         FROM leaderboard_registrations r\n         JOIN leaderboards l ON r.leaderboard_id = l.leaderboard_id\n         LEFT JOIN leaderboard_seasons s\n           ON s.leaderboard_id = r.leaderboard_id\n          AND s.starts_at <= clock_timestamp()\n          AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)\n         LEFT JOIN leaderboard_entries le\n           ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id\n         WHERE r.battlesnake_id = $1\n           AND (l.visibility = 'public' OR $2 OR leaderboard_member(l.leaderboard_id, $3))\n         ORDER BY le.smoothed_score DESC NULLS LAST",
+  "query": "SELECT\n            le.leaderboard_entry_id AS \"leaderboard_entry_id?\",\n            s.season_id AS \"season_id?\",\n            r.leaderboard_id,\n            l.name as leaderboard_name,\n            l.visibility as \"leaderboard_visibility: Visibility\",\n            le.public_score AS \"public_score?\",\n            le.games_played AS \"games_played?\",\n            le.first_place_finishes AS \"first_place_finishes?\",\n            le.non_first_finishes AS \"non_first_finishes?\",\n            r.disabled_at,\n            r.disabled_reason\n         FROM leaderboard_registrations r\n         JOIN leaderboards l ON r.leaderboard_id = l.leaderboard_id\n         LEFT JOIN leaderboard_seasons s\n           ON s.leaderboard_id = r.leaderboard_id\n          AND s.starts_at <= clock_timestamp()\n          AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)\n         LEFT JOIN leaderboard_entries le\n           ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id\n         WHERE r.battlesnake_id = $1\n           AND (l.visibility = 'public' OR $2 OR leaderboard_member(l.leaderboard_id, $3))\n         ORDER BY le.public_score DESC NULLS LAST",
   "describe": {
     "columns": [
       {
@@ -60,12 +60,12 @@
       },
       {
         "ordinal": 5,
-        "name": "smoothed_score?",
+        "name": "public_score?",
         "type_info": "Float8",
         "origin": {
           "Table": {
             "table": "leaderboard_entries",
-            "name": "smoothed_score"
+            "name": "public_score"
           }
         }
       },
@@ -146,5 +146,5 @@
       true
     ]
   },
-  "hash": "64da5989118c2664918b46bbcfde78b70b3f91418de2a57dd7d37f9901c1887a"
+  "hash": "147305cc46321d2670c68d677344e0dc4d9a8410e8a0c679bec9a976ea333677"
 }
