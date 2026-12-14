@@ -193,6 +193,62 @@ impl Bucket {
                 release.wait_for(|ready| *ready).await.unwrap();
                 return builder.body(Body::empty()).unwrap();
             }
+            "/events/large.mp4" => {
+                use axum::http::{HeaderValue, StatusCode};
+                const FULL: usize = 33_554_433;
+                const BLOCK: usize = 16 * 1024;
+                let ranges: Vec<_> = req
+                    .headers()
+                    .get_all("range")
+                    .iter()
+                    .map(HeaderValue::as_bytes)
+                    .collect();
+                let count = match ranges.as_slice() {
+                    [] | [b"bytes=0-"] => FULL,
+                    [b"bytes=0-33554431"] => 33_554_432,
+                    [b"bytes=0-99"] => 100,
+                    _ => {
+                        let value = ranges
+                            .iter()
+                            .map(|v| String::from_utf8_lossy(v))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut response =
+                            Response::new(Body::from(format!("unexpected range: {value}")));
+                        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+                        return response;
+                    }
+                };
+                let mut response = Response::new(Body::empty());
+                let headers = response.headers_mut();
+                headers.insert("content-length", HeaderValue::from(count));
+                headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+                if !ranges.is_empty() {
+                    let Ok(range) = HeaderValue::try_from(format!("bytes 0-{}/{FULL}", count - 1))
+                    else {
+                        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                        return response;
+                    };
+                    headers.insert("content-range", range);
+                    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                }
+                if req.method() == Method::GET {
+                    let blocks = (0..count)
+                        .step_by(BLOCK)
+                        .enumerate()
+                        .map(move |(i, offset)| {
+                            let byte = if i.is_multiple_of(2) { 0x55 } else { 0xaa };
+                            Ok::<_, std::convert::Infallible>(Bytes::from(vec![
+                                byte;
+                                BLOCK.min(
+                                    count - offset
+                                )
+                            ]))
+                        });
+                    *response.body_mut() = Body::from_stream(futures::stream::iter(blocks));
+                }
+                return response;
+            }
             "/events/many.mp4" => {
                 let blocks = (0u8..64).map(|byte| {
                     Ok::<_, std::convert::Infallible>(Bytes::from(vec![byte; 16 * 1024]))
@@ -983,4 +1039,135 @@ async fn stalled_origin_returns_gateway_timeout() {
     time::resume();
     stub.bucket.release.send_replace(true);
     stub.stop().await;
+}
+
+async fn assert_bucket_body(response: Response, expected_len: usize) {
+    let mut stream = response.into_body().into_data_stream();
+    let mut offset: usize = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.unwrap();
+        for &byte in &chunk {
+            let expected = if (offset / (16 * 1024)).is_multiple_of(2) {
+                0x55
+            } else {
+                0xaa
+            };
+            assert_eq!(byte, expected, "byte {offset}");
+            offset += 1;
+        }
+    }
+    assert_eq!(offset, expected_len);
+}
+
+fn assert_bucket_range(stub: &Stub, range: &str) {
+    let seen = stub.take();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, Method::GET);
+    assert_eq!(seen[0].headers["range"], range);
+}
+
+#[tokio::test]
+async fn large_bucket_get_streams_full_object() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let response = send(&app, HttpRequest::builder().uri("/events/large.mp4")).await;
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key("content-length"));
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_bucket_body(response, 33_554_433).await;
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_open_range_streams_full_object() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let response = send(
+            &app,
+            HttpRequest::builder()
+                .uri("/events/large.mp4")
+                .header("range", "bytes=0-"),
+        )
+        .await;
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response.headers()["content-range"],
+            "bytes 0-33554432/33554433"
+        );
+        assert!(!response.headers().contains_key("content-length"));
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_bucket_body(response, 33_554_433).await;
+        assert_bucket_range(&stub, "bytes=0-");
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_bounded_ranges_keep_lengths() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        for (range, content_range, length, count) in [
+            ("bytes=0-99", "bytes 0-99/33554433", "100", 100),
+            (
+                "bytes=0-33554431",
+                "bytes 0-33554431/33554433",
+                "33554432",
+                33_554_432,
+            ),
+        ] {
+            let response = send(
+                &app,
+                HttpRequest::builder()
+                    .uri("/events/large.mp4")
+                    .header("range", range),
+            )
+            .await;
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()["content-length"], length);
+            assert_eq!(response.headers()["content-range"], content_range);
+            assert_eq!(response.headers()["accept-ranges"], "bytes");
+            assert_bucket_body(response, count).await;
+            assert_bucket_range(&stub, range);
+        }
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_head_keeps_length() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let _ = stub.take();
+        let response = send(
+            &app,
+            HttpRequest::builder()
+                .method(Method::HEAD)
+                .uri("/events/large.mp4"),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-length"], "33554433");
+        assert_bucket_body(response, 0).await;
+        let seen = stub.take();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, Method::HEAD);
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
 }

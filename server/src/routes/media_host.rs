@@ -17,6 +17,10 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+/// Cloud Run exempts streamed or chunked HTTP/1 responses from its 32 MiB limit.
+/// See <https://docs.cloud.google.com/run/quotas> (checked 2026-12-14).
+const CLOUD_RUN_MAX_FIXED_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
+
 #[derive(Clone)]
 struct MediaState {
     client: Client,
@@ -375,6 +379,15 @@ async fn proxy(
         )
         && !status.is_informational()
     {
+        if response
+            .headers()
+            .get(h::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .is_some_and(|length| length > CLOUD_RUN_MAX_FIXED_RESPONSE_BYTES)
+        {
+            response.headers_mut().remove(h::CONTENT_LENGTH);
+        }
         *response.body_mut() = streamed_body(upstream, permit, state.send_idle);
     }
     response
