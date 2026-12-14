@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn is_not_found_only_matches_404_for_plain_text_media_errors() {
+    async fn classifiers_match_plain_text_media_errors_by_status() {
         use google_cloud_storage::http::Error;
         use wiremock::matchers::{method, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -425,17 +425,17 @@ mod tests {
                 matches!(&err, Error::HttpClient(e) if e.status().is_some_and(|s| s.as_u16() == status))
             );
             assert_eq!(is_not_found(&err), status == 404, "HTTP {status}");
+            assert_eq!(is_precondition_failed(&err), status == 412, "HTTP {status}");
         }
     }
 
     /// The 412 classifier must accept both shapes google-cloud-storage
     /// 0.22.1 produces: a JSON `ErrorResponse` and a bare reqwest status
     /// error (check_response_status falls back to the latter when the
-    /// error body doesn't parse). The `HttpClient` arm can't be unit-
-    /// tested — `reqwest::Error` has no public constructor — so its
-    /// `as_u16()` comparison is covered by review here.
+    /// error body doesn't parse). This test covers the `ErrorResponse`
+    /// arm; the plain-text media test above covers the `HttpClient` arm.
     #[test]
-    fn is_precondition_failed_matches_both_412_variants() {
+    fn is_precondition_failed_matches_412_error_responses() {
         use google_cloud_storage::http::Error;
         use google_cloud_storage::http::error::ErrorResponse;
 
