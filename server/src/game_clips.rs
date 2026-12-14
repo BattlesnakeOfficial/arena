@@ -178,7 +178,7 @@ pub(crate) fn game_clip_object_path(
 /// this game: DB `MAX(turn_number)` (`frame_data IS NOT NULL`), or the
 /// archived object's last frame's `Turn` (pruned native games, imported
 /// Play stubs). `None` = nothing to clip.
-async fn game_last_turn(state: &AppState, record: &GameRow) -> cja::Result<Option<i32>> {
+pub(crate) async fn game_last_turn(state: &AppState, record: &GameRow) -> cja::Result<Option<i32>> {
     if crate::routes::game::api::serves_from_archive(record) {
         let archived = match crate::routes::game::api::load_archive_for_row(state, record).await {
             Ok(archived) => archived,

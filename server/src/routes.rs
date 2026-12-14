@@ -58,6 +58,7 @@ pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
 mod exporter_host;
+pub(crate) use exporter_host::pool::ExportPool;
 #[cfg(test)]
 mod exporter_host_tests;
 pub mod game;
@@ -215,6 +216,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/media/customizations/{kind}/{file}",
             get(og::customization_art),
+        )
+        .route(
+            "/games/{id}/gif",
+            get(exporter_host::game::serve)
+                .layer(axum::middleware::from_fn(exporter_host::head_aware)),
         )
         .route(
             "/media/avatars/{*params}",

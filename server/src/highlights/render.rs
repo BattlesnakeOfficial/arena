@@ -153,7 +153,7 @@ pub fn sections_html(sections: &[super::StoredSection], base_url: &str) -> Marku
                                         a href=(format!("{base}/og/games/{game_id}.png?showSpoilers=true"))
                                           style="min-height:44px;display:inline-flex;align-items:center;font-size:16px"
                                           { "Card" }
-                                        a href=(crate::routes::game::view::export_gif_url(base, game_id))
+                                        a href=(crate::routes::game::view::export_gif_url(game_id))
                                           style="min-height:44px;display:inline-flex;align-items:center;font-size:16px"
                                           { "Export GIF" }
                                     }
@@ -430,7 +430,7 @@ mod tests {
         ];
         let markup = sections_html(&sections, "https://arena.battlesnake.com").into_string();
         assert!(markup.contains(&format!("/og/games/{game_id}.png?showSpoilers=true")));
-        assert!(markup.contains("exporter.battlesnake.com"));
+        assert!(markup.contains(&format!("href=\"/games/{game_id}/gif\"")));
         // Snake names are user-controlled: rendered text is escaped, and
         // the raw subject never reaches the page.
         assert!(!markup.contains("<script>"));

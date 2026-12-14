@@ -23,6 +23,8 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+pub(super) mod game;
+pub(crate) mod pool;
 const VERSION: &str = env!("VERGEN_GIT_SHA");
 
 pub(super) fn exporter_router(state: AppState) -> Router {
@@ -35,6 +37,9 @@ pub(super) fn exporter_router(state: AppState) -> Router {
         .route("/avatars/", any(art))
         .route("/avatars/{*params}", any(art))
         .route("/customizations/{kind}/{file}", any(art))
+        .route("/games/{id}/{file}", any(game::serve))
+        .route("/games/{id}/frames/{file}", any(game::serve))
+        .route("/games/{id}/frames/{turn}/{file}", any(game::serve))
         .fallback(exporter_miss)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -139,7 +144,7 @@ pub(super) async fn art(req: Request) -> Response {
     let pool = req.extensions().get::<RasterPool>().unwrap_or(pool);
     let decoded = urlencoding::decode(uri.path());
     let path = decoded.as_deref().unwrap_or(uri.path());
-    let mut res = if decoded.is_err() {
+    let res = if decoded.is_err() {
         bad()
     } else if let Some(rest) = path.strip_prefix("/customizations/") {
         let Some((kind, file)) = rest.split_once('/') else {
@@ -165,6 +170,9 @@ pub(super) async fn art(req: Request) -> Response {
     if !res.status().is_success() {
         return no_store(res);
     }
+    public(res, path)
+}
+fn public(mut res: Response, path: &str) -> Response {
     // Legacy validators ignore the query, even for recolored art.
     let tag = format!("\"{:x}\"", md5::compute(format!("{VERSION}/{path}")));
     let Ok(tag) = header::HeaderValue::from_str(&tag) else {
@@ -661,7 +669,7 @@ mod tests {
                 let (host, prefix) = if site {
                     ("localhost", "/media")
                 } else {
-                    ("exporter.battlesnake.com", "")
+                    (crate::config::DEFAULT_EXPORTER_HOSTS[0], "")
                 };
                 router.clone().oneshot(
                     axum::http::Request::builder()
