@@ -66,7 +66,7 @@ impl Report {
         writeln!(out,"
 Observed result times span {range}. First version observation (deployment proxy) is {cutoff}. The inclusive recent cut retains full priors. Negative loss deltas favor the first policy. N/A indicates insufficient data.
 
-A applies τ={DYNAMICS_FACTOR} even before #418 when dynamics were zero. B uses τ={PUBLIC_DYNAMICS_FACTOR}. C uses B plus simulated version boosts (peak {PEAK_TAU}, {WINDOW_GAMES} games, auto on, 24h cooldown, restart) from recording until stored application order takes over. Stored τ always wins, including manual boosts and baseline. Matching early games dilute differences. Fixed historical opponents cannot predict rematching.
+A applies τ={DYNAMICS_FACTOR} even before #418 when dynamics were zero. B uses τ={PUBLIC_DYNAMICS_FACTOR}. C uses B plus simulated version boosts (peak {PEAK_TAU}, {WINDOW_GAMES} games, auto on, 24h cooldown, restart) from recording until stored application order takes over. For original C, stored τ always wins, including manual boosts and baseline. Matching early games dilute differences. Fixed historical opponents cannot predict rematching.
 
 ## Coverage and anomalies
 
@@ -81,6 +81,7 @@ Final absolute drift includes zero-game entries and applies to both cuts. A comp
         for (i, stats) in self.boards.values().enumerate() {
             stats.write(&mut out, &format!("Board season {}", i + 1), &snakes)
         }
+        out.push_str(&self.sweep.render(self.exposures));
         out
     }
 }

@@ -818,7 +818,7 @@ async fn boost_controls(
     Ok(html! {
     section class="card" {
     h2 {"Rating boost"}
-    p {"After a change, this snake’s rating adapts faster for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. It can dip at first. " (status.remaining) " boosted games left here."}
+    p {"A boost speeds up rating updates on the experimental track for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. Even an improved version can see its conservative score dip as uncertainty rises. Boosts do not affect current displayed scores or matchmaking. " (status.remaining) " boosted games left here."}
     p {"One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
     @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
     @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
@@ -2845,6 +2845,14 @@ mod column_route_tests {
         sqlx::query("UPDATE sessions SET flash_message='boost flash',flash_type='success' WHERE session_id=$1").bind(sid).execute(&pool).await?;
         let html = request(&state, &path, &owner, None, S::OK).await;
         assert!(html.contains("boost flash"));
+        assert!(html.contains(&format!(
+            "next {} rated games",
+            arena::rating_math::WINDOW_GAMES
+        )));
+        assert!(html.contains("Even an improved version"));
+        assert!(html.contains("do not affect current displayed scores"));
+        assert!(html.contains("Boost rating adaptation"));
+        assert!(!html.contains("next 50 rated games"));
         assert!(!html.contains(&sid.to_string()));
         assert!(
             !request(&state, &path, &owner, None, S::OK)
