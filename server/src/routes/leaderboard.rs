@@ -824,6 +824,19 @@ pub async fn show_leaderboard_entry(
         .await
         .wrap_err("Failed to fetch rating history")?;
 
+    let versions = if let [first, .., last] = rating_points.as_slice() {
+        leaderboard::get_entry_chart_versions(
+            &state.db,
+            entry.battlesnake_id,
+            first.game_created_at,
+            last.game_created_at,
+        )
+        .await
+        .wrap_err("Failed to fetch chart versions")?
+    } else {
+        Vec::new()
+    };
+
     // Rank within the entry's own season, so an old entry link keeps its
     // standing after a rollover.
     let rank = leaderboard::get_rank_for_entry(
@@ -860,6 +873,7 @@ pub async fn show_leaderboard_entry(
         y_labels,
         x_labels,
         trajectory_json,
+        layout,
     ) = if rating_points.len() >= 2 {
         let scores = || {
             rating_points
@@ -951,9 +965,18 @@ pub async fn show_leaderboard_entry(
             labels,
             Some(x_labels),
             Some(trajectory_data_json(&rating_points, &xs, window_days)),
+            version_layout(&rating_points, &xs, &versions),
         )
     } else {
-        (String::new(), String::new(), vec![], vec![], None, None)
+        (
+            String::new(),
+            String::new(),
+            vec![],
+            vec![],
+            None,
+            None,
+            VersionLayout::default(),
+        )
     };
 
     // Recent form: always the 5 most recent games (independent of current page)
@@ -1085,6 +1108,14 @@ pub async fn show_leaderboard_entry(
                             @for y_line in &grid_y_positions {
                                 line class="grid" x1="40" y1=(y_line) x2="600" y2=(y_line) stroke-width="1" {}
                             }
+                            @for marker in &layout.markers {
+                                @let time = local_time::utc_text(rating_points[marker.index].game_created_at, LocalTimeStyle::Short);
+                                @let title = format!("Version {} · {time}", marker.label);
+                                g class="version-marker" role="img" data-index=(marker.index) aria-label=(&title) {
+                                    title { (title) }
+                                    line x1=(marker.x) x2=(marker.x) y1="10" y2="210" {}
+                                }
+                            }
                             polyline class="line raw" points=(raw_points_str) fill="none" stroke-width="1" {}
                             polyline class="line" points=(smoothed_points_str) fill="none" stroke-width="2" {}
                             @for (label, y_pos) in &y_labels {
@@ -1109,6 +1140,19 @@ pub async fn show_leaderboard_entry(
                         div class="rating-chart-legend" {
                             span class="key" { span class="swatch" {} (window_days) "-day average (ranks by this)" }
                             span class="key" { span class="swatch raw" {} "Live rating after each game" }
+                            @if !layout.markers.is_empty() {
+                                span class="key" { span class="version-tick" {} "Version change" }
+                            }
+                            @if let Some(caption) = &layout.caption {
+                                span class="version-caption" {
+                                    @match caption {
+                                        VersionCaption::AtStart(label) => { "Version at start " bdi { (label) } }
+                                        VersionCaption::FirstRecorded(label, at) => {
+                                            "Version " bdi { (label) } " (first recorded " (local_time::utc_text(*at, LocalTimeStyle::Short)) ")"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } @else {
                         p class="empty" { "Not enough games yet to chart a trajectory." }
@@ -1533,6 +1577,71 @@ struct TrajectoryXLabels {
     games: String,
 }
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct VersionMarker<'a> {
+    index: usize,
+    x: f64,
+    label: &'a str,
+}
+
+#[derive(Debug, PartialEq)]
+enum VersionCaption<'a> {
+    AtStart(&'a str),
+    FirstRecorded(&'a str, chrono::DateTime<chrono::Utc>),
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct VersionLayout<'a> {
+    caption: Option<VersionCaption<'a>>,
+    markers: Vec<VersionMarker<'a>>,
+}
+
+/// Games and observations are oldest first, with one ascending x per game.
+fn version_layout<'a>(
+    points: &[leaderboard::RatingPoint],
+    xs: &[f64],
+    versions: &'a [(chrono::DateTime<chrono::Utc>, String)],
+) -> VersionLayout<'a> {
+    let [first, .., last] = points else {
+        return VersionLayout::default();
+    };
+    let start = first.game_created_at;
+    let end = last.game_created_at;
+    let caption = versions
+        .iter()
+        .rev()
+        .find(|(at, _)| *at <= start)
+        .map(|(_, label)| VersionCaption::AtStart(label))
+        .or_else(|| {
+            versions
+                .first()
+                .filter(|(at, _)| *at <= end)
+                .map(|(at, label)| VersionCaption::FirstRecorded(label, *at))
+        });
+
+    let mut markers = Vec::<VersionMarker>::new();
+    for pair in versions.windows(2) {
+        let (at, label) = &pair[1];
+        if *at <= start || *at > end || label == &pair[0].1 {
+            continue;
+        }
+        let index = points.partition_point(|game| game.game_created_at < *at);
+        // Match the polyline's zero-decimal formatting. Only the newest
+        // observation survives when games share a rendered column.
+        let x = xs[index].round_ties_even();
+        if markers.last().is_some_and(|previous| previous.x == x) {
+            markers.pop();
+        }
+        markers.push(VersionMarker { index, x, label });
+    }
+    // Sample evenly by ordinal, including both endpoints (especially newest).
+    let n = markers.len();
+    if n > 8 {
+        markers = (0..8).map(|k| markers[k * (n - 1) / 7]).collect();
+    }
+    VersionLayout { caption, markers }
+}
+
 /// Compact hover payload for the entry-page trajectory chart; parsed by
 /// server/frontend/src/rating-trajectory.ts. `xs[i]` is the viewBox x of
 /// plotted game i (the same x the polylines draw); `points[i]` is
@@ -1637,6 +1746,142 @@ pub(crate) fn render_feed_place(placement: i32, is_draw: bool) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::{placement_badge, render_feed_place, render_score_delta};
+
+    use super::{
+        VersionCaption::*, VersionLayout, VersionMarker, leaderboard::RatingPoint, version_layout,
+    };
+
+    fn game(ms: i64) -> RatingPoint {
+        RatingPoint {
+            game_created_at: chrono::DateTime::from_timestamp_millis(ms).unwrap(),
+            display_score_after: 25.0,
+            smoothed_score_after: 25.0,
+        }
+    }
+
+    fn observation(ms: i64, label: &str) -> (chrono::DateTime<chrono::Utc>, String) {
+        (game(ms).game_created_at, label.to_owned())
+    }
+
+    #[test]
+    fn version_layout_window_and_baseline() {
+        let games = [game(10), game(20), game(30)];
+        let xs = [40., 320., 600.];
+        let versions = [
+            observation(1, "old"),
+            observation(5, "base"),
+            observation(10, "start"),
+            observation(30, "end"),
+            observation(31, "future"),
+        ];
+        for n in 0..2 {
+            assert_eq!(
+                version_layout(&games[..n], &xs[..n], &versions),
+                VersionLayout::default()
+            );
+        }
+        for rows in [&versions[..0], &versions[4..]] {
+            assert_eq!(version_layout(&games, &xs, rows), VersionLayout::default());
+        }
+        for (rows, label) in [
+            (&versions[..2], "base"),
+            (&versions[..3], "start"),
+            (&versions[2..3], "start"),
+        ] {
+            assert_eq!(
+                version_layout(&games, &xs, rows),
+                VersionLayout {
+                    caption: Some(AtStart(label)),
+                    markers: vec![]
+                }
+            );
+        }
+        assert_eq!(
+            version_layout(&games, &xs, &versions).markers,
+            [VersionMarker {
+                index: 2,
+                x: 600.,
+                label: "end"
+            }]
+        );
+        let late = [observation(11, "a"), observation(16, "b")];
+        for n in 1..=2 {
+            let layout = version_layout(&games, &xs, &late[..n]);
+            assert_eq!(layout.caption, Some(FirstRecorded("a", late[0].0)));
+            assert_eq!(
+                layout.markers,
+                &[VersionMarker {
+                    index: 1,
+                    x: 320.,
+                    label: "b"
+                }][..n - 1]
+            );
+        }
+    }
+
+    #[test]
+    fn version_layout_snaps_before_collapsing_columns() {
+        let games = [game(10), game(20), game(20), game(21), game(30)];
+        let rows = [
+            observation(0, "a"),
+            observation(11, "temp"),
+            observation(20, "b"),
+            observation(21, "a"),
+            observation(22, "a"),
+        ];
+        let layout = version_layout(&games, &[40., 100.5, 101., 102.7, 600.], &rows);
+        assert_eq!(
+            layout.markers,
+            [
+                VersionMarker {
+                    index: 1,
+                    x: 100.,
+                    label: "b"
+                },
+                VersionMarker {
+                    index: 3,
+                    x: 103.,
+                    label: "a"
+                },
+            ]
+        );
+        assert_eq!(
+            version_layout(&games, &[40., 100., 100.1, 100.4, 600.], &rows).markers,
+            [VersionMarker {
+                index: 3,
+                x: 100.,
+                label: "a"
+            }]
+        );
+    }
+
+    #[test]
+    fn version_layout_thins_after_collisions_and_keeps_newest() {
+        let games: Vec<_> = (0..=10).map(game).collect();
+        let xs: Vec<_> = (0..=10).map(f64::from).collect();
+        let mut rows = vec![observation(-1, "base")];
+        rows.extend((1..=10).map(|i| observation(i, &i.to_string())));
+        rows.push(observation(10, "latest"));
+        for (n, expected) in [
+            (8, [1, 2, 3, 4, 5, 6, 7, 8]),
+            (9, [1, 2, 3, 4, 5, 6, 7, 9]),
+            (10, [1, 2, 3, 4, 6, 7, 8, 10]),
+        ] {
+            let layout = version_layout(&games[..=n], &xs[..=n], &rows);
+            assert_eq!(
+                layout.markers.iter().map(|m| m.index).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        assert_eq!(
+            version_layout(&games, &xs, &rows)
+                .markers
+                .last()
+                .unwrap()
+                .label,
+            "latest"
+        );
+    }
 
     #[test]
     fn deltas_from_a_hundredth_up_show_two_decimals() {
@@ -2518,8 +2763,8 @@ mod column_route_tests {
     #[sqlx::test(migrations = "../migrations")]
     async fn entry_page_embeds_trajectory_point_data(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30721, "Standard 11x11").await;
-        let season_id: Uuid = sqlx::query_scalar(
-            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        let (season_id, snake_id) = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT season_id, battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)
         .fetch_one(&pool)
@@ -2567,11 +2812,62 @@ mod column_route_tests {
             .unwrap();
         }
 
-        let body = get(
-            &pool,
-            &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
-        )
-        .await;
+        let path = format!("/leaderboards/{leaderboard_id}/entries/{entry_id}");
+        let escaped = "v&lt;/title&gt;&lt;script&gt;&amp;";
+        for (day, label) in [(6, "v</title><script>&"), (4, "base&old"), (10, "future")] {
+            sqlx::query("INSERT INTO battlesnake_versions (battlesnake_version_id,battlesnake_id,version,first_seen_at)
+                         VALUES ($1,$2,$3,$4::timestamptz)")
+                .bind(Uuid::new_v4()).bind(snake_id).bind(label).bind(format!("2026-12-{day:02} 00:00:00+00"))
+                .execute(&pool).await.unwrap();
+            if day == 6 {
+                let body = get(&pool, &path).await;
+                assert!(body.contains(&format!(
+                    "Version <bdi>{escaped}</bdi> (first recorded Dec 6 00:00 UTC)"
+                )));
+                for absent in ["Version at start", "version-marker", "Version change"] {
+                    assert!(!body.contains(absent));
+                }
+            }
+        }
+
+        let body = get(&pool, &path).await;
+        let chart = body
+            .split_once(r#"class="rating-chart""#)
+            .unwrap()
+            .1
+            .split_once("</div>")
+            .unwrap()
+            .0;
+        assert!(chart.contains("Version at start <bdi>base&amp;old</bdi>"));
+        assert!(chart.contains("Version change"));
+        for absent in ["first recorded", "future", "v</title><script>"] {
+            assert!(!chart.contains(absent));
+        }
+        let marker = r#"<g class="version-marker""#;
+        assert_eq!(chart.matches(marker).count(), 1);
+        let group = chart
+            .split_once(marker)
+            .unwrap()
+            .1
+            .split_once("</g>")
+            .unwrap()
+            .0;
+        let title = format!("Version {escaped} · Dec 7 12:00 UTC");
+        assert!(group.contains(r#"data-index="1""#));
+        assert!(group.contains(&format!(r#"aria-label="{title}"><title>{title}</title>"#)));
+        let x = chart
+            .split_once(r#"<polyline class="line" points=""#)
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split_once(',')
+            .unwrap()
+            .0;
+        assert!(group.contains(&format!(
+            r#"<line x1="{x}" x2="{x}" y1="10" y2="210"></line>"#
+        )));
         assert_eq!(
             body.matches(r#"id="rating-trajectory-data""#).count(),
             1,
@@ -2586,6 +2882,7 @@ mod column_route_tests {
             .nth(1)
             .and_then(|rest| rest.split("</script>").next())
             .expect("trajectory data block");
+        assert!(!json.contains(escaped) && !json.contains("base") && !json.contains("v</title>"));
         let data: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
         assert_eq!(data["windowDays"], serde_json::json!(7));
         assert_eq!(data["xs"], serde_json::json!([40.0, 324.6, 600.0]));
