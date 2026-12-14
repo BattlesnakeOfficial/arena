@@ -642,6 +642,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/entries/{entry_id}",
             get(leaderboard::show_leaderboard_entry),
         )
+        .route(
+            "/leaderboards/{id}/entries/{entry_id}/boost",
+            post(leaderboard::rating_boost),
+        )
         // Tournament routes
         .route("/tournaments", get(tournament::list_tournaments))
         .route(

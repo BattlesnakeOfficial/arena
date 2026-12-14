@@ -158,6 +158,9 @@ pub async fn update_ratings(app_state: &AppState, leaderboard_game_id: Uuid) -> 
         return Ok(());
     }
 
+    // Shared seats now serialize application order. Disjoint games commute.
+    sqlx::query!("UPDATE leaderboard_games SET public_apply_order=nextval('public_rating_apply_seq') WHERE leaderboard_game_id=$1 AND public_apply_order IS NULL",leaderboard_game_id).execute(&mut *tx).await?;
+
     // Build a GameResultEvent for the scoring algorithms
     let event = GameResultEvent {
         leaderboard_game_id,
@@ -352,6 +355,12 @@ pub(crate) mod tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
 
+        sqlx::query(
+            "UPDATE leaderboard_entries SET boost_until_sequence=1 WHERE leaderboard_entry_id=$1",
+        )
+        .bind(a)
+        .execute(&pool)
+        .await?;
         let a_won = finished_game(&pool, leaderboard_id, &[(a, 1), (b, 2)]).await?;
         let b_won = finished_game(&pool, leaderboard_id, &[(b, 1), (a, 2)]).await?;
         let mut state = AppState::test_from_pool(pool.clone());
@@ -381,6 +390,8 @@ pub(crate) mod tests {
         .await?;
         first??;
         second??;
+        let applied:Vec<(i64,f64)>=sqlx::query_as("SELECT public_sequence,public_tau FROM leaderboard_game_results JOIN leaderboard_games USING(leaderboard_game_id) WHERE leaderboard_entry_id=$1 ORDER BY public_apply_order").bind(a).fetch_all(&pool).await?;
+        assert_eq!(applied, vec![(1, arena::rating_math::PEAK_TAU), (2, 0.01)]);
 
         assert_eq!(
             leaderboard::count_game_results_for_entry(&pool, a).await?,
@@ -456,7 +467,7 @@ pub(crate) mod tests {
         second??;
 
         let expected =
-            crate::scoring::weng_lin::rate_game(&[(25., 8.333, 1), (25., 8.333, 2)], 0.01);
+            crate::scoring::weng_lin::rate_game(&[(25., 8.333, 1, 0.01), (25., 8.333, 2, 0.01)]);
         for (id, rating) in [a, b].into_iter().zip(expected) {
             let actual:(f64,f64,i64,f64)=sqlx::query_as("SELECT public_mu,public_sigma,public_sequence,public_score_after FROM leaderboard_entries JOIN leaderboard_game_results USING(leaderboard_entry_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
             assert_eq!(
@@ -617,14 +628,40 @@ pub(crate) mod tests {
             (leaderboard::get_entry_by_id(&pool, a).await?.unwrap(), 1),
             (leaderboard::get_entry_by_id(&pool, b).await?.unwrap(), 2),
         ];
-        for round in 1..=2 {
-            let expected = crate::scoring::weng_lin::calculate_rating_updates(&entries);
-            let game = finished_game(&pool, leaderboard_id, &[(a, round), (b, 3 - round)]).await?;
+        for round in 1..=3 {
+            let end = if round == 3 { 3_i64 } else { 1 };
+            sqlx::query("UPDATE leaderboard_entries SET boost_until_sequence=$2 WHERE leaderboard_entry_id=$1").bind(a).bind(end).execute(&pool).await?;
+            let control =
+                crate::scoring::weng_lin::calculate_rating_updates(&entries, &Default::default());
+            let expected = crate::scoring::weng_lin::calculate_rating_updates(
+                &entries,
+                &std::collections::HashMap::from([(a, end)]),
+            );
+            let game = finished_game(
+                &pool,
+                leaderboard_id,
+                &[(a, entries[0].1), (b, entries[1].1)],
+            )
+            .await?;
             update_ratings(&state, game).await?;
             for ((entry, rank), update) in entries.iter_mut().zip(expected) {
                 let id = entry.leaderboard_entry_id;
                 *entry = leaderboard::get_entry_by_id(&pool, id).await?.unwrap();
                 assert_eq!(entry.games_played, round);
+                let live = control
+                    .iter()
+                    .find(|u| u.leaderboard_entry_id == id)
+                    .unwrap();
+                assert_eq!((entry.mu, entry.sigma), (live.new_mu, live.new_sigma));
+                let tau:f64=sqlx::query_scalar("SELECT public_tau FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(&pool).await?;
+                assert_eq!(
+                    tau,
+                    if id == a && round != 2 {
+                        arena::rating_math::PEAK_TAU
+                    } else {
+                        0.01
+                    }
+                );
                 assert_eq!((entry.mu, entry.sigma), (update.new_mu, update.new_sigma));
                 assert_eq!(
                     (entry.public_mu, entry.public_sigma),

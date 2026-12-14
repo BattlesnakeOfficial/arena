@@ -9,6 +9,7 @@ use axum::{
 use chrono_humanize::HumanTime;
 use color_eyre::eyre::Context as _;
 use maud::{Markup, PreEscaped, html};
+use ring::hmac;
 use uuid::Uuid;
 
 use crate::{
@@ -29,9 +30,12 @@ use crate::{
         game::GameType,
         leaderboard::{self, MIN_GAMES_FOR_RANKING},
         leaderboard_season::{self, SeasonLookup, SeasonPhase},
-        private_leaderboard, tag, user,
+        private_leaderboard,
+        rating_boost::{self, BoostAction},
+        tag, user,
     },
-    routes::auth::{CurrentUser, OptionalUser},
+    routes::auth::{CurrentSession, CurrentUser, OptionalUser},
+    routes::oauth::{mint_consent_csrf, verify_consent_csrf},
     routes::scoring_guide::SCORING_GUIDE_PATH,
     routes::{UuidPath, UuidPath2},
     scoring::EntryScore,
@@ -738,12 +742,97 @@ pub async fn show_leaderboard(
     .with_noindex(is_private)
     .into_response())
 }
+#[derive(serde::Deserialize)]
+pub struct BoostForm {
+    action: BoostAction,
+    csrf: String,
+}
+
+impl BoostAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::EnableAuto => "enable_auto",
+            Self::DisableAuto => "disable_auto",
+        }
+    }
+    fn message(self, session: Uuid, user: Uuid, board: Uuid, entry: Uuid) -> String {
+        format!("{session}\n{user}\n{board}\n{entry}\n{}", self.name())
+    }
+}
+fn boost_key(state: &AppState) -> hmac::Key {
+    let root = hmac::Key::new(hmac::HMAC_SHA256, state.cookie_key.master());
+    hmac::Key::new(
+        hmac::HMAC_SHA256,
+        hmac::sign(&root, b"arena.rating-boost.v1").as_ref(),
+    )
+}
+pub async fn rating_boost(
+    State(state): State<AppState>,
+    CurrentSession { session, user }: CurrentSession,
+    UuidPath2(board, entry): UuidPath2,
+    form: Result<Form<BoostForm>, axum::extract::rejection::FormRejection>,
+) -> ServerResult<axum::response::Response, StatusCode> {
+    let (Some(user), Ok(Form(form))) = (user, form) else {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    };
+    if !verify_consent_csrf(
+        &boost_key(&state),
+        &form
+            .action
+            .message(session.session_id, user.user_id, board, entry),
+        &form.csrf,
+    ) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Some(status) =
+        rating_boost::owner_action(&state.db, user.user_id, board, entry, form.action).await?
+    {
+        return Ok(status.into_response());
+    }
+    Ok(Redirect::to(&format!("/leaderboards/{board}/entries/{entry}")).into_response())
+}
+
+async fn boost_controls(
+    state: &AppState,
+    session: Uuid,
+    user: Uuid,
+    board: Uuid,
+    entry: Uuid,
+) -> cja::Result<Markup> {
+    let status = rating_boost::status(&state.db, entry).await?;
+    let next = status.next.filter(|t| *t > chrono::Utc::now());
+    let form = |action: BoostAction, label: &str, disabled: bool| {
+        let token = mint_consent_csrf(
+            &boost_key(state),
+            &action.message(session, user, board, entry),
+        );
+        html! {
+        form method="post" action={"/leaderboards/"(board)"/entries/"(entry)"/boost"} {
+        input type="hidden" name="action" value=(action.name());
+        input type="hidden" name="csrf" value=(token);
+        button class="btn" type="submit" disabled[disabled] {(label)}
+        }
+        }
+    };
+    Ok(html! {
+    section class="card" {
+    h2 {"Rating boost"}
+    p {"After a change, this snake’s rating adapts faster for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. It can dip at first. " (status.remaining) " boosted games left here."}
+    p {"One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
+    @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
+    @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
+    @if let Some(time)=next {p {"Next boost available " (time.to_rfc3339()) "."}}
+    @if status.eligible {(form(BoostAction::Manual,"Boost rating adaptation",next.is_some()))}
+    }
+    })
+}
 
 /// GET /leaderboards/:id/entries/:entry_id — snake detail on leaderboard
 #[allow(clippy::too_many_lines)]
 pub async fn show_leaderboard_entry(
     State(state): State<AppState>,
-    OptionalUser(_user): OptionalUser,
+    CurrentSession { session, user }: CurrentSession,
     UuidPath2(leaderboard_id, entry_id): UuidPath2,
     Query(pagination): Query<PaginationParams>,
     page_factory: PageFactory,
@@ -778,6 +867,18 @@ pub async fn show_leaderboard_entry(
         .await?);
     };
 
+    let controls = if user.is_some_and(|u| u.user_id == snake.user_id) {
+        boost_controls(
+            &state,
+            session.session_id,
+            snake.user_id,
+            leaderboard_id,
+            entry_id,
+        )
+        .await?
+    } else {
+        html! {}
+    };
     let owner = user::get_user_by_id(&state.db, snake.user_id)
         .await
         .wrap_err("Failed to fetch owner")?;
@@ -1059,7 +1160,7 @@ pub async fn show_leaderboard_entry(
                 a href={"/battlesnakes/"(entry.battlesnake_id)"/profile"} class="btn head-cta" { "Snake Profile" }
             }
 
-            div class="stats" {
+            (controls) div class="stats" {
                 div class="stat" {
                     div class="label" { "Rating (" (window_days) "-day avg)" }
                     div class="value" { (format!("{:.1}", entry.smoothed_score)) }
@@ -2086,6 +2187,7 @@ mod owner_name_route_tests {
             leaderboard::create_game_result(
                 pool,
                 leaderboard::CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
                     leaderboard_game_id: lb_game.leaderboard_game_id,
@@ -2541,6 +2643,12 @@ mod tombstone_route_tests {
 
 #[cfg(test)]
 mod column_route_tests {
+    use super::{BoostAction, boost_key, mint_consent_csrf};
+    use crate::models::session::SESSION_COOKIE_NAME;
+    use crate::routes::test_support::{
+        create_user_session, session_user_id, signed_session_cookie,
+    };
+
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -2556,6 +2664,256 @@ mod column_route_tests {
     };
     use crate::state::AppState;
 
+    #[sqlx::test(migrations = "../migrations")]
+    async fn future_entry_can_opt_out(pool: PgPool) -> cja::Result<()> {
+        let (board, id) = ranked_entry(&pool, 31322, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let (user,snake,season):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id,season_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let sid: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id")
+                .bind(user)
+                .fetch_one(&pool)
+                .await?;
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={}",
+            signed_session_cookie(&state, sid)
+        );
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()+interval '1 day',ends_at=NULL WHERE season_id=$1").bind(season).execute(&pool).await?;
+        let html = request(&state, &path, &cookie, None, StatusCode::OK).await;
+        assert!(!html.contains("value=\"manual\""));
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&form(&html, "disable_auto")),
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+        let token = mint_consent_csrf(
+            &boost_key(&state),
+            &BoostAction::Manual.message(sid, user, board, id),
+        );
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&format!("action=manual&csrf={token}")),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE leaderboard_seasons SET starts_at=now()-interval '1 day' WHERE season_id=$1",
+        )
+        .bind(season)
+        .execute(&pool)
+        .await?;
+        let game: Uuid = sqlx::query_scalar(
+            "INSERT INTO games(board_size,game_type) VALUES('11x11','Standard') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        for v in ["A", "B"] {
+            crate::models::battlesnake_version::record_battlesnake_version(
+                &pool,
+                snake,
+                game,
+                Some(v),
+            )
+            .await?;
+        }
+        let state = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(state.eligible && !state.auto);
+        assert_eq!((state.next, state.remaining), (None, 0));
+        Ok(())
+    }
+    async fn boost_snapshot(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT ROW(auto_rating_boost,last_rating_boost_at,boost_until_sequence,games_played,public_mu,public_sigma,public_score)::text FROM leaderboard_entries JOIN battlesnakes USING(battlesnake_id) ORDER BY leaderboard_entry_id").fetch_all(pool).await.unwrap()
+    }
+    async fn request(
+        state: &AppState,
+        path: &str,
+        cookie: &str,
+        body: Option<&str>,
+        expected: StatusCode,
+    ) -> String {
+        let before = boost_snapshot(&state.db).await;
+        let mut req = Request::builder().uri(path);
+        if !cookie.is_empty() {
+            req = req.header("cookie", cookie);
+        }
+        if body.is_some() {
+            req = req
+                .method("POST")
+                .header("content-type", "application/x-www-form-urlencoded");
+        }
+        let res = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router()
+            .oneshot(
+                req.body(Body::from(body.unwrap_or_default().to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        if expected == StatusCode::SEE_OTHER {
+            assert_eq!(
+                res.headers()["location"],
+                path.strip_suffix("/boost").unwrap()
+            );
+        } else {
+            assert_eq!(before, boost_snapshot(&state.db).await);
+        }
+        String::from_utf8(
+            to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+    fn form(html: &str, action: &str) -> String {
+        let token = html
+            .split_once(&format!("name=\"action\" value=\"{action}\""))
+            .unwrap()
+            .1
+            .split_once("name=\"csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        format!("action={action}&csrf={token}")
+    }
+    #[sqlx::test(migrations = "../migrations")]
+    async fn owner_boost_forms(pool: PgPool) -> cja::Result<()> {
+        use StatusCode as S;
+        let (board, id) = ranked_entry(&pool, 31320, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        let (user,snake):(Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let session = || {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+        };
+        let sid = session().await?;
+        let expired = session().await?;
+        sqlx::query("UPDATE sessions SET expires_at=now()-interval '1 hour' WHERE session_id=$1")
+            .bind(expired)
+            .execute(&pool)
+            .await?;
+        let admin = create_user_session(&pool, 31321, true).await;
+        let admin_id = session_user_id(&pool, admin).await;
+        let cookie = |s| format!("{SESSION_COOKIE_NAME}={}", signed_session_cookie(&state, s));
+        let owner = cookie(sid);
+        let signed = |s, u, b, a: BoostAction| {
+            format!(
+                "action={}&csrf={}",
+                a.name(),
+                mint_consent_csrf(&boost_key(&state), &a.message(s, u, b, id))
+            )
+        };
+        for (header, s, u) in [
+            (String::new(), sid, user),
+            (format!("{SESSION_COOKIE_NAME}=bad"), sid, user),
+            (cookie(expired), expired, user),
+            (cookie(admin), admin, admin_id),
+        ] {
+            let page = request(&state, &path, &header, None, S::OK).await;
+            assert!(!page.contains(&post));
+            for a in [
+                BoostAction::Manual,
+                BoostAction::EnableAuto,
+                BoostAction::DisableAuto,
+            ] {
+                request(
+                    &state,
+                    &post,
+                    &header,
+                    Some(&signed(s, u, board, a)),
+                    S::FORBIDDEN,
+                )
+                .await;
+            }
+        }
+        sqlx::query("UPDATE sessions SET flash_message='boost flash',flash_type='success' WHERE session_id=$1").bind(sid).execute(&pool).await?;
+        let html = request(&state, &path, &owner, None, S::OK).await;
+        assert!(html.contains("boost flash"));
+        assert!(!html.contains(&sid.to_string()));
+        assert!(
+            !request(&state, &path, &owner, None, S::OK)
+                .await
+                .contains("boost flash")
+        );
+        let manual = form(&html, "manual");
+        let disable = form(&html, "disable_auto");
+        assert!(!html.contains("value=\"enable_auto\""));
+        request(&state, &post, &owner, None, S::METHOD_NOT_ALLOWED).await;
+        for body in [
+            "",
+            "action=manual",
+            "action=manual&csrf=bad",
+            &manual.replace("manual", "disable_auto"),
+        ] {
+            request(&state, &post, &owner, Some(body), S::FORBIDDEN).await;
+        }
+        request(
+            &state,
+            &post,
+            &cookie(session().await?),
+            Some(&manual),
+            S::FORBIDDEN,
+        )
+        .await;
+        let wrong = Uuid::new_v4();
+        request(
+            &state,
+            &format!("/leaderboards/{wrong}/entries/{id}/boost"),
+            &owner,
+            Some(&signed(sid, user, wrong, BoostAction::Manual)),
+            S::NOT_FOUND,
+        )
+        .await;
+        request(&state, &post, &owner, Some(&disable), S::SEE_OTHER).await;
+        let off = request(&state, &path, &owner, None, S::OK).await;
+        assert!(!off.contains("value=\"disable_auto\""));
+        let enable = form(&off, "enable_auto");
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        let snapshot = boost_snapshot(&pool).await;
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        assert_eq!(snapshot, boost_snapshot(&pool).await);
+        let page = request(&state, &path, &owner, None, S::OK).await;
+        assert!(page.contains("Next boost available"));
+        assert!(page.contains("disabled>Boost rating adaptation"));
+        let status = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(!status.auto);
+        assert_eq!(status.remaining, arena::rating_math::WINDOW_GAMES);
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()-interval '2 days',ends_at=now()-interval '1 day' WHERE season_id=(SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1)").bind(id).execute(&pool).await?;
+        request(&state, &post, &owner, Some(&manual), S::CONFLICT).await;
+        request(&state, &post, &owner, Some(&enable), S::SEE_OTHER).await;
+        let after = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(after.auto);
+        assert_eq!(
+            (after.next, after.remaining),
+            (status.next, status.remaining)
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM battlesnake_versions WHERE battlesnake_id=$1"
+            )
+            .bind(snake)
+            .fetch_one(&pool)
+            .await?,
+            0
+        );
+        Ok(())
+    }
     /// GET `path` with the production scoring algorithms registered.
     async fn get(pool: &PgPool, path: &str) -> String {
         let mut state = AppState::test_from_pool(pool.clone());

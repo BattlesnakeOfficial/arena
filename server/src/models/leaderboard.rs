@@ -983,6 +983,7 @@ pub async fn find_leaderboard_game_by_game_id(
 // --- Leaderboard game result queries ---
 
 pub struct CreateGameResult {
+    pub public_tau: f64,
     pub leaderboard_game_id: Uuid,
     pub leaderboard_entry_id: Uuid,
     pub placement: i32,
@@ -1008,9 +1009,9 @@ where
         LeaderboardGameResult,
         r#"INSERT INTO leaderboard_game_results (
             leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence, public_tau
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11)
          ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING
          RETURNING
             leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,
@@ -1023,7 +1024,7 @@ where
         data.mu_after,
         data.sigma_before,
         data.sigma_after,
-        data.display_score_change, data.public_score_after, data.public_sequence
+        data.display_score_change, data.public_score_after, data.public_sequence,data.public_tau
     )
     .fetch_optional(executor)
     .await
@@ -1844,6 +1845,7 @@ mod tests {
             create_game_result(
                 &pool,
                 CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
                     leaderboard_game_id,
@@ -1963,6 +1965,7 @@ mod tests {
                 create_game_result(
                     &pool,
                     CreateGameResult {
+                        public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                         public_score_after: 0.001,
                         public_sequence: 1,
                         leaderboard_game_id,
@@ -2081,6 +2084,7 @@ mod tests {
             create_game_result(
                 pool,
                 CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
                     leaderboard_game_id,

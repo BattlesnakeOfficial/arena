@@ -1,9 +1,10 @@
 //! Rebuild only the public track, in canonical game order.
-use crate::scoring::weng_lin::{PUBLIC_DYNAMICS_FACTOR, rate_game};
+use crate::scoring::weng_lin::rate_game;
 use color_eyre::eyre::{Context, ensure, eyre};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::{collections::HashMap, time::Duration};
 use tokio::time::{Instant, sleep, timeout_at};
+#[cfg(test)]
 use uuid::Uuid;
 
 struct Settings {
@@ -154,34 +155,14 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
             },
         );
     }
-    let mut cursor = (
-        None::<Uuid>,
-        None::<chrono::DateTime<chrono::Utc>>,
-        None::<Uuid>,
-    );
-    loop {
+    ensure!(page_size > 0, "invalid replay page size");
+    let games=sqlx::query_scalar!("SELECT g.leaderboard_game_id FROM leaderboard_games g WHERE EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id) ORDER BY g.season_id,g.public_apply_order NULLS FIRST,g.created_at,g.leaderboard_game_id").fetch_all(&mut *conn).await?;
+    for (page, chunk) in games.chunks(page_size as usize).enumerate() {
         ensure!(Instant::now() < deadline, "page deadline exceeded");
-        let rows = sqlx::query!(r#"
-            WITH page AS (
-                SELECT g.season_id,g.created_at,g.leaderboard_game_id
-                FROM leaderboard_games g
-                WHERE ($1::uuid IS NULL OR (g.season_id,g.created_at,g.leaderboard_game_id)>($1,$2,$3))
-                  AND EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id)
-                ORDER BY 1,2,3 LIMIT $4
-            )
-            SELECT p.season_id AS "season!",p.created_at,p.leaderboard_game_id,
-                   r.leaderboard_game_result_id,r.leaderboard_entry_id,r.placement
-            FROM page p JOIN leaderboard_game_results r USING (leaderboard_game_id)
-            ORDER BY 1,2,3,r.leaderboard_entry_id"#,
-            cursor.0, cursor.1, cursor.2, page_size
-        )
-        .fetch_all(&mut *conn).await?;
-        let Some(last) = rows.last() else { break };
-        cursor = (
-            Some(last.season),
-            Some(last.created_at),
-            Some(last.leaderboard_game_id),
-        );
+        let rows=sqlx::query!("SELECT r.leaderboard_game_id,r.leaderboard_game_result_id,r.leaderboard_entry_id,r.placement,r.public_tau
+FROM unnest($1::uuid[]) WITH ORDINALITY AS p(leaderboard_game_id,ord)
+JOIN leaderboard_game_results r USING(leaderboard_game_id)
+ORDER BY p.ord,r.leaderboard_entry_id",chunk).fetch_all(&mut *conn).await?;
         let (mut ids, mut scores, mut sequences) = (Vec::new(), Vec::new(), Vec::new());
         for group in rows.chunk_by(|a, b| a.leaderboard_game_id == b.leaderboard_game_id) {
             let mut inputs = Vec::with_capacity(group.len());
@@ -189,10 +170,10 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
                 let prior = priors
                     .get(&r.leaderboard_entry_id)
                     .ok_or_else(|| eyre!("unknown entry {}", r.leaderboard_entry_id))?;
-                inputs.push((prior.mu, prior.sigma, r.placement));
+                inputs.push((prior.mu, prior.sigma, r.placement, r.public_tau));
             }
             // A lone survivor advances history without even inflating sigma.
-            let updates = (group.len() > 1).then(|| rate_game(&inputs, PUBLIC_DYNAMICS_FACTOR));
+            let updates = (group.len() > 1).then(|| rate_game(&inputs));
             for (i, r) in group.iter().enumerate() {
                 let prior = priors
                     .get_mut(&r.leaderboard_entry_id)
@@ -218,7 +199,7 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
         .execute(&mut *conn).await?;
         ensure!(
             written.rows_affected() == ids.len() as u64,
-            "incomplete page at {cursor:?}"
+            "incomplete page at {page}"
         );
     }
     for batch in entries.chunks(2000) {
@@ -310,7 +291,7 @@ mod tests {
     async fn capture(pool: &PgPool) -> cja::Result<Vec<(String, String)>> {
         Ok(sqlx::query_as("SELECT ROW(e.public_mu,e.public_sigma,e.public_score,r.public_score_after,r.public_sequence)::text,
         ROW(e.leaderboard_entry_id,e.mu,e.sigma,e.display_score,e.smoothed_score,e.games_played,e.first_place_finishes,e.non_first_finishes,
-            r.leaderboard_game_result_id,r.placement,r.mu_before,r.sigma_before,r.mu_after,r.sigma_after,r.display_score_change,r.food_eaten)::text
+            r.leaderboard_game_result_id,r.public_tau,r.placement,r.mu_before,r.sigma_before,r.mu_after,r.sigma_after,r.display_score_change,r.food_eaten)::text
         FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING(leaderboard_entry_id)
         ORDER BY e.leaderboard_entry_id,r.leaderboard_game_result_id").fetch_all(pool).await?)
     }
@@ -323,10 +304,10 @@ mod tests {
                 .iter()
                 .map(|&(id, rank)| {
                     let &(mu, sigma, _) = state.get(&id).unwrap_or(&(25., 8.333, 0_i64));
-                    (mu, sigma, rank)
+                    (mu, sigma, rank, 0.01)
                 })
                 .collect();
-            let outputs = (inputs.len() > 1).then(|| rate_game(&inputs, 0.01));
+            let outputs = (inputs.len() > 1).then(|| rate_game(&inputs));
             for (i, &(id, _)) in participants.iter().enumerate() {
                 let (mu, sigma, n) = state.entry(id).or_insert((25., 8.333, 0_i64));
                 if let Some(ref ratings) = outputs {
@@ -368,7 +349,7 @@ mod tests {
             finished_game_with_lb_game_id(&pool, board, *game, seats).await?;
             update_ratings(&state, *game).await?;
         }
-        sqlx::query("UPDATE leaderboard_games SET created_at=now()")
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL,created_at=now()")
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE game_battlesnakes SET leaderboard_entry_id=NULL,battlesnake_id=(SELECT battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1) WHERE leaderboard_entry_id=$1").bind(d).execute(&pool).await?;
@@ -414,6 +395,9 @@ mod tests {
         let late = finished_game(&pool, board, &seats).await?;
         sqlx::query("UPDATE leaderboard_games SET created_at=now()-interval '1 day' WHERE leaderboard_game_id=$1").bind(late).execute(&pool).await?;
         update_ratings(&state, late).await?;
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL")
+            .execute(&pool)
+            .await?;
         games.insert(0, (late, seats));
         // Reuse the same snakes in a different season with an independent draw.
         let draw = finished_game(&pool, board, &[(a, 1), (b, 1)]).await?;
@@ -580,5 +564,37 @@ mod tests {
             &[(first, vec![(a, 1), (b, 2)]), (next, vec![(a, 2), (b, 1)])],
         )
         .await
+    }
+    #[sqlx::test(migrations = "../migrations")]
+    async fn replay_uses_applied_order_and_seat_tau(pool: PgPool) -> cja::Result<()> {
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        let legacy = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
+        update_ratings(&state, legacy).await?;
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL")
+            .execute(&pool)
+            .await?;
+        let slow = finished_game(&pool, board, &[(a, 2), (b, 1)]).await?;
+        let fast = finished_game(&pool, board, &[(a, 1), (b, 1)]).await?;
+        let last = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
+        for (game, end) in [(fast, 2_i64), (slow, 3), (last, 3)] {
+            sqlx::query("UPDATE leaderboard_entries SET boost_until_sequence=$2 WHERE leaderboard_entry_id=$1").bind(a).bind(end).execute(&pool).await?;
+            update_ratings(&state, game).await?;
+        }
+        let live = capture(&pool).await?;
+        assert_eq!(live.len(), 11);
+        sqlx::raw_sql("UPDATE battlesnakes SET auto_rating_boost=false; UPDATE leaderboard_entries SET boost_until_sequence=99,public_mu=5,public_sigma=3; UPDATE leaderboard_game_results SET public_score_after=NULL,public_sequence=NULL").execute(&pool).await?;
+        for _ in 0..2 {
+            run(
+                &pool,
+                Settings {
+                    page_size: 1,
+                    ..PRODUCTION
+                },
+            )
+            .await?;
+            assert_eq!(capture(&pool).await?, live);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM leaderboard_entries JOIN battlesnakes USING(battlesnake_id) WHERE NOT auto_rating_boost AND boost_until_sequence=99").fetch_one(&pool).await?,5);
+        }
+        Ok(())
     }
 }
