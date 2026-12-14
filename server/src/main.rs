@@ -53,6 +53,7 @@ mod play_import;
 mod play_shutdown_notices;
 mod public_rating_replay;
 mod rate_limit;
+mod rating_backtest;
 mod routes;
 mod scoring;
 mod secrets;
@@ -119,6 +120,18 @@ fn main() -> color_eyre::Result<()> {
         std::process::exit(arena::studio_worker::worker_main(args));
     }
 
+    if std::env::args().nth(1).as_deref() == Some("backtest-ratings") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?)
+                    .await
+                    .map_err(|_| color_eyre::eyre::eyre!("backtest database connection failed"))?;
+                print!("{}", rating_backtest::run(&pool).await?);
+                Ok(())
+            });
+    }
     if std::env::args().nth(1).as_deref() == Some("replay-public-ratings") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
