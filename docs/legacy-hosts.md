@@ -32,7 +32,7 @@ Other objects stream from `MEDIA_BUCKET_ORIGIN` (default `https://storage.google
 
 Object keys retain case, repeated slashes and escaping. Queries are discarded. Dot segments and embedded separators are rejected after one decoding pass. Arena deliberately returns a local 404 if `Url` would rewrite the path, including raw `{` and `}`. The current parser preserves a raw `|`. No known `tf-media` keys contain these characters. Only Range, If-None-Match and If-Modified-Since travel upstream.
 
-The router allows 32 concurrent streams across aliases, returns 503 when full and uses 3 seconds to connect and 30 seconds per read. OPTIONS returns the legacy GET,HEAD preflight. Other methods deliberately return 405 because no legacy goldens exist for them.
+The router allows 32 concurrent streams across aliases, returns 503 when full and uses 3 seconds to connect and 30 seconds per read. Each stream queues two slices of up to 16 KiB each. If a send blocks for `MEDIA_SEND_IDLE_SECS` (default 30, must be nonzero), the producer releases its slot and ends the body with a stream error. OPTIONS returns the legacy GET,HEAD preflight. Other methods deliberately return 405 because no legacy goldens exist for them.
 
 ### Captured behavior
 
