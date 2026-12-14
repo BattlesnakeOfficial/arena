@@ -577,6 +577,7 @@ def main():
     sub = p.add_subparsers(required=True, dest="command")
     c = sub.add_parser("capture")
     d = sub.add_parser("diff")
+    d.add_argument("--exporter-art", action="store_true")
     k = sub.add_parser("check")
     for s in [c, d]:
         s.add_argument("--host", choices=[MEDIA, EXPORTER])
@@ -867,13 +868,52 @@ def check(a):
 
 
 def compare(a, hosts):
+    art = getattr(a, "exporter_art", False)
+    excluded = {"ascii--bad-frame", "ascii--missing-game", "native--ascii",
+                "native--txt", "play--ascii", "play--txt"}
+    if art:
+        require(hosts == [EXPORTER] and not a.include_gifs, "select only exporter without GIFs")
+        print("Exporter art only, excluding", *sorted(excluded))
+
+    def equivalent(i, x, y):
+        if not (art and i.startswith("wide--") and x["status"] == y["status"] == 200):
+            return False
+        left = a.expected / "exporter" / x["body_file"]
+        right = a.actual / "exporter" / y["body_file"]
+        if i.endswith("--svg"):
+            def normalize(path):
+                return re.sub(rb"<!-- Copyright \(c\) [0-9]{4} Battlesnake Inc\. -->",
+                              b"<!-- year -->", path.read_bytes(), count=1)
+            return normalize(left) == normalize(right)
+        if not i.endswith("--png"):
+            return False
+        from PIL import Image
+
+        with Image.open(left) as first, Image.open(right) as second:
+            require(first.size == second.size == (384, 128), i + " dimensions")
+            pixels = first.width * first.height
+            total = large = 0
+            for p, q in zip(first.convert("RGBa").getdata(), second.convert("RGBa").getdata()):
+                delta = [abs(u - v) for u, v in zip(p, q)]
+                total += sum(delta)
+                large += max(delta) > 32
+            print(i, "mean", total / (4 * pixels), "fraction >32", large / pixels)
+            return total <= 8 * pixels and large * 50 <= pixels
+
     exact = {"content-type", "cache-control", "content-encoding", "location", "vary"}
     errors = []
     for host in hosts:
 
         def load(root):
             folder = root / host.split(".")[0]
-            rows = index(read(folder / "manifest.json"))
+            manifest = read(folder / "manifest.json")
+            rows = index(manifest)
+            if art:
+                expected = {i for i, r in matrix(host, manifest["inventory"]).items()
+                            if r["slot"] is None} - excluded
+                rows = {i: r for i, r in rows.items() if r["slot"] is None and i not in excluded}
+                require(len(expected) == 35 and rows.keys() == expected and
+                        all(not r.get("incomplete") for r in rows.values()), "incomplete exporter art")
             for i, r in rows.items():
                 require(re.fullmatch("[a-zA-Z0-9_.%~-]+", i) and r["host"] == host, i)
                 if r.get("incomplete"):
@@ -890,6 +930,9 @@ def compare(a, hosts):
         require(left.keys() == right.keys(), str(left.keys() ^ right.keys()))
         for i, x in left.items():
             y = right[i]
+            tolerated = x["sha256"] != y["sha256"] and equivalent(i, x, y)
+            if tolerated:
+                print("tolerated", i)
             for key in [
                 "method",
                 "path",
@@ -902,12 +945,17 @@ def compare(a, hosts):
             ]:
                 if x[key] != y[key]:
                     if key in ("sha256", "size") and (
-                        x["gif"] or i in ["system--root", "system--version"]
+                        tolerated or x["gif"] or i in ["system--root", "system--version"]
                     ):
                         print("drift", i, key)
                     else:
                         errors.append((i, key))
             h, j = x["response_headers"], y["response_headers"]
+            if art and x["path"].startswith(("/avatars/", "/customizations/")) and not 200 <= x["status"] < 300:
+                # Arena's release gate makes even a missing slug time-dependent.
+                # Require the new policy on the actual response, including ETag absence.
+                h = {**h, "cache-control": ["no-store"]}
+                h.pop("etag", None)
             for k in sorted(h.keys() | j.keys()):
                 if h.get(k) == j.get(k):
                     continue

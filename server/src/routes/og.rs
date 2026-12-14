@@ -159,11 +159,7 @@ pub async fn customization_png(
 /// anonymously without creating sessions. Unknown and unreleased files
 /// return identical empty 404s.
 ///
-/// Known limit: the `board.battlesnake.com` game iframe and the
-/// `exporter.battlesnake.com` profile avatar resolve slugs against the
-/// legacy media CDN and cannot follow `image_override`. Items missing
-/// from that CDN show default art there until Arena serves the legacy
-/// media host (DEV-3126) and exporter (DEV-3127).
+/// Known limit: the `board.battlesnake.com` game iframe still uses the legacy media CDN (DEV-3126).
 pub async fn customization_art(
     Path((kind, file)): Path<(String, String)>,
 ) -> ServerResult<Response, StatusCode> {

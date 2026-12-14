@@ -58,6 +58,10 @@ Listing totals include directory markers. 3,374 listed vs 3,375 previously repor
 
 ## Exporter
 
+Arena uses the engine host list rules for `EXPORTER_HOSTS`. Unset or `""` selects `exporter.battlesnake.com`, `" , "` disables dispatch and `disabled.invalid` replaces the real host.
+
+Arena keeps the seven-day public cache and path-only ETag for successful avatars and customizations. Non-2xx art responses use `Cache-Control: no-store` and omit the ETag because release gating makes errors time-dependent. A cached error could hide newly released art for a week. The `--exporter-art` diff requires this deviation from legacy headers.
+
 Source c902da8fef7c6dfe489dd86127eaa22a651c134b differs from deployed /version 1.2.20 only by a funding file relative to that tag. GET routes in http/server.go NewServer dispatch to http/handlers.go. No exporter CORS middleware. System routes bypass withCaching. Other handlers get public, max-age=86400 by default (CACHE_CONTROL_MAX_AGE_SECONDS overrides), plus a strong quoted lowercase MD5 of APP_VERSION (fallback 0.0.0), slash and URL.Path including its leading slash. Observed max-age 604800. Terraform exporter.tf uses a path-only CDN key. A hit can mask a different query for seven days. Handler errors also inherit the wrapper, so dedicated invalid paths matter even for 400/404/500 depending on effective CDN policy. Preserve deterministic path errors, use no-store on transient or query-dependent failures and surface that difference during review. The GIF pool runs outside withCaching and rejects with empty 429. Observed HTML 429s with body `Rate exceeded.` have neither validator nor Cache-Control. Their cause is unattributed.
 
 | GET shape | Handler | Inputs and source behavior |
@@ -104,6 +108,12 @@ Diff requires exact status, request, type, encoding, Cache-Control, Location, Va
 ## Observations and gaps
 
 **All 41 non-GIF cases are complete.** Each of these production observations was a cache miss without Age. The square avatar cases returned 400. All three wide avatars returned SVG and PNG. The accent SVGs have literal `fill="12ABEF"` without a leading hash. The copyright year can affect byte comparisons. The default SVG includes tab-only lines 5 and 13 from the empty tail and head template slots. Preserve those bytes despite whitespace warnings. For each game, the two frame-zero ASCII routes returned identical 182-byte boards.
+
+**Customization SVG bytes.** All eight successful customization captures match byte for byte. Outside those captures, Arena keeps the catalog's whitespace and namespace declarations when it adds color and mirroring. Go's XML encoder rewrites them. This affects 20 distinct files in the current catalog, with some files in both of the first two groups.
+
+- Go escapes tabs in text and attribute values as `&#x9;` and normalizes whitespace between attributes. Affected heads are `bonhomme`, `earmuffs`, `gamer`, `nr-rocket`, `rudolph`, `scarf`, `ski`, `snow-worm`, `tiger-king` and `turtle`. Affected tails are `bonhomme`, `flake`, `hydra`, `ice-skate`, `mlh-gene`, `nr-booster` and `present`.
+- Arena preserves the original `xmlns:xlink` binding on head `turtle` and tails `mlh-gene`, `nr-booster` and `pirate-special`. This avoids Go's generated `_xmlns` prefix.
+- Arena retains CRLF line endings in head `replit-mark` and tail `replit-notmark`. Go converts them to LF.
 
 **All eight playback slots and both errors are complete.** Loop 0 means infinite repetition. Single frames have no loop extension. Only playback metadata and wire fingerprints are retained for GIFs.
 
