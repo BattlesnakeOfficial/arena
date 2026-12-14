@@ -4,7 +4,6 @@ use color_eyre::eyre::{Context, ensure, eyre};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::{collections::HashMap, time::Duration};
 use tokio::time::{Instant, sleep, timeout_at};
-#[cfg(test)]
 use uuid::Uuid;
 
 struct Settings {
@@ -84,14 +83,14 @@ async fn run(pool: &PgPool, settings: Settings) -> cja::Result<()> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Inventory {
-    singletons: i64,
-    depleted: i64,
-    complete: i64,
-    missing_or_insufficient_seats: i64,
+pub(crate) struct Inventory {
+    pub(crate) singletons: i64,
+    pub(crate) depleted: i64,
+    pub(crate) complete: i64,
+    pub(crate) missing_or_insufficient_seats: i64,
 }
 
-async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
+pub(crate) async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
     Ok(sqlx::query_as!(
         Inventory,
         r#"
@@ -117,8 +116,11 @@ struct Prior {
     ordinal: i64,
 }
 
-async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> cja::Result<()> {
-    eprintln!("{:?}", inventory(conn).await?);
+pub(crate) fn groups<T>(rows: &[T], id: fn(&T) -> Uuid) -> impl Iterator<Item = &[T]> {
+    rows.chunk_by(move |a, b| id(a) == id(b))
+}
+
+pub(crate) async fn validate_participants(conn: &mut PgConnection) -> cja::Result<()> {
     if let Some(row) = sqlx::query!(r#"
         SELECT r.leaderboard_game_id,r.leaderboard_entry_id,min(r.placement) placement,count(*) n
         FROM leaderboard_game_results r JOIN leaderboard_games g USING (leaderboard_game_id)
@@ -131,6 +133,12 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
         return Err(eyre!("invalid participant game {} entry {} count {:?} placement {:?}",
             row.leaderboard_game_id, row.leaderboard_entry_id, row.n, row.placement));
     }
+    Ok(())
+}
+
+async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> cja::Result<()> {
+    eprintln!("{:?}", inventory(conn).await?);
+    validate_participants(conn).await?;
     let entries = sqlx::query!(r#"
         SELECT e.leaderboard_entry_id,e.season_id,e.games_played,count(r.leaderboard_game_result_id) AS "n!"
         FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)
@@ -164,7 +172,7 @@ FROM unnest($1::uuid[]) WITH ORDINALITY AS p(leaderboard_game_id,ord)
 JOIN leaderboard_game_results r USING(leaderboard_game_id)
 ORDER BY p.ord,r.leaderboard_entry_id",chunk).fetch_all(&mut *conn).await?;
         let (mut ids, mut scores, mut sequences) = (Vec::new(), Vec::new(), Vec::new());
-        for group in rows.chunk_by(|a, b| a.leaderboard_game_id == b.leaderboard_game_id) {
+        for group in groups(&rows, |r| r.leaderboard_game_id) {
             let mut inputs = Vec::with_capacity(group.len());
             for r in group {
                 let prior = priors
@@ -252,7 +260,7 @@ ORDER BY p.ord,r.leaderboard_entry_id",chunk).fetch_all(&mut *conn).await?;
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         leaderboard_ratings::{tests::*, update_ratings},
@@ -264,7 +272,7 @@ mod tests {
         state::AppState,
     };
 
-    async fn setup(pool: &PgPool) -> cja::Result<(AppState, Uuid, [Uuid; 5])> {
+    pub(crate) async fn setup(pool: &PgPool) -> cja::Result<(AppState, Uuid, [Uuid; 5])> {
         let user = create_user(pool, 3110).await?;
         let board = sqlx::query_scalar(
             "INSERT INTO leaderboards(name) VALUES ('Replay') RETURNING leaderboard_id",
