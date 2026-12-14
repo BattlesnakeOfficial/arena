@@ -1268,6 +1268,38 @@ pub struct RatingPoint {
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Include the immediate predecessor to establish the version at chart start.
+pub async fn get_entry_chart_versions(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+) -> cja::Result<Vec<(chrono::DateTime<chrono::Utc>, String)>> {
+    let rows = sqlx::query!(
+        r#"SELECT first_seen_at AS "first_seen_at!", version AS "version!" FROM (
+            (SELECT battlesnake_version_id, first_seen_at, version
+               FROM battlesnake_versions
+              WHERE battlesnake_id = $1 AND first_seen_at < $2
+              ORDER BY first_seen_at DESC, battlesnake_version_id DESC LIMIT 1)
+            UNION ALL
+            SELECT battlesnake_version_id, first_seen_at, version
+              FROM battlesnake_versions
+             WHERE battlesnake_id = $1 AND first_seen_at BETWEEN $2 AND $3
+        ) observations
+        ORDER BY first_seen_at, battlesnake_version_id"#,
+        battlesnake_id,
+        start,
+        end
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Read entry chart versions")?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.first_seen_at, row.version))
+        .collect())
+}
+
 /// Get full rating history for chart
 pub async fn get_rating_history_for_entry(
     pool: &PgPool,

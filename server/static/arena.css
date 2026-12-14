@@ -583,7 +583,12 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 .rating-chart-legend .swatch { display: inline-block; width: 16px; height: 2px; background: var(--pink); }
 .rating-chart-legend .swatch.raw { height: 1px; background: var(--muted); opacity: .55; }
 .rating-chart .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.rating-chart .version-marker line { stroke: var(--ink); stroke-width: 1px; stroke-dasharray: 6 3; vector-effect: non-scaling-stroke; }
+.rating-chart-legend .version-tick { height: 14px; border-left: 1px dashed var(--ink); }
+.rating-chart-legend .version-caption, .version-caption bdi { min-width: 0; overflow-wrap: anywhere; }
+.trajectory-tip .tip-version { white-space: normal; overflow-wrap: anywhere; }
 .trajectory-tip {
+  box-sizing: border-box; max-width: 100%;
   position: absolute; z-index: 20; pointer-events: none; white-space: nowrap;
   background: var(--card); border: 1px solid var(--hairline-dark); border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .14); padding: 8px 10px;
