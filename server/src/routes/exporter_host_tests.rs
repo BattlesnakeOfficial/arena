@@ -734,11 +734,124 @@ fn check_source(path: &std::path::Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Track the outermost test body, ignoring comments and string contents.
+/// Apostrophes are left alone for lifetimes like &'static str, so character
+/// literals containing braces or double quotes can confuse this scanner.
+fn in_test_scope(context: &str) -> bool {
+    // Keep punctuation and identifiers intact for attribute and item matching.
+    let mut code = String::new();
+    let mut chars = context.chars().peekable();
+    let mut comments = 0;
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.next_if_eq(&'*').is_some() {
+            comments += 1;
+            code.push(' ');
+        } else if comments > 0 {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                comments -= 1;
+            }
+        } else if c == '/' && chars.next_if_eq(&'/').is_some() {
+            chars.by_ref().take_while(|&ch| ch != '\n').count();
+            code.push(' ');
+        } else if c == '"' {
+            let prefix = code.trim_end_matches('#');
+            if prefix.ends_with('r') {
+                let hashes = &code[prefix.len()..];
+                while let Some(ch) = chars.next() {
+                    if ch == '"' && hashes.chars().all(|h| chars.next_if_eq(&h).is_some()) {
+                        break;
+                    }
+                }
+            } else {
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            code.push(' ');
+        } else {
+            code.push(c);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Marker {
+        None,
+        Config,
+        Test,
+        Item,
+    }
+    let mut marker = Marker::None;
+    let mut depth = 0;
+    let mut rest = code.trim_start();
+    while !rest.is_empty() {
+        if depth == 0 && rest.starts_with("#[") {
+            let attr = &rest[2..];
+            let Some((name, tail)) = attr.split_once(']') else {
+                return false;
+            };
+            let name = name.trim();
+            if name == "cfg(test)" {
+                marker = Marker::Config;
+            } else if name == "test" || name == "sqlx::test" || name.starts_with("sqlx::test(") {
+                marker = Marker::Test;
+            }
+            rest = tail.trim_start();
+            continue;
+        }
+
+        let len = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let (token, tail) = rest.split_at(if len == 0 {
+            rest.chars().next().unwrap().len_utf8()
+        } else {
+            len
+        });
+        rest = tail.trim_start();
+        if depth > 0 {
+            match token {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        marker = match (marker, token) {
+            (_, ";" | "}") => Marker::None,
+            (Marker::Item, "{") => {
+                depth = 1;
+                Marker::None
+            }
+            (Marker::Item, _) => Marker::Item,
+            (Marker::Config, "mod" | "fn") | (Marker::Test, "fn") => Marker::Item,
+            (_, "pub") => {
+                if rest.starts_with('(') {
+                    let Some((_, tail)) = rest.split_once(')') else {
+                        return false;
+                    };
+                    rest = tail.trim_start();
+                }
+                marker
+            }
+            (_, "async" | "const" | "unsafe" | "extern") => marker,
+            _ => Marker::None,
+        };
+    }
+    depth > 0
+}
+
 fn negative(prefix: &str, domain: &str) -> bool {
     let Some((context, body)) = prefix.rsplit_once("assert!(") else {
         return false;
     };
-    context.contains("#[cfg(test)]")
+    in_test_scope(context)
         && !body.trim_end_matches(';').contains(';')
         && body.split("&&").any(|part| {
             part.trim().starts_with('!') && part.contains(&format!(".contains(\"{domain}\")"))
@@ -746,15 +859,38 @@ fn negative(prefix: &str, domain: &str) -> bool {
 }
 #[test]
 fn no_legacy_links() {
+    let module = "#[cfg(test)] mod tests { fn check() {";
     assert!(negative(
-        "#[cfg(test)] assert!(\n !x.contains(\"example\"))",
+        &format!("{module} assert!(\n !x.contains(\"example\"))"),
         "example"
     ));
     assert!(!negative(
-        "#[cfg(test)] assert!(x.contains(\"example\"))",
+        &format!("{module} assert!(\n x.contains(\"example\"))"),
         "example"
     ));
     assert!(!negative("let url=\"example\";", "example"));
+
+    let assertion = r#"assert!(!x.contains("example"));"#;
+    for closed in [
+        "#[cfg(test)] mod tests { #[test] fn check() {} }",
+        r#"#[cfg(test)] mod tests { #[test] fn check() { let s = "{"; } }"#,
+    ] {
+        assert!(!negative(
+            &format!("{closed} fn prod() {{ {assertion}"),
+            "example"
+        ));
+    }
+    assert!(negative(
+        &format!("#[cfg(test)] pub(crate) mod t {{ fn check() {{ {assertion}"),
+        "example"
+    ));
+    let standalone = r#"#[sqlx::test(migrations = "../migrations")]
+async fn check(pool: PgPool) { if ready() {"#;
+    assert!(negative(&format!("{standalone} {assertion}"), "example"));
+    assert!(!negative(
+        &format!("{standalone} }} }} fn prod() {{ {assertion}"),
+        "example"
+    ));
     check_source(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap();
 }
 
@@ -847,6 +983,15 @@ async fn variants(pool: PgPool) {
         }
         assert_eq!(count(&state), start + 9);
     }
+
+    let router = app(state);
+    let (status, _, body) = get(
+        &router,
+        &format!("{path}?frames=2-3&frameDelay=0&loopDelay=65535"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(metadata(&body)["delays_cs"], serde_json::json!([0, 65535]));
 }
 
 #[sqlx::test(migrations = "../migrations")]
