@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT auto_rating_boost,last_rating_boost_at FROM battlesnakes WHERE battlesnake_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "auto_rating_boost",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_rating_boost_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "d5eac23ba588f5bbb003073acd30577690619c7a6ca44a1b187b053bbe8c5194"
+}

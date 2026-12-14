@@ -4,4 +4,5 @@
 
 pub mod design_kit;
 pub mod observability_declarations;
+pub mod rating_math;
 pub mod studio_worker;

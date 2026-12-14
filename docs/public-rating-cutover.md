@@ -1,6 +1,6 @@
 # Public rating cutover
 
-Byte owns rollout outside the hourly :20–:45 game window. Keep smoothing active through expansion and verification. Only DEV-3111 switches reads.
+Byte owns rollout outside the hourly :20–:45 game window. Keep smoothing active through expansion and verification. The single-track cutover requires a real-history backtest and Corey’s approval.
 
 ## Inventory and rehearsal
 
@@ -35,13 +35,15 @@ On December 12 there were 1,432 singletons, 519 depleted multi-seat groups and 5
 
 Before merge, rehearse the reviewed release on a seeded local or CI database meeting or exceeding all three counts with comparable group sizes and indexes. Time the entire command through commit, sample pg_locks for EXCLUSIVE duration, check disk free space and WAL growth (pg_wal_lsn_diff across the run). Post counts, timings, disk and WAL headroom and verification evidence only in PR 1 comments. Require completion within nine minutes. Otherwise profile, revise and repeat.
 
-If rehearsal approaches nine minutes, profile the replay page query first. Run `EXPLAIN (ANALYZE, BUFFERS)` on the rehearsal database with early and late cursors. Check for repeated scans and sorts across pages. The existing index on `(season_id, created_at DESC)` lacks the game UUID and only partially matches the ascending replay order.
+If rehearsal approaches nine minutes, profile the replay page query first. Run `EXPLAIN (ANALYZE, BUFFERS)` on the rehearsal database for the initial ID sort and early and late ordinal pages. Check for repeated scans and sorts across pages. The existing index on `(season_id, created_at DESC)` lacks the game UUID and only partially matches the ascending replay order.
 
 ## Expansion and replay
 
 Corey merges for normal deployment. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with writer DATABASE_URL injected at runtime. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
 
-On failure keep PR 1 and smoothing active. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay always orders by season, creation timestamp and game UUID. Overlapping games may change order from live application. History and terminals are rebuilt together.
+On failure keep PR 1 and smoothing active. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.
+
+Drain old rating writers outside the hourly game window before enabling the new writer. New games take public_apply_order after acquiring sorted entry locks, so overlapping games replay in application order. Sequence gaps are harmless. Each result stores public_tau (0.01 for legacy rows). Replay uses that input independently of current boost windows, toggles and version history. Fix forward after activation because rollback drops these inputs. History and terminals are rebuilt together.
 
 ## Expansion checks and writer verification
 

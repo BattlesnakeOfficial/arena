@@ -21,6 +21,7 @@ pub mod oauth;
 pub mod passkey;
 pub mod private_leaderboard;
 pub mod rate_limit;
+pub mod rating_boost;
 pub mod recovery;
 pub mod resume_state;
 pub mod saved_game;

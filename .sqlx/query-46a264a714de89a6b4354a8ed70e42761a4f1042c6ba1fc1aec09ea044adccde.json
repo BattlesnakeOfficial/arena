@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.leaderboard_game_id FROM leaderboard_games g WHERE EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id) ORDER BY g.season_id,g.public_apply_order NULLS FIRST,g.created_at,g.leaderboard_game_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_game_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "46a264a714de89a6b4354a8ed70e42761a4f1042c6ba1fc1aec09ea044adccde"
+}

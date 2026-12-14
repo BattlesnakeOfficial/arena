@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.leaderboard_game_id,r.leaderboard_game_result_id,r.leaderboard_entry_id,r.placement,r.public_tau\nFROM unnest($1::uuid[]) WITH ORDINALITY AS p(leaderboard_game_id,ord)\nJOIN leaderboard_game_results r USING(leaderboard_game_id)\nORDER BY p.ord,r.leaderboard_entry_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_game_result_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "placement",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "public_tau",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1fa38962ed1f29a8dd57b749b7c0df8e333bdc17bcd1e55303b0da7a0be7e07e"
+}
