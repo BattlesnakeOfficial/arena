@@ -3,9 +3,13 @@
 Run with: python3 -m unittest discover -s scripts/tests
 """
 
+import argparse
+import contextlib
 import http.server
+import io
 import importlib.util
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -115,6 +119,108 @@ class ResumeAfterThrottleTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class ExporterArt(unittest.TestCase):
+    @contextlib.contextmanager
+    def arena_capture(self):
+        script = load_script()
+        root = script.ROOT / "server/tests/fixtures/legacy_hosts"
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(temp) / "exporter"
+            shutil.copytree(root / "exporter", folder)
+            args = argparse.Namespace(expected=root, actual=Path(temp), include_gifs=False,
+                                      exporter_art=True)
+            path = folder / "manifest.json"
+            manifest = script.read(path)
+            for row in manifest["cases"]:
+                if row["id"].startswith(("avatar--", "custom--")) and row["status"] in (400, 404):
+                    headers = row["response_headers"]
+                    headers["cache-control"] = ["no-store"]
+                    del headers["etag"]
+            script.save(path, manifest)
+            yield script, args, [script.EXPORTER], folder
+
+    def test_error_cache_policy(self):
+        with self.arena_capture() as (script, args, hosts, folder):
+            script.compare(args, hosts)
+            args.exporter_art = False
+            with self.assertRaisesRegex(ValueError, "custom--bad-color.*cache-control"):
+                script.compare(args, hosts)
+            args.exporter_art = True
+            path = folder / "manifest.json"
+            manifest = script.read(path)
+            rows = script.index(manifest)
+            for case in ("avatar--bad-color", "custom--bad-color", "custom--unknown"):
+                headers = rows[case]["response_headers"]
+                for policy in ([], ["public, max-age=604800"], ["no-store", "public"]):
+                    with self.subTest(case=case, policy=policy):
+                        if policy:
+                            headers["cache-control"] = policy
+                        else:
+                            del headers["cache-control"]
+                        script.save(path, manifest)
+                        with self.assertRaisesRegex(ValueError, case + ".*cache-control"):
+                            script.compare(args, hosts)
+                headers["cache-control"] = ["no-store"]
+                headers["etag"] = ['"' + 'a' * 32 + '"']
+                script.save(path, manifest)
+                with self.assertRaisesRegex(ValueError, case + ".*etag"):
+                    script.compare(args, hosts)
+                del headers["etag"]
+            for case in ("system--unknown", "custom--head--plain"):
+                original = rows[case]["response_headers"]
+                rows[case]["response_headers"] = {**original, "cache-control": ["no-store"]}
+                script.save(path, manifest)
+                with self.assertRaisesRegex(ValueError, case + ".*cache-control"):
+                    script.compare(args, hosts)
+                rows[case]["response_headers"] = original
+
+    def test_scope_and_pixels(self):
+        from PIL import Image
+
+        with self.arena_capture() as (script, args, hosts, folder):
+            script.compare(args, hosts)
+            with self.assertRaises(ValueError):
+                script.compare(args, [script.MEDIA])
+            args.include_gifs = True
+            with self.assertRaises(ValueError):
+                script.compare(args, hosts)
+            args.include_gifs = False
+            path = folder / "manifest.json"
+            manifest = script.read(path)
+            rows = manifest["cases"]
+            row = next(r for r in rows if r["id"] == "wide--default--png")
+            rows.remove(row)
+            path.write_text(json.dumps(manifest))
+            with self.assertRaises(ValueError):
+                script.compare(args, hosts)
+            rows.append(row)
+            path.write_text(json.dumps(manifest))
+            body = folder / row["body_file"]
+            with Image.open(body) as image:
+                raster = image.convert("RGBA")
+            raster.save(body, compress_level=0)
+            with self.assertRaises(ValueError):
+                script.compare(args, hosts)
+
+            def refresh():
+                data = body.read_bytes()
+                row.update(size=len(data), sha256=script.digest(data))
+                row["response_headers"]["content-length"] = [str(len(data))]
+                path.write_text(json.dumps(manifest))
+
+            refresh()
+            script.compare(args, hosts)
+            args.exporter_art = False
+            with self.assertRaisesRegex(ValueError, "wide--default--png.*sha256"):
+                script.compare(args, hosts)
+            args.exporter_art = True
+            raster.paste("red", (0, 0, 384, 128))
+            raster.save(body)
+            refresh()
+            with self.assertRaises(ValueError):
+                script.compare(args, hosts)
 
 
 if __name__ == "__main__":
