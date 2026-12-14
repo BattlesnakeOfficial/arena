@@ -57,6 +57,9 @@ mod discord_auth_tests;
 pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
+mod exporter_host;
+#[cfg(test)]
+mod exporter_host_tests;
 pub mod game;
 pub mod github_auth;
 #[cfg(test)]
@@ -212,6 +215,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/media/customizations/{kind}/{file}",
             get(og::customization_art),
+        )
+        .route(
+            "/media/avatars/{*params}",
+            get(exporter_host::art).layer(axum::middleware::from_fn(exporter_host::head_aware)),
         )
         .route("/og/games/{file}", get(og::game_card))
         .route("/og/battlesnakes/{file}", get(og::snake_card))
@@ -773,6 +780,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     if !engine_hosts.is_empty() {
         let engine = engine_host::engine_router(app_state.clone(), cors);
         app = app.host(engine_hosts, engine);
+    }
+    let hosts = app_state.config.exporter_hosts.clone();
+    if !hosts.is_empty() {
+        app = app.host(hosts, exporter_host::exporter_router(app_state.clone()));
     }
 
     // Play hosts (default play.battlesnake.com) get redirects from old play

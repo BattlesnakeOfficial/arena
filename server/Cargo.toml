@@ -8,6 +8,10 @@ default-run = "arena"
 build = "build.rs"
 
 [dependencies]
+lazy-regex = "3"
+md5 = "0.7"
+roxmltree = "0.21"
+tower-cookies = { version = "0.11", features = ["private"] }
 tokio = { version = "1.21", features = ["full"] }
 color-eyre = "0.6.2"
 
@@ -151,7 +155,6 @@ proptest = "1"
 rand_chacha = "0.3"
 wiremock = "0.6"
 tokio-tungstenite = "0.28"
-tower-cookies = { version = "0.11", features = ["private"] }
 # DEV-1943: in-process Rust engine proxy for the snake_client contract
 # suite (the suite is the shared definition of the proxy wire contract).
 engine-proxy = { path = "../engine-proxy" }
