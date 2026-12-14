@@ -15,7 +15,7 @@ use axum::{
     routing::any,
 };
 use chrono::{DateTime, Datelike, Utc};
-use regex::Regex;
+use lazy_regex::{Lazy, Regex, lazy_regex};
 use std::{
     io::Write,
     sync::{Arc, LazyLock},
@@ -148,17 +148,17 @@ pub(super) async fn art(req: Request) -> Response {
         );
         // Legacy validators ignore the query, even for recolored art.
         let tag = format!("\"{:x}\"", md5::compute(format!("{VERSION}/{path}")));
-        res.headers_mut()
-            .insert(header::ETAG, tag.parse().expect("quoted hex"));
+        let Ok(tag) = header::HeaderValue::from_str(&tag) else {
+            return Status::INTERNAL_SERVER_ERROR.into_response();
+        };
+        res.headers_mut().insert(header::ETAG, tag);
     }
     res
 }
 // The unescaped dot before the extension is intentional in the Go grammar.
-static PARAMS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^/(?:[a-z-]{1,32}:[A-Za-z0-9#-]{0,32}/)*([0-9]{2,4})x([0-9]{2,4}).([a-z]{3,4})$")
-        .unwrap()
-});
-static COLOR: LazyLock<Regex> = LazyLock::new(|| Regex::new("^#?[A-Fa-f0-9]{6}$").unwrap());
+static PARAMS: Lazy<Regex> =
+    lazy_regex!(r"^/(?:[a-z-]{1,32}:[A-Za-z0-9#-]{0,32}/)*([0-9]{2,4})x([0-9]{2,4}).([a-z]{3,4})$");
+static COLOR: Lazy<Regex> = lazy_regex!("^#?[A-Fa-f0-9]{6}$");
 type Tile<'a> = (&'a str, &'static str);
 struct Avatar<'a> {
     w: u32,
@@ -429,7 +429,7 @@ impl RasterPool {
 }
 
 fn customization(kind: &str, name: &str, ext: &str, query: &str, now: DateTime<Utc>) -> Response {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9#-]{1,32}$").unwrap());
+    static NAME: Lazy<Regex> = lazy_regex!("^[A-Za-z0-9#-]{1,32}$");
     let kind = match kind {
         "head" => AssetKind::Head,
         "tail" => AssetKind::Tail,

@@ -8,8 +8,8 @@ default-run = "arena"
 build = "build.rs"
 
 [dependencies]
+lazy-regex = "3"
 md5 = "0.7"
-regex = "1"
 roxmltree = "0.21"
 tower-cookies = { version = "0.11", features = ["private"] }
 tokio = { version = "1.21", features = ["full"] }

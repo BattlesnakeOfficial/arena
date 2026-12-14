@@ -116,6 +116,12 @@ Diff requires exact status, request, type, encoding, Cache-Control, Location, Va
 
 **All 41 non-GIF cases are complete.** Each exporter observation was a cache miss without Age. The square avatar cases returned 400. All three wide avatars returned SVG and PNG. The accent SVGs have literal `fill="12ABEF"` without a leading hash. The copyright year can affect byte comparisons. The default SVG includes tab-only lines 5 and 13 from the empty tail and head template slots. Preserve those bytes despite whitespace warnings. For each game, the two frame-zero ASCII routes returned identical 182-byte boards.
 
+**Customization SVG bytes.** All eight successful customization captures match byte for byte. Outside those captures, Arena keeps the catalog's whitespace and namespace declarations when it adds color and mirroring. Go's XML encoder rewrites them. This affects 20 distinct files in the current catalog, with some files in both of the first two groups.
+
+- Go escapes tabs in text and attribute values as `&#x9;` and normalizes whitespace between attributes. Affected heads are `bonhomme`, `earmuffs`, `gamer`, `nr-rocket`, `rudolph`, `scarf`, `ski`, `snow-worm`, `tiger-king` and `turtle`. Affected tails are `bonhomme`, `flake`, `hydra`, `ice-skate`, `mlh-gene`, `nr-booster` and `present`.
+- Arena preserves the original `xmlns:xlink` binding on head `turtle` and tails `mlh-gene`, `nr-booster` and `pirate-special`. This avoids Go's generated `_xmlns` prefix.
+- Arena retains CRLF line endings in head `replit-mark` and tail `replit-notmark`. Go converts them to LF.
+
 **Partial GIF coverage.** Five of eight playback slots and one of two error probes are complete. The captures cover all four playback route shapes across the two games. Both animations match the preflight counts. Loop 0 means infinite repetition. Single frames have no loop extension. The manifest retains GIF hashes and playback metadata only.
 
 Each run stopped on throttling, including with 20 seconds between requests. The ten render-capable reservations covered eight primary paths and two successful native frame replacements (turn 1 unsized and turn 0 at 224×224). The two error paths were reserved separately. All twelve paths are spent. The six 429s returned `Rate exceeded.` without Cache-Control or ETag. The Go pool rejection happens outside withCaching and writes an empty 429, so these responses cannot be attributed to that pool.

@@ -131,8 +131,10 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
     let data = pixels(actual);
     let mut sum = 0;
     let mut large = 0;
-    for (a, b) in data.chunks_exact(4).zip(pixels(expected).chunks_exact(4)) {
-        let premul = |p: &[u8], i: usize| {
+    let actual_pixels = data.as_chunks::<4>().0;
+    let expected = pixels(expected);
+    for (a, b) in actual_pixels.iter().zip(expected.as_chunks::<4>().0) {
+        let premul = |p: &[u8; 4], i: usize| {
             if i == 3 {
                 u32::from(p[3])
             } else {
@@ -159,7 +161,7 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
             return;
         }
     };
-    assert!(data.chunks_exact(4).any(|p| p == accent));
+    assert!(actual_pixels.contains(&accent));
 }
 
 async fn compare_body(router: &Router, row: &Value, expected: &[u8], body: &[u8]) {
@@ -424,7 +426,7 @@ async fn parsing_and_query_variants(pool: PgPool) {
             assert_eq!(rgba[i..i + 4], [18, 171, 239, 255]);
         }
     }
-    assert!(rgba.chunks_exact(4).any(|p| p == [232, 70, 0, 255]));
+    assert!(rgba.as_chunks::<4>().0.contains(&[232, 70, 0, 255]));
     let path = "/customizations/head/viper.svg";
     let plain = get(&router, path).await;
     assert_eq!(plain.0, 200);
