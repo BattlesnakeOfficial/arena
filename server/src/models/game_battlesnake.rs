@@ -379,6 +379,155 @@ pub async fn get_game_history_for_battlesnake(
     Ok(entries)
 }
 
+/// One page of profile history restricted to games of one league — i.e.
+/// games whose `game_id` appears in `leaderboard_games` for `leaderboard_id`.
+/// Same two-arm shape and ordering as `get_game_history_for_battlesnake`;
+/// each arm is additionally filtered by a correlated `EXISTS` probing
+/// `leaderboard_games`' unique `game_id` index, so the walk stays
+/// index-backed. The ladder arm also prunes on `le.leaderboard_id` — under
+/// the write-path invariant (a ladder game's league equals its entry
+/// participants' league) that only removes rows the `EXISTS` would reject,
+/// and it stops the arm from walking the snake's foreign-league entries.
+pub async fn get_game_history_for_battlesnake_in_leaderboard(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    leaderboard_id: Uuid,
+    limit: i64,
+    offset: i64,
+) -> cja::Result<Vec<GameHistoryEntry>> {
+    let rows = sqlx::query!(
+        r#"
+        WITH linked AS (
+            (SELECT gb.game_battlesnake_id, gb.game_id, gb.placement,
+                    gb.created_at AS linked_at
+             FROM game_battlesnakes gb
+             WHERE gb.battlesnake_id = $1
+               AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                           WHERE lg.game_id = gb.game_id
+                             AND lg.leaderboard_id = $2)
+             ORDER BY gb.created_at DESC, gb.game_battlesnake_id DESC
+             LIMIT $3)
+            UNION ALL
+            SELECT lb.game_battlesnake_id, lb.game_id, lb.placement, lb.linked_at
+            FROM leaderboard_entries le
+            CROSS JOIN LATERAL (
+                SELECT gb.game_battlesnake_id, gb.game_id, gb.placement,
+                       gb.created_at AS linked_at
+                FROM game_battlesnakes gb
+                WHERE gb.leaderboard_entry_id = le.leaderboard_entry_id
+                  AND gb.battlesnake_id IS NULL
+                  AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                              WHERE lg.game_id = gb.game_id
+                                AND lg.leaderboard_id = $2)
+                ORDER BY gb.created_at DESC, gb.game_battlesnake_id DESC
+                LIMIT $3
+            ) lb
+            WHERE le.battlesnake_id = $1
+              AND le.leaderboard_id = $2
+        ), page AS (
+            SELECT * FROM linked
+            ORDER BY linked_at DESC, game_battlesnake_id DESC
+            LIMIT $4 OFFSET $5
+        )
+        SELECT g.game_id, g.board_size, g.game_type, g.status, p.placement,
+               (SELECT COUNT(*) FROM game_battlesnakes gb2
+                WHERE gb2.game_id = p.game_id) AS "snake_count!",
+               winner.name AS "winner_name?", g.created_at
+        FROM page p
+        JOIN games g ON g.game_id = p.game_id
+        LEFT JOIN LATERAL (
+            -- A shared first place is a draw: no winner.
+            SELECT MIN(b.name) AS name
+            FROM game_battlesnakes gb_winner
+            LEFT JOIN leaderboard_entries le_winner
+              ON le_winner.leaderboard_entry_id = gb_winner.leaderboard_entry_id
+            JOIN battlesnakes b
+              ON b.battlesnake_id = COALESCE(gb_winner.battlesnake_id,
+                                            le_winner.battlesnake_id)
+            WHERE gb_winner.game_id = p.game_id AND gb_winner.placement = 1
+            HAVING COUNT(*) = 1
+        ) winner ON TRUE
+        ORDER BY p.linked_at DESC, p.game_battlesnake_id DESC
+        "#,
+        battlesnake_id,
+        leaderboard_id,
+        offset + limit,
+        limit,
+        offset
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch filtered game history for battlesnake")?;
+
+    let entries = rows
+        .into_iter()
+        .map(|row| {
+            let board_size = GameBoardSize::from_str(&row.board_size)
+                .wrap_err_with(|| format!("Invalid board size: {}", row.board_size))?;
+            let game_type = GameType::from_str(&row.game_type)
+                .wrap_err_with(|| format!("Invalid game type: {}", row.game_type))?;
+            let status = GameStatus::from_str(&row.status)
+                .wrap_err_with(|| format!("Invalid game status: {}", row.status))?;
+
+            Ok(GameHistoryEntry {
+                game_id: row.game_id,
+                board_size,
+                game_type,
+                status,
+                placement: row.placement,
+                snake_count: row.snake_count,
+                winner_name: row.winner_name,
+                created_at: row.created_at,
+            })
+        })
+        .collect::<cja::Result<Vec<_>>>()?;
+
+    Ok(entries)
+}
+
+/// Count of profile-history rows in one league (both arms, no paging) —
+/// the filtered twin of `GameHistoryStats.total_games`, for the pager.
+/// Never joins `games` (per-row probes of the ~1 GB, ~99%-legacy `games`
+/// table are the known 15 s `statement_timeout` trap); the ladder arm
+/// prunes on `le.leaderboard_id` so the walk stays inside one league's
+/// entries.
+pub async fn count_game_history_for_battlesnake_in_leaderboard(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    leaderboard_id: Uuid,
+) -> cja::Result<i64> {
+    let total = sqlx::query_scalar!(
+        r#"
+        WITH linked AS (
+            SELECT gb.game_battlesnake_id
+            FROM game_battlesnakes gb
+            WHERE gb.battlesnake_id = $1
+              AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                          WHERE lg.game_id = gb.game_id
+                            AND lg.leaderboard_id = $2)
+            UNION ALL
+            SELECT gb.game_battlesnake_id
+            FROM leaderboard_entries le
+            JOIN game_battlesnakes gb
+              ON gb.leaderboard_entry_id = le.leaderboard_entry_id
+             AND gb.battlesnake_id IS NULL
+            WHERE le.battlesnake_id = $1
+              AND le.leaderboard_id = $2
+              AND EXISTS (SELECT 1 FROM leaderboard_games lg
+                          WHERE lg.game_id = gb.game_id
+                            AND lg.leaderboard_id = $2)
+        )
+        SELECT COUNT(*) AS "total!" FROM linked
+        "#,
+        battlesnake_id,
+        leaderboard_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count filtered game history for battlesnake")?;
+    Ok(total)
+}
+
 #[derive(Debug)]
 pub struct GameHistoryStats {
     pub total_games: i64,
@@ -828,6 +977,98 @@ mod tests {
             tied_first.iter().map(|row| row.game_id).collect();
         assert_eq!(first_ids.len(), 50);
         assert!(!first_ids.contains(&tied_last[0].game_id));
+        Ok(())
+    }
+
+    /// `?leaderboard=` filtering (DEV-3074): only games linked to that league
+    /// via `leaderboard_games` appear — through both arms (direct-participant
+    /// and entry-linked), entry-linked games of an unlinked league stay out
+    /// (the `EXISTS` is load-bearing), and the unfiltered walk is untouched.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn filtered_history_returns_only_that_leagues_games(pool: PgPool) -> cja::Result<()> {
+        let user_id: Uuid = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (username) VALUES ('profile-filter') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let snake = test_snake(&pool, user_id, "Filter Me").await?;
+        let entry_a = test_entry(&pool, snake, 0).await?;
+        let entry_b = test_entry(&pool, snake, 1).await?;
+        let league_sql = "SELECT leaderboard_id FROM leaderboard_entries
+                          WHERE leaderboard_entry_id = $1";
+        let league_a: Uuid = sqlx::query_scalar(league_sql)
+            .bind(entry_a)
+            .fetch_one(&pool)
+            .await?;
+        let league_b: Uuid = sqlx::query_scalar(league_sql)
+            .bind(entry_b)
+            .fetch_one(&pool)
+            .await?;
+
+        let ladder_a1 = test_game(&pool, "Standard", "finished", 30).await?;
+        let ladder_a2 = test_game(&pool, "Standard", "finished", 29).await?;
+        let ladder_a3 = test_game(&pool, "Standard", "finished", 28).await?;
+        let ladder_b1 = test_game(&pool, "Standard", "finished", 27).await?;
+        let ladder_b2 = test_game(&pool, "Standard", "finished", 26).await?;
+        let direct1 = test_game(&pool, "Standard", "finished", 25).await?;
+        let direct2 = test_game(&pool, "Standard", "finished", 24).await?;
+        test_link(&pool, ladder_a1, None, Some(entry_a), Some(2)).await?;
+        test_link(&pool, ladder_a2, None, Some(entry_a), Some(2)).await?;
+        test_link(&pool, ladder_a3, None, Some(entry_a), Some(2)).await?;
+        test_link(&pool, ladder_b1, None, Some(entry_b), Some(2)).await?;
+        test_link(&pool, ladder_b2, None, Some(entry_b), Some(2)).await?;
+        test_link(&pool, direct1, Some(snake), None, Some(1)).await?;
+        test_link(&pool, direct2, Some(snake), None, Some(1)).await?;
+        for game_id in [ladder_a1, ladder_a2, ladder_a3, direct1] {
+            sqlx::query(
+                "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+                 VALUES ($1, $2,
+                         (SELECT season_id FROM leaderboard_seasons
+                          WHERE leaderboard_id = $1))",
+            )
+            .bind(league_a)
+            .bind(game_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        let filtered =
+            get_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a, 50, 0).await?;
+        // Recency order (newest first), matching the unfiltered query's
+        // ordering: `direct1` is 25 minutes old, `a1` is 30.
+        assert_eq!(
+            filtered.iter().map(|row| row.game_id).collect::<Vec<_>>(),
+            vec![direct1, ladder_a3, ladder_a2, ladder_a1]
+        );
+        assert_eq!(
+            count_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a).await?,
+            4
+        );
+        // `ladder_b1`/`ladder_b2` are entry-linked via league B but not in
+        // `leaderboard_games` — this pins that the ladder arm's `EXISTS` is
+        // load-bearing, not just the league predicate.
+        assert!(
+            get_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_b, 50, 0)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            count_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_b).await?,
+            0
+        );
+        // Unfiltered behavior is untouched.
+        assert_eq!(
+            get_game_history_for_battlesnake(&pool, snake, 50, 0)
+                .await?
+                .len(),
+            7
+        );
+        let page2 =
+            get_game_history_for_battlesnake_in_leaderboard(&pool, snake, league_a, 2, 1).await?;
+        assert_eq!(
+            page2.iter().map(|row| row.game_id).collect::<Vec<_>>(),
+            vec![ladder_a3, ladder_a2]
+        );
         Ok(())
     }
 }
