@@ -829,7 +829,7 @@ fn leaderboards_section() -> Markup {
       "owner_name": "sergii",
       "deleted": false,
       "display_score": 1000.0,
-      "smoothed_score": 1001.0,
+      "public_score": 1001.0,
       "games_played": 120,
       "first_place_finishes": 40,
       "non_first_finishes": 80,
@@ -933,11 +933,10 @@ fn leaderboards_section() -> Markup {
                     p {
                         "One entry's rating trajectory: the same data the entry
                          page's rating chart plots, one point per rated game,
-                         oldest first. " code { "display_score" } " is the raw
-                         live rating matchmaking uses; " code { "smoothed_score" }
-                        " is the trailing " code { "smoothed_window_days" }
-                        "-day average the public ranking uses, so the newest
-                         point matches the entry's " code { "rankings[].smoothed_score" }
+                         in rating application order. " code { "display_score" } " is the raw
+                         live rating matchmaking uses; " code { "public_score" }
+                        " is μ−3σ on the public track after each game, so the newest
+                         point matches the entry's " code { "rankings[].public_score" }
                         " for the same season. " code { "points" } " is capped
                          at the entry page chart's most recent games and is an
                          empty array for an entry with no rated games."
@@ -951,12 +950,11 @@ fn leaderboards_section() -> Markup {
   "leaderboard_id": "3c8d1e2f-0000-4a2b-8b9c-1e2f3a4b5c6d",
   "season_id": "a1b2c3d4-0000-4a2b-8b9c-1e2f3a4b5c6d",
   "battlesnake_id": "9b2f6c1e-0000-4a2b-8b9c-1e2f3a4b5c6d",
-  "smoothed_window_days": 7,
   "points": [
     {
       "game_created_at": "2026-12-09T14:05:00Z",
       "display_score": 997.1,
-      "smoothed_score": 998.4
+      "public_score": 998.4
     },
     { "…": "…" }
   ]

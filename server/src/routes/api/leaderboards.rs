@@ -13,7 +13,7 @@ use crate::{
     models::api_token::Permission,
     models::{
         battlesnake,
-        leaderboard::{self, MIN_GAMES_FOR_RANKING, SMOOTHED_SCORE_WINDOW_DAYS},
+        leaderboard::{self, MIN_GAMES_FOR_RANKING},
         leaderboard_registration,
         leaderboard_season::{self, SeasonLookup},
         private_leaderboard,
@@ -49,11 +49,10 @@ pub struct RankingEntry {
     /// row and its rank stay (ended-season standings only).
     pub deleted: bool,
     /// Live Weng-Lin display score (μ−3σ) — the matchmaking input. Kept by
-    /// API contract; the ranking score is `smoothed_score`.
+    /// API contract; the ranking score is `public_score`.
     pub display_score: f64,
-    /// The public ranking score the response ranks by (rank field and
-    /// array order).
-    pub smoothed_score: f64,
+    /// Ranking score, μ−3σ on the τ=0.01 public track.
+    pub public_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
     pub non_first_finishes: i32,
@@ -116,11 +115,8 @@ pub struct EntryRatingPoint {
     /// Raw live Weng-Lin display score (μ−3σ) right after this game —
     /// `RatingPoint.display_score_after`, the matchmaking input.
     pub display_score: f64,
-    /// The public ranking score as of this game —
-    /// `RatingPoint.smoothed_score_after`, the trailing
-    /// `SMOOTHED_SCORE_WINDOW_DAYS` average. The newest point equals
-    /// `rankings[].smoothed_score`.
-    pub smoothed_score: f64,
+    /// Public μ−3σ after this game. The latest matches rankings[].public_score.
+    pub public_score: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,9 +124,7 @@ pub struct EntryRatingsResponse {
     pub leaderboard_id: Uuid,
     pub season_id: Uuid,
     pub battlesnake_id: Uuid,
-    /// `leaderboard::SMOOTHED_SCORE_WINDOW_DAYS`, interpolated.
-    pub smoothed_window_days: i32,
-    /// Oldest to newest — the same order as the entry page chart.
+    /// Rating application order — the same order as the entry page chart.
     pub points: Vec<EntryRatingPoint>,
 }
 
@@ -284,7 +278,7 @@ pub async fn get_rankings(
                     owner_name: e.owner_name,
                     deleted: e.deleted,
                     display_score: e.display_score,
-                    smoothed_score: e.smoothed_score,
+                    public_score: e.public_score,
                     games_played: e.games_played,
                     first_place_finishes: e.first_place_finishes,
                     non_first_finishes: e.non_first_finishes,
@@ -583,7 +577,7 @@ pub async fn get_entry_ratings(
         .map(|p| EntryRatingPoint {
             game_created_at: p.game_created_at,
             display_score: p.display_score_after,
-            smoothed_score: p.smoothed_score_after,
+            public_score: p.public_score_after,
         })
         .collect();
 
@@ -591,7 +585,6 @@ pub async fn get_entry_ratings(
         leaderboard_id: lb.leaderboard_id,
         season_id,
         battlesnake_id,
-        smoothed_window_days: SMOOTHED_SCORE_WINDOW_DAYS,
         points,
     }))
 }
@@ -762,11 +755,11 @@ mod scoped_token_tests {
         assert_eq!(status, StatusCode::CREATED);
     }
 
-    /// The rankings API ranks by the smoothed score (DEV-3020): order, rank
-    /// fields, and the per-algorithm `scores` map follow `smoothed_score`,
+    /// The rankings API ranks by the public score: order, rank
+    /// fields, and the per-algorithm `scores` map follow `public_score`,
     /// while `display_score` keeps carrying the raw live value.
     #[sqlx::test(migrations = "../migrations")]
-    async fn rankings_rank_by_smoothed_score(db: PgPool) {
+    async fn rankings_rank_by_public_score(db: PgPool) {
         use crate::models::leaderboard;
         use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
 
@@ -777,28 +770,28 @@ mod scoped_token_tests {
         let app = api_app(&state);
 
         let leaderboard_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboards (name) VALUES ('smoothed-api') RETURNING leaderboard_id",
+            "INSERT INTO leaderboards (name) VALUES ('public-api') RETURNING leaderboard_id",
         )
         .fetch_one(&db)
         .await
         .unwrap();
         let user = create_user(&db, 30202, false).await;
-        // A: raw 50 but smoothed 30; B: raw 40 but smoothed 35 — the ranked
-        // order must follow smoothed (B first), not raw (A first).
-        let a = make_snake(&db, user, "smoothed-api-a").await;
-        let b = make_snake(&db, user, "smoothed-api-b").await;
-        for (snake, display, smoothed) in [(a, 50.0_f64, 30.0_f64), (b, 40.0_f64, 35.0_f64)] {
+        // A: raw 50 but public 30; B: raw 40 but public 35 — the ranked
+        // order must follow public (B first), not raw (A first).
+        let a = make_snake(&db, user, "public-api-a").await;
+        let b = make_snake(&db, user, "public-api-b").await;
+        for (snake, display, public) in [(a, 50.0_f64, 30.0_f64), (b, 40.0_f64, 35.0_f64)] {
             let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
                 .await
                 .unwrap()
                 .expect("live snake joins");
             sqlx::query(
-                "UPDATE leaderboard_entries SET games_played = 10, display_score = $2, smoothed_score = $3
+                "UPDATE leaderboard_entries SET games_played = 10, display_score = $2, public_sigma = 0, public_mu = $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry.leaderboard_entry_id)
             .bind(display)
-            .bind(smoothed)
+            .bind(public)
             .execute(&db)
             .await
             .unwrap();
@@ -816,21 +809,25 @@ mod scoped_token_tests {
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         let ranked = json["ranked"].as_array().unwrap();
         assert_eq!(ranked.len(), 2);
-        // Order and rank fields follow smoothed_score: B (35) above A (30).
-        assert_eq!(ranked[0]["snake_name"], "smoothed-api-b");
+        // Order and rank fields follow public_score: B (35) above A (30).
+        assert_eq!(ranked[0]["snake_name"], "public-api-b");
         assert_eq!(ranked[0]["rank"], 1);
-        assert_eq!(ranked[1]["snake_name"], "smoothed-api-a");
+        assert_eq!(ranked[1]["snake_name"], "public-api-a");
         assert_eq!(ranked[1]["rank"], 2);
-        // Both numbers are present: smoothed is the ranking score, display
+        // Both numbers are present: public is the ranking score, display
         // keeps the raw live value.
-        assert_eq!(ranked[0]["smoothed_score"], 35.0);
+        assert_eq!(ranked[0]["public_score"], 35.0);
         assert_eq!(ranked[0]["display_score"], 40.0);
-        assert_eq!(ranked[1]["smoothed_score"], 30.0);
+        assert_eq!(ranked[1]["public_score"], 30.0);
         assert_eq!(ranked[1]["display_score"], 50.0);
-        // The per-algorithm scores map carries the smoothed score (it comes
-        // from WengLinScoring::get_scores, now smoothed).
+        // The per-algorithm scores map carries the public score (it comes
+        // from WengLinScoring::get_scores, now public).
         assert_eq!(ranked[0]["scores"]["weng_lin"], 35.0);
         assert_eq!(ranked[1]["scores"]["weng_lin"], 30.0);
+        for row in ranked {
+            assert_eq!(row["public_score"], row["scores"]["weng_lin"]);
+            assert!(row.get("smoothed_score").is_none());
+        }
     }
 }
 
@@ -840,7 +837,7 @@ mod entry_ratings_tests {
         CreateBattlesnake, DeleteBattlesnakeOutcome, Visibility, create_battlesnake,
         delete_battlesnake,
     };
-    use crate::models::leaderboard::{self, SMOOTHED_SCORE_WINDOW_DAYS};
+    use crate::models::leaderboard;
     use crate::routes::test_support::{api_app, create_user, send_api};
     use crate::state::AppState;
     use axum::http::StatusCode;
@@ -875,9 +872,6 @@ mod entry_ratings_tests {
 
     /// One finished game + linked result for `entry_id` at `created_at` with
     /// display score `mu` (sigma 0) — the seeding shape used by the entry-page
-    /// chart tests in routes/leaderboard.rs. `created_at` is set on the result
-    /// row too (as entry_page_charts_smoothed_score_beside_live_rating does):
-    /// the smoothed window keys on lgr.created_at.
     async fn seed_game_result(
         db: &PgPool,
         leaderboard_id: Uuid,
@@ -908,8 +902,8 @@ mod entry_ratings_tests {
             "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
                   mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                  created_at)
-             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)",
+                  created_at, public_sequence, public_score_after)
+             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)",
         )
         .bind(leaderboard_game_id)
         .bind(entry_id)
@@ -921,7 +915,7 @@ mod entry_ratings_tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn entry_ratings_returns_trajectory_oldest_first(db: PgPool) {
+    async fn entry_ratings_returns_trajectory_in_application_order(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
         let leaderboard_id: Uuid = sqlx::query_scalar(
@@ -937,10 +931,9 @@ mod entry_ratings_tests {
             .unwrap()
             .expect("live snake joins");
         let season_id = season_id_of(&db, entry.leaderboard_entry_id).await;
-        // Day 0, day 3, day 10: the day-10 window (7 days back) drops day 0.
         for (created_at, mu) in [
             ("2026-12-01 00:00:00+00", 10.0),
-            ("2026-12-04 00:00:00+00", 20.0),
+            ("2026-12-12 00:00:00+00", 20.0),
             ("2026-12-11 00:00:00+00", 30.0),
         ] {
             seed_game_result(
@@ -970,22 +963,18 @@ mod entry_ratings_tests {
         );
         assert_eq!(json["season_id"].as_str().unwrap(), season_id.to_string());
         assert_eq!(json["battlesnake_id"].as_str().unwrap(), snake.to_string());
-        assert_eq!(json["smoothed_window_days"], SMOOTHED_SCORE_WINDOW_DAYS);
+        assert!(json.get("smoothed_window_days").is_none());
         let points = json["points"].as_array().unwrap();
         assert_eq!(points.len(), 3);
-        // Oldest to newest, RFC 3339 UTC: display_score is the raw live
-        // score, smoothed_score the trailing 7-day average (Dec 4 averages
-        // {10, 20}; Dec 11's window drops Dec 1).
         let expected = [
-            ("2026-12-01T00:00:00Z", 10.0, 10.0),
-            ("2026-12-04T00:00:00Z", 20.0, 15.0),
-            ("2026-12-11T00:00:00Z", 30.0, 25.0),
+            ("2026-12-01T00:00:00Z", 10.0, 9.0),
+            ("2026-12-12T00:00:00Z", 20.0, 19.0),
+            ("2026-12-11T00:00:00Z", 30.0, 29.0),
         ];
-        for (point, (game_created_at, display_score, smoothed_score)) in points.iter().zip(expected)
-        {
+        for (point, (game_created_at, display_score, public_score)) in points.iter().zip(expected) {
             assert_eq!(point["game_created_at"].as_str().unwrap(), game_created_at);
             assert_eq!(point["display_score"], display_score);
-            assert_eq!(point["smoothed_score"], smoothed_score);
+            assert_eq!(point["public_score"], public_score);
         }
     }
 

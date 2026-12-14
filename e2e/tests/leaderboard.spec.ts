@@ -554,8 +554,8 @@ test.describe('Country flags', () => {
           [user.user_id, name],
         );
         await query(
-          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-           VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, $3)`,
+          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+           VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, $3, 0, $3)`,
           [board.leaderboard_id, snake.battlesnake_id, score],
         );
         await registerFixtureEntries();
@@ -632,8 +632,8 @@ test.describe('League seasons', () => {
         [`Winter Snake ${stamp}`, winter.season_id, 25],
       ] as const) {
         await query(
-          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-           VALUES ($1, $2, $3, 10, $4)`,
+          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+           VALUES ($1, $2, $3, 10, $4, 0, $4)`,
           [leaderboardId, season, snakes[name], score],
         );
       }
@@ -672,9 +672,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
   // snake (visibility defaults to 'public' and a public seed snake
   // strict-mode-breaks other specs' locators), raw entry,
   // registerFixtureEntries(), then 3 games mirroring the server test —
-  // mu 25/26/27, sigma 0, created_at on BOTH leaderboard_games and
-  // leaderboard_game_results so the 7-day smoothing window doesn't tie
-  // every row together.
+  // Store public snapshots in application order alongside the live scores.
   async function seedTrajectoryEntry(extra: [string, number][] = []) {
     const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const [board] = await query<{ leaderboard_id: string }>(
@@ -690,8 +688,8 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       [user.user_id, `Trajectory Snake ${stamp}`],
     );
     const [entry] = await query<{ leaderboard_entry_id: string }>(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 25)
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 27, 0, 26)
        RETURNING leaderboard_entry_id`,
       [board.leaderboard_id, snake.battlesnake_id],
     );
@@ -717,8 +715,10 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at)
-         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz)`,
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at, public_sequence, public_score_after)
+         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz,
+                 (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2),
+                 $3::float8 - 1.0)`,
         [lbGame.leaderboard_game_id, entry.leaderboard_entry_id, mu, created_at],
       );
     }
@@ -759,7 +759,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       await page.mouse.move(box!.x + box!.width * 0.9, box!.y + box!.height / 2);
       await expect(tip).toBeVisible();
       await expect(tip).toContainText('Dec 9, 9:05 AM'); // 14:05 UTC → 9:05 AM ET
-      await expect(tip).toContainText('7-day average 26.00');
+      await expect(tip).toContainText('Public rating 26.00');
       await expect(tip).toContainText('Live rating 27.00');
       await expect(crosshair).toHaveAttribute('x1', '600');
       await expect(crosshair).toHaveAttribute('x2', '600');

@@ -1322,7 +1322,7 @@ fn home_ladder_grid(
                                             }
                                         }
                                     }
-                                    td class="r rating" { (format!("{:.1}", entry.smoothed_score)) }
+                                    td class="r rating" { (format!("{:.1}", entry.public_score)) }
                                 }
                             }
                         }
@@ -1948,7 +1948,7 @@ mod home_tombstone_tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50, smoothed_score = 50
+            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50, public_sigma = 0, public_mu = 50
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)

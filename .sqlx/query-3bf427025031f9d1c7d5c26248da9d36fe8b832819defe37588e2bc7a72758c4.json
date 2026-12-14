@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) + 1 as \"rank!\"\n         FROM leaderboard_entries le\n         JOIN leaderboard_seasons s ON s.season_id = le.season_id\n         JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id\n         WHERE s.season_id = $1\n           AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)\n                OR lr.disabled_at IS NULL)\n           AND le.games_played >= $2\n           AND le.public_score > $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rank!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3bf427025031f9d1c7d5c26248da9d36fe8b832819defe37588e2bc7a72758c4"
+}

@@ -247,7 +247,7 @@ async fn render_user_profile(
                                                     }
                                                 }
                                                 dd {
-                                                    @if let Some(score) = entry.smoothed_score {
+                                                    @if let Some(score) = entry.public_score {
                                                         (format!("{score:.1}"))
                                                     } @else {
                                                         "—"

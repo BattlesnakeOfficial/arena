@@ -337,8 +337,9 @@ test.describe('Create Game', () => {
 
     // Should see both snakes in results
     await expect(authenticatedPage).toHaveURL(/\/games\/[0-9a-f-]+$/);
-    await expect(authenticatedPage.getByText(publicSnakeName)).toBeVisible();
-    await expect(authenticatedPage.getByText(ownSnakeName)).toBeVisible();
+    const results = authenticatedPage.locator('#game-results-region');
+    await expect(results.getByRole('link', { name: publicSnakeName, exact: true })).toBeVisible();
+    await expect(results.getByRole('link', { name: ownSnakeName, exact: true })).toBeVisible();
   });
 
   test('browses, searches, pages, clears, and adds public opponents in one flow', async ({ authenticatedPage }) => {

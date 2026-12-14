@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n            r.battlesnake_id,\n            r.leaderboard_registration_id,\n            r.disabled_at,\n            r.disabled_reason,\n            le.leaderboard_entry_id AS \"leaderboard_entry_id?\",\n            COALESCE(le.smoothed_score, 0.0) AS \"smoothed_score!\",\n            COALESCE(le.games_played, 0) AS \"games_played!\"\n         FROM leaderboard_registrations r\n         JOIN battlesnakes b ON b.battlesnake_id = r.battlesnake_id\n         LEFT JOIN leaderboard_seasons s\n           ON s.leaderboard_id = r.leaderboard_id\n          AND s.starts_at <= clock_timestamp()\n          AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)\n         LEFT JOIN leaderboard_entries le\n           ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id\n         WHERE r.leaderboard_id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL\n         ORDER BY le.smoothed_score DESC NULLS LAST",
+  "query": "SELECT\n            r.battlesnake_id,\n            r.leaderboard_registration_id,\n            r.disabled_at,\n            r.disabled_reason,\n            le.leaderboard_entry_id AS \"leaderboard_entry_id?\",\n            COALESCE(le.public_score, 0.0) AS \"public_score!\",\n            COALESCE(le.games_played, 0) AS \"games_played!\"\n         FROM leaderboard_registrations r\n         JOIN battlesnakes b ON b.battlesnake_id = r.battlesnake_id\n         LEFT JOIN leaderboard_seasons s\n           ON s.leaderboard_id = r.leaderboard_id\n          AND s.starts_at <= clock_timestamp()\n          AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)\n         LEFT JOIN leaderboard_entries le\n           ON le.season_id = s.season_id AND le.battlesnake_id = r.battlesnake_id\n         WHERE r.leaderboard_id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL\n         ORDER BY le.public_score DESC NULLS LAST",
   "describe": {
     "columns": [
       {
@@ -60,7 +60,7 @@
       },
       {
         "ordinal": 5,
-        "name": "smoothed_score!",
+        "name": "public_score!",
         "type_info": "Float8",
         "origin": "Expression"
       },
@@ -87,5 +87,5 @@
       null
     ]
   },
-  "hash": "a0740eb975bf306d5c02b32fe583d533374b4633a19f2145af3aedb2abfa856d"
+  "hash": "cd1dd2af1c90b1242ec985bfeef648ed240b48378c439c48372a8788e6957bca"
 }
