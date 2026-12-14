@@ -966,6 +966,8 @@ pub struct PublicBattlesnakeListItem {
     pub battlesnake_id: Uuid,
     pub name: String,
     pub color: String,
+    pub head: String,
+    pub tail: String,
     pub owner_login: String,
     pub owner_name: String,
     pub retired_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1025,6 +1027,8 @@ pub async fn get_public_battlesnakes_paginated(
             b.battlesnake_id,
             b.name,
             b.color,
+            b.head,
+            b.tail,
             b.retired_at,
             u.username AS owner_login,
             COALESCE(NULLIF(u.display_name, ''), u.username) AS "owner_name!"
