@@ -493,7 +493,7 @@ mod tests {
     }
 
     /// The seat for a public snake id, wherever it sits in the array.
-    fn seat<'a>(snakes: &'a serde_json::Value, id: Uuid) -> &'a serde_json::Value {
+    fn seat(snakes: &serde_json::Value, id: Uuid) -> &serde_json::Value {
         let wanted = id.to_string();
         snakes
             .as_array()
