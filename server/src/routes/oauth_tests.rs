@@ -3769,6 +3769,41 @@ async fn native_authorization_limits(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../migrations")]
+async fn native_verifier_length_limits(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    for (length, expected) in [
+        (42, StatusCode::BAD_REQUEST),
+        (43, StatusCode::OK),
+        (128, StatusCode::OK),
+        (129, StatusCode::BAD_REQUEST),
+    ] {
+        // Match the challenge even outside the allowed range to isolate the length check.
+        let verifier = "a".repeat(length);
+        let challenge = oauth::pkce_s256(&verifier);
+        let location = native_decision(&fx, "profile.read", &challenge).await;
+        let code = query_param(&location, "code").unwrap();
+        let (status, json, _) = fx
+            .post_token(
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("redirect_uri", NATIVE),
+                    ("code_verifier", &verifier),
+                    ("client_id", &fx.client.public_client_id),
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(status, expected, "verifier length {length}");
+        if expected == StatusCode::OK {
+            assert!(json["access_token"].is_string());
+        } else {
+            assert_eq!(json["error"], "invalid_grant");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
 async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -3977,6 +4012,22 @@ async fn public_admin_lifecycle(pool: PgPool) {
     fx.cookie = signed_session_cookie(&fx.state, create_user_session(&pool, 9922010, true).await);
     let (_, cookie) = fx.cookie_header();
     let list = "/admin/oauth-clients";
+    let (status, _, page, _) = fx.get_authorize(list).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, create) = page
+        .split_once(r#"action="/admin/oauth-clients""#)
+        .expect("create form");
+    let (create, _) = create.split_once("</form>").unwrap();
+    let (_, kind) = create
+        .split_once(r#"<select id="oc-kind" name="kind">"#)
+        .expect("client kind selector");
+    let (kind, _) = kind.split_once("</select>").unwrap();
+    assert!(kind.contains(r#"<option value="standard" selected>"#));
+    assert!(kind.contains(r#"<option value="public">"#));
+    assert!(create.contains(&format!(
+        "Public clients require only <code>{NATIVE}</code>"
+    )));
+
     let before = oauth::list_clients(&pool).await.unwrap().len();
     for (uris, valid) in [
         ("http://localhost/cb".to_owned(), false),
