@@ -922,7 +922,9 @@ mod tests {
         let ranked = ranking_entry(Uuid::nil(), "two", "Two", 2).score;
         let ranked = render_profile_rating(Some(&ranked)).into_string();
         assert!(ranked.contains("<strong>30.0</strong> across 2 leaderboards"));
-        assert!(ranked.contains("Average per leaderboard played: 15.0."));
+        assert!(ranked.contains("The sum of this player's grades across every board they're ranked on. Each board is graded on a curve."));
+        assert!(ranked.contains(r#"<div class="board-breakdown">&lt;Board&gt; 15.0 · &lt;Board&gt; 15.0 · Empty Unranked</div>"#));
+        assert!(!ranked.contains("Average per leaderboard"));
     }
 
     fn test_user(display_name: Option<&str>) -> User {
