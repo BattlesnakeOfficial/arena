@@ -171,7 +171,73 @@ async fn guide_curves_and_leader(pool: PgPool) {
     assert_eq!(bar.matches("<rect").count(), 2);
     assert_eq!(bar.matches("Unranked").count(), 2);
     let (_, rankings) = get(&pool, "/rankings").await;
-    assert!(rankings.contains(r#"class="total">210.9</span>"#));
+    let row = rankings
+        .split_once("<tbody>")
+        .unwrap()
+        .1
+        .split_once("</tr>")
+        .unwrap()
+        .0;
+    let href = row
+        .split_once(r#"class="name" href=""#)
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    assert!(href.starts_with("/users/curve-4/"));
+    assert!(html.contains(&format!(r#"class="grade-leader">#1 <a href="{href}""#)));
+    let displayed = row
+        .split_once(r#"class="total">"#)
+        .unwrap()
+        .1
+        .split_once("</span>")
+        .unwrap()
+        .0;
+    assert_eq!(displayed, "210.9");
+    let legend = html
+        .split_once("class=\"grade-bar\"")
+        .unwrap()
+        .1
+        .split_once("</svg>")
+        .unwrap()
+        .1;
+    assert!(legend.contains(&format!("<strong>{displayed}</strong>")));
+
+    let (grades,total): (Vec<f64>,f64) = sqlx::query_as(
+        "SELECT best_scores,total_score FROM global_player_scores(10) JOIN users USING(user_id) WHERE username='curve-4'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(grades.len(), 2);
+    assert_ne!(grades[0], grades[1]);
+    let width: f64 = bar
+        .split_once(r#"viewBox="0 0 "#)
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((width - total).abs() < 1e-9);
+    let mut end = 0.0_f64;
+    for (rect, grade) in bar.split("<rect ").skip(1).zip(grades) {
+        let attr = |name: &str| {
+            rect.split_once(name)
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+                .parse::<f64>()
+                .unwrap()
+        };
+        let start = attr("x=\"");
+        let segment = attr("width=\"");
+        assert!((start - end).abs() < 1e-9);
+        assert!((segment - grade).abs() < 1e-9);
+        end = start + segment;
+    }
+    assert!((end - width).abs() < 1e-9);
 }
 
 #[sqlx::test(migrations = "../migrations")]

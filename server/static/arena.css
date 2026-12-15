@@ -2271,5 +2271,6 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 }
 .board-breakdown { color: var(--muted); line-height: 1.5; }
 .grade-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); gap: 1rem; }
+.grade-leader { overflow-wrap: anywhere; }
 .grade-charts figure { margin: 0; overflow-wrap: anywhere; }
 .grade-charts svg, .grade-bar { display: block; width: 100%; color: inherit; }

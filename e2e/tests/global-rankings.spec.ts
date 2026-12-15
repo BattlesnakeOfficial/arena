@@ -227,3 +227,49 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
     await query('DELETE FROM users WHERE user_id = $1', [owner.user_id]);
   }
 });
+
+test('guide wraps the leader and separates skewed curve labels at 375px', async ({ page }) => {
+  const prefix = `curve-${Date.now()}-`;
+  const name = 'W'.repeat(100);
+  const board = await emptyBoard();
+  try {
+    await query(
+      `WITH owners AS (
+         INSERT INTO users (username, display_name)
+         SELECT $1::text || n, CASE WHEN n=10 THEN $2::text END
+         FROM generate_series(0,10) n RETURNING user_id, username
+       ), snakes AS (
+         INSERT INTO battlesnakes (user_id, name, url, visibility)
+         SELECT user_id, username, 'https://example.com', 'private' FROM owners
+         RETURNING battlesnake_id, name
+       )
+       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+       SELECT $3, $4, battlesnake_id, 10, 0,
+              CASE WHEN name=$1 || '10' THEN 1000 ELSE right(name,1)::int END FROM snakes`,
+      [prefix, name, board.leaderboard_id, board.season_id],
+    );
+    await registerFixtureEntries();
+    await checkOwners(board.leaderboard_id, 11);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/leaderboards/scoring');
+    await page.evaluate(() => document.fonts.ready);
+    const link = page.locator('.grade-leader a');
+    await expect(link).toHaveText(name);
+    const box = (await link.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+    const chart = page.locator('.grade-charts figure').filter({ hasText: board.name });
+    const labels = chart.locator('text[text-anchor="middle"]');
+    await expect(labels).toHaveText(['0.0', '0', '5.0', '50', '9.0', '90', '1000.0', '10000.0']);
+    const overlaps = await labels.evaluateAll(nodes => {
+      const boxes = nodes.map(node => node.getBoundingClientRect());
+      return boxes.some((a, i) => boxes.slice(i + 1).some(b =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+    });
+    expect(overlaps).toBe(false);
+  } finally {
+    await query('DELETE FROM users WHERE username LIKE $1', [prefix + '%']);
+  }
+});

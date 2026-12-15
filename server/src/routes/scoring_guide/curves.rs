@@ -68,6 +68,22 @@ fn layout(b: &Board) -> Option<Layout> {
     Some(Layout { bins, ticks, floor })
 }
 
+// Fan crowded markers out to ordered columns shared by both axes.
+// Reserve room at the edges for the axis titles and the uncapped top.
+fn label_positions(ticks: &[(f64, f64, f64)]) -> Vec<f64> {
+    let mut left = 58.;
+    ticks
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, _, x))| {
+            let right = 256. - 60. * (ticks.len() - i - 1) as f64;
+            let center = x.max(left).min(right);
+            left = center + 60.;
+            center
+        })
+        .collect()
+}
+
 fn histogram(b: &Board) -> Markup {
     let Some(l) = layout(b) else {
         return html! {p{"No ranked players yet"}};
@@ -83,7 +99,7 @@ fn histogram(b: &Board) -> Markup {
     );
     let peak = *l.bins.iter().max().unwrap() as f64;
     html! {
-        svg viewBox="0 0 300 192" role="img" aria-label=(label) fill="currentColor" font-size="14" {
+        svg viewBox="0 0 300 202" role="img" aria-label=(label) fill="currentColor" font-size="14" {
             @if let Some(end)=l.floor {rect x="30" y="38" width=(end-30.) height="68" fill="var(--muted)" opacity="0.25" {}}
             @for (i,n) in l.bins.iter().enumerate(){
                 @let h=65.* *n as f64/peak;
@@ -91,19 +107,20 @@ fn histogram(b: &Board) -> Markup {
             }
             text x="10" y="14" {"median = 50"}
             @if !tied {text x="290" y="32" text-anchor="end" {"top 10% = 90"}}
-            @for (i,&(s,g,x)) in l.ticks.iter().enumerate(){
-                @let offset=(i%2)*17;
+            @for (&(s,g,x),center) in l.ticks.iter().zip(label_positions(&l.ticks)){
+
                 @let start=if g==50.{18}else if g==90.{35}else{106};
                 line x1=(x) x2=(x) y1=(start) y2="111" stroke="currentColor" {}
                 @if start<106 {line x1=(if g==50.{10}else{290}) x2=(x) y1=(start) y2=(start) stroke="currentColor" {}}
-                text x=(x) y=(125+offset) text-anchor="middle" {(format_score(s))}
-                text x=(x) y=(166+offset) text-anchor="middle" {
+                line x1=(x) x2=(center) y1="111" y2="133" stroke="currentColor" {}
+                text x=(center) y="149" text-anchor="middle" {(format_score(s))}
+                text x=(center) y="190" text-anchor="middle" {
                     @if s==*b.scores.last().unwrap() && !tied {(format_score(g))} @else {(g)}
                 }
             }
-            line x1="30" x2="270" y1="149" y2="149" stroke="var(--muted)" {}
-            text transform="translate(12 144) rotate(-90)" {"Score"}
-            text transform="translate(12 190) rotate(-90)" {"Grade"}
+            line x1="30" x2="270" y1="163" y2="163" stroke="var(--muted)" {}
+            text transform="translate(12 158) rotate(-90)" {"Score"}
+            text transform="translate(12 200) rotate(-90)" {"Grade"}
         }
         @if tied {p{"Everyone on this board gets 50"}}
         @if l.floor.is_some(){p{"grades below this point are 0"}}
@@ -123,7 +140,7 @@ fn bar(first: &GlobalRankingEntry) -> Markup {
     let total = score.display_total();
     let labels = score.board_labels().collect::<Vec<_>>().join(" · ");
     html! {
-        h3 {"#1 " a href={"/users/"(first.username)"/"(score.user_id)} {(first.public_name)}}
+        h3 class="grade-leader" {"#1 " a href={"/users/"(first.username)"/"(score.user_id)} {(first.public_name)}}
         svg class="grade-bar" role="img" aria-label={ (first.public_name) ": " (labels) " = " (total) }
             viewBox={"0 0 " (score.total_score) " 20"} preserveAspectRatio="none" height="28" {
             @for (i,(x,w)) in segments(&score.best_scores).enumerate(){
@@ -140,6 +157,17 @@ fn bar(first: &GlobalRankingEntry) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn crowded_labels_keep_marker_order() {
+        let ticks = [
+            (0., 0., 30.),
+            (5., 50., 31.2),
+            (9., 90., 32.16),
+            (1000., 10000., 270.),
+        ];
+        assert_eq!(label_positions(&ticks), [58., 118., 178., 256.]);
+    }
+
     #[test]
     fn field_geometry() {
         let mut b = Board {
