@@ -10,7 +10,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::models::api_token::Permission;
-use crate::models::oauth::{self, OauthClient};
+use crate::models::oauth::{self, NATIVE_REDIRECT_URI as NATIVE, OauthClient};
 use crate::routes::oauth::{consent_csrf_key, consent_csrf_message, mint_consent_csrf};
 use crate::routes::test_support::{
     api_app, create_user_session, send_api, session_user_id, signed_session_cookie,
@@ -119,7 +119,7 @@ impl Fixture {
             session_id,
             user_id,
             client: new_client.client,
-            secret: new_client.secret,
+            secret: new_client.secret.expect("standard secret"),
             snakes,
         }
     }
@@ -1217,7 +1217,10 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
                 ("redirect_uri", REDIRECT_URI),
                 ("code_verifier", &verifier),
             ],
-            Some((&other.client.public_client_id, &other.secret)),
+            Some((
+                &other.client.public_client_id,
+                other.secret.as_deref().expect("standard secret"),
+            )),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
@@ -1238,7 +1241,10 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
                 ("redirect_uri", REDIRECT_URI),
                 ("code_verifier", &verifier),
             ],
-            Some((&other.client.public_client_id, &other.secret)),
+            Some((
+                &other.client.public_client_id,
+                other.secret.as_deref().expect("standard secret"),
+            )),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
@@ -1826,7 +1832,7 @@ async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     )
     .await
     .unwrap();
-    oauth::exchange_authorization_code(&pool, fx.client.id, &code, REDIRECT_URI, &verifier)
+    oauth::exchange_authorization_code(&pool, &fx.client, &code, REDIRECT_URI, &verifier)
         .await
         .unwrap()
         .unwrap();
@@ -2783,7 +2789,7 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .find(|run| run.len() == 64 && *run != created.1)
         .expect("one-time secret in page")
         .to_string();
-    let authenticated = oauth::authenticate_client(&pool, &created.1, &secret)
+    let authenticated = oauth::authenticate_client(&pool, &created.1, Some(&secret))
         .await
         .unwrap();
     assert!(authenticated.is_some());
@@ -2841,14 +2847,14 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .unwrap()
         .to_string();
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&secret))
             .await
             .unwrap()
             .is_none(),
         "old secret must stop working"
     );
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &new_secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&new_secret))
             .await
             .unwrap()
             .is_some()
@@ -2868,7 +2874,7 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &new_secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&new_secret))
             .await
             .unwrap()
             .is_none()
@@ -3656,4 +3662,434 @@ mod resume {
             assert_eq!(final_location, "/", "resumed to {path}");
         }
     }
+}
+
+async fn native_fixture(pool: &PgPool) -> Fixture {
+    let mut fx = Fixture::new(pool).await;
+    let created = oauth::create_client(
+        pool,
+        oauth::CreateOauthClientInput {
+            name: "Native".into(),
+            logo_url: None,
+            homepage_url: None,
+            onboarding_url: None,
+            description: None,
+            hosting_domains: vec![],
+            kind: oauth::OauthClientKind::Public,
+            redirect_uris: vec![NATIVE.into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created.secret.is_none());
+    assert!(created.client.secret_hash.is_none());
+    fx.client = created.client;
+    fx
+}
+
+async fn native_decision(fx: &Fixture, scope: &str, challenge: &str) -> String {
+    let csrf = fx.consent_csrf_for(NATIVE, challenge, scope, "xyz");
+    let (status, location, body) = fx
+        .post_decision(&[
+            ("client_id", &fx.client.public_client_id),
+            ("redirect_uri", NATIVE),
+            ("code_challenge", challenge),
+            ("state", "xyz"),
+            ("scope", scope),
+            ("csrf", &csrf),
+            ("decision", "approve"),
+            ("snake_access", "all"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let location = location.unwrap();
+    assert!(location.starts_with(&format!("{NATIVE}?")));
+    assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
+    location
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn native_authorization_limits(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (_, challenge) = make_verifier_pair();
+    let uri = authorize_uri(&fx.client, NATIVE, "profile.read", "xyz", &challenge);
+    for bad in [
+        uri.replace("S256", "plain"),
+        uri.replace(&format!("&code_challenge={challenge}"), ""),
+    ] {
+        let (status, location, _, _) = fx.get_authorize(&bad).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            query_param(&location.unwrap(), "error").as_deref(),
+            Some("invalid_request")
+        );
+    }
+    let wrong = authorize_uri(&fx.client, REDIRECT_URI, "profile.read", "xyz", &challenge);
+    for registered in [false, true] {
+        if registered {
+            sqlx::query(
+                "INSERT INTO oauth_client_redirect_uris (oauth_client_id, uri) VALUES ($1,$2)",
+            )
+            .bind(fx.client.id)
+            .bind(REDIRECT_URI)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let (status, location, body, _) = fx.get_authorize(&wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(location.is_none());
+        assert!(body.contains("Authorization error"));
+    }
+    for extra in ["games.create", "email.read", "snake.edit"] {
+        let scope = format!("profile.read {extra}");
+        let (status, location, _, _) = fx
+            .get_authorize(&authorize_uri(
+                &fx.client, NATIVE, &scope, "xyz", &challenge,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        for url in [
+            location.unwrap(),
+            native_decision(&fx, &scope, &challenge).await,
+        ] {
+            assert_eq!(query_param(&url, "error").as_deref(), Some("invalid_scope"));
+            assert!(query_param(&url, "code").is_none());
+        }
+    }
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM oauth_authorization_codes WHERE oauth_client_id=$1)"
+        )
+        .bind(fx.client.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let scope = "profile.read snakes.read games.read";
+    let (status, _, body, _) = fx
+        .get_authorize(&authorize_uri(&fx.client, NATIVE, scope, "xyz", &challenge))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("name=\"csrf\""));
+    let code = query_param(&native_decision(&fx, scope, &challenge).await, "code").unwrap();
+    let id = fx.client.public_client_id.as_str();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+        ("client_id", id),
+    ];
+    for secret in ["", "attempt"] {
+        let mut form = fields.to_vec();
+        form.push(("client_secret", secret));
+        let (status, json, _) = fx.post_token(&form, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json["error"], "invalid_client");
+        let (status, json, headers) = fx.post_token(&fields[..4], Some((id, secret))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json["error"], "invalid_client");
+        assert_eq!(headers[header::WWW_AUTHENTICATE], "Basic");
+    }
+    let (status, json, _) = fx.post_token(&fields, Some((id, "attempt"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_request");
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/oauth/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::AUTHORIZATION, "Bearer invalid")
+                .body(Body::from(form_encode(&fields)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_string(response).await).unwrap()["error"],
+        "invalid_client"
+    );
+    let mut missing = fields.to_vec();
+    missing.remove(3);
+    let (status, json, _) = fx.post_token(&missing, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_request");
+    let wrong = "b".repeat(64);
+    for (index, value) in [(2, REDIRECT_URI), (3, wrong.as_str())] {
+        let mut bad = fields;
+        bad[index].1 = value;
+        let (status, json, _) = fx.post_token(&bad, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], "invalid_grant");
+    }
+    assert!(
+        oauth::set_client_disabled(&pool, fx.client.id, true)
+            .await
+            .unwrap()
+    );
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(json["error"], "invalid_client");
+    assert!(
+        oauth::set_client_disabled(&pool, fx.client.id, false)
+            .await
+            .unwrap()
+    );
+    let (status, json, headers) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(json["scope"], scope);
+    let token = json["access_token"].as_str().unwrap();
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["email"].is_null());
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let code = query_param(
+        &native_decision(&fx, "profile.read", &challenge).await,
+        "code",
+    )
+    .unwrap();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", fx.client.public_client_id.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+    ];
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["scope"], "profile.read");
+    let token = json["access_token"].as_str().unwrap();
+    let grant = fx.active_grant(&pool).await;
+    let wrong = "b".repeat(64);
+    for (uri, proof, revoke) in [
+        (NATIVE, wrong.as_str(), false),
+        (REDIRECT_URI, verifier.as_str(), false),
+        (NATIVE, verifier.as_str(), true),
+    ] {
+        if revoke {
+            sqlx::query("UPDATE oauth_authorization_codes SET expires_at=NOW() - interval '1 second' WHERE oauth_client_id=$1").bind(fx.client.id).execute(&pool).await.unwrap();
+        }
+        let mut retry = fields;
+        retry[3].1 = uri;
+        retry[4].1 = proof;
+        let (status, json, _) = fx.post_token(&retry, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], "invalid_grant");
+        let (status, _) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+        assert_eq!(
+            status,
+            if revoke {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::OK
+            }
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT revoked_at IS NOT NULL FROM oauth_grants WHERE id=$1"
+            )
+            .bind(grant)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            revoke
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn confidential_clients_still_require_secrets(pool: PgPool) {
+    let mut fx = Fixture::new(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    for hosting in [false, true] {
+        if hosting {
+            let created = oauth::create_client(
+                &pool,
+                oauth::CreateOauthClientInput {
+                    name: "Provider".into(),
+                    logo_url: None,
+                    homepage_url: None,
+                    onboarding_url: Some("https://made.example/start".into()),
+                    description: Some("We run your snake".into()),
+                    hosting_domains: vec!["made.com".into()],
+                    kind: oauth::OauthClientKind::HostingProvider,
+                    redirect_uris: vec![REDIRECT_URI.into()],
+                },
+            )
+            .await
+            .unwrap();
+            fx.client = created.client;
+            fx.secret = created.secret.expect("hosting secret");
+        }
+        for basic in [false, true] {
+            let code = fx
+                .approve("games.create", &challenge, "all", &[], false)
+                .await;
+            let id = fx.client.public_client_id.as_str();
+            let mut fields = vec![
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", REDIRECT_URI),
+                ("code_verifier", verifier.as_str()),
+            ];
+            let credentials = if basic {
+                Some((id, fx.secret.as_str()))
+            } else {
+                fields.push(("client_id", id));
+                for secret in [None, Some("wrong")] {
+                    let mut bad = fields.clone();
+                    if let Some(secret) = secret {
+                        bad.push(("client_secret", secret));
+                    }
+                    let (status, json, _) = fx.post_token(&bad, None).await;
+                    assert_eq!(status, StatusCode::UNAUTHORIZED);
+                    assert_eq!(json["error"], "invalid_client");
+                }
+                fields.push(("client_secret", &fx.secret));
+                None
+            };
+            let (status, json, _) = fx.post_token(&fields, credentials).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            assert_eq!(json["scope"], "games.create");
+            assert!(json["access_token"].is_string());
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn public_admin_lifecycle(pool: PgPool) {
+    let mut fx = Fixture::new(&pool).await;
+    fx.cookie = signed_session_cookie(&fx.state, create_user_session(&pool, 9922010, true).await);
+    let (_, cookie) = fx.cookie_header();
+    let list = "/admin/oauth-clients";
+    let before = oauth::list_clients(&pool).await.unwrap().len();
+    for (uris, valid) in [
+        ("http://localhost/cb".to_owned(), false),
+        ("https://arena.battlesnake.com/wrong".to_owned(), false),
+        (format!("{NATIVE}/"), false),
+        (format!("{NATIVE}\n{REDIRECT_URI}"), false),
+        (format!(" {NATIVE} \n{NATIVE}"), true),
+    ] {
+        let response = fx
+            .app
+            .clone()
+            .oneshot(
+                Request::post(list)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(form_encode(&[
+                        ("name", "Native"),
+                        ("kind", "public"),
+                        ("redirect_uris", &uris),
+                    ])))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let clients = oauth::list_clients(&pool).await.unwrap();
+        if !valid {
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()[header::LOCATION], list);
+            assert_eq!(clients.len(), before);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(clients.len(), before + 1);
+        let entry = clients.iter().find(|c| c.client.name == "Native").unwrap();
+        let client = &entry.client;
+        assert_eq!(client.kind, oauth::OauthClientKind::Public);
+        assert!(client.secret_hash.is_none());
+        assert_eq!(entry.redirect_uris, [NATIVE]);
+        let base = format!("{list}/{}", client.id);
+        for body in [body_string(response).await, fx.get_authorize(list).await.2] {
+            assert!(body.contains(&client.public_client_id));
+            assert!(body.contains(NATIVE));
+            assert!(!body.contains("client_secret"));
+            assert!(!body.contains(&format!("{base}/rotate")));
+            assert!(body.contains(&format!("{base}/disable")));
+            assert!(body.contains(&format!("{list}/{}/rotate", fx.client.id)));
+        }
+        for action in ["rotate", "disable", "enable"] {
+            let response = fx
+                .app
+                .clone()
+                .oneshot(
+                    Request::post(format!("{base}/{action}"))
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if action == "rotate" {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            } else {
+                assert_eq!(response.status(), StatusCode::SEE_OTHER);
+                assert_eq!(response.headers()[header::LOCATION], list);
+            }
+            let stored = oauth::get_client_by_id(&pool, client.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(stored.secret_hash.is_none());
+            assert_eq!(stored.disabled_at.is_some(), action == "disable");
+            if action == "disable" {
+                assert!(
+                    fx.get_authorize(list)
+                        .await
+                        .2
+                        .contains(&format!("{base}/enable"))
+                );
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn anonymous_apple_association_only_claims_callback(pool: PgPool) {
+    let app = api_app(&AppState::test_from_pool(pool));
+    let response = app
+        .oneshot(
+            Request::get("/.well-known/apple-app-site-association")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert!(!response.headers().contains_key(header::LOCATION));
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let json: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "webcredentials":{"apps":["2U6LPQ7AH5.com.coreyja.battlesnake"]},
+            "applinks":{"details":[{"appIDs":["2U6LPQ7AH5.com.coreyja.battlesnake"],"components":[{"/":"/oauth/native/callback"}]}]}
+        })
+    );
+    assert_eq!(
+        NATIVE,
+        "https://arena.battlesnake.com/oauth/native/callback"
+    );
+    assert_eq!(
+        json["applinks"]["details"][0]["components"][0]["/"],
+        url::Url::parse(NATIVE).unwrap().path()
+    );
 }

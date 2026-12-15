@@ -212,6 +212,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         // Public pages
         .route("/", get(root_page))
         .route("/robots.txt", get(robots_txt))
+        .route(
+            "/.well-known/apple-app-site-association",
+            get(oauth::apple_app_site_association),
+        )
         .route("/health", get(health::health))
         // Social cards (og:image)
         .route(og::DEFAULT_CARD_PATH, get(og::default_card))

@@ -1998,6 +1998,7 @@ async fn render_oauth_clients_page(
                     label for="oc-kind" { "Kind" }
                     select id="oc-kind" name="kind" {
                         option value="standard" selected[true] { "standard" }
+                        option value="public" { "public (native app)" }
                         option value="hosting_provider" { "hosting_provider" }
                     }
                 }
@@ -2012,7 +2013,7 @@ async fn render_oauth_clients_page(
                 div class="field" {
                     label for="oc-uris" { "Redirect URIs" }
                     textarea id="oc-uris" name="redirect_uris" rows="3" placeholder="https://app.example/oauth/callback" {}
-                    p class="help" { "One per line. Registered URIs match exactly." }
+                    p class="help" { "One per line. Registered URIs match exactly. Public clients require only " code { (crate::models::oauth::NATIVE_REDIRECT_URI) } }
                 }
                 div class="field" {
                     label for="oc-onboarding" { "Onboarding URL" }
@@ -2099,8 +2100,10 @@ async fn render_oauth_clients_page(
                         }
                     }
                     div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px;" {
-                        form method="post" action=(format!("/admin/oauth-clients/{}/rotate", client.id)) {
-                            button type="submit" class="btn" { "Rotate secret" }
+                        @if client.kind != crate::models::oauth::OauthClientKind::Public {
+                            form method="post" action=(format!("/admin/oauth-clients/{}/rotate", client.id)) {
+                                button type="submit" class="btn" { "Rotate secret" }
+                            }
                         }
                         @if client.disabled_at.is_some() {
                             form method="post" action=(format!("/admin/oauth-clients/{}/enable", client.id)) {
@@ -2130,7 +2133,7 @@ pub async fn list_oauth_clients(
 }
 
 /// POST /admin/oauth-clients — create a client. On success the list page is
-/// rendered directly as this response with the one-time secret panel (never
+/// rendered directly as this response with the secret panel for confidential clients (never
 /// a redirect: the secret must not travel in a URL).
 pub async fn create_oauth_client(
     State(state): State<AppState>,
@@ -2165,6 +2168,18 @@ pub async fn create_oauth_client(
     if redirect_uris.is_empty() || redirect_uris.iter().any(|uri| !valid_redirect_uri(uri)) {
         flasher
             .error("At least one redirect URI is required, each an absolute https URL without a fragment (http is allowed only on localhost/127.0.0.1).")
+            .await
+            .wrap_err("Failed to flash")?;
+        return Ok(Redirect::to("/admin/oauth-clients").into_response());
+    }
+    if kind == crate::models::oauth::OauthClientKind::Public
+        && redirect_uris != [crate::models::oauth::NATIVE_REDIRECT_URI]
+    {
+        flasher
+            .error(format!(
+                "Public clients require exactly {}",
+                crate::models::oauth::NATIVE_REDIRECT_URI
+            ))
             .await
             .wrap_err("Failed to flash")?;
         return Ok(Redirect::to("/admin/oauth-clients").into_response());
@@ -2282,12 +2297,12 @@ pub async fn create_oauth_client(
     )
     .await?;
 
-    let one_time = OneTimeClientSecret {
+    let one_time = created.secret.map(|secret| OneTimeClientSecret {
         client_name: created.client.name.clone(),
         public_client_id: created.client.public_client_id.clone(),
-        secret: created.secret,
-    };
-    let body = render_oauth_clients_page(&state, Some(&one_time)).await?;
+        secret,
+    });
+    let body = render_oauth_clients_page(&state, one_time.as_ref()).await?;
     let page = page_factory.create_page("OAuth Clients".to_string(), Box::new(body));
     Ok(([(header::CACHE_CONTROL, "no-store")], page).into_response())
 }
