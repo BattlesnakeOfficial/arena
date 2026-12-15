@@ -440,6 +440,17 @@ mod tests {
             .collect()
     }
 
+    /// The seat for a public snake id, wherever it sits in the array.
+    fn seat<'a>(snakes: &'a serde_json::Value, id: Uuid) -> &'a serde_json::Value {
+        let wanted = id.to_string();
+        snakes
+            .as_array()
+            .expect("snakes array")
+            .iter()
+            .find(|s| s["id"].as_str() == Some(wanted.as_str()))
+            .unwrap_or_else(|| panic!("snake {id} missing from {snakes}"))
+    }
+
     async fn two_leaderboards(pool: &PgPool) -> (Uuid, Uuid) {
         let active = leaderboard::get_active_leaderboards(pool).await.unwrap();
         (
@@ -572,5 +583,114 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn game_lists_return_current_customizations_and_frame_defaults(pool: PgPool) {
+        let (lb, _) = two_leaderboards(&pool).await;
+        let user = owner(&pool, "gh-artist").await;
+        let artist = snake(&pool, user, "Artist").await;
+        let plain = snake(&pool, user, "Plain").await;
+        let artist_entry = join(&pool, lb, artist).await;
+        let plain_entry = join(&pool, lb, plain).await;
+
+        let game = league_game(
+            &pool,
+            lb,
+            "finished",
+            &[(artist_entry, Some(1)), (plain_entry, Some(2))],
+        )
+        .await;
+
+        // Saved after the game was recorded: both routes project the snake's
+        // current row, not the appearance at game time.
+        sqlx::query(
+            "UPDATE battlesnakes SET color = $2, head = $3, tail = $4 WHERE battlesnake_id = $1",
+        )
+        .bind(artist)
+        .bind("#12abef")
+        .bind("beluga")
+        .bind("bolt")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for path in [
+            format!("/api/leaderboards/{lb}/games"),
+            format!("/api/leaderboards/{lb}/entries/{artist}/games"),
+        ] {
+            let (status, json) = get_json(&pool, &path).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            assert_eq!(ids(&json), vec![game]);
+
+            let artist_seat = seat(&json[0]["snakes"], artist);
+            assert_eq!(artist_seat["color"], "#12abef", "{path}");
+            assert_eq!(artist_seat["head"], "beluga", "{path}");
+            assert_eq!(artist_seat["tail"], "bolt", "{path}");
+
+            // No customization saved: the same default art frames apply.
+            let plain_seat = seat(&json[0]["snakes"], plain);
+            assert_eq!(plain_seat["head"], "default", "{path}");
+            assert_eq!(plain_seat["tail"], "default", "{path}");
+        }
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn game_lists_redact_deleted_customizations(pool: PgPool) {
+        let (lb, _) = two_leaderboards(&pool).await;
+        let user = owner(&pool, "gh-redactor").await;
+        let live = snake(&pool, user, "Live").await;
+        let rival = snake(&pool, user, "Rival").await;
+        let live_entry = join(&pool, lb, live).await;
+        let rival_entry = join(&pool, lb, rival).await;
+
+        league_game(
+            &pool,
+            lb,
+            "finished",
+            &[(live_entry, Some(1)), (rival_entry, Some(2))],
+        )
+        .await;
+
+        // The deleted snake still carries valid customizations: they must be
+        // null alongside name and owner, never defaulted or leaked.
+        sqlx::query(
+            "UPDATE battlesnakes
+             SET color = $2, head = $3, tail = $4, deleted_at = now()
+             WHERE battlesnake_id = $1",
+        )
+        .bind(rival)
+        .bind("#ff00ff")
+        .bind("shades")
+        .bind("round-bum")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for path in [
+            format!("/api/leaderboards/{lb}/entries/{live}/games"),
+            format!("/api/leaderboards/{lb}/games"),
+        ] {
+            let (status, json) = get_json(&pool, &path).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+
+            let rival_seat = seat(&json[0]["snakes"], rival);
+            assert_eq!(rival_seat["id"], rival.to_string(), "{path}");
+            assert_eq!(rival_seat["placement"], 2, "{path}");
+            assert_eq!(rival_seat["deleted"], true, "{path}");
+            for key in ["color", "head", "tail", "name", "owner", "owner_name"] {
+                assert_eq!(
+                    rival_seat.get(key),
+                    Some(&serde_json::Value::Null),
+                    "{path}: {key}"
+                );
+            }
+
+            let live_seat = seat(&json[0]["snakes"], live);
+            assert_eq!(live_seat["deleted"], false, "{path}");
+            assert!(live_seat["color"].is_string(), "{path}");
+            assert!(live_seat["head"].is_string(), "{path}");
+            assert!(live_seat["tail"].is_string(), "{path}");
+        }
     }
 }
