@@ -297,6 +297,7 @@ fn routes() -> Vec<CoveredRoute> {
         covered("GET", "/leaderboards", no_body, None, false),
         covered("GET", "/leaderboards/{id}/rankings", no_body, None, false),
         covered("GET", "/leaderboards/{id}/games", no_body, None, false),
+        covered("GET", "/customizations/art", no_body, None, false),
         covered(
             "GET",
             "/leaderboards/{id}/entries/{battlesnake_id}/games",
