@@ -71,7 +71,10 @@ impl LeaderboardGamesQuery {
 }
 
 /// One snake in a listed game. Name and owner are `null` for a deleted
-/// snake, matching the rankings.
+/// snake, matching the rankings. The customizations below always project
+/// the snake's current saved row, even for past games — per-game appearance
+/// is not stored outside frames, so an old game shows the latest
+/// successfully saved values.
 #[derive(Debug, Serialize)]
 pub struct LeaderboardGameSnake {
     pub id: Uuid,
@@ -83,6 +86,18 @@ pub struct LeaderboardGameSnake {
     pub deleted: bool,
     /// Final placement (1 = first); `null` until the game finishes.
     pub placement: Option<i32>,
+    /// The snake's color as `#rrggbb`: the current saved customization, or —
+    /// when none is saved — the stable per-seat color the engine generates
+    /// for that game's frames (seeded by the seat, so the same snake can
+    /// carry different generated colors across games). `null` for a deleted
+    /// snake.
+    pub color: Option<String>,
+    /// Current saved head art slug, or `"default"` when none is saved — the
+    /// same fallback frames apply. `null` for a deleted snake.
+    pub head: Option<String>,
+    /// Current saved tail art slug, or `"default"` when none is saved — the
+    /// same fallback frames apply. `null` for a deleted snake.
+    pub tail: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,11 +129,17 @@ struct GameRow {
 struct SnakeRow {
     game_id: Uuid,
     battlesnake_id: Uuid,
+    /// The snake's seat in this game; seeds the generated fallback color
+    /// exactly as the engine does for frames.
+    game_battlesnake_id: Uuid,
     deleted: bool,
     name: Option<String>,
     owner: Option<String>,
     owner_name: Option<String>,
     placement: Option<i32>,
+    color: Option<String>,
+    head: Option<String>,
+    tail: Option<String>,
 }
 
 /// Resolve the leaderboard and its selected season (404s mirror rankings).
@@ -230,6 +251,10 @@ async fn fetch_games(
                 CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner?",
                 CASE WHEN b.deleted_at IS NULL
                      THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
+                gb.game_battlesnake_id,
+                CASE WHEN b.deleted_at IS NULL THEN b.color END AS "color?",
+                CASE WHEN b.deleted_at IS NULL THEN b.head END AS "head?",
+                CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "tail?",
                 gb.placement
          FROM game_battlesnakes gb
          LEFT JOIN leaderboard_entries le
@@ -247,6 +272,17 @@ async fn fetch_games(
 
     let mut snakes_by_game: HashMap<Uuid, Vec<LeaderboardGameSnake>> = HashMap::new();
     for row in snake_rows {
+        // Present values carry the current saved customization with the same
+        // fallbacks frames apply; a deleted snake keeps SQL's NULLs so the
+        // fields redact exactly like name and owner.
+        let color = row.color.map(|stored| {
+            let normalized = crate::customizations::normalize_color(&stored);
+            if normalized.is_empty() {
+                crate::engine::frame::generate_snake_color(&row.game_battlesnake_id.to_string())
+            } else {
+                normalized
+            }
+        });
         snakes_by_game
             .entry(row.game_id)
             .or_default()
@@ -257,6 +293,21 @@ async fn fetch_games(
                 owner_name: row.owner_name,
                 deleted: row.deleted,
                 placement: row.placement,
+                color,
+                head: row.head.map(|head| {
+                    if head.is_empty() {
+                        "default".to_string()
+                    } else {
+                        head
+                    }
+                }),
+                tail: row.tail.map(|tail| {
+                    if tail.is_empty() {
+                        "default".to_string()
+                    } else {
+                        tail
+                    }
+                }),
             });
     }
 
@@ -347,6 +398,7 @@ mod tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    use crate::engine::frame::generate_snake_color;
     use crate::models::game::{CreateGame, GameBoardSize, GameType, create_game};
     use crate::models::leaderboard;
     use crate::routes::test_support::{api_app, send_api};
@@ -615,6 +667,18 @@ mod tests {
         .await
         .unwrap();
 
+        // The untouched snake's fallback color is generated from its seat,
+        // exactly as that game's frames do.
+        let plain_seat_id: Uuid = sqlx::query_scalar(
+            "SELECT game_battlesnake_id FROM game_battlesnakes
+             WHERE game_id = $1 AND leaderboard_entry_id = $2",
+        )
+        .bind(game)
+        .bind(plain_entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
         for path in [
             format!("/api/leaderboards/{lb}/games"),
             format!("/api/leaderboards/{lb}/entries/{artist}/games"),
@@ -628,8 +692,14 @@ mod tests {
             assert_eq!(artist_seat["head"], "beluga", "{path}");
             assert_eq!(artist_seat["tail"], "bolt", "{path}");
 
-            // No customization saved: the same default art frames apply.
+            // No customization saved: the frame helper's per-seat color and
+            // the same default art frames apply.
             let plain_seat = seat(&json[0]["snakes"], plain);
+            assert_eq!(
+                plain_seat["color"],
+                generate_snake_color(&plain_seat_id.to_string()),
+                "{path}"
+            );
             assert_eq!(plain_seat["head"], "default", "{path}");
             assert_eq!(plain_seat["tail"], "default", "{path}");
         }
