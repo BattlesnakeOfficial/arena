@@ -8,6 +8,8 @@ use super::leaderboard::MIN_GAMES_FOR_RANKING;
 pub struct GlobalPlayerScore {
     pub user_id: Uuid,
     pub best_scores: Vec<f64>,
+    pub board_names: Vec<String>,
+    pub unranked_names: Vec<String>,
     pub total_score: f64,
     pub enabled_leaderboards: i64,
 }
@@ -17,33 +19,24 @@ impl GlobalPlayerScore {
         self.best_scores.len()
     }
 
-    /// Combined rating in tenths: the sum of the player's best score on each
-    /// leaderboard, each rounded to one decimal the way leaderboards display
-    /// it, so the shown total adds up from the shown parts. A leaderboard the
-    /// player isn't on adds nothing. Rankings sort by the unrounded
-    /// `total_score`.
-    fn total_tenths(&self) -> i64 {
-        self.best_scores
-            .iter()
-            .map(|score| (score * 10.0).round() as i64)
-            .sum()
-    }
-
-    /// The combined rating as displayed.
     pub fn display_total(&self) -> String {
-        format_score(self.total_tenths() as f64 / 10.0)
+        format_score(self.total_score)
     }
 
-    /// Average best score over the leaderboards the player is on. Unlike the
-    /// combined rating, skipping a leaderboard doesn't lower it.
-    pub fn display_average(&self) -> String {
-        let boards = self.contributing_leaderboards().max(1) as f64;
-        format_score(self.total_tenths() as f64 / 10.0 / boards)
+    pub fn board_labels(&self) -> impl Iterator<Item = String> + '_ {
+        self.board_names
+            .iter()
+            .zip(&self.best_scores)
+            .map(|(name, grade)| format!("{name} {}", format_score(*grade)))
+            .chain(
+                self.unranked_names
+                    .iter()
+                    .map(|name| format!("{name} Unranked")),
+            )
     }
 }
 
-/// One decimal, matching per-leaderboard scores, without a "-0.0".
-fn format_score(value: f64) -> String {
+pub(crate) fn format_score(value: f64) -> String {
     let formatted = format!("{value:.1}");
     if formatted == "-0.0" {
         "0.0".to_string()
@@ -65,6 +58,8 @@ pub struct GlobalRankingEntry {
 struct FlatRankingEntry {
     user_id: Uuid,
     best_scores: Vec<f64>,
+    board_names: Vec<String>,
+    unranked_names: Vec<String>,
     total_score: f64,
     enabled_leaderboards: i64,
     username: String,
@@ -79,6 +74,8 @@ impl From<FlatRankingEntry> for GlobalRankingEntry {
             score: GlobalPlayerScore {
                 user_id: row.user_id,
                 best_scores: row.best_scores,
+                board_names: row.board_names,
+                unranked_names: row.unranked_names,
                 total_score: row.total_score,
                 enabled_leaderboards: row.enabled_leaderboards,
             },
@@ -108,10 +105,10 @@ pub async fn get_global_players_paginated(
     let rows: Vec<FlatRankingEntry> = sqlx::query_as!(
         FlatRankingEntry,
         r#"SELECT g.user_id AS "user_id!", g.best_scores AS "best_scores!", g.total_score AS "total_score!",
-                  g.enabled_leaderboards AS "enabled_leaderboards!",
+                  g.board_names AS "board_names!", g.unranked_names AS "unranked_names!", g.enabled_leaderboards AS "enabled_leaderboards!",
                   u.username, gi.github_avatar_url AS "avatar_url?", u.country,
                   COALESCE(NULLIF(u.display_name, ''), u.username) AS "public_name!"
-           FROM global_player_scores($1) g
+           FROM global_player_score_details($1) g
            JOIN users u ON u.user_id = g.user_id
            LEFT JOIN github_identities gi ON gi.user_id = u.user_id
            ORDER BY g.total_score DESC,
@@ -135,8 +132,8 @@ pub async fn get_global_player_score(
     sqlx::query_as!(
         GlobalPlayerScore,
         "SELECT g.user_id AS \"user_id!\", g.best_scores AS \"best_scores!\", g.total_score AS \"total_score!\",
-                g.enabled_leaderboards AS \"enabled_leaderboards!\"
-         FROM global_player_scores($1) g WHERE g.user_id = $2",
+                g.board_names AS \"board_names!\", g.unranked_names AS \"unranked_names!\", g.enabled_leaderboards AS \"enabled_leaderboards!\"
+         FROM global_player_score_details($1) g WHERE g.user_id = $2",
         MIN_GAMES_FOR_RANKING,
         user_id
     )
@@ -316,51 +313,34 @@ mod tests {
         GlobalPlayerScore {
             user_id: Uuid::nil(),
             total_score: best_scores.iter().sum(),
+            board_names: vec!["Solo".into(); best_scores.len()],
+            unranked_names: vec!["Empty".into()],
             best_scores,
             enabled_leaderboards: 4,
         }
     }
 
     #[test]
-    fn total_adds_up_from_the_displayed_parts() {
-        // Odiodin on prod, 2026-10-01: the parts display as 56.1 + 45.7 + 41.4 + 25.7.
-        let odiodin = score(vec![
-            56.053_639_800_838_26,
-            45.703_613_265_834_47,
-            41.394_509_841_322_66,
-            25.681_469_501_569_946,
-        ]);
-        assert_eq!(odiodin.display_total(), "168.9");
-        assert_eq!(odiodin.display_average(), "42.2");
-    }
-
-    #[test]
-    fn missing_board_lowers_total_but_not_average() {
-        let everywhere = score(vec![15.0, 15.0]);
-        let one_board = score(vec![15.0]);
-        assert_eq!(everywhere.display_total(), "30.0");
-        assert_eq!(one_board.display_total(), "15.0");
-        assert_eq!(everywhere.display_average(), one_board.display_average());
-    }
-
-    #[test]
-    fn negative_scores_display_without_negative_zero() {
+    fn rounds_once() {
+        assert_eq!(score(vec![10.04, 10.04]).display_total(), "20.1");
         assert_eq!(score(vec![-0.04]).display_total(), "0.0");
-        assert_eq!(score(vec![-0.1, 0.0, 0.0, 0.0]).display_average(), "0.0");
-        assert_eq!(score(vec![-3.25, 1.0]).display_total(), "-2.3");
+        assert_eq!(
+            score(vec![110.87, 0.]).board_labels().collect::<Vec<_>>(),
+            ["Solo 110.9", "Solo 0.0", "Empty Unranked"]
+        );
     }
 
     proptest! {
         #[test]
         fn total_is_monotone_in_each_best_score(
-            scores in proptest::collection::vec(-100.0f64..100.0, 1..=8),
+            scores in proptest::collection::vec(0.0f64..200.0, 1..=8),
             increase in 0.0f64..50.0,
         ) {
             let before = score(scores.clone());
             let mut improved = scores;
             improved[0] += increase;
             let after = score(improved);
-            prop_assert!(after.total_tenths() >= before.total_tenths());
+            prop_assert!(after.total_score >= before.total_score);
         }
     }
 
@@ -397,11 +377,12 @@ mod tests {
                 .map_err(|error| color_eyre::eyre::eyre!("{error}"))?
                 .current();
             let user_id = user(&pool, &format!("property-{case}")).await?;
+            let weaker = scores[0] - 1.;
             for (board_id, score) in boards.iter().zip(scores).take(count) {
                 entry(&pool, user_id, *board_id, score, 10).await?;
             }
             let before = get_global_player_score(&pool, user_id).await?.unwrap();
-            entry(&pool, user_id, boards[0], before.best_scores[0] - 1.0, 10).await?;
+            entry(&pool, user_id, boards[0], weaker, 10).await?;
             let after = get_global_player_score(&pool, user_id).await?.unwrap();
             assert_eq!(before.best_scores, after.best_scores);
             assert_eq!(before.total_score, after.total_score);
@@ -430,7 +411,7 @@ mod tests {
                 .await?
                 .unwrap()
                 .best_scores,
-            vec![16.0]
+            vec![50.0]
         );
         Ok(())
     }
@@ -485,7 +466,7 @@ mod tests {
             .execute(&pool)
             .await?;
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(score.best_scores, vec![16.0]);
+        assert_eq!(score.best_scores, vec![50.0]);
         let enabled: i64 =
             sqlx::query_scalar("SELECT count(*) FROM leaderboards WHERE disabled_at IS NULL")
                 .fetch_one(&pool)
@@ -578,19 +559,23 @@ mod tests {
             .await?;
         }
         tx.commit().await?;
-        assert_eq!(
-            get_global_player_score(&pool, first)
+        assert!(
+            (get_global_player_score(&pool, first)
                 .await?
                 .unwrap()
-                .best_scores,
-            vec![15.0]
+                .best_scores[0]
+                - 100.0)
+                .abs()
+                < 1e-9
         );
-        assert_eq!(
-            get_global_player_score(&pool, second)
+        assert!(
+            (get_global_player_score(&pool, second)
                 .await?
                 .unwrap()
-                .best_scores,
-            vec![12.0]
+                .best_scores[0]
+                - 0.0)
+                .abs()
+                < 1e-9
         );
         Ok(())
     }
@@ -602,8 +587,8 @@ mod tests {
         entry(&pool, user_id, board_id, 20.0, 10).await?;
         entry(&pool, user_id, board_id, 15.0, 10).await?;
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(score.best_scores, vec![20.0]);
-        assert_eq!(score.total_score, 20.0);
+        assert_eq!(score.best_scores, vec![50.0]);
+        assert_eq!(score.total_score, 50.0);
         assert_eq!(
             score.enabled_leaderboards,
             active_public_count(&pool).await?
@@ -658,8 +643,8 @@ mod tests {
         register(&pool, future, future_snake, false).await?;
 
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(score.best_scores, vec![20.0]);
-        assert_eq!(score.total_score, 20.0);
+        assert_eq!(score.best_scores, vec![50.0]);
+        assert_eq!(score.total_score, 50.0);
         assert_eq!(
             score.enabled_leaderboards,
             active_public_count(&pool).await?
@@ -688,8 +673,8 @@ mod tests {
         register(&pool, lb, snake, false).await?;
 
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(score.best_scores, vec![20.0]);
-        assert_eq!(score.total_score, 20.0);
+        assert_eq!(score.best_scores, vec![50.0]);
+        assert_eq!(score.total_score, 50.0);
         assert_eq!(
             score.enabled_leaderboards,
             active_public_count(&pool).await?
@@ -720,9 +705,11 @@ mod tests {
             .await?;
 
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(score.best_scores, vec![20.0]);
+        assert_eq!(score.best_scores, vec![50.0]);
+        assert_eq!(score.board_names, ["Public"]);
+        assert_eq!(score.unranked_names.len(), 4);
         assert_eq!(
-            score.enabled_leaderboards,
+            results(&pool, 10).await?[0].3,
             active_public_count(&pool).await?
         );
 
@@ -735,7 +722,7 @@ mod tests {
         .execute(&pool)
         .await?;
         let score = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(sorted(score.best_scores), vec![20.0, 50.0, 60.0]);
+        assert_eq!(sorted(score.best_scores), vec![50.0; 3]);
         assert_eq!(
             score.enabled_leaderboards,
             active_public_count(&pool).await?
@@ -765,7 +752,7 @@ mod tests {
                 .await?
                 .unwrap()
                 .best_scores,
-            vec![70.0]
+            vec![50.0]
         );
         Ok(())
     }
@@ -785,13 +772,18 @@ mod tests {
         .await?;
         let s2_start = timestamp_from_now(&pool, "1 day").await?;
         let second = season(&pool, lb, "S2", &s2_start, None).await?;
+        let rival = snake_for(&pool, user(&pool, "rival").await?).await?;
+        register(&pool, lb, rival, false).await?;
+        for id in [first, second] {
+            entry_in_season(&pool, rival, lb, id, 15., 10).await?;
+        }
         let snake = snake_for(&pool, user_id).await?;
         entry_in_season(&pool, snake, lb, first, 11.0, 10).await?;
         entry_in_season(&pool, snake, lb, second, 22.0, 10).await?;
         register(&pool, lb, snake, false).await?;
 
         let before = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(before.best_scores, vec![11.0]);
+        assert!((before.best_scores[0] - 0.0).abs() < 1e-9);
         assert_eq!(
             before.enabled_leaderboards,
             active_public_count(&pool).await?
@@ -809,7 +801,7 @@ mod tests {
         tx.commit().await?;
 
         let after = get_global_player_score(&pool, user_id).await?.unwrap();
-        assert_eq!(after.best_scores, vec![22.0]);
+        assert!((after.best_scores[0] - 100.0).abs() < 1e-9);
         assert_eq!(after.enabled_leaderboards, before.enabled_leaderboards);
         Ok(())
     }
@@ -818,6 +810,7 @@ mod tests {
     async fn min_games_filters_within_active_season(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "min-games").await?;
         let lb = board(&pool).await?;
+        entry(&pool, user(&pool, "rival").await?, lb, 50., 10).await?;
         entry(&pool, user_id, lb, 99.0, 9).await?;
         entry(&pool, user_id, lb, 20.0, 10).await?;
         assert_eq!(
@@ -825,7 +818,7 @@ mod tests {
                 .await?
                 .unwrap()
                 .best_scores,
-            vec![20.0]
+            vec![0.0]
         );
         let unfiltered: Vec<f64> = sqlx::query_scalar(
             "SELECT best_scores FROM global_player_scores(0) WHERE user_id = $1",
@@ -833,109 +826,200 @@ mod tests {
         .bind(user_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(unfiltered, vec![99.0]);
+        assert!((unfiltered[0] - 100.0).abs() < 1e-9);
         Ok(())
-    }
-
-    /// The Phase 2 `global_player_scores` body, taken verbatim from its
-    /// migration with `min_games` bound as `$1`.
-    fn old_body() -> String {
-        const MIGRATION: &str = include_str!(
-            "../../../migrations/20261121130200_membership_functions_registrations.up.sql"
-        );
-        let function = MIGRATION
-            .split("CREATE OR REPLACE FUNCTION global_player_scores")
-            .nth(1)
-            .expect("Phase 2 migration defines global_player_scores");
-        let body = function
-            .split_once("LANGUAGE sql STABLE AS $$")
-            .expect("function body start")
-            .1
-            .split_once("$$;")
-            .expect("function body end")
-            .0;
-        assert_eq!(body.matches("min_games").count(), 1);
-        body.replace("min_games", "$1")
     }
 
     type ScoreRow = (Uuid, Vec<f64>, f64, i64);
 
-    fn assert_total_is_sum(rows: &[ScoreRow]) {
-        for (user_id, best_scores, total, _) in rows {
-            let fold = best_scores.iter().fold(0.0, |acc, score| acc + score);
-            assert!(
-                (total - fold).abs() <= 1e-9 * fold.abs().max(1.0),
-                "{user_id}: total {total} vs sum {fold}"
-            );
+    async fn results(pool: &PgPool, min: i32) -> cja::Result<Vec<ScoreRow>> {
+        let rows: Vec<ScoreRow> = sqlx::query_as(
+            "SELECT user_id, best_scores, total_score, enabled_leaderboards
+             FROM global_player_scores($1) ORDER BY user_id",
+        )
+        .bind(min)
+        .fetch_all(pool)
+        .await?;
+        let details: Vec<ScoreRow> = sqlx::query_as(
+            "SELECT user_id, best_scores, total_score, enabled_leaderboards
+             FROM global_player_score_details($1) ORDER BY user_id",
+        )
+        .bind(min)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(rows, details);
+        for (_, points, total, _) in &rows {
+            assert!((points.iter().sum::<f64>() - total).abs() < 1e-9);
+            if points.len() == 1 {
+                assert_eq!(points[0], *total);
+            }
         }
+        Ok(rows)
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn matches_prechange_function_on_preseason_shape(pool: PgPool) -> cja::Result<()> {
-        let boards: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT leaderboard_id FROM leaderboards WHERE disabled_at IS NULL ORDER BY name",
-        )
-        .fetch_all(&pool)
-        .await?;
-        let first = user(&pool, "first").await?;
-        let second = user(&pool, "second").await?;
-        for (i, board_id) in boards.iter().enumerate() {
-            entry(&pool, first, *board_id, 10.0 + i as f64, 10).await?;
-            entry(&pool, first, *board_id, 5.25 + i as f64, 12).await?;
-        }
-        entry(&pool, second, boards[0], 31.5, 10).await?;
-        entry(&pool, second, boards[1], 44.0, 9).await?;
-        let (deleted, _) = entry(&pool, second, boards[2], 70.0, 10).await?;
-        sqlx::query("UPDATE battlesnakes SET deleted_at = now() WHERE battlesnake_id = $1")
-            .bind(deleted)
-            .execute(&pool)
-            .await?;
-        let (left, _) = entry(&pool, second, boards[3], 80.0, 10).await?;
-        sqlx::query(
-            "UPDATE leaderboard_registrations SET disabled_at = now()
-             WHERE leaderboard_id = $1 AND battlesnake_id = $2",
-        )
-        .bind(boards[3])
-        .bind(left)
-        .execute(&pool)
-        .await?;
-        let private: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboards (name, visibility, invite_code) VALUES ('Private', 'private', 'x') RETURNING leaderboard_id",
-        )
-        .fetch_one(&pool)
-        .await?;
-        entry(&pool, second, private, 90.0, 10).await?;
-        let disabled = league(&pool, "Disabled").await?;
-        entry(&pool, first, disabled, 95.0, 10).await?;
-        sqlx::query("UPDATE leaderboards SET disabled_at = now() WHERE leaderboard_id = $1")
-            .bind(disabled)
-            .execute(&pool)
-            .await?;
-
-        let old_query = format!("{} ORDER BY 1", old_body().trim_end());
-        for min_games in [0, 10] {
-            // The SQL is the checked-in Phase 2 migration text, not user input.
-            let old: Vec<ScoreRow> = sqlx::query_as(sqlx::AssertSqlSafe(old_query.clone()))
-                .bind(min_games)
-                .fetch_all(&pool)
+    async fn worked_fields(pool: PgPool) -> cja::Result<()> {
+        let mut count = 0;
+        for (case, (raw, med, p90)) in [
+            (vec![10., 20., 30., 40., 100.], 30., 76.),
+            (vec![0., 50., 60., 70., 80.], 60., 76.),
+            (vec![42.], 42., 42.),
+            (vec![5.; 3], 5., 5.),
+            (vec![10., 20.], 15., 19.),
+            (
+                vec![0., 1., 2., 3., 4., 5., 5.000000000000001, 7., 8., 9., 10.],
+                5.,
+                9.,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let lb = league(&pool, &format!("field-{case}")).await?;
+            let mut owners = vec![];
+            for (i, &s) in raw.iter().enumerate() {
+                let id = user(&pool, &format!("owner-{case}-{i}")).await?;
+                entry(&pool, id, lb, s, 10).await?;
+                owners.push(id);
+            }
+            count += owners.len();
+            let rows = results(&pool, 10).await?;
+            assert_eq!(rows.len(), count);
+            for (id, s) in owners.iter().zip(raw) {
+                let expected = if med == p90 {
+                    50.
+                } else {
+                    0_f64.max(50. + 40. * (s - med) / (p90 - med))
+                };
+                let helper: f64 = sqlx::query_scalar("SELECT board_spread_score($1,$2,$3)")
+                    .bind(s)
+                    .bind(med)
+                    .bind(p90)
+                    .fetch_one(&pool)
+                    .await?;
+                let (m, p, pts): (f64, f64, f64) = sqlx::query_as(
+                    "SELECT med,p90,pts FROM global_board_field(10) WHERE user_id=$1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
                 .await?;
-            let new: Vec<ScoreRow> = sqlx::query_as(
-                "SELECT user_id, best_scores, total_score, enabled_leaderboards
-                 FROM global_player_scores($1) ORDER BY user_id",
-            )
-            .bind(min_games)
-            .fetch_all(&pool)
-            .await?;
-            assert_eq!(new.len(), 2);
-            let triples = |rows: &[ScoreRow]| {
-                rows.iter()
-                    .map(|(user_id, scores, _, enabled)| (*user_id, scores.clone(), *enabled))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(triples(&old), triples(&new), "min_games = {min_games}");
-            assert_total_is_sum(&old);
-            assert_total_is_sum(&new);
+                assert!((m - med).abs() < 1e-9 && (p - p90).abs() < 1e-9);
+                assert!((helper - expected).abs() < 1e-9 && (pts - expected).abs() < 1e-9);
+                assert_eq!(rows.iter().find(|r| r.0 == *id).unwrap().1, vec![pts]);
+            }
+            if case == 5 {
+                let page = get_global_players_paginated(&pool, 0, 100).await?;
+                let position = |i: usize| {
+                    page.iter()
+                        .position(|r| r.score.user_id == owners[i])
+                        .unwrap()
+                };
+                assert!(position(6) < position(5));
+                assert_eq!(page[position(9)].score.total_score, 90.);
+            }
         }
+        assert_eq!(
+            sqlx::query_scalar::<_, f64>("SELECT board_spread_score(76,30,76)")
+                .fetch_one(&pool)
+                .await?,
+            90.
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn same_grades_in_different_board_orders_tie(pool: PgPool) -> cja::Result<()> {
+        let a = user(&pool, "alice").await?;
+        let b = user(&pool, "bob").await?;
+        let c = user(&pool, "charlie").await?;
+        for (i, ids) in [[a, b, c], [b, c, a], [c, a, b]].into_iter().enumerate() {
+            let board = league(&pool, &format!("permutation-{i}")).await?;
+            for (owner, raw) in ids.into_iter().zip([1., 2., 9.]) {
+                entry(&pool, owner, board, raw, 10).await?;
+            }
+        }
+        let rows = results(&pool, 10).await?;
+        assert_eq!(rows.len(), 3);
+        assert_ne!(rows[0].1, rows[1].1);
+        assert!(rows.iter().all(|row| row.2 == rows[0].2));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn board_parity(pool: PgPool) -> cja::Result<()> {
+        use crate::models::leaderboard::{LeaderboardSort, get_ranked_entries_paginated};
+        let lb = league(&pool, "Spread").await?;
+        let season = preseason(&pool, lb).await?;
+        let mut owners = vec![];
+        for s in [10., 20., 30., 40., 100.] {
+            let id = user(&pool, &format!("p{s}")).await?;
+            let (snake, _) = entry(&pool, id, lb, s, 10).await?;
+            sqlx::query("UPDATE battlesnakes SET visibility='private' WHERE battlesnake_id=$1")
+                .bind(snake)
+                .execute(&pool)
+                .await?;
+            owners.push(id);
+        }
+        sqlx::query("UPDATE leaderboard_entries SET display_score=999 WHERE smoothed_score=10")
+            .execute(&pool)
+            .await?;
+        let before = results(&pool, 10).await?;
+        entry(&pool, owners[4], lb, 5., 10).await?;
+        entry(&pool, user(&pool, "nine").await?, lb, 500., 9).await?;
+        for kind in ["disabled", "deleted", "missing"] {
+            let snake = snake_for(&pool, user(&pool, kind).await?).await?;
+            entry_in_season(&pool, snake, lb, season, 600., 10).await?;
+            if kind != "missing" {
+                register(&pool, lb, snake, kind == "disabled").await?;
+            }
+            if kind == "deleted" {
+                sqlx::query("UPDATE battlesnakes SET deleted_at=now() WHERE battlesnake_id=$1")
+                    .bind(snake)
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        assert_eq!(results(&pool, 10).await?, before);
+        assert_eq!(results(&pool, 0).await?.len(), 6);
+        let page = get_ranked_entries_paginated(&pool, lb, season, 0, 100, LeaderboardSort::Rating)
+            .await?;
+        assert!(
+            page.iter()
+                .all(|r| r.owner_login.as_deref() != Some("disabled"))
+        );
+        let mut seen = std::collections::HashSet::new();
+        let best: Vec<_> = page
+            .iter()
+            .filter(|r| !r.deleted && seen.insert(r.user_id))
+            .collect();
+        assert_eq!(
+            best.iter().map(|r| r.smoothed_score).collect::<Vec<_>>(),
+            [100., 40., 30., 20., 10.]
+        );
+        let median = best[2].smoothed_score;
+        let p90 = best[1].smoothed_score + 0.6 * (best[0].smoothed_score - best[1].smoothed_score);
+        for r in best {
+            let actual = before.iter().find(|row| row.0 == r.user_id).unwrap().2;
+            assert!(
+                (actual - (50. + 40. * (r.smoothed_score - median) / (p90 - median))).abs() < 1e-9
+            );
+        }
+        let solo = league(&pool, "Solo").await?;
+        entry(&pool, owners[3], solo, 42., 10).await?;
+        let page = get_global_players_paginated(&pool, 0, 10).await?;
+        assert_eq!(page[0].score.user_id, owners[4]);
+        let second = &page[1].score;
+        assert_eq!(second.user_id, owners[3]);
+        assert_eq!(second.unranked_names.len(), 4);
+        assert_eq!(
+            second.board_labels().take(2).collect::<Vec<_>>(),
+            if lb < solo {
+                ["Spread 58.7", "Solo 50.0"]
+            } else {
+                ["Solo 50.0", "Spread 58.7"]
+            }
+        );
+        assert!((second.total_score - 100. - 400. / 46.).abs() < 1e-9);
         Ok(())
     }
 }

@@ -307,10 +307,8 @@ fn render_profile_rating(score: Option<&GlobalPlayerScore>) -> Markup {
             @if let Some(score) = score {
                 @let boards = score.contributing_leaderboards();
                 p { strong { (score.display_total()) } " across " (boards) " " (if boards == 1 { "leaderboard" } else { "leaderboards" }) }
-                div class="rating-note" {
-                    "The sum of the best snake score on each leaderboard. A leaderboard without one counts as 0. "
-                    "Average per leaderboard played: " (score.display_average()) "."
-                }
+                (render_board_breakdown(score))
+                div class="rating-note" { "The sum of this player's grades across every board they're ranked on. Each board is graded on a curve." }
             } @else {
                 p { strong { "Unranked" } }
             }
@@ -547,6 +545,10 @@ pub struct GlobalRankingParams {
     pub page: Option<i64>,
 }
 
+pub(super) fn render_board_breakdown(score: &GlobalPlayerScore) -> Markup {
+    html! { div class="board-breakdown" { (score.board_labels().collect::<Vec<_>>().join(" · ")) } }
+}
+
 fn render_global_rankings(
     rows: &[GlobalRankingEntry],
     page: i64,
@@ -557,8 +559,7 @@ fn render_global_rankings(
         div class="page-head" {
             h1 { "Global rankings" }
             div class="sub" {
-                "Each player's rating is the sum of their best snake score on every leaderboard, so a "
-                "leaderboard they're not on counts as 0. The average covers only the leaderboards they play. "
+                "Each board is graded on a curve: the typical snake (the median) gets 50 and the top-10% line gets 90. A player's score adds up their grades across every board they're ranked on. "
                 a href=(SCORING_GUIDE_PATH) style="color:var(--pink)" { "How scoring works" }
             }
         }
@@ -592,10 +593,10 @@ fn render_global_rankings(
                                             (crate::components::flag::country_flag(&row.country))
                                             a class="name" href={"/users/"(row.username)"/"(row.score.user_id)} { (row.public_name) }
                                         }
+                                        (render_board_breakdown(&row.score))
                                     }
                                     td class="rating" {
                                         span class="total" { (row.score.display_total()) }
-                                        span class="avg" { "avg " (row.score.display_average()) }
                                     }
                                     td class="num" {
                                         (row.score.contributing_leaderboards())
@@ -840,6 +841,8 @@ mod tests {
         GlobalRankingEntry {
             score: GlobalPlayerScore {
                 user_id,
+                board_names: vec!["<Board>".into(); boards],
+                unranked_names: vec!["Empty".into()],
                 best_scores: vec![15.0; boards],
                 total_score: 15.0 * boards as f64,
                 enabled_leaderboards: 4,
@@ -864,14 +867,23 @@ mod tests {
         assert!(html.contains(&format!(r#"href="/users/TWIN/{second}""#)));
         assert!(html.contains("<td class=\"rank\">51</td>"));
         assert!(html.contains("<td class=\"rank\">52</td>"));
-        assert!(
-            html.contains(r#"<span class="total">15.0</span><span class="avg">avg 15.0</span>"#)
-        );
-        assert!(
-            html.contains(r#"<span class="total">30.0</span><span class="avg">avg 15.0</span>"#)
-        );
+        assert!(html.contains(r#"<span class="total">15.0</span>"#));
+        assert!(html.contains(r#"<span class="total">30.0</span>"#));
         assert!(html.contains("1<span class=\"board-suffix\"> board</span>"));
         assert!(html.contains("2<span class=\"board-suffix\"> boards</span>"));
+        assert!(html.contains("&lt;Board&gt; 15.0 · Empty Unranked"));
+        assert!(html.contains("Each board is graded on a curve: the typical snake (the median) gets 50 and the top-10% line gets 90. A player's score adds up their grades across every board they're ranked on."));
+        assert!(!html.contains("average"));
+        assert!(!html.contains("sum of their best snake score"));
+        assert!(!html.contains("<details"));
+        let mut sample = rows[1].clone();
+        sample.score.best_scores = vec![110.87, 0.];
+        sample.score.total_score = 110.87;
+        let labels = render_global_rankings(&[sample], 0, 1, 1).into_string();
+        assert!(labels.contains("&lt;Board&gt; 110.9 · &lt;Board&gt; 0.0 · Empty Unranked"));
+        let profile = render_profile_rating(Some(&rows[0].score)).into_string();
+        assert!(profile.contains("The sum of this player's grades across every board they're ranked on. Each board is graded on a curve."));
+        assert!(!profile.contains("Average per leaderboard"));
         assert!(html.contains("/rankings?page=0"));
         assert!(html.contains("/rankings?page=2"));
     }

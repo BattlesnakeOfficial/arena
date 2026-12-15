@@ -112,3 +112,76 @@ async fn scoring_guide_route_resolves_as_itself(pool: PgPool) {
     let (status, _body) = get(&pool, "/leaderboards/not-a-uuid").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrations = "../migrations")]
+async fn guide_curves_and_leader(pool: PgPool) {
+    let path = "/leaderboards/scoring";
+    let (_, empty) = get(&pool, path).await;
+    assert_eq!(empty.matches("No ranked players yet").count(), 4);
+    assert!(!empty.contains("grade-bar"));
+    let boards = crate::models::leaderboard::get_active_leaderboards(&pool)
+        .await
+        .unwrap();
+    for (i, pair) in [[10., 0.], [20., 50.], [30., 60.], [40., 70.], [100., 80.]]
+        .into_iter()
+        .enumerate()
+    {
+        let id = owner(&pool, &format!("curve-{i}"), None).await;
+        for (j, s) in pair.into_iter().enumerate() {
+            let e = entry(
+                &pool,
+                boards[j].leaderboard_id,
+                id,
+                &format!("snake-{i}-{j}"),
+            )
+            .await;
+            sqlx::query("UPDATE leaderboard_entries SET games_played=10,smoothed_score=$1 WHERE leaderboard_entry_id=$2").bind(s).bind(e).execute(&pool).await.unwrap();
+        }
+        if i == 0 {
+            let (_, solo) = get(&pool, path).await;
+            assert_eq!(solo.matches("Everyone on this board gets 50").count(), 2);
+            assert!(!solo.contains("top 10% = 90"));
+        }
+    }
+    let (status, html) = get(&pool, path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(html.matches("5 ranked players; median score").count(), 2);
+    let stats: Vec<(f64, f64)> =
+        sqlx::query_as("SELECT DISTINCT med,p90 FROM global_board_field(10) ORDER BY med")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stats.len(), 2);
+    for ((med, p90), expected) in stats.into_iter().zip([30., 60.]) {
+        assert!((med - expected).abs() < 1e-9 && (p90 - 76.).abs() < 1e-9);
+        let m = format!("{med:.1}");
+        assert!(html.contains(&format!(
+            "median score {m} = grade 50; top-10% line 76.0 = grade 90"
+        )));
+    }
+    assert!(!html.contains("Everyone on this board"));
+    assert!(html.contains("grade-bar") && html.contains("<strong>210.9</strong>"));
+    let bar = html
+        .split_once("class=\"grade-bar\"")
+        .unwrap()
+        .1
+        .split_once("</svg>")
+        .unwrap()
+        .0;
+    assert_eq!(bar.matches("<rect").count(), 2);
+    assert_eq!(bar.matches("Unranked").count(), 2);
+    let (_, rankings) = get(&pool, "/rankings").await;
+    assert!(rankings.contains(r#"class="total">210.9</span>"#));
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn chart_failure_keeps_guide(pool: PgPool) {
+    sqlx::query("ALTER FUNCTION global_board_field(integer) RENAME TO unavailable_field")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, html) = get(&pool, "/leaderboards/scoring").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Grades never go below 0."));
+    assert!(!html.contains("grade-charts"));
+}
