@@ -23,10 +23,29 @@ Redirect URIs match **exactly, byte for byte** — `https://app.example/cb`
 and `https://app.example/cb/` are different registrations. Query strings are
 part of the URI; fragments are not allowed.
 
-The admin hands back two values, shown once:
+For confidential clients (standard and hosting provider), the admin supplies two values. Copy the secret when shown at creation.
 
 - `client_id` — public, identifies your application
 - `client_secret` — authenticate at the token endpoint; keep it server-side
+
+### Official Battlesnake app
+
+Once every serving revision understands public clients and nullable hashes,
+an admin selects `public` at `/admin/oauth-clients`, registers exactly
+`https://arena.battlesnake.com/oauth/native/callback` and gives the app only
+the generated `client_id`. There is no secret to store or rotate.
+
+Configure both `applinks:arena.battlesnake.com` and
+`webcredentials:arena.battlesnake.com` in Associated Domains.
+`/.well-known/apple-app-site-association` names
+`2U6LPQ7AH5.com.coreyja.battlesnake` for web credentials and claims only
+`/oauth/native/callback` for app links, including success and error queries.
+Apple’s default CDN needs public HTTPS access. Router tests verify only the
+response contract. Let the OS browser session handle the return link.
+
+Keep a compatible revision running until public registrations are explicitly
+resolved. The down migration refuses any public row, even disabled ones.
+Older binaries cannot decode those rows.
 
 ## Hosting providers
 
@@ -144,6 +163,21 @@ authorize request, then prove you hold the verifier at the token exchange.
 The request body must be `application/x-www-form-urlencoded` (JSON bodies
 are rejected with `invalid_request`).
 
+For the public app, generate a fresh random verifier and S256 challenge for
+each attempt. Check the returned state against that attempt before using the
+code. Omit both Authorization and `client_secret`.
+
+```bash
+curl -s https://arena.battlesnake.com/oauth/token \
+  -d grant_type=authorization_code \
+  --data-urlencode "code=$CODE" \
+  --data-urlencode redirect_uri=https://arena.battlesnake.com/oauth/native/callback \
+  --data-urlencode "client_id=$CLIENT_ID" \
+  --data-urlencode "code_verifier=$VERIFIER"
+```
+
+Confidential clients can use HTTP Basic as shown below or form credentials.
+
 ```bash
 curl -s -X POST {base}/oauth/token \
   -H 'Content-Type: application/x-www-form-urlencoded' \
@@ -154,7 +188,7 @@ curl -s -X POST {base}/oauth/token \
   -u "$CLIENT_ID:$CLIENT_SECRET"
 ```
 
-Authenticate the client either in the body (`client_id` + `client_secret`
+Authenticate a confidential client either in the body (`client_id` + `client_secret`
 form fields) or with HTTP Basic auth (both halves form-urlencoded-encoded,
 per RFC 6749 §2.3.1) — exactly one method per request. On success:
 
@@ -206,7 +240,8 @@ app or the grant's token.
 > **Never redeem a code twice.** A replayed code fails — and it also
 > **revokes the access token that code issued and the grant it created**
 > (RFC 6749 §4.1.2). Treat a successful exchange as final; never blindly
-> retry it.
+> retry it. For public clients, replay revokes only with the exact redirect
+> and correct verifier, even after the code expires.
 >
 > Codes are also invalidated by the player: revoking the app, editing its
 > snake selection, deleting its token, or re-authorizing kills every
@@ -217,8 +252,7 @@ app or the grant's token.
 
 The token endpoint always answers JSON (`{"error": "…"}`):
 
-- `invalid_client` (401) — unknown client, wrong secret, or a disabled
-  client
+- `invalid_client` (401) — unknown or disabled client, missing or wrong confidential secret, or public client attempting authentication (even an empty secret)
 - `unsupported_grant_type` (400) — anything but `authorization_code`
 - `invalid_request` (400) — missing parameter, two client-auth methods, a
   body that isn't valid `application/x-www-form-urlencoded`, or a
@@ -231,8 +265,11 @@ The token endpoint always answers JSON (`{"error": "…"}`):
 ## Permissions
 
 Permissions are granted exactly as requested (except a withheld
-`email.read`). Two of them are account-wide; the rest act only on the
-snakes in the player's selection.
+`email.read`). Public clients may request only a nonempty subset of
+`profile.read`, `snakes.read` and `games.read`. All three are account-wide.
+The snake picker limits per-snake permissions and never narrows `games.read`.
+Any other scope, including `games.create`, rejects the entire public request
+with `invalid_scope`. Confidential clients can request the full list below.
 
 | Name              | What it lets the app do                                        |
 |-------------------|----------------------------------------------------------------|
@@ -272,7 +309,7 @@ their profile. Changing the selection takes effect immediately — the next
 request with your token sees the new scope. Re-authorizing replaces the old
 grant: your previous token stops working.
 
-## A complete curl walkthrough
+## A complete curl walkthrough for confidential clients
 
 ```bash
 BASE="https://arena.example"          # your arena deployment

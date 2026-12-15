@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_clients SET secret_hash = $2 WHERE id = $1 AND kind IN ('standard', 'hosting_provider')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0404743b21d4e930823d54eaed823c4a3649037a6e924dda07b5ddbdee586331"
+}

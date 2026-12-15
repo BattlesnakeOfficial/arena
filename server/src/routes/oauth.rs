@@ -124,9 +124,11 @@ async fn validate_authorize_request(
             return Err(AuthorizeFailure::ErrorPage);
         }
     };
-    if !redirect_uris
-        .iter()
-        .any(|registered| registered == redirect_uri)
+    let public = client.kind == oauth::OauthClientKind::Public;
+    if (public && redirect_uri != oauth::NATIVE_REDIRECT_URI)
+        || !redirect_uris
+            .iter()
+            .any(|registered| registered == redirect_uri)
     {
         return Err(AuthorizeFailure::ErrorPage);
     }
@@ -167,7 +169,13 @@ async fn validate_authorize_request(
                 error: "invalid_scope",
             });
         };
-        if !Permission::OAUTH_REQUESTABLE.contains(&permission) {
+        if !Permission::OAUTH_REQUESTABLE.contains(&permission)
+            || (public
+                && !matches!(
+                    permission,
+                    Permission::ProfileRead | Permission::SnakesRead | Permission::GamesRead
+                ))
+        {
             return Err(AuthorizeFailure::Redirect {
                 error: "invalid_scope",
             });
@@ -817,16 +825,19 @@ pub async fn token(State(state): State<AppState>, headers: HeaderMap, body: Byte
     };
 
     let (client_id, client_secret) = match &credentials {
-        ClientCredentials::Basic { id, secret } => (id.clone(), secret.clone()),
+        ClientCredentials::Basic { id, secret } => (id.as_str(), Some(secret.as_str())),
         ClientCredentials::Form => {
-            match (request.client_id.clone(), request.client_secret.clone()) {
-                (Some(id), Some(secret)) => (id, secret),
-                _ => return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client"),
+            let Some(id) = request.client_id.as_deref() else {
+                return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+            };
+            if request.client_secret.is_none() && headers.contains_key(header::AUTHORIZATION) {
+                return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
             }
+            (id, request.client_secret.as_deref())
         }
     };
 
-    let client = match oauth::authenticate_client(&state.db, &client_id, &client_secret).await {
+    let client = match oauth::authenticate_client(&state.db, client_id, client_secret).await {
         Ok(Some(client)) => client,
         Ok(None) => {
             return match credentials {
@@ -855,7 +866,7 @@ pub async fn token(State(state): State<AppState>, headers: HeaderMap, body: Byte
 
     match oauth::exchange_authorization_code(
         &state.db,
-        client.id,
+        &client,
         &code,
         &redirect_uri,
         &code_verifier,
@@ -912,4 +923,15 @@ fn oauth_error_client_basic() -> Response {
         axum::Json(serde_json::json!({ "error": "invalid_client" })),
     )
         .into_response()
+}
+
+pub async fn apple_app_site_association() -> axum::Json<serde_json::Value> {
+    const APP_ID: &str = "2U6LPQ7AH5.com.coreyja.battlesnake";
+    axum::Json(serde_json::json!({
+        "webcredentials": {"apps": [APP_ID]},
+        "applinks": {"details": [{
+            "appIDs": [APP_ID],
+            "components": [{"/": oauth::NATIVE_CALLBACK_PATH}]
+        }]}
+    }))
 }
