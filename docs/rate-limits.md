@@ -21,7 +21,7 @@ the single 1-vCPU instance on 2026-12-07/08.
   were raised on 2026-12-09 after DEV-3002 moved finished-game replays to the GCS archive. A prod
   load test that day ran 300/min clean and 600/min at ≲25% CPU, i.e. ≲25ms CPU per replay
   (numbers on DEV-2972). Leaderboard entry pages stayed at 20/min.
-- Exempt routes: `/health`, `/healthz/*`, `/assets/*`, `/brand/*`, `/favicon.ico`, `/robots.txt`.
+- Exempt routes: `/health`, `/healthz/*`, `/assets/*`, `/brand/*`, `/favicon.ico`, `/robots.txt`, `/.well-known/apple-app-site-association`.
 - Exempt accounts: admins (`users.is_admin`) signed in or on a personal API token are not limited,
   so the operators can load-test and bulk-export. A token an admin granted to an OAuth client is
   still limited. Admin status is cached with the identity for up to 60s.
