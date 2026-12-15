@@ -151,6 +151,7 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/me", get(api::me::me))
         // Snake management endpoints
         .route("/snakes", get(api::snakes::list_snakes))
+        .route("/snakes/standings", get(api::snakes::list_standings))
         .route("/snakes", post(api::snakes::create_snake))
         .route("/snakes/{id}", get(api::snakes::get_snake))
         .route("/snakes/{id}", put(api::snakes::update_snake))

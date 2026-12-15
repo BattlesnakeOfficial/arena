@@ -518,6 +518,183 @@ pub async fn get_active_entries_with_owners(
         .collect())
 }
 
+// Keep SQLx's literal query checking. The public list can stop at LIMIT,
+// while the account query needs the same ordering inside a window.
+macro_rules! rating_query {
+    (@public $from:literal, $order:literal, $prefix:literal, $pairs:literal, $measure:literal,
+        $ty:ident, $projection:literal, $($args:tt)*) => {
+        sqlx::query_as!($ty, $prefix + $pairs + $measure + $projection + $from + $order + " LIMIT 100", $($args)*)
+    };
+    (@owned $from:literal, $order:literal, $prefix:literal, $pairs:literal, $measure:literal,
+        $ty:ident, $projection:literal, $($args:tt)*) => {
+        sqlx::query_as!($ty, $prefix + $pairs + $measure +
+            ", ranked AS (SELECT le.leaderboard_entry_id,
+             row_number() OVER (PARTITION BY le.leaderboard_id, le.season_id " +
+            $order + ") AS ordinal " + $from + ") " + $projection, $($args)*)
+    };
+    ($mode:ident, $pairs:literal, $($rest:tt)*) => {
+        rating_query!(@$mode
+            " FROM measurements le
+              JOIN leaderboard_seasons s ON s.season_id = le.season_id
+              JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id
+                  AND lr.battlesnake_id = le.battlesnake_id
+              JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+              JOIN users u ON u.user_id = b.user_id
+              WHERE ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
+                     OR lr.disabled_at IS NULL)
+                AND le.games_played >= $3 ",
+            " ORDER BY le.score DESC",
+            "WITH selected(leaderboard_id, season_id) AS (", $pairs,
+            "), measurements AS (
+              SELECT le.leaderboard_entry_id, le.leaderboard_id, le.season_id,
+                     le.battlesnake_id, le.smoothed_score AS score, le.games_played,
+                     le.display_score, le.first_place_finishes, le.non_first_finishes,
+                     le.mu, le.sigma
+              FROM selected p
+              JOIN leaderboard_entries le USING (leaderboard_id, season_id)
+            ) ",
+            $($rest)*)
+    };
+}
+
+#[derive(Default)]
+pub struct OwnedStandingRow {
+    pub battlesnake_id: Uuid,
+    pub leaderboard_id: Option<Uuid>,
+    pub season_id: Option<Uuid>,
+    pub name: Option<String>,
+    pub game_type: Option<String>,
+    pub board_size: Option<String>,
+    pub match_size: Option<i32>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub active: bool,
+    pub season_active: bool,
+    pub registration_disabled: bool,
+    pub is_public: Option<bool>,
+    pub score: Option<f64>,
+    pub games_played: Option<i32>,
+    pub rank: Option<i64>,
+}
+
+type Defaults = std::collections::HashMap<Uuid, (Option<Uuid>, bool)>;
+
+async fn owned_defaults(pool: &PgPool, user_id: Uuid) -> cja::Result<Defaults> {
+    let ids = sqlx::query_scalar!(
+        "SELECT DISTINCT lr.leaderboard_id FROM leaderboard_registrations lr
+         JOIN battlesnakes b USING (battlesnake_id)
+         WHERE b.user_id=$1 AND b.deleted_at IS NULL",
+        user_id
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Loading registered boards")?;
+    leaderboard_season::default_seasons(pool, &ids).await
+}
+
+fn consistent_standings(before: &Defaults, after: &Defaults, rows: &[OwnedStandingRow]) -> bool {
+    if before != after {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let Some(id) = row.leaderboard_id else {
+            continue;
+        };
+        let Some(&(season, active)) = before.get(&id) else {
+            return false;
+        };
+        seen.insert(id);
+        let eligible = row.games_played.unwrap_or_default() >= MIN_GAMES_FOR_RANKING
+            && (!row.registration_disabled || !active);
+        if row.season_id != season || row.rank.is_some() != eligible {
+            return false;
+        }
+    }
+    seen.len() == before.len()
+}
+
+#[test]
+fn standings_reject_rollover_and_incomplete_reads() {
+    let id = Uuid::new_v4();
+    let season = Some(Uuid::new_v4());
+    let active = Defaults::from([(id, (season, true))]);
+    let ended = Defaults::from([(id, (season, false))]);
+    let next = Defaults::from([(id, (Some(Uuid::new_v4()), true))]);
+    let disabled = |games| OwnedStandingRow {
+        leaderboard_id: Some(id),
+        season_id: season,
+        registration_disabled: true,
+        games_played: Some(games),
+        ..Default::default()
+    };
+    let mut rows = [disabled(MIN_GAMES_FOR_RANKING), disabled(1)];
+    assert!(consistent_standings(&active, &active, &rows));
+    assert!(!consistent_standings(&active, &ended, &rows));
+    assert!(!consistent_standings(&active, &next, &rows));
+    assert!(!consistent_standings(&next, &next, &rows));
+    assert!(!consistent_standings(&active, &Defaults::new(), &rows));
+    assert!(!consistent_standings(&active, &active, &[]));
+    assert!(!consistent_standings(&ended, &ended, &rows));
+    rows[0].rank = Some(2);
+    assert!(consistent_standings(&ended, &ended, &rows));
+    assert!(!consistent_standings(&active, &active, &rows));
+    assert!(!consistent_standings(&active, &ended, &rows));
+    rows[1].leaderboard_id = Some(Uuid::new_v4());
+    assert!(!consistent_standings(&ended, &ended, &rows));
+}
+
+pub async fn get_owned_standings(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> cja::Result<Vec<OwnedStandingRow>> {
+    // A rollover can change eligibility even if the selected season ID stays put.
+    for _ in 0..2 {
+        let before = owned_defaults(pool, user_id).await?;
+        let (boards, seasons): (Vec<_>, Vec<_>) = before
+            .iter()
+            .map(|(&id, &(season, _))| (id, season))
+            .unzip();
+        let mut rows = rating_query!(
+            owned,
+            "SELECT * FROM unnest($1::uuid[], $2::uuid[])",
+            OwnedStandingRow,
+            r#"SELECT b.battlesnake_id AS "battlesnake_id!",
+                lr.leaderboard_id AS "leaderboard_id?", p.season_id AS "season_id?",
+                l.name AS "name?", l.game_type AS "game_type?", l.board_size AS "board_size?",
+                l.match_size AS "match_size?", l.created_at AS "created_at?",
+                l.disabled_at IS NULL AS "active!", false AS "season_active!",
+                lr.disabled_at IS NOT NULL AS "registration_disabled!",
+                l.visibility = 'public' AS "is_public?", le.score AS "score?",
+                le.games_played AS "games_played?", ranked.ordinal AS "rank?"
+            FROM battlesnakes b
+            LEFT JOIN leaderboard_registrations lr ON lr.battlesnake_id=b.battlesnake_id
+            LEFT JOIN leaderboards l ON l.leaderboard_id=lr.leaderboard_id
+            LEFT JOIN selected p ON p.leaderboard_id=lr.leaderboard_id
+            LEFT JOIN measurements le ON le.leaderboard_id=lr.leaderboard_id
+                AND le.battlesnake_id=b.battlesnake_id AND le.season_id=p.season_id
+            LEFT JOIN ranked ON ranked.leaderboard_entry_id=le.leaderboard_entry_id
+            WHERE b.user_id=$4 AND b.deleted_at IS NULL
+            ORDER BY b.battlesnake_id, l.leaderboard_id"#,
+            &boards[..],
+            &seasons[..] as _,
+            MIN_GAMES_FOR_RANKING,
+            user_id
+        )
+        .fetch_all(pool)
+        .await
+        .wrap_err("Loading owned standings")?;
+        let after = owned_defaults(pool, user_id).await?;
+        if consistent_standings(&before, &after, &rows) {
+            for row in &mut rows {
+                row.season_active = row.leaderboard_id.is_some_and(|id| before[&id].1);
+                row.active &= row.season_active;
+            }
+            return Ok(rows);
+        }
+    }
+    color_eyre::eyre::bail!("Inconsistent standings after retry");
+}
+
 /// Get ranked entries (only snakes with enough games) with snake/owner info
 pub async fn get_ranked_entries(
     pool: &PgPool,
@@ -527,19 +704,19 @@ pub async fn get_ranked_entries(
 ) -> cja::Result<Vec<RankedEntry>> {
     let entries = match sort {
         LeaderboardSort::Rating => {
-            sqlx::query_as!(
+            rating_query!(public, "SELECT $1::uuid, $2::uuid",
                 RankedEntry,
                 r#"SELECT
-                    le.leaderboard_entry_id,
-                    le.battlesnake_id,
+                    le.leaderboard_entry_id AS "leaderboard_entry_id!",
+                    le.battlesnake_id AS "battlesnake_id!",
                     b.user_id,
-                    le.display_score,
-                    le.smoothed_score,
-                    le.games_played,
-                    le.first_place_finishes,
-                    le.non_first_finishes,
-                    le.mu,
-                    le.sigma,
+                    le.display_score AS "display_score!",
+                    le.score AS "smoothed_score!",
+                    le.games_played AS "games_played!",
+                    le.first_place_finishes AS "first_place_finishes!",
+                    le.non_first_finishes AS "non_first_finishes!",
+                    le.mu AS "mu!",
+                    le.sigma AS "sigma!",
                     (b.deleted_at IS NOT NULL) AS "deleted!",
                     CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -547,18 +724,7 @@ pub async fn get_ranked_entries(
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
                     CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
                     CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
-                 FROM leaderboard_entries le
-                 JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
-                 JOIN users u ON b.user_id = u.user_id
-                 JOIN leaderboard_seasons s ON s.season_id = le.season_id
-                 JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id
-                 WHERE le.leaderboard_id = $1 AND s.season_id = $2
-                   AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
-                        OR lr.disabled_at IS NULL)
-                   AND le.games_played >= $3
-                 ORDER BY le.smoothed_score DESC
-                 LIMIT 100"#,
+                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?""#,
                 leaderboard_id,
                 season_id,
                 MIN_GAMES_FOR_RANKING

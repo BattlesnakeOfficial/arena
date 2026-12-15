@@ -126,6 +126,112 @@ pub async fn list_snakes(
     Ok(Json(response))
 }
 
+#[derive(Serialize)]
+struct SnakeStandings {
+    battlesnake_id: Uuid,
+    standings: Vec<Standing>,
+}
+
+#[derive(Serialize)]
+struct Standing {
+    leaderboard: StandingBoard,
+    season_id: Option<Uuid>,
+    score: Option<f64>,
+    games_played: i32,
+    #[serde(flatten)]
+    status: StandingStatus,
+}
+
+#[derive(Serialize)]
+struct StandingBoard {
+    #[serde(flatten)]
+    board: super::leaderboards::LeaderboardResponse,
+    is_public: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum StandingStatus {
+    Ranked { rank: i64 },
+    Placement { min_games: i32 },
+    Paused,
+}
+
+fn group_standings(
+    rows: Vec<crate::models::leaderboard::OwnedStandingRow>,
+) -> cja::Result<Vec<SnakeStandings>> {
+    use crate::models::leaderboard::MIN_GAMES_FOR_RANKING;
+    use color_eyre::eyre::ContextCompat as _;
+    let mut groups: Vec<SnakeStandings> = Vec::new();
+    for row in rows {
+        if groups
+            .last()
+            .is_none_or(|g| g.battlesnake_id != row.battlesnake_id)
+        {
+            groups.push(SnakeStandings {
+                battlesnake_id: row.battlesnake_id,
+                standings: Vec::new(),
+            });
+        }
+        let Some(id) = row.leaderboard_id else {
+            continue;
+        };
+        let games_played = row.games_played.unwrap_or_default();
+        let status = if let Some(rank) = row.rank {
+            StandingStatus::Ranked { rank }
+        } else if row.registration_disabled && row.season_active {
+            StandingStatus::Paused
+        } else if games_played < MIN_GAMES_FOR_RANKING {
+            StandingStatus::Placement {
+                min_games: MIN_GAMES_FOR_RANKING,
+            }
+        } else {
+            color_eyre::eyre::bail!("Missing qualifying rank on board {id}");
+        };
+        groups
+            .last_mut()
+            .wrap_err("Missing snake group")?
+            .standings
+            .push(Standing {
+                leaderboard: StandingBoard {
+                    board: super::leaderboards::LeaderboardResponse {
+                        id,
+                        name: row.name.wrap_err("Missing board name")?,
+                        game_type: row.game_type.wrap_err("Missing game type")?,
+                        board_size: row.board_size.wrap_err("Missing board size")?,
+                        match_size: row.match_size.wrap_err("Missing match size")?,
+                        active: row.active,
+                        created_at: row.created_at.wrap_err("Missing creation date")?,
+                    },
+                    is_public: row.is_public.wrap_err("Missing visibility")?,
+                },
+                season_id: row.season_id,
+                score: row.score,
+                games_played,
+                status,
+            });
+    }
+    Ok(groups)
+}
+
+pub async fn list_standings(
+    State(state): State<AppState>,
+    ApiUser(auth): ApiUser,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    auth.require(Permission::SnakesRead)?;
+    crate::models::leaderboard::get_owned_standings(&state.db, auth.user_id)
+        .await
+        .and_then(group_standings)
+        .map(Json)
+        .map_err(|e| {
+            tracing::error!("Failed to list standings: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to list standings".to_string(),
+            )
+        })
+}
+
 /// POST /api/snakes - Create snake
 pub async fn create_snake(
     State(state): State<AppState>,
