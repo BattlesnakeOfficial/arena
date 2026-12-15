@@ -169,6 +169,38 @@ mod tests {
     }
 
     #[test]
+    fn repeated_scores_render_a_taller_bin() {
+        let board = Board {
+            name: String::new(),
+            scores: vec![10., 20., 30., 30., 40., 100.],
+            med: 30.,
+            p90: 70.,
+            top: 120.,
+        };
+        assert_eq!(
+            layout(&board).unwrap().bins,
+            [1, 1, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        );
+        let svg = histogram(&board).into_string();
+        let height_at = |x: usize| {
+            svg.split_once(&format!(r#"<rect x="{x}""#))
+                .unwrap()
+                .1
+                .split_once("height=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0
+                .parse::<f64>()
+                .unwrap()
+        };
+        let singleton = height_at(30);
+        assert!(singleton > 0.);
+        assert_eq!(height_at(75), 2. * singleton);
+    }
+
+    #[test]
     fn field_geometry() {
         let mut b = Board {
             name: String::new(),
@@ -195,6 +227,7 @@ mod tests {
             l.ticks.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
             [(30., 50.), (76., 90.), (100., b.top)]
         );
+        assert_eq!(l.bins, [1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         assert!((b.top - 110.87).abs() < 0.005);
         b.scores = vec![0., 50., 60., 70., 80.];
         b.med = 60.;

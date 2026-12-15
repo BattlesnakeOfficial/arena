@@ -330,18 +330,48 @@ mod tests {
         );
     }
 
-    proptest! {
-        #[test]
-        fn total_is_monotone_in_each_best_score(
-            scores in proptest::collection::vec(0.0f64..200.0, 1..=8),
-            increase in 0.0f64..50.0,
-        ) {
-            let before = score(scores.clone());
-            let mut improved = scores;
-            improved[0] += increase;
-            let after = score(improved);
-            prop_assert!(after.total_score >= before.total_score);
+    #[sqlx::test(migrations = "../migrations")]
+    async fn total_is_monotone_in_each_best_score(pool: PgPool) -> cja::Result<()> {
+        let owner = user(&pool, "leader").await?;
+        let mut boards = [
+            league(&pool, "first").await?,
+            league(&pool, "second").await?,
+            league(&pool, "third").await?,
+        ];
+        boards.sort_unstable(); // best_scores is ordered by leaderboard UUID.
+        for raw in 0..10 {
+            let rival = user(&pool, &format!("rival-{raw}")).await?;
+            for board_id in boards {
+                entry(&pool, rival, board_id, f64::from(raw), 10).await?;
+            }
         }
+        let mut entries = Vec::new();
+        for board_id in boards {
+            entries.push(entry(&pool, owner, board_id, 10., 10).await?.1);
+        }
+
+        // Only the maximum moves. Median 5 and p90 9 give 10 grade points per unit.
+        let read = || async {
+            results(&pool, 10)
+                .await?
+                .into_iter()
+                .find(|row| row.0 == owner)
+                .ok_or_else(|| color_eyre::eyre::eyre!("leader missing"))
+        };
+        let (_, mut grades, mut total, _) = read().await?;
+        assert_eq!(grades, [100.; 3]);
+        for (i, id) in entries.into_iter().enumerate() {
+            for increase in [0.25, 2., 17.] {
+                sqlx::query("UPDATE leaderboard_entries SET smoothed_score = smoothed_score + $2 WHERE leaderboard_entry_id = $1")
+                    .bind(id).bind(increase).execute(&pool).await?;
+                let (_, actual, next, _) = read().await?;
+                grades[i] += 10. * increase;
+                assert_eq!(actual, grades);
+                assert_eq!(next, total + 10. * increase);
+                total = next;
+            }
+        }
+        Ok(())
     }
 
     #[sqlx::test(migrations = "../migrations")]
