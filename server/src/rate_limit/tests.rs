@@ -139,6 +139,13 @@ fn classify_routes() {
         ("/brand/wordmark.png", RouteClass::Exempt),
         ("/favicon.ico", RouteClass::Exempt),
         ("/robots.txt", RouteClass::Exempt),
+        (
+            "/.well-known/apple-app-site-association",
+            RouteClass::Exempt,
+        ),
+        ("/.well-known/unknown", general),
+        ("/.well-known/apple-app-site-association/", general),
+        ("/api/.well-known/apple-app-site-association", general),
         ("/healthcheck", general),
     ] {
         assert_eq!(classify(path), want, "{path}");
@@ -538,6 +545,16 @@ async fn health_and_static_assets_are_never_limited(db: PgPool) {
             StatusCode::TOO_MANY_REQUESTS
         );
     }
+    assert_eq!(
+        status(
+            &app,
+            "/.well-known/apple-app-site-association",
+            "localhost",
+            &[("x-forwarded-for", &client)]
+        )
+        .await,
+        StatusCode::OK
+    );
     assert_eq!(
         lock(&state.rate_limiter.counters).buckets.len(),
         0,

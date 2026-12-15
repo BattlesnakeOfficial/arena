@@ -9,8 +9,8 @@
 //!   of finished games are served from the GCS archive (DEV-3002), which a
 //!   12-09 prod load test put at ≲25ms CPU each, so they get a looser limit
 //!   than leaderboard entry pages (~1.4s each).
-//!   Static assets (`/assets/`, `/brand/`, favicon, robots.txt) and
-//!   health checks are exempt.
+//!   Static assets (`/assets/`, `/brand/`, favicon, robots.txt),
+//!   health checks, and `/.well-known/apple-app-site-association` are exempt.
 //! * Replay sockets also hold a concurrency slot for the socket's whole
 //!   lifetime ([`ReplaySlot`], moved into the upgrade task by the handler).
 //! * Over a limit: `429 Too Many Requests` with `Retry-After`.
@@ -101,7 +101,10 @@ pub enum Tier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteClass {
-    /// Static assets and health checks: never counted.
+    /// Static assets, health checks, and `/.well-known/apple-app-site-association`
+    /// are never counted. Apple's CDN fetches this file from shared IPs and
+    /// caches failures. Match it exactly so unknown and future `.well-known`
+    /// routes still count.
     Exempt,
     Limited {
         tier: Tier,
@@ -121,6 +124,7 @@ pub fn classify(path: &str) -> RouteClass {
         || path.starts_with("/brand/")
         || path == "/favicon.ico"
         || path == "/robots.txt"
+        || path == "/.well-known/apple-app-site-association"
     {
         return RouteClass::Exempt;
     }
