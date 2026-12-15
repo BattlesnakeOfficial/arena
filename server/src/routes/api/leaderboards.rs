@@ -825,6 +825,16 @@ mod scoped_token_tests {
             .execute(&db)
             .await
             .unwrap();
+
+        let live = standings(&app, &token.secret).await;
+        for id in [retired, low] {
+            let item = standing(&live, id, ladder);
+            assert_eq!(item["leaderboard"]["active"], true);
+            assert_eq!(item["status"], "paused");
+            assert!(item.get("rank").is_none());
+            assert!(item.get("min_games").is_none());
+        }
+
         sqlx::query("UPDATE leaderboards SET disabled_at=now() WHERE leaderboard_id=$1")
             .bind(ladder)
             .execute(&db)
