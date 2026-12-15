@@ -275,7 +275,7 @@ with `invalid_scope`. Confidential clients can request the full list below.
 |-------------------|----------------------------------------------------------------|
 | `profile.read`    | See the player's public profile.                               |
 | `email.read`      | See the player's email address. Optional — the player may withhold it. |
-| `snakes.read`     | See the names and settings of **all** the player's battlesnakes (not their URLs). Account-wide: the snake selection does not limit it. |
+| `snakes.read`     | See the names and settings of **all** the player's battlesnakes (not their URLs). Read all ladder registrations, including unlisted boards, via `GET /api/snakes/standings`. Account-wide: the snake selection does not limit it. |
 | `snakes.create`   | Create battlesnakes for the player. Account-wide.              |
 | `games.read`      | See the player's games. Account-wide.                          |
 | `games.create`    | Start games using **any** of the player's battlesnakes. Account-wide. |

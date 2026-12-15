@@ -4144,3 +4144,40 @@ async fn anonymous_apple_association_only_claims_callback(pool: PgPool) {
         url::Url::parse(NATIVE).unwrap().path()
     );
 }
+
+async fn native_standings(pool: &PgPool, scope: &str) -> ([Uuid; 3], StatusCode, String) {
+    let fx = native_fixture(pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let code = query_param(&native_decision(&fx, scope, &challenge).await, "code").unwrap();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+        ("client_id", fx.client.public_client_id.as_str()),
+    ];
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = json["access_token"].as_str().unwrap();
+    let (status, body) = send_api(&fx.app, "GET", "/api/snakes/standings", Some(token), None).await;
+    (fx.snakes, status, body)
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn native_standings_requires_snakes_read(pool: PgPool) {
+    let (_, status, body) = native_standings(&pool, "profile.read").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "missing permission: snakes.read");
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn native_standings_account(pool: PgPool) {
+    let (mut snakes, status, body) = native_standings(&pool, "snakes.read").await;
+    assert_eq!(status, StatusCode::OK);
+    snakes.sort();
+    let groups: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        groups,
+        serde_json::json!(snakes.map(|id| serde_json::json!({"battlesnake_id":id,"standings":[]})))
+    );
+}

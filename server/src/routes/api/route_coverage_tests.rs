@@ -140,6 +140,13 @@ fn routes() -> Vec<CoveredRoute> {
         covered("GET", "/me", no_body, Some(Permission::ProfileRead), false),
         covered(
             "GET",
+            "/snakes/standings",
+            no_body,
+            Some(Permission::SnakesRead),
+            false,
+        ),
+        covered(
+            "GET",
             "/snakes",
             no_body,
             Some(Permission::SnakesRead),
