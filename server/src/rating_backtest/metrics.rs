@@ -29,13 +29,17 @@ impl Mean {
     fn add(&mut self, v: f64) {
         self.merge(Self { sum: v, n: 1 }, 1)
     }
-    fn merge(&mut self, other: Self, weight: u64) {
+    pub(super) fn merge(&mut self, other: Self, weight: u64) {
         self.sum += other.sum * weight as f64;
         self.n += other.n * weight
     }
     pub fn value(self) -> Option<f64> {
         (self.n > 0).then(|| self.sum / self.n as f64)
     }
+}
+pub(super) struct Focal {
+    pub accuracy: Mean,
+    pub loss: Mean,
 }
 #[derive(Default)]
 pub(super) struct Drift {
@@ -82,6 +86,23 @@ fn pair_accuracy(p: f64, y: f64) -> f64 {
     }
 }
 pub(super) fn predict(input: &[Input]) -> cja::Result<(Prediction, Vec<Mean>)> {
+    predict_with(input, None)
+}
+/// Per-seat incident accuracy and natural log-loss for focal-pair analysis.
+/// The seat's own pairs carry the same half-credit rules as the pooled loss.
+pub(super) fn focal(input: &[Input]) -> cja::Result<Vec<Focal>> {
+    let mut accuracy = vec![Mean::default(); input.len()];
+    let (_, loss) = predict_with(input, Some(&mut accuracy))?;
+    Ok(accuracy
+        .into_iter()
+        .zip(loss)
+        .map(|(accuracy, loss)| Focal { accuracy, loss })
+        .collect())
+}
+fn predict_with(
+    input: &[Input],
+    mut accuracy: Option<&mut [Mean]>,
+) -> cja::Result<(Prediction, Vec<Mean>)> {
     let ratings: Vec<_> = input
         .iter()
         .map(|&(rating, s, _, t)| WengLinRating {
@@ -104,10 +125,15 @@ pub(super) fn predict(input: &[Input]) -> cja::Result<(Prediction, Vec<Mean>)> {
                 }
             };
             let loss = pair_loss(p, y);
+            let hit = pair_accuracy(p, y);
             totals.loss.add(loss);
-            totals.accuracy.add(pair_accuracy(p, y));
+            totals.accuracy.add(hit);
             incident[i].add(loss);
             incident[j].add(loss);
+            if let Some(acc) = accuracy.as_deref_mut() {
+                acc[i].add(hit);
+                acc[j].add(hit);
+            }
         }
     }
     Ok((totals, incident))
