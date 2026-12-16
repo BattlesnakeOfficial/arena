@@ -982,7 +982,7 @@ fn render_brand_png(
 }
 
 /// Crawlers are welcome on the public pages; keep them out of auth flows,
-/// account management, and the JSON API.
+/// account management, the JSON API, and on-demand game GIF renders.
 async fn robots_txt() -> impl IntoResponse {
     (
         [(
@@ -1001,6 +1001,7 @@ async fn robots_txt() -> impl IntoResponse {
             "Disallow: /battlesnakes\n",
             "Disallow: /games/flow/\n",
             "Disallow: /games/new\n",
+            "Disallow: /games/*/gif\n",
         ),
     )
 }
