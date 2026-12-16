@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use crate::models::game::{GameBoardSize, GameType};
 
-// Lifecycle of a tournament. Transitions are enforced by `can_transition_to`.
+// Lifecycle of a tournament: created -> registration -> in_progress ->
+// completed. Canceled is reachable from the three pre-completion states; both
+// completed and canceled are terminal. Transitions are enforced by
+// `can_transition_to`.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -30,13 +33,15 @@ impl TournamentStatus {
         }
     }
 
-    // Canceled is a terminal state reachable from anywhere; everything else
+    // Completed and Canceled are terminal states: once a champion is decided
+    // the result is final, and a canceled tournament stays canceled. Created,
+    // Registration and InProgress can still be canceled; everything else
     // moves strictly forward. Reset (in_progress -> registration) is allowed
     // so owners can regenerate a bracket before results matter.
     pub fn can_transition_to(&self, next: TournamentStatus) -> bool {
         use TournamentStatus::{Canceled, Completed, Created, InProgress, Registration};
         match (self, next) {
-            (Created | Registration | InProgress | Completed, Canceled) => true,
+            (Created | Registration | InProgress, Canceled) => true,
             (Created, Registration) => true,
             (Registration, InProgress) => true,
             (InProgress, Completed) => true,
@@ -1929,11 +1934,11 @@ mod tests {
         assert!(InProgress.can_transition_to(Completed));
         assert!(InProgress.can_transition_to(Registration)); // reset
 
-        // Canceled is reachable from any other state, including Completed
+        // Cancellation stays available until the bracket finishes: owners
+        // can bail while setting up or mid-tournament, but not after.
         assert!(Created.can_transition_to(Canceled));
         assert!(Registration.can_transition_to(Canceled));
         assert!(InProgress.can_transition_to(Canceled));
-        assert!(Completed.can_transition_to(Canceled));
 
         // No skipping ahead or moving backward
         assert!(!Created.can_transition_to(InProgress));
@@ -1942,11 +1947,12 @@ mod tests {
         assert!(!Registration.can_transition_to(Completed));
         assert!(!Completed.can_transition_to(InProgress));
 
-        // Canceled is terminal
-        assert!(!Canceled.can_transition_to(Created));
-        assert!(!Canceled.can_transition_to(Registration));
-        assert!(!Canceled.can_transition_to(InProgress));
-        assert!(!Canceled.can_transition_to(Completed));
+        // Completed and Canceled are terminal: nothing out, including
+        // self-transitions.
+        for next in [Created, Registration, InProgress, Completed, Canceled] {
+            assert!(!Completed.can_transition_to(next));
+            assert!(!Canceled.can_transition_to(next));
+        }
     }
 
     #[test]
