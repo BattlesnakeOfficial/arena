@@ -6,7 +6,7 @@
 //! (the Season 1 dates are literal copy — there is no code constant for
 //! them), so the copy cannot drift from the implementation (DEV-3021).
 //! Describes the post-DEV-3020 split: public ranking (leaderboards,
-//! /rankings) follows the smoothed score; the matchmaker follows the live
+//! /rankings grades) follows the smoothed score; the matchmaker follows the live
 //! score. The chart description matches the entry page after #446: the
 //! smoothed score is the Rating Trajectory chart's main line, the live
 //! score the faint line behind it.
@@ -25,12 +25,21 @@ use crate::scoring::weng_lin::DYNAMICS_FACTOR;
 /// `/leaderboards/{id}` (same as `/games/new` vs `/games/{id}`).
 pub const SCORING_GUIDE_PATH: &str = "/leaderboards/scoring";
 
-/// GET /leaderboards/scoring — no auth, no DB.
-pub async fn scoring_guide_page(page_factory: PageFactory) -> impl IntoResponse {
+mod curves;
+
+/// GET /leaderboards/scoring — public, with optional live board charts.
+pub async fn scoring_guide_page(
+    axum::extract::State(state): axum::extract::State<crate::state::AppState>,
+    page_factory: PageFactory,
+) -> impl IntoResponse {
+    let charts = curves::load(&state.db).await.unwrap_or_else(|error| {
+        tracing::warn!(?error, "Scoring charts unavailable");
+        html! {}
+    });
     page_factory
         .create_page(
             "How scoring works".to_string(),
-            Box::new(scoring_guide_content()),
+            Box::new(scoring_guide_content(charts)),
         )
         .with_description(
             "How Battlesnake ratings work: the skill estimate, the \
@@ -38,7 +47,7 @@ pub async fn scoring_guide_page(page_factory: PageFactory) -> impl IntoResponse 
         )
 }
 
-fn scoring_guide_content() -> Markup {
+fn scoring_guide_content(charts: Markup) -> Markup {
     let tau = format!("{DYNAMICS_FACTOR:.2}");
     let initial = WengLinRating::default();
     let initial_mu = format!("{:.0}", initial.rating);
@@ -146,7 +155,7 @@ fn scoring_guide_content() -> Markup {
                     li {
                         "The smoothed score is used for leaderboard rank order, the Rating "
                         "column on a leaderboard, the big rating number on a snake's page, "
-                        "the main line of the snake's chart, and the "
+                        "the main line of the snake's chart, and the grades on the "
                         a href="/rankings" { "global player rankings" }
                         "."
                     }
@@ -279,11 +288,12 @@ fn scoring_guide_content() -> Markup {
                 p {
                     "On the "
                     a href="/rankings" { "global player rankings" }
-                    " page, a player's score is the sum, over every public ladder, of the "
-                    "smoothed score of that player's best snake on that ladder. Scores "
-                    "cover the current season only, and only snakes with at least "
-                    (min_games) " games on that ladder this season count."
+                    " page, each board is graded on a curve. The typical snake (the median) gets 50 and the top-10% line gets 90, with the same scale everywhere in between. Run away with a board and you can go past 100. Grades never go below 0. Your global score adds up your grades across every board you're ranked on."
                 }
+                p {
+                    "Each board's curve uses every player's best snake on that board. Only the current season counts, and only snakes with at least " (min_games) " games on that board. If you have no qualifying snake on a board, it shows as Unranked and adds nothing. If a board's median and top-10% line are the same, everyone on that board gets 50."
+                }
+                (charts)
                 p { a class="btn solid" href="/leaderboards" { "See the leaderboards" } }
                 p {
                     "If you have questions, ask in the "
@@ -315,7 +325,10 @@ mod tests {
         let duel_rank_band = format!("{:.0}", DUEL_RANK_JITTER);
         let window_days = SMOOTHED_SCORE_WINDOW_DAYS;
 
-        let html = scoring_guide_content().into_string();
+        let html = scoring_guide_content(html! {}).into_string();
+        assert!(html.contains(" page, each board is graded on a curve. The typical snake (the median) gets 50 and the top-10% line gets 90, with the same scale everywhere in between. Run away with a board and you can go past 100. Grades never go below 0. Your global score adds up your grades across every board you're ranked on."));
+        assert!(html.contains(&format!("Each board's curve uses every player's best snake on that board. Only the current season counts, and only snakes with at least {min_games} games on that board. If you have no qualifying snake on a board, it shows as Unranked and adds nothing. If a board's median and top-10% line are the same, everyone on that board gets 50.")));
+        assert!(!html.contains("the sum, over every public ladder"));
         // The surrounding words make each needle unique to the sentence it
         // came from, so a bare number elsewhere in the markup can never
         // satisfy it. "about 0", the "3 ×" in the worked formula, and the
@@ -381,7 +394,7 @@ mod tests {
 
     #[test]
     fn scoring_guide_toc_links_all_resolve() {
-        let html = scoring_guide_content().into_string();
+        let html = scoring_guide_content(html! {}).into_string();
         for id in [
             "rating-model",
             "ratings-move",

@@ -2,6 +2,23 @@ import { test, expect } from '../fixtures/test';
 import { query, registerFixtureEntries } from '../fixtures/db';
 import { mkdirSync } from 'node:fs';
 
+async function emptyBoard() {
+  const [board, other] = await query<{ leaderboard_id: string; season_id: string; name: string }>(
+    `SELECT a.* FROM global_active_boards() a
+     WHERE NOT EXISTS (SELECT 1 FROM leaderboard_entries le WHERE le.season_id=a.season_id)
+     ORDER BY a.name LIMIT 2`,
+  );
+  expect(other).toBeDefined();
+  return { ...board, missing: other.name };
+}
+
+async function checkOwners(id: string, count: number) {
+  const [row] = await query<{ n: number }>(
+    'SELECT count(DISTINCT user_id)::int AS n FROM global_board_field(10) WHERE leaderboard_id=$1', [id],
+  );
+  expect(row.n).toBe(count);
+}
+
 async function capture(page: import('@playwright/test').Page, name: string) {
   const directory = process.env.ARENA_CAPTURE_RANKING_SCREENSHOTS;
   if (!directory) return;
@@ -24,18 +41,17 @@ test('rankings, profile and committed score changes are public', async ({ authen
   const [owner] = await query<{ user_id: string }>(
     'SELECT user_id FROM users WHERE username = $1', [mockUser.login],
   );
-  const [board] = await query<{ leaderboard_id: string }>(
-    'SELECT leaderboard_id FROM leaderboards WHERE disabled_at IS NULL ORDER BY name LIMIT 1',
-  );
+  const board = await emptyBoard();
   const [snake] = await query<{ battlesnake_id: string }>(
-    `INSERT INTO battlesnakes (user_id, name, url)
-     VALUES ($1, $2, 'https://example.com') RETURNING battlesnake_id`,
+    `INSERT INTO battlesnakes (user_id, name, url, visibility)
+     VALUES ($1, $2, 'https://example.com', 'private') RETURNING battlesnake_id`,
     [owner.user_id, `rating-${mockUser.id}`],
   );
+  const rival = `rival-${mockUser.id}`;
   try {
     const profile = `/users/${mockUser.login}/${owner.user_id}`;
     await page.goto(profile);
-    await expect(page.locator('.profile-rating')).toContainText('Unranked');
+    await expect(page.locator('.profile-rating strong')).toHaveText('Unranked');
     await capture(page, 'unranked-desktop');
     await page.setViewportSize({ width: 375, height: 812 });
     await expect(page.locator('.profile-rating p')).toHaveCSS('font-size', '16px');
@@ -45,9 +61,17 @@ test('rankings, profile and committed score changes are public', async ({ authen
 
     await query(
       `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15, 15)`, [board.leaderboard_id, snake.battlesnake_id],
+       VALUES ($1, $3, $2, 10, 15, 15)`, [board.leaderboard_id, snake.battlesnake_id, board.season_id],
+    );
+    await query(
+      `WITH u AS (INSERT INTO users (username) VALUES ($1) RETURNING user_id),
+       s AS (INSERT INTO battlesnakes (user_id,name,url,visibility)
+       SELECT user_id,$1,'https://example.com','private' FROM u RETURNING battlesnake_id)
+       INSERT INTO leaderboard_entries (leaderboard_id,season_id,battlesnake_id,games_played,display_score,smoothed_score)
+       SELECT $2,$3,battlesnake_id,10,17,17 FROM s`, [rival, board.leaderboard_id, board.season_id],
     );
     await registerFixtureEntries();
+    await checkOwners(board.leaderboard_id, 2);
     await page.goto(profile);
     const oldRating = await page.locator('.profile-rating strong').innerText();
     await expect(page.locator('.profile-rating')).toContainText('1 leaderboard');
@@ -66,7 +90,9 @@ test('rankings, profile and committed score changes are public', async ({ authen
     await expect(row.locator('td')).toHaveCount(4);
     await expect(row.locator('td.num')).toHaveText('1 board');
     await expect(row.locator('td.rating .total')).toHaveText(oldRating);
-    await expect(row.locator('td.rating .avg')).toHaveText(`avg ${oldRating}`);
+    expect(oldRating).toBe('0.0');
+    await expect(row.locator('.avg')).toHaveCount(0);
+    await expect(row.locator('.board-breakdown')).toContainText(`${board.name} 0.0`);
 
     await query(
       `UPDATE leaderboard_entries SET display_score = 20, smoothed_score = 20
@@ -75,9 +101,11 @@ test('rankings, profile and committed score changes are public', async ({ authen
     );
     row = await findRankingRow(page, profile);
     const newRating = await row.locator('td.rating .total').innerText();
-    expect(newRating).not.toBe(oldRating);
+    expect(newRating).toBe('100.0');
+    const labels = await row.locator('.board-breakdown').innerText();
     await page.goto(profile);
     await expect(page.locator('.profile-rating strong')).toHaveText(newRating);
+    await expect(page.locator('.profile-rating .board-breakdown')).toHaveText(labels);
 
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/rankings');
@@ -95,6 +123,7 @@ test('rankings, profile and committed score changes are public', async ({ authen
     expect(widths.document).toBeLessThanOrEqual(375);
     expect(widths.table, JSON.stringify(widths)).toBeLessThanOrEqual(widths.client);
   } finally {
+    await query('DELETE FROM users WHERE username=$1', [rival]);
     await query('DELETE FROM battlesnakes WHERE battlesnake_id = $1', [snake.battlesnake_id]);
   }
 });
@@ -103,31 +132,37 @@ test('rankings pages past fifty rows', async ({ page }) => {
   const prefix = `global_rank_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
   const longLogin = `a${Date.now()}${Math.floor(Math.random() * 10000)}${'x'.repeat(39)}`.slice(0, 39);
   const longDisplayName = `A player with a deliberately long display name ${prefix}`;
-  const [board] = await query<{ leaderboard_id: string }>(
-    'SELECT leaderboard_id FROM leaderboards WHERE disabled_at IS NULL ORDER BY name LIMIT 1',
-  );
+  const board = await emptyBoard();
   try {
     await query(
       `WITH inserted_users AS (
          INSERT INTO users (username, display_name)
          SELECT CASE WHEN n = 1 THEN $3 ELSE $1 || '_' || n END,
                 CASE WHEN n = 2 THEN $4 ELSE NULL END
-         FROM generate_series(1, 55) n RETURNING user_id, username
+         FROM generate_series(1, 55) n RETURNING user_id, username, display_name
        ), inserted_snakes AS (
-         INSERT INTO battlesnakes (user_id, name, url)
-         SELECT user_id, username, 'https://example.com' FROM inserted_users
-         RETURNING battlesnake_id
+         INSERT INTO battlesnakes (user_id, name, url, visibility)
+         SELECT user_id, username, 'https://example.com', 'private' FROM inserted_users
+         RETURNING battlesnake_id, user_id
+       ), graded AS (
+         SELECT battlesnake_id, CASE WHEN username=$3 OR display_name=$4 THEN 200
+           WHEN username ~ '_(3|4|5|6|7|8|9|10)$' THEN 100 ELSE 50 END AS score
+         FROM inserted_snakes JOIN inserted_users USING (user_id)
        )
        INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       SELECT $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $2), battlesnake_id, 10, 100, 100
-       FROM inserted_snakes`,
-      [prefix, board.leaderboard_id, longLogin, longDisplayName],
+       SELECT $2, $5, battlesnake_id, 10, score, score FROM graded`,
+      [prefix, board.leaderboard_id, longLogin, longDisplayName, board.season_id],
     );
     await registerFixtureEntries();
+    await checkOwners(board.leaderboard_id, 55);
     await page.goto('/rankings');
     await capture(page, 'rankings-desktop');
     await page.setViewportSize({ width: 375, height: 812 });
     await page.reload();
+    const leader = page.locator('table.global-rankings tbody tr').filter({ hasText: longDisplayName });
+    await expect(leader.locator('.board-breakdown')).toContainText(`${board.name} 170.0`);
+    await expect(leader.locator('.board-breakdown')).toContainText(`${board.missing} Unranked`);
+    await expect(leader.locator('.total')).toHaveText('170.0');
     await page.evaluate(() => document.fonts.ready);
     const widths = await page.evaluate(() => {
       const table = document.querySelector('table.global-rankings');
@@ -172,9 +207,7 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
     [`ranking-flag-gb-${stamp}`],
   );
   try {
-    const [board] = await query<{ leaderboard_id: string }>(
-      'SELECT leaderboard_id FROM leaderboards WHERE disabled_at IS NULL ORDER BY name LIMIT 1',
-    );
+    const board = await emptyBoard();
     const [snake] = await query<{ battlesnake_id: string }>(
       `INSERT INTO battlesnakes (user_id, name, url, visibility)
        VALUES ($1, $2, 'https://example.com', 'private') RETURNING battlesnake_id`,
@@ -182,8 +215,8 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
     );
     await query(
       `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 15, 15)`,
-      [board.leaderboard_id, snake.battlesnake_id],
+       VALUES ($1, $3, $2, 10, 15, 15)`,
+      [board.leaderboard_id, snake.battlesnake_id, board.season_id],
     );
     await registerFixtureEntries();
 
@@ -192,5 +225,51 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
     await expect(row.locator('img.flag')).toHaveAttribute('alt', 'United Kingdom flag');
   } finally {
     await query('DELETE FROM users WHERE user_id = $1', [owner.user_id]);
+  }
+});
+
+test('guide wraps the leader and separates skewed curve labels at 375px', async ({ page }) => {
+  const prefix = `curve-${Date.now()}-`;
+  const name = 'W'.repeat(100);
+  const board = await emptyBoard();
+  try {
+    await query(
+      `WITH owners AS (
+         INSERT INTO users (username, display_name)
+         SELECT $1::text || n, CASE WHEN n=10 THEN $2::text END
+         FROM generate_series(0,10) n RETURNING user_id, username
+       ), snakes AS (
+         INSERT INTO battlesnakes (user_id, name, url, visibility)
+         SELECT user_id, username, 'https://example.com', 'private' FROM owners
+         RETURNING battlesnake_id, name
+       )
+       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
+       SELECT $3, $4, battlesnake_id, 10, 0,
+              CASE WHEN name=$1 || '10' THEN 1000 ELSE right(name,1)::int END FROM snakes`,
+      [prefix, name, board.leaderboard_id, board.season_id],
+    );
+    await registerFixtureEntries();
+    await checkOwners(board.leaderboard_id, 11);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/leaderboards/scoring');
+    await page.evaluate(() => document.fonts.ready);
+    const link = page.locator('.grade-leader a');
+    await expect(link).toHaveText(name);
+    const box = (await link.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+
+    const chart = page.locator('.grade-charts figure').filter({ hasText: board.name });
+    const labels = chart.locator('text[text-anchor="middle"]');
+    await expect(labels).toHaveText(['0.0', '0', '5.0', '50', '9.0', '90', '1000.0', '10000.0']);
+    const overlaps = await labels.evaluateAll(nodes => {
+      const boxes = nodes.map(node => node.getBoundingClientRect());
+      return boxes.some((a, i) => boxes.slice(i + 1).some(b =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+    });
+    expect(overlaps).toBe(false);
+  } finally {
+    await query('DELETE FROM users WHERE username LIKE $1', [prefix + '%']);
   }
 });

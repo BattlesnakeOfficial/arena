@@ -1232,7 +1232,7 @@ mod tests {
         let score_before = crate::models::global_ranking::get_global_player_score(&pool, owner)
             .await?
             .expect("enabled ranked entry contributes");
-        assert_eq!(score_before.total_score, 42.5);
+        assert_eq!(score_before.total_score, 50.0);
 
         assert_eq!(
             retire_battlesnake(&pool, snake, other).await?,
