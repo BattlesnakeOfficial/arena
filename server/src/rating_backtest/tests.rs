@@ -678,6 +678,7 @@ async fn analysis_provisional_boost(pool: PgPool) -> cja::Result<()> {
     tx.rollback().await?;
     assert_eq!(with_observer.render()?, plain.render()?);
     assert_eq!(a1, a2000);
+    assert_eq!(analyze(&pool).await?, a2000);
     // The ordinary run still equals the observed report for this data.
     assert_eq!(run(&pool).await?, with_observer.render()?);
 

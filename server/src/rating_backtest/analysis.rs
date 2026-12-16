@@ -978,11 +978,10 @@ fn write_trace(out: &mut String, t: &Trace) -> cja::Result<()> {
     } else {
         "skipped (no new activation; cooldown or eligibility)".into()
     };
-    let follow = if t.points.is_empty() {
-        "follow-up: zero observations".to_owned()
-    } else {
-        format!("follow-up ends at {}", t.termination.label())
-    };
+    let mut follow = format!("follow-up ends at {}", t.termination.label());
+    if t.points.is_empty() {
+        follow.push_str(" · zero observations");
+    }
     writeln!(
         out,
         "\n#### entry {} · snake {} · version {}\n\n{} · {} · {} · direction {} · start ordinal {} · \
@@ -1360,6 +1359,35 @@ mod tests {
     }
 
     #[test]
+    fn skipped_changes_without_games_show_why_follow_up_ended() -> cja::Result<()> {
+        use super::super::tests::entry;
+        let mut analysis = Analysis::new()?;
+        let board = Uuid::from_u128(90);
+        let id = Uuid::from_u128(1);
+        let state = entry(id, 10);
+        for version in [2, 3] {
+            analysis.change(Uuid::from_u128(version), id, board, &state, false)?;
+        }
+        analysis.finish(Uuid::from_u128(91), board);
+        let mut text = String::new();
+        analysis.render_traces(&mut text)?;
+        let mut lines = text.lines().filter(|line| line.starts_with("skipped"));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .contains("follow-up ends at replacement by a later change · zero observations")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .contains("follow-up ends at end of data (season finished) · zero observations")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn window_and_label_classification() {
         // Interruption at rated 24: replaced before 25 rated games.
         let points: Vec<_> = (1..=24).map(|k| point(k, k as u64, 30., 31.)).collect();
@@ -1440,6 +1468,42 @@ mod tests {
             (row.common, row.arms[0].moved, row.arms[1].moved),
             (2, 0, 0)
         );
+    }
+
+    #[test]
+    fn season_totals_weight_each_common_entry_day_equally() -> cja::Result<()> {
+        let mut analysis = Analysis::new()?;
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let d3 = d2.succ_opt().unwrap();
+        let before = scores(&[(1, [10., 10.]), (2, [9., 9.])]);
+        let after = scores(&[(1, [10., 9.]), (2, [9., 10.]), (3, [50., 50.])]);
+        let scope = analysis
+            .scopes
+            .entry((Uuid::nil(), Uuid::nil()))
+            .or_default();
+        scope.days = vec![
+            movement(d2, &before, &after, false),
+            movement(d3, &after, &after, true),
+        ];
+
+        // Only the candidate swaps two ranks. The new leader joins the
+        // common field on day three, so the season mean is 2 / (2 + 3).
+        let mut text = String::new();
+        analysis.render_daily(&mut text)?;
+        let totals = text
+            .lines()
+            .find(|l| l.starts_with("Season totals"))
+            .unwrap();
+        assert!(
+            totals.contains("B 0 moved, Σ|Δrank| 0.000000000000 (weighted mean 0.000000000000)")
+        );
+        assert!(
+            totals.contains(
+                "candidate 2 moved, Σ|Δrank| 2.000000000000 (weighted mean 0.400000000000)"
+            )
+        );
+        assert!(totals.contains("weighted mean difference 0.400000000000"));
+        Ok(())
     }
 
     #[test]
