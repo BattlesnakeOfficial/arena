@@ -1502,7 +1502,7 @@ where
 }
 
 pub async fn count_unfinished_matches_in_round(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     tournament_id: Uuid,
     round: i32,
 ) -> cja::Result<i64> {
@@ -1517,14 +1517,18 @@ pub async fn count_unfinished_matches_in_round(
         tournament_id,
         round,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .wrap_err("Failed to count unfinished matches")?;
 
     Ok(count)
 }
 
-pub async fn round_exists(pool: &PgPool, tournament_id: Uuid, round: i32) -> cja::Result<bool> {
+pub async fn round_exists(
+    tx: &mut Transaction<'_, Postgres>,
+    tournament_id: Uuid,
+    round: i32,
+) -> cja::Result<bool> {
     let exists = sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
@@ -1535,7 +1539,7 @@ pub async fn round_exists(pool: &PgPool, tournament_id: Uuid, round: i32) -> cja
         tournament_id,
         round,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .wrap_err("Failed to check round existence")?;
 

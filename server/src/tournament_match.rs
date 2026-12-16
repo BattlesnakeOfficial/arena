@@ -57,8 +57,8 @@ use crate::models::tournament::{
     find_in_progress_tournaments_with_finished_round, find_match_game_by_game_id,
     find_stale_in_progress_matches, find_stale_scheduled_matches_in_started_rounds,
     get_match_by_id, get_match_games_for_match, get_matches_for_round, get_participants_for_match,
-    get_tournament_by_id, round_exists, set_match_status, try_set_tournament_current_round,
-    try_set_tournament_status,
+    get_tournament_by_id, get_tournament_for_update, round_exists, set_match_status,
+    set_tournament_current_round, set_tournament_status,
 };
 use crate::state::AppState;
 use crate::tournament_bracket::{complete_match_with_winner, fill_participant_from_source};
@@ -492,9 +492,15 @@ pub async fn update_tournament_progress(
     app_state: &AppState,
     tournament_id: Uuid,
 ) -> cja::Result<()> {
-    let pool = &app_state.db;
-
-    let Some(tournament) = get_tournament_by_id(pool, tournament_id).await? else {
+    // Reset and restart can replace the bracket while restoring both
+    // status and round. Lock before reading matches, just as the owner
+    // routes lock before changing them.
+    let mut tx = app_state
+        .db
+        .begin()
+        .await
+        .wrap_err("Failed to begin tournament progression")?;
+    let Some(tournament) = get_tournament_for_update(&mut tx, tournament_id).await? else {
         return Err(color_eyre::eyre::eyre!(
             "Tournament {tournament_id} not found"
         ));
@@ -504,57 +510,45 @@ pub async fn update_tournament_progress(
     }
 
     let unfinished =
-        count_unfinished_matches_in_round(pool, tournament_id, tournament.current_round).await?;
+        count_unfinished_matches_in_round(&mut tx, tournament_id, tournament.current_round).await?;
     if unfinished > 0 {
         return Ok(());
     }
 
     let next_round = tournament.current_round + 1;
-    if round_exists(pool, tournament_id, next_round).await? {
-        let advanced = try_set_tournament_current_round(
-            pool,
+    let has_next_round = round_exists(&mut tx, tournament_id, next_round).await?;
+    if has_next_round {
+        set_tournament_current_round(
+            &mut *tx,
             tournament_id,
             next_round,
             tournament.current_round,
         )
         .await?;
-        if advanced {
-            tracing::info!(
-                tournament_id = %tournament_id,
-                round = next_round,
-                "Round complete; advanced to next round (waiting for Run Round)"
-            );
-        } else {
-            tracing::info!(
-                tournament_id = %tournament_id,
-                "Round or status changed concurrently; not advancing current_round"
-            );
-        }
     } else {
-        // No next round: the final just finished. Compare-and-swap on the
-        // InProgress status we observed above so a concurrent status change
-        // wins the race — in particular, a completion racing a cancel must
-        // NOT resurrect the tournament (canceled -> completed). Losing the
-        // CAS is benign, not a job failure: whoever changed the status owns
-        // it now.
-        let completed = try_set_tournament_status(
-            pool,
+        set_tournament_status(
+            &mut *tx,
             tournament_id,
             TournamentStatus::Completed,
             TournamentStatus::InProgress,
         )
         .await?;
-        if completed {
-            tracing::info!(
-                tournament_id = %tournament_id,
-                "All rounds complete; tournament finished"
-            );
-        } else {
-            tracing::info!(
-                tournament_id = %tournament_id,
-                "Tournament status changed concurrently (e.g. canceled); not marking completed"
-            );
-        }
+    }
+    tx.commit()
+        .await
+        .wrap_err("Failed to commit tournament progression")?;
+
+    if has_next_round {
+        tracing::info!(
+            tournament_id = %tournament_id,
+            round = next_round,
+            "Round complete; advanced to next round (waiting for Run Round)"
+        );
+    } else {
+        tracing::info!(
+            tournament_id = %tournament_id,
+            "All rounds complete; tournament finished"
+        );
     }
 
     Ok(())
@@ -918,8 +912,7 @@ mod tests {
     use crate::models::tournament::{
         CreateTournament, RegistrationStatus, Tournament, TournamentVisibility,
         cancel_unfinished_matches_for_tournament, create_registration, create_tournament,
-        get_matches_for_tournament, set_match_game_winner, set_tournament_current_round,
-        set_tournament_status,
+        get_matches_for_tournament, set_match_game_winner,
     };
     use sqlx::PgPool;
 
@@ -941,7 +934,6 @@ mod tests {
              VALUES ($1) RETURNING user_id",
         )
         .bind(format!("test-user-{github_id}"))
-        .bind("test-token")
         .fetch_one(pool)
         .await?;
 
@@ -1406,6 +1398,79 @@ mod tests {
         );
         assert_eq!(count_jobs(&pool, "UpdateTournamentStatusJob").await?, 0);
 
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn delayed_progression_leaves_restarted_final_scheduled(pool: PgPool) -> cja::Result<()> {
+        use crate::models::tournament::{
+            delete_matches_for_tournament, get_registrations_for_tournament,
+        };
+        use std::time::Duration;
+
+        let app_state = AppState::test_from_pool(pool.clone());
+        let (tournament, old_final, snakes) =
+            fixture_two_snake_match(&pool, MatchStyle::SingleGame).await?;
+        let id = tournament.tournament_id;
+        set_tournament_current_round(&pool, id, 1, 0).await?;
+        let mut tx = pool.begin().await?;
+        complete_match_with_winner(&mut tx, old_final.match_id, snakes[0]).await?;
+        tx.commit().await?;
+
+        // Hold the owner's lock until progression queues behind it. Without
+        // the initial FOR UPDATE the job reads the finished bracket and
+        // blocks only at its final status write.
+        let mut owner = pool.begin().await?;
+        get_tournament_for_update(&mut owner, id).await?.unwrap();
+        let progression =
+            tokio::spawn(async move { update_tournament_progress(&app_state, id).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *owner)
+            .await?
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, sqlx::Error>(())
+        })
+        .await
+        .wrap_err("Progression did not wait on the tournament lock")??;
+
+        // Combine reset and restart under the lock to reproduce the same
+        // status and round with a different bracket before the job resumes.
+        delete_matches_for_tournament(&mut *owner, id).await?;
+        set_tournament_current_round(&mut *owner, id, 0, 1).await?;
+        set_tournament_status(
+            &mut *owner,
+            id,
+            TournamentStatus::Registration,
+            TournamentStatus::InProgress,
+        )
+        .await?;
+        let registrations = get_registrations_for_tournament(&mut *owner, id).await?;
+        crate::tournament_bracket::persist_bracket(&mut owner, id, &registrations).await?;
+        set_tournament_status(
+            &mut *owner,
+            id,
+            TournamentStatus::InProgress,
+            TournamentStatus::Registration,
+        )
+        .await?;
+        set_tournament_current_round(&mut *owner, id, 1, 0).await?;
+        owner.commit().await?;
+        progression.await??;
+
+        let restarted = get_tournament_by_id(&pool, id).await?.unwrap();
+        assert_eq!(restarted.status, TournamentStatus::InProgress);
+        assert_eq!(restarted.current_round, 1);
+        let matches = get_matches_for_tournament(&pool, id).await?;
+        assert_eq!(matches.len(), 1);
+        assert_ne!(matches[0].match_id, old_final.match_id);
+        assert_eq!(matches[0].status, MatchStatus::Scheduled);
+        assert_eq!(matches[0].winner_id, None);
         Ok(())
     }
 
