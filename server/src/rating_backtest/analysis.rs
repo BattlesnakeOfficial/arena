@@ -49,7 +49,7 @@ pub(super) struct Point {
     pub(super) tau: Option<f64>,
     b: Rating,
     c: Rating,
-    game: Uuid,
+    pub(super) game: Uuid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -165,11 +165,9 @@ impl Trace {
     fn adjusted(&self, p: &Point) -> f64 {
         self.raw(p) - self.g0()
     }
-    fn window_points(&self) -> Vec<&Point> {
-        self.points
-            .iter()
-            .take_while(|p| p.local_rated <= CANDIDATE.0)
-            .collect()
+    fn points_through(&self, rated_limit: usize) -> &[Point] {
+        // Every rated game contributes one point, including singletons.
+        &self.points[..rated_limit.min(self.points.len())]
     }
 }
 
@@ -183,7 +181,18 @@ struct Dip {
     negative_at_last: bool,
 }
 
-fn dip(points: &[&Point], value: impl Fn(&Point) -> f64) -> Dip {
+type Series = fn(&Trace, &Point) -> f64;
+const DIP_SERIES: [(&str, Series); 3] = [
+    ("own ΔS candidate", Trace::own),
+    ("raw gap G", Trace::raw),
+    ("adjusted G−G0", Trace::adjusted),
+];
+const HORIZONS: [(&str, usize); 2] = [
+    ("through rated 25", CANDIDATE.0 as usize),
+    ("full follow-up", usize::MAX),
+];
+
+fn dip(points: &[Point], value: impl Fn(&Point) -> f64) -> Dip {
     let mut d = Dip::default();
     for p in points {
         let v = value(p);
@@ -613,7 +622,6 @@ impl Analysis {
              |---|---|---:|---:|---:|---:|---:|---:|---:|\n",
         );
         let primary = self.primary();
-        let mut written = false;
         for label in DIRECTIONS {
             let traces: Vec<&Trace> = primary
                 .iter()
@@ -642,6 +650,7 @@ impl Analysis {
                     if let Some(f) = snapshot {
                         ensure!(
                             f.b.loss.n == f.candidate.loss.n
+                                && f.b.loss.n == f.b.accuracy.n
                                 && f.b.accuracy.n == f.candidate.accuracy.n,
                             "unequal focal denominators for {label} {scope}"
                         );
@@ -653,6 +662,7 @@ impl Analysis {
                     }
                 }
                 if pairs == 0 {
+                    writeln!(out, "|{label}|{scope}|0|N/A|N/A|N/A|N/A|N/A|N/A|")?;
                     continue;
                 }
                 let n = pairs as f64;
@@ -666,60 +676,40 @@ impl Analysis {
                     (c_acc - b_acc) / n,
                     (c_loss - b_loss) / n
                 )?;
-                written = true;
             }
-        }
-        if !written {
-            out.push_str("|—|—|0|N/A|N/A|N/A|N/A|N/A|N/A|\n");
         }
         // docs/public-rating-cutover.md: ten distinct snakes and ten
         // versions at 50 games, and again among improvers completing 200
         // with held-out pairs. Below either threshold the evidence is thin
         // and the enabled choice provisional.
-        let at50: Vec<&Trace> = primary
-            .iter()
-            .copied()
-            .filter(|t| {
-                t.focal_checkpoints
-                    .iter()
-                    .any(|(at, _)| *at == FOCAL_CHECKS[0])
-            })
-            .collect();
-        let improvers_200: Vec<&Trace> = primary
-            .iter()
-            .copied()
-            .filter(|t| {
-                t.label() == "Improver"
+        for (cohort, checkpoint, improvers_only) in [
+            ("multiplayer 50", FOCAL_CHECKS[0], false),
+            (
+                "Improvers completing 200 with held-out pairs",
+                FOCAL_CHECKS[2],
+                true,
+            ),
+        ] {
+            let mut snakes = BTreeSet::new();
+            let mut versions = BTreeSet::new();
+            for t in &primary {
+                if (!improvers_only || t.label() == "Improver")
                     && t.focal_checkpoints
                         .iter()
-                        .any(|(at, f)| *at == FOCAL_CHECKS[2] && f.pairs() > 0)
-            })
-            .collect();
-        let snakes = |traces: &[&Trace]| {
-            traces
-                .iter()
-                .map(|t| t.snake)
-                .collect::<BTreeSet<Uuid>>()
-                .len()
-        };
-        let versions = |traces: &[&Trace]| {
-            traces
-                .iter()
-                .map(|t| t.version)
-                .collect::<BTreeSet<Uuid>>()
-                .len()
-        };
-        let thin = at50.is_empty()
-            || snakes(&at50) < 10
-            || versions(&at50) < 10
-            || (!improvers_200.is_empty()
-                && (snakes(&improvers_200) < 10 || versions(&improvers_200) < 10));
-        if thin && !primary.is_empty() {
-            out.push_str(
-                "\nThin coverage: fewer than ten distinct snakes or ten versions at multiplayer 50 \
-                          or among Improvers completing 200 with held-out pairs \
-                          (docs/public-rating-cutover.md). Treat the comparison as provisional.\n",
-            );
+                        .any(|(at, f)| *at == checkpoint && f.pairs() > 0)
+                {
+                    snakes.insert(t.snake);
+                    versions.insert(t.version);
+                }
+            }
+            let (snakes, versions) = (snakes.len(), versions.len());
+            if snakes < 10 || versions < 10 {
+                writeln!(
+                    out,
+                    "\nThin coverage for {cohort} ({snakes} distinct snakes, {versions} versions). \
+                     The minimum is ten of each (docs/public-rating-cutover.md). Treat the comparison as provisional."
+                )?;
+            }
         }
         Ok(())
     }
@@ -768,15 +758,13 @@ impl Analysis {
     fn render_summaries(&self, out: &mut String) -> cja::Result<()> {
         out.push_str("\n## Primary summaries (accepted warm entry-changes)\n\n");
         out.push_str(
-            "Incidence is the dipped numerator over observed traces (at least one post-change point); \
-             zero-game traces are counted separately and never classified as recovered. Depth is each dipped \
-             trace's maximum deficit below zero; recovery is the first nonnegative ordinal after the first \
-             negative one, over traces that recovered at all. Unresolved counts traces negative at the last \
-             observation, including relapses after an earlier recovery. A rounded zero difference with \
-             little exposure is inconclusive. Older 50-game measurements used a different policy and \
-             provide no expected sign or depth for this candidate.\n\n\
-             | direction | window | entry-changes | observed | zero-game | own dipped | own median depth | own max depth | own recovered | own unresolved | raw dipped | raw median depth | raw max depth | raw recovered | raw unresolved | adjusted dipped | adjusted median depth | adjusted max depth | adjusted recovered | adjusted unresolved | snakes | versions | elevated seats |\n\
-             |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+            "Incidence counts dips among traces with at least one post-change point. Zero-game traces \
+             are counted separately. Depth is the maximum deficit below zero for each trace that dipped. \
+             Recovery is the first nonnegative rated ordinal after a dip. Its median and maximum include \
+             only recovered traces. Unresolved counts traces negative at the end of the stated horizon, \
+             including relapses. A rounded zero difference with little exposure is inconclusive.\n\n\
+             | direction | window | horizon | series | entry-changes | observed | zero-game | dipped/observed | median depth | max depth | recovered | median recovery ordinal | max recovery ordinal | unresolved | snakes | versions | elevated seats |\n\
+             |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
         );
         let mut written = false;
         for label in DIRECTIONS {
@@ -789,78 +777,52 @@ impl Analysis {
                     continue;
                 }
                 written = true;
-                let observed: Vec<&Trace> = traces
-                    .iter()
-                    .copied()
-                    .filter(|t| !t.points.is_empty())
-                    .collect();
-                let zero_game = traces.len() - observed.len();
-                // (incidence, median depth, max depth, recovered, unresolved)
-                let series = |f: fn(&Trace, &Point) -> f64| {
-                    let mut dipped = 0;
-                    let mut depths = Vec::new();
-                    let mut max: Option<f64> = None;
-                    let mut recovered = 0;
-                    let mut unresolved = 0;
-                    for t in &traces {
-                        let points = t.points.iter().collect::<Vec<_>>();
-                        let d = dip(&points, |p| f(t, p));
-                        if d.first_negative.is_some() {
-                            dipped += 1;
-                            depths.push(d.max_deficit.unwrap_or_default());
-                            max = max
-                                .map(|m: f64| m.max(d.max_deficit.unwrap_or_default()))
-                                .or(d.max_deficit);
-                            if d.negative_at_last {
-                                unresolved += 1;
-                            }
-                        }
-                        if d.first_recovery.is_some() {
-                            recovered += 1;
-                        }
-                    }
-                    (
-                        format!("{dipped}/{}", observed.len()),
-                        median(depths),
-                        max,
-                        recovered,
-                        unresolved,
-                    )
-                };
-                let own = series(|t, p| t.own(p));
-                let raw = series(|t, p| t.raw(p));
-                let adjusted = series(|t, p| t.adjusted(p));
+                let observed = traces.iter().filter(|t| !t.points.is_empty()).count();
+                let zero_game = traces.len() - observed;
                 let snakes: BTreeSet<Uuid> = traces.iter().map(|t| t.snake).collect();
                 let versions: BTreeSet<Uuid> = traces.iter().map(|t| t.version).collect();
                 let elevated: u64 = traces.iter().map(|t| t.elevated).sum();
-                writeln!(
-                    out,
-                    "|{label}|{}|{}|{}|{zero_game}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{elevated}|\n",
-                    window.label(),
-                    traces.len(),
-                    observed.len(),
-                    own.0,
-                    num(own.1),
-                    num(own.2),
-                    own.3,
-                    own.4,
-                    raw.0,
-                    num(raw.1),
-                    num(raw.2),
-                    raw.3,
-                    raw.4,
-                    adjusted.0,
-                    num(adjusted.1),
-                    num(adjusted.2),
-                    adjusted.3,
-                    adjusted.4,
-                    snakes.len(),
-                    versions.len()
-                )?;
+                for (horizon, limit) in HORIZONS {
+                    for (name, value) in DIP_SERIES {
+                        let mut depths = Vec::new();
+                        let mut recoveries = Vec::new();
+                        let mut unresolved = 0;
+                        for t in &traces {
+                            let d = dip(t.points_through(limit), |p| value(t, p));
+                            if let Some(depth) = d.max_deficit {
+                                depths.push(depth);
+                            }
+                            if let Some(ordinal) = d.first_recovery {
+                                recoveries.push(ordinal as f64);
+                            }
+                            unresolved += usize::from(d.negative_at_last);
+                        }
+                        let incidence = if observed == 0 {
+                            "N/A".into()
+                        } else {
+                            format!("{}/{observed}", depths.len())
+                        };
+                        let max_depth = depths.iter().copied().reduce(f64::max);
+                        let max_recovery = recoveries.iter().copied().reduce(f64::max);
+                        writeln!(
+                            out,
+                            "|{label}|{}|{horizon}|{name}|{}|{observed}|{zero_game}|{incidence}|{}|{}|{}|{}|{}|{unresolved}|{}|{}|{elevated}|",
+                            window.label(),
+                            traces.len(),
+                            num(median(depths)),
+                            num(max_depth),
+                            recoveries.len(),
+                            num(median(recoveries)),
+                            num(max_recovery),
+                            snakes.len(),
+                            versions.len()
+                        )?;
+                    }
+                }
             }
         }
         if !written {
-            out.push_str("|—|—|0|0|0|0/0|N/A|N/A|0|0|0/0|N/A|N/A|0|0|0/0|N/A|N/A|0|0|0|0|0|\n");
+            out.push_str("|—|—|—|—|0|0|0|N/A|N/A|N/A|0|N/A|N/A|0|0|0|0|\n");
         }
         writeln!(
             out,
@@ -931,8 +893,8 @@ impl Analysis {
             writeln!(
                 out,
                 "\n### board {board} · season {season} — {} comparison days\n\n\
-                 | day | common | arrivals | exits | B moved | B Σ|Δrank| | B mean | B max | candidate moved | candidate Σ|Δrank| | candidate mean | candidate max | mean difference | partial |\n\
-                 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n",
+                 | day | common | arrivals | exits | B moved | B absolute sum | B mean | B max | candidate moved | candidate absolute sum | candidate mean | candidate max | mean difference | partial |\n\
+                 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
                 data.days.len()
             )?;
             let mut totals = [ArmMove::default(); 2];
@@ -1088,17 +1050,10 @@ fn write_trace(out: &mut String, t: &Trace) -> cja::Result<()> {
             row(p.ordinal, p.local_rated, p.mp, p.tau, p.b, p.c, mark)
         )?;
     }
-    type Value = fn(&Trace, &Point) -> f64;
-    let series: [(&str, Value); 3] = [
-        ("own ΔS candidate", |t, p| t.own(p)),
-        ("raw gap G", |t, p| t.raw(p)),
-        ("adjusted G−G0", |t, p| t.adjusted(p)),
-    ];
-    for (name, value) in series {
-        let window = t.window_points();
-        let full = t.points.iter().collect::<Vec<_>>();
+    for (name, value) in DIP_SERIES {
         write!(out, "\n- {name}:")?;
-        for (scope, points) in [("through rated 25", &window), ("full follow-up", &full)] {
+        for (scope, limit) in HORIZONS {
+            let points = t.points_through(limit);
             let d = dip(points, |p| value(t, p));
             if points.is_empty() {
                 write!(out, " {scope}: no data.")?;
@@ -1121,11 +1076,7 @@ fn write_trace(out: &mut String, t: &Trace) -> cja::Result<()> {
         writeln!(out)?;
     }
     if matches!(label, "Improver" | "Regressor")
-        && let Some(p) = t
-            .window_points()
-            .last()
-            .copied()
-            .or_else(|| t.points.last())
+        && let Some(p) = t.points_through(CANDIDATE.0 as usize).last()
     {
         writeln!(
             out,
@@ -1257,7 +1208,7 @@ mod tests {
     #[test]
     fn dip_statistics() {
         let t = synthetic();
-        let raw = dip(&t.points.iter().collect::<Vec<_>>(), |p| t.raw(p));
+        let raw = dip(&t.points, |p| t.raw(p));
         assert_eq!(
             (
                 raw.first_negative,
@@ -1268,12 +1219,12 @@ mod tests {
             ),
             (Some(3), Some(1.), Some(3), Some(4), false)
         );
-        let own = dip(&t.points.iter().collect::<Vec<_>>(), |p| t.own(p));
+        let own = dip(&t.points, |p| t.own(p));
         assert_eq!(
             (own.first_negative, own.max_deficit, own.first_recovery),
             (Some(3), Some(2.), Some(7))
         );
-        let adjusted = dip(&t.points.iter().collect::<Vec<_>>(), |p| t.adjusted(p));
+        let adjusted = dip(&t.points, |p| t.adjusted(p));
         assert_eq!(
             (
                 adjusted.first_negative,
@@ -1288,8 +1239,8 @@ mod tests {
         // Relapse: recovery at 7 followed by a negative last observation.
         let mut relapse = synthetic();
         relapse.points.push(point(26, 26, 30., 29.));
-        let points = relapse.points.iter().collect::<Vec<_>>();
-        let d = dip(&points, |p| relapse.adjusted(p));
+        let points = &relapse.points;
+        let d = dip(points, |p| relapse.adjusted(p));
         assert!(d.first_recovery.is_some() && d.negative_at_last);
         // Inherited negative gap: raw G dips from ordinal 1 while the
         // adjusted change never does.
@@ -1298,11 +1249,114 @@ mod tests {
             29.,
             (1..=25).map(|k| point(k, k as u64, 30., 29.)).collect(),
         );
-        let points = inherited.points.iter().collect::<Vec<_>>();
-        let raw = dip(&points, |p| inherited.raw(p));
+        let points = &inherited.points;
+        let raw = dip(points, |p| inherited.raw(p));
         assert_eq!(raw.first_negative, Some(1));
-        let adjusted = dip(&points, |p| inherited.adjusted(p));
+        let adjusted = dip(points, |p| inherited.adjusted(p));
         assert_eq!(adjusted.first_negative, None);
+    }
+
+    #[test]
+    fn focal_coverage_requires_both_cohorts() -> cja::Result<()> {
+        let mut analysis = Analysis::new()?;
+        let mut text = String::new();
+        analysis.render_focal(&mut text)?;
+        assert_eq!(text.matches("Thin coverage").count(), 2);
+        assert!(text.contains("|Improver|26–50|0|N/A|N/A|N/A|N/A|N/A|N/A|"));
+
+        let scope = (Uuid::nil(), Uuid::nil());
+        for completed in [0, 9, 10] {
+            let traces = &mut analysis.scopes.entry(scope).or_default().traces;
+            traces.clear();
+            for i in 0..10 {
+                let mut t = synthetic();
+                t.snake = Uuid::from_u128(i);
+                t.version = Uuid::from_u128(100 + i);
+                t.residual = 1.;
+                t.mp = if i < completed { 200 } else { 50 };
+                for checkpoint in FOCAL_CHECKS.into_iter().filter(|&k| k <= t.mp) {
+                    let metric = Mean {
+                        n: checkpoint - 25,
+                        sum: 0.,
+                    };
+                    let arm = FocalArm {
+                        accuracy: metric,
+                        loss: metric,
+                    };
+                    t.focal = FocalPair {
+                        b: arm,
+                        candidate: arm,
+                    };
+                    t.focal_checkpoints.push((checkpoint, t.focal));
+                }
+                traces.push(t);
+            }
+            text.clear();
+            analysis.render_focal(&mut text)?;
+            assert!(text.contains("|Improver|26–50|250|"));
+            assert!(!text.contains("Thin coverage for multiplayer 50"));
+            assert_eq!(text.contains("Thin coverage for Improvers"), completed < 10);
+            if completed == 0 {
+                assert!(text.contains("|Improver|26–200|0|N/A|N/A|N/A|N/A|N/A|N/A|"));
+            }
+        }
+        // Ten traces alone cannot substitute for ten distinct snakes or versions.
+        for duplicate_snake in [true, false] {
+            let traces = &mut analysis.scopes.get_mut(&scope).unwrap().traces;
+            traces[0].snake = Uuid::from_u128(if duplicate_snake { 1 } else { 0 });
+            traces[0].version = Uuid::from_u128(if duplicate_snake { 100 } else { 101 });
+            text.clear();
+            analysis.render_focal(&mut text)?;
+            assert_eq!(text.matches("Thin coverage").count(), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn summary_separates_window_and_follow_up_recoveries() -> cja::Result<()> {
+        let late = trace(
+            30.,
+            31.,
+            (1..=100)
+                .map(|k| {
+                    let score = if (26..100).contains(&k) { 29. } else { 31. };
+                    point(k, k as u64, 30., score)
+                })
+                .collect(),
+        );
+        let mut analysis = Analysis::new()?;
+        analysis.pending = vec![synthetic(), late, trace(30., 31., vec![])];
+        analysis.finish(Uuid::nil(), Uuid::nil());
+        let mut text = String::new();
+        analysis.render_summaries(&mut text)?;
+        let table: Vec<_> = text
+            .lines()
+            .skip_while(|l| !l.starts_with('|'))
+            .take_while(|l| l.starts_with('|'))
+            .collect();
+        assert_eq!(table.len(), 2 + 2 * 2 * 3);
+        assert!(table.iter().all(|row| row.matches('|').count() == 18));
+        for (series, early) in [
+            ("raw gap G", 4.),
+            ("own ΔS candidate", 7.),
+            ("adjusted G−G0", 7.),
+        ] {
+            for (horizon, incidence, recovered, median, max) in [
+                ("through rated 25", "1/2", "1", early, early),
+                ("full follow-up", "2/2", "2", (early + 100.) / 2., 100.),
+            ] {
+                let prefix = format!("|Neutral|complete|{horizon}|{series}|");
+                let row = table.iter().find(|r| r.starts_with(&prefix)).unwrap();
+                let cells: Vec<_> = row.split('|').collect();
+                assert_eq!((cells[8], cells[11]), (incidence, recovered));
+                assert_eq!(cells[12], format!("{median:.12}"));
+                assert_eq!(cells[13], format!("{max:.12}"));
+            }
+        }
+        assert!(text.contains(
+            "|Unclassified|censored|full follow-up|raw gap G|1|0|1|N/A|N/A|N/A|0|N/A|N/A|0|"
+        ));
+        Ok(())
     }
 
     #[test]

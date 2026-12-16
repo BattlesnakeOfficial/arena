@@ -377,10 +377,13 @@ impl Totals {
         }
         assert!(self.supported().is_none());
     }
-    /// B arm held-out loss for a checkpoint group. The boost analysis
-    /// tests compare their focal rows against the sweep's own numbers.
-    pub(super) fn held_out_loss(&self, label: &'static str, games: usize) -> Option<Mean> {
-        self.groups.get(&(label, games)).map(|g| g.arms[1].loss)
+    /// Independent checkpoint values for a single-change replay. Sweep groups
+    /// store A and B before the grid slots.
+    pub(super) fn boost_checkpoint(&self, label: &'static str, games: usize) -> [(Mean, f64); 2] {
+        let group = &self.groups[&(label, games)];
+        assert_eq!(group.samples, 1);
+        let candidate = self.grid.iter().position(|&p| p == (25, 0.03)).unwrap();
+        [1, candidate + 2].map(|i| (group.arms[i].loss, group.arms[i].score))
     }
 }
 #[cfg(test)]

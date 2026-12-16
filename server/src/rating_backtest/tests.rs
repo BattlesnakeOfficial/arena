@@ -690,17 +690,28 @@ async fn analysis_provisional_boost(pool: PgPool) -> cja::Result<()> {
     // baseline, never dispatched).
     assert_eq!(observer.replay_elevated(), 26);
     let text = observer.render(&report)?;
-    // Improver 26–50 carries exactly the 25 held-out pairs from game 26 on
-    // (games 327–351 of the trace), matching the sweep's own B loss.
-    let sweep_loss = report.sweep.held_out_loss("Improver", 50).unwrap();
-    let row = text
-        .lines()
-        .find(|l| l.starts_with("|Improver|26\u{2013}50|"))
-        .ok_or_else(|| eyre!("missing Improver 26–50 focal row"))?;
-    let row = cells(row);
-    assert_eq!(row[3], "25");
-    assert_eq!(row[5], format!("{:.12}", sweep_loss.value().unwrap()));
-    assert_eq!(sweep_loss.n, 25);
+    // The focal entry plays games 301–350. Compare each simulated arm with
+    // its own sweep slot, both for games 326–350 and for total score change.
+    let [b, candidate] = report.sweep.boost_checkpoint("Improver", 50);
+    assert_ne!(b.0.value(), candidate.0.value());
+    assert!((b.1 - candidate.1).abs() > 1e-10);
+    let focal = cells(
+        text.lines()
+            .find(|l| l.starts_with("|Improver|26–50|"))
+            .unwrap(),
+    );
+    let last = cells(
+        text.lines()
+            .find(|l| l.starts_with("|350 (last)|50|50|"))
+            .unwrap(),
+    );
+    assert_eq!(focal[3], "25");
+    for ((loss, score), loss_col, score_col) in [(b, 5, 9), (candidate, 7, 10)] {
+        assert_eq!(loss.n, 25);
+        assert_eq!(focal[loss_col], format!("{:.12}", loss.value().unwrap()));
+        assert!((last[score_col].parse::<f64>()? - score).abs() < 1e-10);
+    }
+    assert_ne!(focal[5], focal[7]);
     // Populated common ranks: day two keeps both warm qualifiers.
     let day2 = text
         .lines()
@@ -1043,7 +1054,7 @@ async fn analysis_arms_isolated_from_c() -> cja::Result<()> {
     // arm — C seeded to predict the loser would have scored zero.
     let row = text
         .lines()
-        .find(|l| l.contains("26\u{2013}last (all observed)"))
+        .find(|l| l.starts_with("|Improver|26–last (all observed)|"))
         .ok_or_else(|| eyre!("missing all-observed focal row"))?;
     let row = cells(row);
     assert_eq!(row[3], "1");
@@ -1062,5 +1073,154 @@ async fn analysis_arms_isolated_from_c() -> cja::Result<()> {
     assert_eq!(day2[9], "0");
     assert_eq!(day2[10], "0.000000000000");
     assert_eq!(day2[14], "yes");
+    Ok(())
+}
+
+/// Ten drawn duels keep both means equal before a warm activation.
+fn warm_duels(
+    focal: Uuid,
+    opp: Uuid,
+    season: Uuid,
+    version: Uuid,
+) -> cja::Result<(Report, Season)> {
+    let mut report = analysis_report(None);
+    let mut s = Season {
+        board: Uuid::from_u128(501),
+        ..Season::default()
+    };
+    for id in [focal, opp] {
+        s.entries.insert(id, entry(id, 0));
+    }
+    for k in 1..=10 {
+        let at = t0() + Duration::minutes(k);
+        let game = Uuid::from_u128(k as u128);
+        report.game(
+            &mut s,
+            &[
+                seat(focal, 1, at, game, season),
+                seat(opp, 1, at, game, season),
+            ],
+        )?;
+    }
+    report.dispatch.changes.insert(
+        version,
+        Change {
+            at: t0() + Duration::minutes(10),
+            snake: focal,
+            registered: true,
+            eligible: true,
+            decision: Decision::Pending,
+        },
+    );
+    report.dispatch.apply(
+        Event {
+            id: version,
+            entry: focal,
+            eligible: true,
+        },
+        &mut s,
+    )?;
+    Ok((report, s))
+}
+
+#[test]
+fn analysis_candidate_only_rank_reversal() -> cja::Result<()> {
+    let [focal, opp, season, version] = [1, 2, 500, 99].map(Uuid::from_u128);
+    let (mut report, mut s) = warm_duels(focal, opp, season, version)?;
+    // Draws preserve the candidate's tied means. The focal boost increases
+    // uncertainty, putting its conservative score below the opponent's.
+    for k in 11..=35 {
+        let at = t0() + Duration::minutes(k);
+        let game = Uuid::from_u128(k as u128);
+        report.game(
+            &mut s,
+            &[
+                seat(focal, 1, at, game, season),
+                seat(opp, 1, at, game, season),
+            ],
+        )?;
+    }
+    let index = arena::rating_math::boost_grid()
+        .iter()
+        .position(|&p| p == (25, 0.03))
+        .unwrap();
+    let score = |(mu, sigma): (f64, f64)| mu - 3. * sigma;
+    let f = s.entries[&focal].sweep.rating(index)?;
+    let o = s.entries[&opp].sweep.rating(index)?;
+    assert_eq!(f.0, o.0);
+    assert!(score(f) < score(o));
+
+    // Give B an unambiguous favorite before midnight. The win on day two
+    // changes only the candidate's order and earns it half prediction credit.
+    s.entries.get_mut(&focal).unwrap().ratings[1] = (30., 3.);
+    s.entries.get_mut(&opp).unwrap().ratings[1] = (25., 3.);
+    let at = t0() + Duration::days(1);
+    let game = Uuid::from_u128(36);
+    report.game(
+        &mut s,
+        &[
+            seat(focal, 1, at, game, season),
+            seat(opp, 2, at, game, season),
+        ],
+    )?;
+    assert!(score(s.entries[&focal].ratings[1]) > score(s.entries[&opp].ratings[1]));
+    assert!(
+        score(s.entries[&focal].sweep.rating(index)?) > score(s.entries[&opp].sweep.rating(index)?)
+    );
+    report.finish(season, s)?;
+    let text = report.dispatch.analysis.as_ref().unwrap().render(&report)?;
+    let held = cells(
+        text.lines()
+            .find(|l| l.starts_with("|Neutral|26–last (all observed)|"))
+            .unwrap(),
+    );
+    assert_eq!(
+        (held[3], held[4], held[6]),
+        ("1", "1.000000000000", "0.500000000000")
+    );
+    let daily: Vec<_> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("| day |"))
+        .take_while(|l| l.starts_with('|'))
+        .collect();
+    assert_eq!(daily.len(), 3);
+    assert!(daily.iter().all(|line| line.matches('|').count() == 15));
+    let row = cells(daily[2]);
+    assert_eq!((row[1], row[2]), ("2026-12-16", "2"));
+    assert_eq!((row[5], row[6]), ("0", "0.000000000000"));
+    assert_eq!((row[9], row[10]), ("2", "2.000000000000"));
+    assert_eq!(row[13], "1.000000000000");
+    Ok(())
+}
+
+#[test]
+fn analysis_caps_follow_up_at_multiplayer_200() -> cja::Result<()> {
+    let [focal, opp, season, version] = [1, 2, 500, 99].map(Uuid::from_u128);
+    let (mut report, mut s) = warm_duels(focal, opp, season, version)?;
+    for k in 11..=211 {
+        let at = t0() + Duration::minutes(k);
+        let game = Uuid::from_u128(k as u128);
+        report.game(
+            &mut s,
+            &[
+                seat(focal, 1, at, game, season),
+                seat(opp, 2, at, game, season),
+            ],
+        )?;
+    }
+    assert_eq!(s.entries[&focal].ordinal, 211);
+    report.finish(season, s)?;
+    let observer = report.dispatch.analysis.as_ref().unwrap();
+    let trace = observer.trace(focal, version).unwrap();
+    assert_eq!(trace.termination, analysis::Termination::Cap);
+    assert_eq!((trace.mp, trace.points.len()), (200, 200));
+    let last = trace.points.last().unwrap();
+    assert_eq!(
+        (last.mp, last.local_rated, last.game),
+        (200, 200, Uuid::from_u128(210))
+    );
+    let text = observer.render(&report)?;
+    assert!(text.contains("|Improver|26–200|175|"));
+    assert!(text.contains("|Improver|26–last (all observed)|175|"));
     Ok(())
 }
