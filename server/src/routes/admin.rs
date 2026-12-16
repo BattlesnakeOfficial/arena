@@ -1733,7 +1733,7 @@ pub async fn show_admin_leaderboard(
 /// POST /admin/leaderboards/{id}/seasons — schedule a new season.
 pub async fn create_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path(leaderboard_id): Path<Uuid>,
     Form(form): Form<CreateSeasonForm>,
@@ -1805,7 +1805,7 @@ pub async fn create_season(
 /// POST /admin/leaderboards/{id}/seasons/{season_id}/edit
 pub async fn edit_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path((leaderboard_id, season_id)): Path<(Uuid, Uuid)>,
     Form(form): Form<EditSeasonForm>,
@@ -1874,7 +1874,7 @@ pub async fn edit_season(
 /// that hasn't started.
 pub async fn delete_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path((leaderboard_id, season_id)): Path<(Uuid, Uuid)>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
