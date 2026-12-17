@@ -1425,12 +1425,20 @@ async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
 
     // Setup tracing (JSON for Eyes compatibility)
+    use tracing_subscriber::prelude::*;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
                 .add_directive("stress_test=info".parse().unwrap()),
         )
         .json()
+        .finish()
+        .with(
+            tracing_subscriber::filter::Targets::new()
+                .with_default(tracing::Level::TRACE)
+                .with_target("webauthn_rs", tracing::Level::INFO)
+                .with_target("webauthn_rs_core", tracing::Level::INFO),
+        )
         .init();
 
     let cli = Cli::parse();

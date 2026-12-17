@@ -189,6 +189,7 @@ dependencies = [
  "chrono-tz",
  "cja",
  "cja-build",
+ "cja-passkey",
  "cja-secret",
  "clap",
  "color-eyre",
@@ -244,6 +245,7 @@ dependencies = [
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",
+ "tracing-tree",
  "url",
  "urlencoding",
  "usvg",
@@ -252,7 +254,6 @@ dependencies = [
  "visioncortex",
  "webauthn-authenticator-rs",
  "webauthn-rs",
- "webauthn-rs-proto",
  "wiremock",
  "zstd",
  "zune-jpeg",
@@ -945,6 +946,26 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ureq",
+]
+
+[[package]]
+name = "cja-passkey"
+version = "0.0.1"
+source = "git+https://github.com/coreyja/cja?rev=ea26bf2d44441e0de79efd5f990b4bd25bb9240d#ea26bf2d44441e0de79efd5f990b4bd25bb9240d"
+dependencies = [
+ "base64 0.23.1",
+ "color-eyre",
+ "jiff",
+ "jiff-sqlx",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "uuid",
+ "webauthn-rs",
+ "webauthn-rs-proto",
 ]
 
 [[package]]

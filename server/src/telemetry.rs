@@ -191,6 +191,12 @@ pub fn insert_trace_context_into_current_span(trace_path: String) {
     });
 }
 
+pub(crate) fn webauthn_cap() -> tracing_subscriber::filter::Targets {
+    tracing_subscriber::filter::Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target("webauthn_rs", tracing::Level::INFO)
+        .with_target("webauthn_rs_core", tracing::Level::INFO)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +313,56 @@ mod tests {
         // No configured project id → no trace path, regardless of header.
         let result = extract_trace_context("105445aa7843bc8bf206b12000100000/1;o=1", None);
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn webauthn_cap_applies_to_stdout_and_sibling_exports() {
+        for mode in ["gcp", "json", "tree"] {
+            let out = CapturedOutput::default();
+            let sibling = CapturedOutput::default();
+            let writer = out.clone();
+            let export = sibling.clone();
+            let layer: Box<dyn Layer<tracing_subscriber::Registry> + Send + Sync> = match mode {
+                "gcp" => stdout_layer(Some("trace"), move || writer.clone())
+                    .unwrap()
+                    .boxed(),
+                "json" => fmt_layer::layer()
+                    .json()
+                    .with_writer(move || writer.clone())
+                    .boxed(),
+                _ => tracing_tree::HierarchicalLayer::default()
+                    .with_writer(move || writer.clone())
+                    .boxed(),
+            };
+            let subscriber = tracing_subscriber::registry()
+                .with(webauthn_cap().and_then(layer).boxed())
+                .with(fmt_layer::layer().with_writer(move || export.clone()))
+                .with(EnvFilter::new("trace,[ceremony]=trace"));
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::info_span!("ceremony");
+                let _guard = span.enter();
+                macro_rules! probe {
+                    ($target:literal) => {{
+                        assert!(tracing::debug_span!(target: $target, "private_state").is_disabled());
+                        assert!(tracing::trace_span!(target: $target, "private_trace").is_disabled());
+                        assert!(!tracing::info_span!(target: $target, "allowed").is_disabled());
+                        tracing::debug!(target: $target, "private_state");
+                        tracing::trace!(target: $target, "private_trace");
+                        tracing::info!(target: $target, "public_event");
+                    }};
+                }
+                probe!("webauthn_rs");
+                probe!("webauthn_rs::verify");
+                probe!("webauthn_rs_core");
+                probe!("webauthn_rs_core::verify");
+                assert!(!tracing::debug_span!(target:"arena","control").is_disabled());
+                tracing::debug!(target:"arena","control_event");
+            });
+            for text in [out.text(), sibling.text()] {
+                assert!(text.contains("control_event"), "{mode}");
+                assert_eq!(text.matches("public_event").count(), 4, "{mode}");
+                assert!(!text.contains("private_"), "{mode}");
+            }
+        }
     }
 }

@@ -456,6 +456,18 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Sign-in page + passkey login and Security settings (DEV-2851)
         .route("/login", get(login::login_page))
+        .route(
+            "/assets/passkeys.mjs",
+            get(|| async {
+                (
+                    [
+                        ("content-type", "text/javascript"),
+                        ("cache-control", "no-store"),
+                    ],
+                    cja_passkey::CLIENT_JS,
+                )
+            }),
+        )
         .route("/auth/passkey/options", post(passkey_auth::options))
         .route("/auth/passkey/finish", post(passkey_auth::finish))
         // Battlesnake-native signup (DEV-2852)

@@ -288,6 +288,8 @@ pub async fn record_sent(connection: &mut PgConnection, user_id: Uuid) -> cja::R
 /// `disassociate_user_from_session`).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PendingRecovery {
+    #[serde(default)]
+    pub grant_id: Option<Uuid>,
     pub user_id: Uuid,
     /// Display only, avoids a lookup on the page.
     pub username: String,
@@ -305,13 +307,24 @@ pub async fn set_pending_recovery(
     user_id: Uuid,
     username: &str,
 ) -> cja::Result<()> {
+    if sqlx::query(
+        "SELECT 1 FROM sessions WHERE session_id=$1 AND user_id IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .is_none()
+    {
+        return Err(color_eyre::eyre::eyre!("Recovery session unavailable"));
+    }
     let pending = PendingRecovery {
+        grant_id: Some(Uuid::new_v4()),
         user_id,
         username: username.to_string(),
         expires_at: chrono::Utc::now() + chrono::Duration::minutes(RECOVERY_SESSION_MINUTES),
     };
     let value = serde_json::to_value(&pending).wrap_err("Failed to serialize pending recovery")?;
-    sqlx::query!(
+    let updated = sqlx::query!(
         r#"
         UPDATE sessions
         SET pending_recovery = $2,
@@ -327,6 +340,10 @@ pub async fn set_pending_recovery(
     .execute(&mut *connection)
     .await
     .wrap_err("Failed to set pending recovery")?;
+    if updated.rows_affected() != 1 {
+        return Err(color_eyre::eyre::eyre!("Recovery session disappeared"));
+    }
+    invalidate(connection, session_id).await?;
     Ok(())
 }
 
@@ -346,10 +363,10 @@ pub async fn pending_recovery(
     let Some(value) = row.flatten() else {
         return Ok(None);
     };
-    match serde_json::from_value::<PendingRecovery>(value) {
+    match serde_json::from_value::<PendingRecovery>(value.clone()) {
         Ok(pending) if pending.expires_at > chrono::Utc::now() => Ok(Some(pending)),
         _ => {
-            clear_pending_recovery(pool, session_id).await?;
+            clear_observed(pool, session_id, Some(value)).await?;
             Ok(None)
         }
     }
@@ -357,14 +374,80 @@ pub async fn pending_recovery(
 
 /// Abandon recovery (the cancel button, or the flow's terminal pages).
 pub async fn clear_pending_recovery(pool: &sqlx::PgPool, session_id: Uuid) -> cja::Result<()> {
-    sqlx::query!(
-        "UPDATE sessions SET pending_recovery = NULL WHERE session_id = $1",
-        session_id,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to clear pending recovery")?;
+    clear_observed(pool, session_id, None).await
+}
+
+async fn invalidate(conn: &mut sqlx::PgConnection, id: Uuid) -> cja::Result<()> {
+    sqlx::query("DELETE FROM webauthn_challenges WHERE session_id=$1 AND kind='registration' AND user_id IS NOT NULL").bind(id).execute(conn).await?;
     Ok(())
+}
+
+async fn clear_observed(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    observed: Option<serde_json::Value>,
+) -> cja::Result<()> {
+    let mut tx = pool.begin().await?;
+    let current: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pending_recovery
+            FROM sessions
+            WHERE session_id=$1
+            AND user_id IS NULL
+            AND pending_recovery IS NOT NULL
+            FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current.is_some() && (observed.is_none() || current == observed) {
+        clear_locked(&mut tx, id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn clear_locked(conn: &mut sqlx::PgConnection, id: Uuid) -> cja::Result<()> {
+    sqlx::query("UPDATE sessions SET pending_recovery=NULL WHERE session_id=$1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    invalidate(conn, id).await
+}
+
+pub async fn lock_grant(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    grant: &PendingRecovery,
+    starting: bool,
+) -> cja::Result<bool> {
+    let lock = if starting {
+        "SELECT 1 FROM sessions WHERE session_id=$1 FOR NO KEY UPDATE"
+    } else {
+        "SELECT 1 FROM sessions WHERE session_id=$1 FOR UPDATE"
+    };
+    sqlx::query(lock)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let current: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pending_recovery
+            FROM sessions
+            WHERE session_id=$1
+            AND user_id IS NULL
+            AND expires_at>clock_timestamp()
+            AND pending_recovery IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(current
+        .and_then(|v| serde_json::from_value::<PendingRecovery>(v).ok())
+        .is_some_and(|g| {
+            g.user_id == grant.user_id
+                && g.grant_id == grant.grant_id
+                && g.expires_at == grant.expires_at
+                && g.expires_at > chrono::Utc::now()
+        }))
 }
 
 #[cfg(test)]
@@ -849,6 +932,39 @@ mod tests {
         .execute(&pool)
         .await?;
         assert!(pending_recovery(&pool, sid).await?.is_none());
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn stale_cleanup_preserves_replacement_and_legacy_grants_read(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let sid = session(&pool).await?;
+        let owner = user(&pool, "grant-owner").await?;
+        let old = serde_json::json!({"username":"grant-owner","user_id":owner,"expires_at":chrono::Utc::now()+chrono::Duration::minutes(1)});
+        sqlx::query("UPDATE sessions SET pending_recovery=$2 WHERE session_id=$1")
+            .bind(sid)
+            .bind(&old)
+            .execute(&pool)
+            .await?;
+        assert!(
+            pending_recovery(&pool, sid)
+                .await?
+                .unwrap()
+                .grant_id
+                .is_none()
+        );
+        let mut tx = pool.begin().await?;
+        set_pending_recovery(&mut tx, sid, owner, "grant-owner").await?;
+        tx.commit().await?;
+        clear_observed(&pool, sid, Some(old)).await?;
+        assert!(
+            pending_recovery(&pool, sid)
+                .await?
+                .unwrap()
+                .grant_id
+                .is_some()
+        );
         Ok(())
     }
 }

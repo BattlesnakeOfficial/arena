@@ -3,27 +3,10 @@
 //! passkeys and link/unlink for GitHub (DEV-2854). Removing a method
 //! refuses to remove the last login method.
 
-use axum::{
-    Form,
-    extract::{Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Redirect},
-};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono_humanize::HumanTime;
-use color_eyre::eyre::Context as _;
-use maud::html;
-use uuid::Uuid;
-use webauthn_rs::prelude::{
-    CreationChallengeResponse, CredentialID, PasskeyRegistration, RegisterPublicKeyCredential,
-};
-use webauthn_rs_proto::ResidentKeyRequirement;
-
 use crate::{
     components::page_factory::PageFactory,
     email::messages,
-    errors::{ServerError, ServerResult},
+    errors::ServerResult,
     flasher::Flasher,
     models::{
         github_identity::{self, UnlinkOutcome},
@@ -33,6 +16,16 @@ use crate::{
     routes::auth::{CurrentUser, CurrentUserWithSession},
     state::AppState,
 };
+use axum::{
+    Form,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect},
+};
+use chrono_humanize::HumanTime;
+use color_eyre::eyre::Context as _;
+use maud::html;
+use uuid::Uuid;
 
 pub(crate) const SECURITY_PATH: &str = "/settings/security";
 const ADD_FAILED_MESSAGE: &str = "Adding that passkey didn't work. Try again.";
@@ -129,7 +122,7 @@ pub async fn security_page(
                         style="min-height: 44px; font-size: 16px;" { "Add a passkey" }
                 }
             }
-            script src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
+            script data-passkeys-module="/assets/passkeys.mjs" src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
         }),
     );
     Ok(page)
@@ -144,41 +137,20 @@ pub async fn register_start(
     State(state): State<AppState>,
     CurrentUserWithSession { user, session }: CurrentUserWithSession,
     axum::Json(_body): axum::Json<PasskeyRegisterStartRequest>,
-) -> ServerResult<axum::Json<CreationChallengeResponse>, StatusCode> {
-    let ids = passkey::credential_ids_for_user(
-        &state.db,
-        user.user_id,
-        passkey::EXCLUDE_CREDENTIALS_LIMIT,
-    )
-    .await?;
-    let id_bytes: Vec<CredentialID> = ids
-        .iter()
-        .filter_map(|id| URL_SAFE_NO_PAD.decode(id).ok())
-        .map(CredentialID::from)
-        .collect();
-    let (mut ccr, reg_state) = state
+) -> ServerResult<axum::response::Response, StatusCode> {
+    let ccr = state
         .webauthn
-        .start_passkey_registration(
+        .start_enrollment(
+            &state.db,
+            session.session_id,
             user.user_id,
+            cja_passkey::Enrollment::Add,
             &user.username,
             user.public_name(),
-            Some(id_bytes),
         )
-        .wrap_err("Failed to start passkey registration")?;
-    // start_passkey_registration hardcodes require_resident_key(false), which
-    // serializes as residentKey "discouraged" — authenticators honoring that
-    // hint create NON-discoverable credentials, invisible to /login's
-    // discoverable-only flow. Ask for "preferred" instead. require_resident_key
-    // stays false — SoftPasskey refuses that boolean, and
-    // finish_passkey_registration never checks the RK hint.
-    if let Some(selection) = ccr.public_key.authenticator_selection.as_mut() {
-        selection.resident_key = Some(ResidentKeyRequirement::Preferred);
-    }
-    let state_json =
-        serde_json::to_string(&reg_state).wrap_err("Failed to serialize registration state")?;
-    passkey::store_registration_challenge(&state.db, session.session_id, user.user_id, &state_json)
-        .await?;
-    Ok(axum::Json(ccr))
+        .await
+        .map_err(passkey::internal)?;
+    Ok(([("cache-control", "no-store")], axum::Json(ccr)).into_response())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -199,62 +171,74 @@ pub async fn register_finish(
 ) -> ServerResult<Redirect, StatusCode> {
     let back = Redirect::to(SECURITY_PATH);
 
-    // Consume BEFORE verifying (single use), and only for the account that
-    // started the ceremony.
-    let Some(state_json) =
-        passkey::consume_registration_challenge(&state.db, session.session_id, user.user_id)
-            .await?
-    else {
-        flasher
-            .error("Your add-passkey request expired — try again.")
-            .await?;
-        return Ok(back);
-    };
-
-    let credential = match serde_json::from_str::<RegisterPublicKeyCredential>(&form.credential) {
-        Ok(credential) => credential,
-        Err(e) => {
-            tracing::warn!(error = %e, "Unparseable passkey registration");
-            flasher.error(ADD_FAILED_MESSAGE).await?;
-            return Ok(back);
-        }
-    };
-    let reg_state: PasskeyRegistration =
-        serde_json::from_str(&state_json).wrap_err("Failed to decode registration state")?;
-    let pk = match state
-        .webauthn
-        .finish_passkey_registration(&credential, &reg_state)
+    let session_id = session.session_id;
+    let proof = match passkey::registration(
+        &state.db,
+        session_id,
+        Some(user.user_id),
+        &form.credential,
+        ADD_FAILED_MESSAGE,
+        "Your add-passkey request expired — try again.",
+        |answer| {
+            state.webauthn.finish_enrollment(
+                &state.db,
+                session_id,
+                user.user_id,
+                cja_passkey::Enrollment::Add,
+                answer,
+            )
+        },
+    )
+    .await?
     {
-        Ok(pk) => pk,
-        Err(e) => {
-            tracing::warn!(error = %e, "Passkey registration refused");
-            flasher.error(ADD_FAILED_MESSAGE).await?;
+        Ok(proof) => proof,
+        Err(message) => {
+            flasher.passkey_error(message).await?;
             return Ok(back);
         }
     };
-
     let name = match passkey::normalize_passkey_name(&form.name) {
         Ok(name) => name,
         Err(message) => {
-            flasher.error(message).await?;
+            flasher.passkey_error(message).await?;
             return Ok(back);
         }
     };
 
-    let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
-    let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
-    // One transaction: the credential + the SecurityPasskeyAdded notice,
-    // or nothing (DEV-2853) — a passkey must never land without its
-    // security email.
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin add-passkey tx")?;
-    let inserted =
-        passkey::insert_credential_tx(&mut tx, user.user_id, &credential_id, &pk_json, &name).await;
+    if !passkey::lock_owner(&mut tx, user.user_id).await?
+        || sqlx::query("SELECT 1 FROM sessions WHERE session_id=$1 FOR UPDATE")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    {
+        tx.rollback().await?;
+        return Ok(back);
+    }
+    // A locking SELECT can evaluate its predicates before waiting. Check
+    // authorization in a new statement while we hold the session lock.
+    if sqlx::query(
+        "SELECT 1 FROM sessions
+         WHERE session_id=$1 AND user_id=$2 AND expires_at>clock_timestamp()",
+    )
+    .bind(session_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_none()
+    {
+        tx.rollback().await?;
+        return Ok(back);
+    }
+    let maybe_not_discoverable = proof.resident_hint() == Some(false);
+    let inserted = proof.insert(&mut tx, &name).await;
     let recorded = match inserted {
-        Ok(()) => {
+        Ok(_) => {
             let verified: Option<String> = sqlx::query_scalar!(
                 "SELECT notification_email FROM users WHERE user_id = $1",
                 user.user_id,
@@ -286,16 +270,14 @@ pub async fn register_finish(
     let receipt = match recorded {
         Ok(receipt) => receipt,
         Err(err) => {
-            if crate::tournament_match::is_unique_violation(
-                &err,
-                "passkey_credentials_credential_id_key",
-            ) {
+            tx.rollback().await?;
+            if matches!(err, cja_passkey::Error::DuplicateCredential) {
                 flasher
-                    .error("That passkey is already registered on Battlesnake.")
+                    .passkey_error("That passkey is already registered on Battlesnake.")
                     .await?;
                 return Ok(back);
             }
-            return Err(ServerError(err, StatusCode::INTERNAL_SERVER_ERROR));
+            return Err(passkey::internal(err).into());
         }
     };
     tx.commit()
@@ -305,8 +287,6 @@ pub async fn register_finish(
         receipt.log_enqueued();
     }
     // credProps.rk is an unsigned browser hint — advisory only.
-    let maybe_not_discoverable =
-        credential.extensions.cred_props.and_then(|cp| cp.rk) == Some(false);
     if maybe_not_discoverable {
         flasher
             .warning(

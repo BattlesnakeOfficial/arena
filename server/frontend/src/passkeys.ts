@@ -12,29 +12,14 @@
 (() => {
   type Json = Record<string, unknown>;
 
-  function b64url(buffer: ArrayBuffer): string {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-
-  function b64urlDecode(input: string): Uint8Array {
-    const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
-
-  function decodeCredentialList(list: unknown): void {
-    if (!Array.isArray(list)) return;
-    for (const entry of list as Json[]) {
-      if (typeof entry.id === 'string') entry.id = b64urlDecode(entry.id);
-    }
-  }
-
+  const moduleUrl = document.querySelector<HTMLScriptElement>(
+    'script[data-passkeys-module]'
+  )!.dataset.passkeysModule!;
+  type Client = {
+    register(options: Json): Promise<Json>;
+    authenticate(options: Json): Promise<Json>;
+  };
+  const loadClient = (): Promise<Client> => import(moduleUrl);
   function showError(e: unknown): void {
     const name = e instanceof Error ? e.name : 'Error';
     const message = e instanceof Error ? e.message : String(e);
@@ -65,48 +50,6 @@
     form.submit();
   }
 
-  function submitAssertion(assertion: Credential | null, form: HTMLFormElement): void {
-    if (!assertion) throw new Error('no passkey was returned');
-    const cred = assertion as PublicKeyCredential;
-    const response = cred.response as AuthenticatorAssertionResponse;
-    submitCredential(form, {
-      id: cred.id,
-      rawId: b64url(cred.rawId),
-      response: {
-        authenticatorData: b64url(response.authenticatorData),
-        clientDataJSON: b64url(response.clientDataJSON),
-        signature: b64url(response.signature),
-        userHandle: response.userHandle ? b64url(response.userHandle) : null,
-      },
-      type: cred.type,
-      clientExtensionResults: {},
-    });
-  }
-
-  function submitAttestation(attestation: Credential | null, form: HTMLFormElement): void {
-    if (!attestation) throw new Error('no passkey was created');
-    const cred = attestation as PublicKeyCredential;
-    const response = cred.response as AuthenticatorAttestationResponse;
-    // Only credProps is forwarded: its rk hint drives an advisory warning
-    // on the server (unsigned, never enforced).
-    const ext = cred.getClientExtensionResults() as Json;
-    const clientExtensionResults: Json = {};
-    if (ext.credProps && typeof ext.credProps === 'object') {
-      clientExtensionResults.credProps = ext.credProps;
-    }
-    submitCredential(form, {
-      id: cred.id,
-      rawId: b64url(cred.rawId),
-      response: {
-        attestationObject: b64url(response.attestationObject),
-        clientDataJSON: b64url(response.clientDataJSON),
-        transports: typeof response.getTransports === 'function' ? response.getTransports() : [],
-      },
-      type: cred.type,
-      clientExtensionResults,
-    });
-  }
-
   async function postJson(url: string, body: Json): Promise<Json> {
     const res = await fetch(url, {
       method: 'POST',
@@ -133,14 +76,6 @@
     // Fresh options per ceremony: the server keeps ONE challenge slot per
     // session (a new start replaces it), so every get() pairs with the
     // options request immediately before it.
-    async function fetchOptions(): Promise<Json> {
-      const rcr = await postJson('/auth/passkey/options', optionsBody());
-      const publicKey = rcr.publicKey as Json;
-      publicKey.challenge = b64urlDecode(publicKey.challenge as string);
-      decodeCredentialList(publicKey.allowCredentials);
-      return rcr;
-    }
-
     btn.addEventListener('click', async () => {
       if (btn.disabled) return;
       // One ceremony at a time: the button stays disabled until the
@@ -150,13 +85,9 @@
       btn.disabled = true;
       clearError();
       try {
-        const rcr = await fetchOptions();
-        // Modal request: ONLY publicKey — never the top-level
-        // `mediation: "conditional"` the options carry.
-        const assertion = await navigator.credentials.get({
-          publicKey: rcr.publicKey as PublicKeyCredentialRequestOptions,
-        });
-        submitAssertion(assertion, form); // navigates: stays disabled
+        const client = await loadClient();
+        const options = await postJson('/auth/passkey/options', optionsBody());
+        submitCredential(form, await client.authenticate(options));
       } catch (e) {
         btn.disabled = false;
         showError(e);
@@ -195,16 +126,8 @@
         // start URL (`data-start-url`); the Security page's default is
         // the attribute's absence.
         const startUrl: string = btn.dataset.startUrl || '/settings/security/passkeys/start';
-        const ccr = await postJson(startUrl, {});
-        const publicKey = ccr.publicKey as Json;
-        publicKey.challenge = b64urlDecode(publicKey.challenge as string);
-        const user = publicKey.user as Json;
-        user.id = b64urlDecode(user.id as string);
-        decodeCredentialList(publicKey.excludeCredentials);
-        const attestation = await navigator.credentials.create({
-          publicKey: publicKey as unknown as PublicKeyCredentialCreationOptions,
-        });
-        submitAttestation(attestation, form);
+        const client = await loadClient();
+        submitCredential(form, await client.register(await postJson(startUrl, {})));
       } catch (e) {
         showError(e);
       }
@@ -257,6 +180,7 @@
       btn.disabled = true;
       clearError();
       try {
+        const client = await loadClient();
         const res = await fetch('/signup/passkey/start', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -279,20 +203,12 @@
           throw signupRejected(message);
         }
         const ccr = (await res.json()) as Json;
-        const publicKey = ccr.publicKey as Json;
-        publicKey.challenge = b64urlDecode(publicKey.challenge as string);
-        const user = publicKey.user as Json;
-        user.id = b64urlDecode(user.id as string);
-        decodeCredentialList(publicKey.excludeCredentials);
         // Freeze the fields: the form submits exactly what the server-side
         // envelope holds, or the finish compares mismatch → expired.
         if (usernameInput) usernameInput.readOnly = true;
         if (emailInput) emailInput.readOnly = true;
         try {
-          const attestation = await navigator.credentials.create({
-            publicKey: publicKey as unknown as PublicKeyCredentialCreationOptions,
-          });
-          submitAttestation(attestation, form);
+          submitCredential(form, await client.register(ccr));
         } catch (e) {
           unlockInputs();
           throw e;

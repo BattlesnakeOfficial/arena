@@ -1475,6 +1475,13 @@ async fn signup_start_global_cap_ignores_xff_and_email(pool: PgPool) {
         assert!(!challenge.public_key.challenge.is_empty());
     }
     assert_global_refusal(global_cap_start(&fx, session_id, 6).await).await;
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM notification_email_requests)",
+    )
+    .fetch_one(fx.db())
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0));
     assert_global_refusal(start(&fx, session_id, "global-no-xff", "no-xff@example.com").await)
         .await;
 }
@@ -1576,4 +1583,119 @@ async fn signup_global_cap_response_unchanged_when_webhook_fails(pool: PgPool) {
     );
     assert_global_refusal(global_cap_start(&fx, session_id, 2).await).await;
     assert_eq!(wait_for_webhooks(&mock, 1).await.len(), 1);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_losing_rotation_rolls_back_every_write(pool: PgPool) -> cja::Result<()> {
+    use super::passkey_auth_tests::{assert_lost, race};
+    let fx = Fx::new(pool);
+    let mut auth = authenticator();
+    let existing = create_user_session(fx.db(), 3211101, false).await;
+    let key = fx.register(existing, &mut auth, "Existing").await;
+    for (point, name) in [("verified", "signup-loser"), ("extracted", "signup-winner")] {
+        let sid = fx.anonymous_session().await;
+        let email = format!("{name}@example.com");
+        let options = start(&fx, sid, name, &email).await;
+        let credential = authenticator()
+            .do_registration(origin(), serde_json::from_str(&body_string(options).await)?)
+            .unwrap();
+        let raw = serde_json::to_string(&credential)?;
+        let fields = [
+            ("username", name),
+            ("email", email.as_str()),
+            ("credential", raw.as_str()),
+        ];
+        let finish = || fx.post_form("/signup/passkey/finish", sid, &fields);
+        let (loser, winner) = race(point, finish(), async {
+            if point == "extracted" {
+                finish().await
+            } else {
+                let other = fx
+                    .passkey_login_credential(sid, serde_json::json!({}), &key, &mut auth)
+                    .await;
+                fx.finish_login(sid, &other).await
+            }
+        })
+        .await;
+        assert_lost(loser, "/signup");
+        assert_eq!(winner.status(), StatusCode::SEE_OTHER);
+        assert_eq!(winner.headers()[header::LOCATION], "/");
+        assert!(!fx.session_exists(sid).await);
+        let (owner, expected_sessions) = if point == "extracted" {
+            let new_user =
+                sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM users WHERE username=$1")
+                    .bind(name)
+                    .fetch_one(fx.db())
+                    .await?;
+            (new_user, 1)
+        } else {
+            (
+                super::passkey_auth_tests::user_of_session(fx.db(), existing).await,
+                2,
+            )
+        };
+        let fresh = fx.assert_winner_cookie(winner.headers(), owner).await;
+        assert_ne!(fresh, existing);
+        let count = i64::from(point == "extracted");
+        assert_eq!(fx.session_count_of(owner).await, expected_sessions);
+        let rows: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+            (SELECT count(*) FROM users
+            WHERE username=$1),
+            (SELECT count(*) FROM passkey_credentials),
+            (SELECT count(*) FROM notification_email_requests),
+            (SELECT count(*) FROM api_tokens)",
+        )
+        .bind(name)
+        .fetch_one(fx.db())
+        .await?;
+        assert_eq!(rows, (count, 1 + count, count, 0));
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn signup_expiry_and_confirmation_failure_leave_no_account(pool: PgPool) -> cja::Result<()> {
+    use super::passkey_auth_tests::{assert_lost, expire_during_rotation};
+    let fx = Fx::new(pool);
+    let sid = fx.anonymous_session().await;
+    expire_during_rotation(fx.db()).await?;
+    for fail_email in [false, true] {
+        if fail_email {
+            sqlx::query("ALTER TABLE notification_email_requests ADD CONSTRAINT fail_confirmation CHECK (false)").execute(fx.db()).await?;
+        }
+        let name = "rollback-user";
+        let email = "rollback@example.com";
+        let response = start(&fx, sid, name, email).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let options = serde_json::from_str(&body_string(response).await)?;
+        let answer = authenticator().do_registration(origin(), options).unwrap();
+        let response = fx
+            .post_form(
+                "/signup/passkey/finish",
+                sid,
+                &[
+                    ("username", name),
+                    ("email", email),
+                    ("credential", &serde_json::to_string(&answer)?),
+                ],
+            )
+            .await;
+        if fail_email {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        } else {
+            assert_lost(response, "/signup");
+        }
+        assert!(fx.session_exists(sid).await);
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM users WHERE username=$1),
+                    (SELECT count(*) FROM passkey_credentials),
+                    (SELECT count(*) FROM notification_email_requests)",
+        )
+        .bind(name)
+        .fetch_one(fx.db())
+        .await?;
+        assert_eq!(counts, (0, 0, 0));
+    }
+    Ok(())
 }

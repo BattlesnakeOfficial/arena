@@ -224,12 +224,28 @@ async fn run_application(config: config::AppConfig) -> cja::Result<()> {
     );
 
     let mut tracing = TracingConfig::new("arena").process(identity.clone());
-    if config.gcp_logging {
-        tracing = tracing.stdout_layer(telemetry::stdout_layer(
-            config.stdout_log.as_deref(),
-            std::io::stdout,
-        )?);
-    }
+    use tracing_subscriber::Layer as _;
+    let output: Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync> =
+        if config.gcp_logging {
+            telemetry::stdout_layer(config.stdout_log.as_deref(), std::io::stdout)?.boxed()
+        } else if std::env::var("JSON_LOGS").is_ok() {
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_current_span(true)
+                .boxed()
+        } else {
+            tracing_tree::HierarchicalLayer::default()
+                .with_writer(std::io::stdout)
+                .with_indent_lines(true)
+                .with_indent_amount(2)
+                .with_thread_names(true)
+                .with_thread_ids(true)
+                .with_verbose_exit(true)
+                .with_verbose_entry(true)
+                .with_targets(true)
+                .boxed()
+        };
+    tracing = tracing.stdout_layer(telemetry::webauthn_cap().and_then(output).boxed());
     if let Some(eyes) = &config.eyes {
         tracing = tracing.eyes_ids(eyes.org_id, eyes.app_id);
     }
@@ -262,13 +278,15 @@ async fn load_secrets_before_telemetry()
     // tracing-subscriber 0.3, so the builder colourizes by default — Cloud
     // Logging would ingest the escape codes verbatim as textPayload. The
     // real stdout layer makes the same choice (telemetry.rs).
+    use tracing_subscriber::layer::SubscriberExt as _;
     let boot_subscriber = tracing_subscriber::fmt::Subscriber::builder()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             std::env::var("RUST_LOG")
                 .unwrap_or_else(|_| "info,arena=trace,tower_http=debug,serenity=error".into()),
         ))
         .with_ansi(false)
-        .finish();
+        .finish()
+        .with(telemetry::webauthn_cap());
 
     match secrets::load_from_env()
         .with_subscriber(boot_subscriber)
