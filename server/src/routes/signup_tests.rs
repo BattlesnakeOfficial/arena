@@ -1620,9 +1620,24 @@ async fn signup_losing_rotation_rolls_back_every_write(pool: PgPool) -> cja::Res
         assert_lost(loser, "/signup");
         assert_eq!(winner.status(), StatusCode::SEE_OTHER);
         assert_eq!(winner.headers()[header::LOCATION], "/");
-        assert!(winner.headers().contains_key(header::SET_COOKIE));
         assert!(!fx.session_exists(sid).await);
+        let (owner, expected_sessions) = if point == "extracted" {
+            let new_user =
+                sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM users WHERE username=$1")
+                    .bind(name)
+                    .fetch_one(fx.db())
+                    .await?;
+            (new_user, 1)
+        } else {
+            (
+                super::passkey_auth_tests::user_of_session(fx.db(), existing).await,
+                2,
+            )
+        };
+        let fresh = fx.assert_winner_cookie(winner.headers(), owner).await;
+        assert_ne!(fresh, existing);
         let count = i64::from(point == "extracted");
+        assert_eq!(fx.session_count_of(owner).await, expected_sessions);
         let rows: (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT
             (SELECT count(*) FROM users

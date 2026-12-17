@@ -211,18 +211,26 @@ pub async fn register_finish(
         .await
         .wrap_err("Failed to begin add-passkey tx")?;
     if !passkey::lock_owner(&mut tx, user.user_id).await?
-        || sqlx::query(
-            "SELECT 1
-            FROM sessions
-            WHERE session_id=$1
-            AND user_id=$2
-            AND expires_at>clock_timestamp() FOR UPDATE",
-        )
-        .bind(session_id)
-        .bind(user.user_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_none()
+        || sqlx::query("SELECT 1 FROM sessions WHERE session_id=$1 FOR UPDATE")
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    {
+        tx.rollback().await?;
+        return Ok(back);
+    }
+    // A locking SELECT can evaluate its predicates before waiting. Check
+    // authorization in a new statement while we hold the session lock.
+    if sqlx::query(
+        "SELECT 1 FROM sessions
+         WHERE session_id=$1 AND user_id=$2 AND expires_at>clock_timestamp()",
+    )
+    .bind(session_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_none()
     {
         tx.rollback().await?;
         return Ok(back);

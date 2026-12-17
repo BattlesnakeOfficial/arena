@@ -19,7 +19,7 @@ use webauthn_rs::prelude::{
 
 use crate::{
     models::session::{self, SESSION_COOKIE_NAME},
-    routes::test_support::{create_user_session, signed_session_cookie},
+    routes::test_support::{create_user_session, send_api_with_cookie, signed_session_cookie},
     state::AppState,
 };
 
@@ -63,6 +63,38 @@ impl Fx {
 
     pub async fn anonymous_session(&self) -> Uuid {
         session::create_session(self.db()).await.unwrap().session_id
+    }
+
+    /// Replay the winning response as a browser would after both finishes.
+    pub async fn assert_winner_cookie(&self, headers: &axum::http::HeaderMap, owner: Uuid) -> Uuid {
+        let mut session_cookies = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| tower_cookies::Cookie::parse(value.to_str().unwrap().to_owned()).unwrap())
+            .filter(|cookie| cookie.name() == SESSION_COOKIE_NAME);
+        let cookie = session_cookies.next().expect("missing session cookie");
+        assert!(session_cookies.next().is_none(), "multiple session cookies");
+        let (status, body) =
+            send_api_with_cookie(&self.app, "GET", "/api/me", cookie.value(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let profile: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(profile["id"], owner.to_string());
+
+        let (status, _) =
+            send_api_with_cookie(&self.app, "GET", "/settings/security", cookie.value(), None)
+                .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The wire value is already encrypted. Only decrypt on read.
+        let cookies = tower_cookies::Cookies::default();
+        cookies.add(cookie);
+        let decoded = cookies
+            .private(&self.state.cookie_key.0)
+            .get(SESSION_COOKIE_NAME)
+            .unwrap();
+        let fresh = self.newest_session_of(owner).await.unwrap();
+        assert_eq!(decoded.value().parse::<Uuid>().unwrap(), fresh);
+        fresh
     }
 
     pub async fn get(&self, path: &str, session_id: Uuid) -> Response {
@@ -601,15 +633,9 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
     );
 }
 
-/// A revoke that commits between the login's credential lookup and its
-/// post-verification update must win: `record_use` reports the deleted row
-/// and the login is refused instead of rotating the session (or minting a
-/// CLI token) on a revoked credential.
-///
-/// Deterministic interleave: hold the credential row so the finish's
-/// UPDATE blocks, delete the row from the same transaction, then commit —
-/// the blocked UPDATE re-checks its WHERE against the deleted row and
-/// affects zero rows.
+/// Verification must refuse a credential revoked while waiting to lock it.
+/// Hold the row until the shared verifier blocks on SELECT FOR UPDATE,
+/// then delete it and commit before verification can read the credential.
 #[sqlx::test(migrations = "../migrations")]
 async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPool) {
     let fx = Fx::new(pool.clone());
@@ -663,15 +689,15 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     // flakes under parallel siblings).
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let waiting: i64 = sqlx::query_scalar!(
-                r#"SELECT COUNT(*) AS "count!" FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = 'Lock'
-                     AND query LIKE '%UPDATE passkey_credentials SET passkey = $3%'"#,
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                 AND query LIKE '%FROM passkey_credentials%FOR UPDATE%')",
             )
             .fetch_one(&pool)
             .await
             .unwrap();
-            if waiting >= 1 {
+            if waiting {
                 break;
             }
             tokio::task::yield_now().await;
@@ -680,8 +706,7 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     .await
     .expect("finish blocked on the credential row lock");
 
-    // The concurrent revoke: delete the row while the finish's update is
-    // blocked, then release the lock.
+    // Commit the revoke while the verifier is blocked.
     sqlx::query!(
         "DELETE FROM passkey_credentials WHERE passkey_id = $1",
         passkey_id
@@ -936,6 +961,21 @@ async fn userhandle_mismatch_is_refused(pool: PgPool) {
     assert!(!fx.session_exists(session_id).await);
 }
 
+pub(super) fn assert_passkey_controller(body: &str) {
+    let mut scripts = body
+        .split("<script ")
+        .skip(1)
+        .filter_map(|part| part.split_once('>'))
+        .map(|(attributes, _)| attributes)
+        .filter(|attributes| attributes.contains(r#"src="/assets/passkeys."#));
+    let controller = scripts.next().expect("missing passkey controller");
+    assert!(scripts.next().is_none(), "duplicate passkey controller");
+    let src = format!(r#"src="{}""#, crate::arena_assets::asset_url("passkeys.js"));
+    assert!(controller.contains(&src));
+    assert!(controller.contains(r#"data-passkeys-module="/assets/passkeys.mjs""#));
+    assert!(controller.split_whitespace().any(|attr| attr == "defer"));
+}
+
 #[sqlx::test(migrations = "../migrations")]
 async fn get_login_page_renders_both_methods(pool: PgPool) {
     let fx = Fx::new(pool);
@@ -948,12 +988,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     assert!(!body.contains("login-username"), "{body}");
     assert!(!body.contains("webauthn\""), "{body}");
     assert!(body.contains(r#"id="passkey-login-btn""#), "{body}");
-    assert_eq!(
-        body.matches(r#"<script src="/assets/passkeys."#).count(),
-        1,
-        "{body}"
-    );
-    assert!(body.contains(r#" defer></script>"#), "{body}");
+    assert_passkey_controller(&body);
     assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
     assert!(body.contains(r#"href="/recover""#), "{body}");
@@ -1292,7 +1327,7 @@ async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
         })
         .await;
         assert_lost(loser, "/login");
-        assert!(winner.headers().contains_key(header::SET_COOKIE));
+        let fresh = fx.assert_winner_cookie(winner.headers(), owner).await;
         if cli {
             assert_eq!(winner.status(), StatusCode::OK);
             assert_eq!(hex_runs(&body_string(winner).await).len(), 1);
@@ -1302,7 +1337,6 @@ async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
         }
         assert_eq!(tokens().await?, before + i64::from(cli));
         assert_eq!(fx.session_count_of(owner).await, sessions + 1);
-        let fresh = fx.newest_session_of(owner).await.unwrap();
         if !cli {
             assert!(
                 session::take_post_login_redirect(fx.db(), fresh)
@@ -1310,10 +1344,6 @@ async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
                     .is_none()
             );
         }
-        assert_eq!(
-            fx.get("/settings/security", fresh).await.status(),
-            StatusCode::OK
-        );
     }
     Ok(())
 }

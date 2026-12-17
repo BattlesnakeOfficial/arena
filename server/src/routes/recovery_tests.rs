@@ -1586,6 +1586,7 @@ async fn replacing_even_the_same_owner_invalidates_recovery_proofs(
     assert_eq!(winner.headers()[header::LOCATION], "/");
     assert!(!fx.session_exists(sid).await);
     assert_eq!(fx.session_count_of(owner).await, 1);
+    fx.assert_winner_cookie(winner.headers(), owner).await;
     assert_eq!(notification_count(&fx, "security_recovery_used").await, 1);
     assert_eq!(notification_count(&fx, "security_passkey_added").await, 1);
     Ok(())
@@ -1638,30 +1639,33 @@ async fn cancellation_waits_for_start_and_removes_its_slot(pool: PgPool) -> cja:
     let owner = seed_recoverable(fx.db(), "start-cancel", "cancel@example.com").await;
     let sid = fx.anonymous_session().await;
     redeem(&fx, sid, owner).await;
-    let db = fx.db().clone();
+    let cancel = recovery::clear_pending_recovery(fx.db(), sid);
+    tokio::pin!(cancel);
     let waiter_query =
         "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
         AND wait_event_type='Lock' AND query LIKE '%SELECT pending_recovery%FOR NO KEY UPDATE%')";
-    let (started, cancel) = super::passkey_auth_tests::race(
+    let (started, ()) = super::passkey_auth_tests::race(
         "locked",
         fx.post_json("/recover/passkey/start", Some(sid), serde_json::json!({})),
         async {
-            let request =
-                tokio::spawn(async move { recovery::clear_pending_recovery(&db, sid).await });
-            while !sqlx::query_scalar::<_, bool>(waiter_query)
-                .fetch_one(fx.db())
-                .await
-                .unwrap()
-            {
-                tokio::task::yield_now().await;
+            // Poll cancellation only after start holds the lock. Keep the
+            // same future pending until the race releases the start.
+            loop {
+                tokio::select! {
+                    _ = &mut cancel => panic!("cancellation did not wait for start"),
+                    waiting = sqlx::query_scalar::<_, bool>(waiter_query).fetch_one(fx.db()) => {
+                        if waiting.unwrap() {
+                            break;
+                        }
+                    }
+                }
             }
-            request
         },
     )
     .await;
     assert_eq!(started.status(), StatusCode::OK);
     assert!(body_string(started).await.contains("publicKey"));
-    cancel.await??;
+    tokio::time::timeout(std::time::Duration::from_secs(5), cancel).await??;
     assert!(recovery::pending_recovery(fx.db(), sid).await?.is_none());
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -1699,6 +1703,9 @@ async fn recovery_proof_cannot_outlive_another_accounts_login(pool: PgPool) -> c
     .await;
     super::passkey_auth_tests::assert_lost(a, "/login");
     assert_eq!(b.headers()[header::LOCATION], "/");
+    assert!(!fx.session_exists(sid).await);
+    let fresh = fx.assert_winner_cookie(b.headers(), winner).await;
+    assert_ne!(fresh, other);
     assert_eq!(fx.session_count_of(winner).await, 2);
     assert_eq!(fx.session_count_of(owner).await, 0);
     assert_eq!(notification_count(&fx, "security_recovery_used").await, 0);
