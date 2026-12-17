@@ -7,13 +7,11 @@
 //! [`revoke`] refuses removing the last one under a users-row lock.
 
 use color_eyre::eyre::Context as _;
+#[cfg(test)]
 use serde_json::Value;
 use sqlx::{PgPool, Postgres};
 use uuid::Uuid;
-use webauthn_rs::prelude::Passkey;
-
-/// WebAuthn challenge lifetime in seconds.
-pub const CHALLENGE_TTL_SECS: f64 = 300.0;
+#[cfg(test)]
 /// Cap on exclude_credentials handed to registration (Chrome refuses
 /// allow/exclude lists past 64 entries).
 pub const EXCLUDE_CREDENTIALS_LIMIT: i64 = 20;
@@ -25,25 +23,9 @@ pub const DEFAULT_PASSKEY_NAME: &str = "Passkey";
 #[derive(Debug, Clone)]
 pub struct PasskeyCredential {
     pub passkey_id: Uuid,
-    pub user_id: Uuid,
-    pub credential_id: String,
-    /// Serialized Passkey; decode with [`PasskeyCredential::passkey`].
-    pub passkey: Value,
     pub name: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-impl PasskeyCredential {
-    /// Decode the stored unit. Errors on corrupt JSON (a 500, not a 401).
-    pub fn passkey(&self) -> cja::Result<Passkey> {
-        serde_json::from_value(self.passkey.clone()).wrap_err_with(|| {
-            format!(
-                "Failed to decode stored passkey {} for user {}",
-                self.passkey_id, self.user_id
-            )
-        })
-    }
 }
 
 /// Shared name rule for add + rename (route handlers call this — never
@@ -61,281 +43,120 @@ pub(crate) fn normalize_passkey_name(input: &str) -> Result<String, &'static str
     Ok(trimmed.to_string())
 }
 
-pub struct ConsumedChallenge {
-    pub state: String,
-    pub is_cli_auth: bool,
+pub fn internal(_: cja_passkey::Error) -> color_eyre::Report {
+    color_eyre::eyre::eyre!("Passkey operation failed")
 }
 
-/// A logged-out registration ceremony whose user row doesn't exist yet
-/// (native signup, DEV-2852): the handle the user WILL get plus the form
-/// state, stored as the `state` JSON of a `webauthn_challenges` row with
-/// `kind='registration'`, `user_id IS NULL`. The NULL/non-NULL `user_id`
-/// split keeps the signup consume path and the logged-in registration
-/// consume path disjoint.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct SignupChallenge {
-    /// The `Uuid::new_v4()` generated at start and inserted as
-    /// `users.user_id` at finish — the handle baked into the credential
-    /// matches the row's PK, exactly what `passkey_auth.rs::finish`
-    /// checks at login.
-    pub user_handle: Uuid,
-    pub username: String,
-    pub email: String,
-    pub registration: webauthn_rs::prelude::PasskeyRegistration,
-}
-
-/// Replace any in-flight challenge with a SIGNUP registration challenge
-/// (`user_id NULL`, so the logged-in consume path never sees it).
-pub async fn store_signup_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-    challenge: &SignupChallenge,
-) -> cja::Result<()> {
-    let state =
-        serde_json::to_string(challenge).wrap_err("Failed to serialize signup challenge")?;
-    sqlx::query!(
-        r#"
-        INSERT INTO webauthn_challenges (session_id, user_id, state, kind, is_cli_auth, expires_at)
-        VALUES ($1, NULL, $2, 'registration', FALSE, NOW() + make_interval(secs => $3))
-        ON CONFLICT (session_id) DO UPDATE
-          SET state = EXCLUDED.state, kind = EXCLUDED.kind,
-              is_cli_auth = FALSE, user_id = NULL,
-              expires_at = EXCLUDED.expires_at, created_at = NOW()
-        "#,
-        session_id,
-        state,
-        CHALLENGE_TTL_SECS,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to store signup WebAuthn challenge")?;
-    Ok(())
-}
-
-/// Atomically consume (single use) a signup challenge — only a
-/// `kind='registration'` row whose `user_id IS NULL` and which hasn't
-/// expired. `None` = absent, expired, wrong kind, a logged-in
-/// registration, or already consumed. Corrupt JSON is a 500 (`wrap_err`),
-/// not a silent `None`.
-pub async fn consume_signup_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-) -> cja::Result<Option<SignupChallenge>> {
-    let row = sqlx::query_scalar!(
-        r#"
-        DELETE FROM webauthn_challenges
-        WHERE session_id = $1 AND kind = 'registration' AND user_id IS NULL AND expires_at > NOW()
-        RETURNING state
-        "#,
-        session_id,
-    )
-    .fetch_optional(pool)
-    .await
-    .wrap_err("Failed to consume signup WebAuthn challenge")?;
-    row.map(|state| {
-        serde_json::from_str(&state)
-            .wrap_err_with(|| format!("Corrupt signup challenge for session {session_id}"))
-    })
-    .transpose()
-}
-
-/// Insert a verified credential INSIDE a caller-owned transaction (native
-/// signup: the user row and the verification request share the tx).
-/// Returns `cja::Result<()>` — any error (including the
-/// `passkey_credentials_credential_id_key` unique violation) propagates
-/// for the caller to classify.
-pub async fn insert_credential_tx(
-    tx: &mut sqlx::Transaction<'_, Postgres>,
-    user_id: Uuid,
-    credential_id: &str,
-    passkey: &Value,
-    name: &str,
-) -> cja::Result<()> {
-    sqlx::query!(
-        r#"
-        INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
-        VALUES ($1, $2, $3, $4)
-        "#,
-        user_id,
-        credential_id,
-        passkey,
-        name,
-    )
-    .execute(&mut **tx)
-    .await
-    .wrap_err("Failed to insert passkey")?;
-    Ok(())
-}
-
-/// Replace any in-flight challenge (either kind) for this session with a
-/// login challenge. user_id stays NULL — the signer isn't known until the
-/// assertion verifies.
-pub async fn store_authentication_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-    state: &str,
-    is_cli_auth: bool,
-) -> cja::Result<()> {
-    sqlx::query!(
-        r#"
-        INSERT INTO webauthn_challenges (session_id, user_id, state, kind, is_cli_auth, expires_at)
-        VALUES ($1, NULL, $2, 'authentication', $3, NOW() + make_interval(secs => $4))
-        ON CONFLICT (session_id) DO UPDATE
-          SET state = EXCLUDED.state, kind = EXCLUDED.kind,
-              is_cli_auth = EXCLUDED.is_cli_auth, user_id = NULL,
-              expires_at = EXCLUDED.expires_at, created_at = NOW()
-        "#,
-        session_id,
-        state,
-        is_cli_auth,
-        CHALLENGE_TTL_SECS,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to store WebAuthn authentication challenge")?;
-    Ok(())
-}
-
-/// Replace any in-flight challenge with a registration challenge BOUND to
-/// `user_id`: [`consume_registration_challenge`] only ever returns it for
-/// that account.
-pub async fn store_registration_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-    user_id: Uuid,
-    state: &str,
-) -> cja::Result<()> {
-    sqlx::query!(
-        r#"
-        INSERT INTO webauthn_challenges (session_id, user_id, state, kind, is_cli_auth, expires_at)
-        VALUES ($1, $2, $3, 'registration', FALSE, NOW() + make_interval(secs => $4))
-        ON CONFLICT (session_id) DO UPDATE
-          SET state = EXCLUDED.state, kind = EXCLUDED.kind,
-              is_cli_auth = EXCLUDED.is_cli_auth, user_id = EXCLUDED.user_id,
-              expires_at = EXCLUDED.expires_at, created_at = NOW()
-        "#,
-        session_id,
-        user_id,
-        state,
-        CHALLENGE_TTL_SECS,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to store WebAuthn registration challenge")?;
-    Ok(())
-}
-
-/// Atomically consume (single use). `None` = absent, expired, wrong kind,
-/// or already consumed. This one statement is the single-use guarantee.
-pub async fn consume_authentication_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-) -> cja::Result<Option<ConsumedChallenge>> {
-    let row = sqlx::query!(
-        r#"
-        DELETE FROM webauthn_challenges
-        WHERE session_id = $1 AND kind = 'authentication' AND expires_at > NOW()
-        RETURNING state, is_cli_auth
-        "#,
-        session_id,
-    )
-    .fetch_optional(pool)
-    .await
-    .wrap_err("Failed to consume WebAuthn authentication challenge")?;
-    Ok(row.map(|row| ConsumedChallenge {
-        state: row.state,
-        is_cli_auth: row.is_cli_auth,
-    }))
-}
-
-/// Atomically consume a registration challenge, only for the account that
-/// started it. `None` = absent, expired, started by a different user,
-/// wrong kind, or already consumed.
-pub async fn consume_registration_challenge(
-    pool: &PgPool,
-    session_id: Uuid,
-    user_id: Uuid,
-) -> cja::Result<Option<String>> {
-    sqlx::query_scalar!(
-        r#"
-        DELETE FROM webauthn_challenges
-        WHERE session_id = $1 AND kind = 'registration' AND user_id = $2 AND expires_at > NOW()
-        RETURNING state
-        "#,
-        session_id,
-        user_id,
-    )
-    .fetch_optional(pool)
-    .await
-    .wrap_err("Failed to consume WebAuthn registration challenge")
-}
-
-/// All of a user's passkeys, newest first (Security page).
 pub async fn credentials_for_user(
     pool: &PgPool,
     user_id: Uuid,
 ) -> cja::Result<Vec<PasskeyCredential>> {
-    sqlx::query_as!(
-        PasskeyCredential,
-        r#"
-        SELECT passkey_id, user_id, credential_id, passkey, name, created_at, last_used_at
-        FROM passkey_credentials
-        WHERE user_id = $1
-        ORDER BY created_at DESC, passkey_id
-        "#,
-        user_id,
-    )
-    .fetch_all(pool)
-    .await
-    .wrap_err("Failed to list passkeys")
+    cja_passkey::list(pool, user_id)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|row| {
+            let date = |micros| {
+                chrono::DateTime::from_timestamp_micros(micros)
+                    .ok_or_else(|| color_eyre::eyre::eyre!("Invalid passkey timestamp"))
+            };
+            Ok(PasskeyCredential {
+                passkey_id: row.passkey_id,
+                name: row.name,
+                created_at: date(row.created_at.as_microsecond())?,
+                last_used_at: row
+                    .last_used_at
+                    .map(|t| date(t.as_microsecond()))
+                    .transpose()?,
+            })
+        })
+        .collect()
 }
 
-/// The newest `limit` credential ids, for exclude_credentials.
-pub async fn credential_ids_for_user(
-    pool: &PgPool,
-    user_id: Uuid,
-    limit: i64,
-) -> cja::Result<Vec<String>> {
-    sqlx::query_scalar!(
-        r#"
-        SELECT credential_id
-        FROM passkey_credentials
-        WHERE user_id = $1
-        ORDER BY created_at DESC, passkey_id
-        LIMIT $2
-        "#,
-        user_id,
-        limit,
+pub async fn lock_owner(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    owner: Uuid,
+) -> cja::Result<bool> {
+    Ok(
+        sqlx::query("SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE")
+            .bind(owner)
+            .fetch_optional(&mut **tx)
+            .await?
+            .is_some(),
     )
-    .fetch_all(pool)
-    .await
-    .wrap_err("Failed to list passkey credential ids")
 }
 
-/// Look up one credential by base64url credential id (login identification).
-pub async fn find_by_credential_id(
+pub async fn discard(
     pool: &PgPool,
-    credential_id: &str,
-) -> cja::Result<Option<PasskeyCredential>> {
-    sqlx::query_as!(
-        PasskeyCredential,
-        r#"
-        SELECT passkey_id, user_id, credential_id, passkey, name, created_at, last_used_at
-        FROM passkey_credentials
-        WHERE credential_id = $1
-        "#,
-        credential_id,
+    id: Uuid,
+    kind: &str,
+    owner: Option<Uuid>,
+) -> cja::Result<bool> {
+    Ok(sqlx::query(
+        "DELETE FROM webauthn_challenges
+            WHERE session_id=$1
+            AND kind=$2
+            AND user_id IS NOT DISTINCT FROM $3
+            AND expires_at>clock_timestamp()
+            RETURNING 1",
     )
+    .bind(id)
+    .bind(kind)
+    .bind(owner)
     .fetch_optional(pool)
-    .await
-    .wrap_err("Failed to look up passkey by credential id")
+    .await?
+    .is_some())
 }
 
+/// Presence is only a hint for refusal copy. The typed finish consumes and verifies.
+pub async fn registration<T, F, Fut>(
+    pool: &PgPool,
+    id: Uuid,
+    owner: Option<Uuid>,
+    raw: &str,
+    failed: &'static str,
+    expired: &'static str,
+    finish: F,
+) -> cja::Result<Result<T, &'static str>>
+where
+    F: FnOnce(cja_passkey::RegisterPublicKeyCredential) -> Fut,
+    Fut: std::future::Future<Output = cja_passkey::Result<T>>,
+{
+    let Ok(answer) = serde_json::from_str(raw) else {
+        return Ok(Err(if discard(pool, id, "registration", owner).await? {
+            failed
+        } else {
+            expired
+        }));
+    };
+    let live = sqlx::query(
+        "SELECT 1
+            FROM webauthn_challenges
+            WHERE session_id=$1
+            AND kind='registration'
+            AND user_id IS NOT DISTINCT FROM $2
+            AND expires_at>clock_timestamp()",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(pool)
+    .await?
+    .is_some();
+    match finish(answer).await {
+        Ok(proof) => Ok(Ok(proof)),
+        Err(cja_passkey::Error::Refused) => Ok(Err(if live { failed } else { expired })),
+        Err(cja_passkey::Error::Internal(e)) if e.is::<serde_json::Error>() => Ok(Err(expired)),
+        Err(e) => Err(internal(e)),
+    }
+}
+
+#[cfg(test)]
 pub enum InsertOutcome {
     Inserted { passkey_id: Uuid },
     AlreadyRegistered,
 }
 
+#[cfg(test)]
 /// Insert a verified credential. The UNIQUE constraint on credential_id is
 /// the cross-account duplicate guard webauthn-rs's docs require.
 pub async fn insert_credential(
@@ -373,49 +194,21 @@ pub async fn insert_credential(
     }
 }
 
-/// Persist the post-authentication credential (counter/backup updates) and
-/// stamp last_used_at. Returns `false` when the update affected no rows —
-/// a concurrent revoke deleted the credential between the login path's
-/// lookup and this update — so the caller can treat that as a refused
-/// login (revocation wins the race).
-pub async fn record_use(
-    pool: &PgPool,
-    user_id: Uuid,
-    passkey_id: Uuid,
-    passkey: &Value,
-) -> cja::Result<bool> {
-    let result = sqlx::query!(
-        r#"
-        UPDATE passkey_credentials SET passkey = $3, last_used_at = NOW()
-        WHERE passkey_id = $2 AND user_id = $1
-        "#,
-        user_id,
-        passkey_id,
-        passkey,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to record passkey use")?;
-    Ok(result.rows_affected() == 1)
-}
-
-/// Rename. `false` = not found / not owned.
 pub async fn rename(
     pool: &PgPool,
     user_id: Uuid,
     passkey_id: Uuid,
     name: &str,
 ) -> cja::Result<bool> {
-    let result = sqlx::query!(
-        "UPDATE passkey_credentials SET name = $3 WHERE passkey_id = $2 AND user_id = $1",
-        user_id,
-        passkey_id,
-        name,
-    )
-    .execute(pool)
-    .await
-    .wrap_err("Failed to rename passkey")?;
-    Ok(result.rows_affected() == 1)
+    let mut tx = pool.begin().await?;
+    if !lock_owner(&mut tx, user_id).await? {
+        return Ok(false);
+    }
+    let renamed = cja_passkey::rename(&mut tx, user_id, passkey_id, name)
+        .await
+        .map_err(internal)?;
+    tx.commit().await?;
+    Ok(renamed)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -444,54 +237,27 @@ pub enum RevokeOutcome {
 pub async fn revoke(pool: &PgPool, user_id: Uuid, passkey_id: Uuid) -> cja::Result<RevokeOutcome> {
     let mut tx = pool.begin().await.wrap_err("Failed to begin revoke")?;
 
-    let locked = sqlx::query_scalar!(
-        "SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE",
-        user_id
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .wrap_err("Failed to lock user for passkey revoke")?;
-    if locked.is_none() {
+    if !lock_owner(&mut tx, user_id).await? {
         return Ok(RevokeOutcome::NotFound);
     }
-
-    let owned = sqlx::query_scalar!(
-        "SELECT passkey_id FROM passkey_credentials WHERE passkey_id = $2 AND user_id = $1",
-        user_id,
-        passkey_id,
-    )
-    .fetch_optional(&mut *tx)
+    let github: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_identities WHERE user_id = $1)")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    use cja_passkey::RevokeOutcome as Shared;
+    let outcome = match cja_passkey::revoke(&mut tx, user_id, passkey_id, |remaining| {
+        remaining > 0 || github
+    })
     .await
-    .wrap_err("Failed to fetch passkey for revoke")?;
-    if owned.is_none() {
-        return Ok(RevokeOutcome::NotFound);
-    }
-
-    let methods = sqlx::query!(
-        r#"
-        SELECT EXISTS(SELECT 1 FROM github_identities WHERE user_id = $1) AS "has_github!",
-               COUNT(*) AS "remaining!"
-        FROM passkey_credentials WHERE user_id = $1
-        "#,
-        user_id,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .wrap_err("Failed to count login methods")?;
-    if !methods.has_github && methods.remaining <= 1 {
-        return Ok(RevokeOutcome::RefusedLastLoginMethod);
-    }
-
-    sqlx::query!(
-        "DELETE FROM passkey_credentials WHERE passkey_id = $2 AND user_id = $1",
-        user_id,
-        passkey_id,
-    )
-    .execute(&mut *tx)
-    .await
-    .wrap_err("Failed to delete passkey")?;
-    tx.commit().await.wrap_err("Failed to commit revoke")?;
-    Ok(RevokeOutcome::Revoked)
+    .map_err(internal)?
+    {
+        Shared::Denied => RevokeOutcome::RefusedLastLoginMethod,
+        Shared::NotFound => RevokeOutcome::NotFound,
+        Shared::Revoked => RevokeOutcome::Revoked,
+    };
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -586,199 +352,6 @@ mod tests {
             }
         })
         .await??;
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn signup_challenge_round_trip_and_single_use(pool: PgPool) -> cja::Result<()> {
-        let sid = session(&pool).await?;
-        let state = crate::state::AppState::test_from_pool(pool.clone());
-        let (_, reg_state) = state
-            .webauthn
-            .start_passkey_registration(Uuid::new_v4(), "signup-rs", "Signup RS", None)
-            .map_err(|e| color_eyre::eyre::eyre!("start failed: {e:?}"))?;
-        let challenge = SignupChallenge {
-            user_handle: Uuid::new_v4(),
-            username: "signup-rs".to_string(),
-            email: "signup-rs@example.com".to_string(),
-            registration: reg_state,
-        };
-        let expected = serde_json::to_value(&challenge).unwrap();
-
-        store_signup_challenge(&pool, sid, &challenge).await?;
-        let consumed = consume_signup_challenge(&pool, sid)
-            .await?
-            .expect("fresh signup challenge consumes");
-        assert_eq!(serde_json::to_value(&consumed).unwrap(), expected);
-        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
-
-        // Expiry: backdate then consume → None.
-        store_signup_challenge(&pool, sid, &challenge).await?;
-        backdate_challenge(&pool, sid).await?;
-        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
-
-        // An authentication challenge in the slot is the wrong kind.
-        store_authentication_challenge(&pool, sid, "auth", false).await?;
-        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
-        Ok(())
-    }
-
-    /// The NULL/non-NULL `user_id` split: a logged-in registration
-    /// challenge is invisible to the signup consume path, and a signup
-    /// challenge is invisible to the logged-in consume path (the refused
-    /// consume must not burn it).
-    #[sqlx::test(migrations = "../migrations")]
-    async fn signup_and_logged_in_challenges_never_cross_consume(pool: PgPool) -> cja::Result<()> {
-        let sid = session(&pool).await?;
-        let uid = user(&pool, "cross-consume").await?;
-        let state = crate::state::AppState::test_from_pool(pool.clone());
-        let (_, reg_state) = state
-            .webauthn
-            .start_passkey_registration(uid, "cross", "Cross", None)
-            .map_err(|e| color_eyre::eyre::eyre!("start failed: {e:?}"))?;
-        let challenge = SignupChallenge {
-            user_handle: Uuid::new_v4(),
-            username: "cross".to_string(),
-            email: "cross@example.com".to_string(),
-            registration: reg_state,
-        };
-
-        // A logged-in registration challenge is NOT consumed by the signup path.
-        store_registration_challenge(&pool, sid, uid, "reg").await?;
-        assert!(consume_signup_challenge(&pool, sid).await?.is_none());
-        // ...and it's still there for its own path.
-        assert_eq!(
-            consume_registration_challenge(&pool, sid, uid).await?,
-            Some("reg".to_string())
-        );
-
-        // A signup challenge is NOT consumed by the logged-in path.
-        store_signup_challenge(&pool, sid, &challenge).await?;
-        assert_eq!(consume_registration_challenge(&pool, sid, uid).await?, None);
-        // ...and it survives for the signup path (not burned).
-        let consumed = consume_signup_challenge(&pool, sid).await?;
-        assert!(consumed.is_some());
-        assert_eq!(consumed.unwrap().username, "cross");
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn insert_credential_tx_inserts_and_propagates_duplicates(
-        pool: PgPool,
-    ) -> cja::Result<()> {
-        let alice = user(&pool, "tx-alice").await?;
-        let bob = user(&pool, "tx-bob").await?;
-
-        let mut tx = pool.begin().await?;
-        insert_credential_tx(&mut tx, alice, "cred-tx", &serde_json::json!({}), "Key").await?;
-        tx.commit().await?;
-        assert_eq!(passkey_count(&pool, alice).await?, 1);
-
-        // A duplicate credential id (any owner) propagates as an error the
-        // caller classifies — the tx aborts, so nothing else lands.
-        let mut tx = pool.begin().await?;
-        let result =
-            insert_credential_tx(&mut tx, bob, "cred-tx", &serde_json::json!({}), "Again").await;
-        assert!(result.is_err(), "duplicate must propagate");
-        drop(tx);
-        assert_eq!(passkey_count(&pool, bob).await?, 0);
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn authentication_challenge_is_single_use_and_expires(pool: PgPool) -> cja::Result<()> {
-        let sid = session(&pool).await?;
-
-        store_authentication_challenge(&pool, sid, "state-1", true).await?;
-        let consumed = consume_authentication_challenge(&pool, sid)
-            .await?
-            .expect("fresh challenge consumes");
-        assert_eq!(consumed.state, "state-1");
-        assert!(consumed.is_cli_auth);
-        assert!(
-            consume_authentication_challenge(&pool, sid)
-                .await?
-                .is_none()
-        );
-
-        store_authentication_challenge(&pool, sid, "state-2", false).await?;
-        backdate_challenge(&pool, sid).await?;
-        assert!(
-            consume_authentication_challenge(&pool, sid)
-                .await?
-                .is_none()
-        );
-
-        // A registration challenge in the slot is the wrong kind.
-        let uid = user(&pool, "auth-kind").await?;
-        store_registration_challenge(&pool, sid, uid, "reg").await?;
-        assert!(
-            consume_authentication_challenge(&pool, sid)
-                .await?
-                .is_none()
-        );
-
-        store_authentication_challenge(&pool, sid, "state-3", false).await?;
-        let (a, b) = tokio::join!(
-            consume_authentication_challenge(&pool, sid),
-            consume_authentication_challenge(&pool, sid)
-        );
-        assert_eq!(
-            usize::from(a?.is_some()) + usize::from(b?.is_some()),
-            1,
-            "exactly one concurrent consume wins"
-        );
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn registration_challenge_is_bound_to_its_user(pool: PgPool) -> cja::Result<()> {
-        let sid = session(&pool).await?;
-        let alice = user(&pool, "bound-alice").await?;
-        let bob = user(&pool, "bound-bob").await?;
-
-        store_registration_challenge(&pool, sid, alice, "reg-a").await?;
-        assert_eq!(
-            consume_registration_challenge(&pool, sid, alice).await?,
-            Some("reg-a".to_string())
-        );
-
-        store_registration_challenge(&pool, sid, alice, "reg-a2").await?;
-        assert_eq!(consume_registration_challenge(&pool, sid, bob).await?, None);
-        // The refused consume did not burn alice's ceremony.
-        assert_eq!(
-            consume_registration_challenge(&pool, sid, alice).await?,
-            Some("reg-a2".to_string())
-        );
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
-    async fn registration_challenge_single_use_and_expiry(pool: PgPool) -> cja::Result<()> {
-        let sid = session(&pool).await?;
-        let uid = user(&pool, "reg-single").await?;
-
-        store_registration_challenge(&pool, sid, uid, "reg-1").await?;
-        assert_eq!(
-            consume_registration_challenge(&pool, sid, uid).await?,
-            Some("reg-1".to_string())
-        );
-        assert_eq!(consume_registration_challenge(&pool, sid, uid).await?, None);
-
-        store_registration_challenge(&pool, sid, uid, "reg-2").await?;
-        backdate_challenge(&pool, sid).await?;
-        assert_eq!(consume_registration_challenge(&pool, sid, uid).await?, None);
-
-        // An authentication challenge in the slot is the wrong kind.
-        store_authentication_challenge(&pool, sid, "auth", false).await?;
-        assert_eq!(consume_registration_challenge(&pool, sid, uid).await?, None);
-
-        store_registration_challenge(&pool, sid, uid, "reg-3").await?;
-        let (a, b) = tokio::join!(
-            consume_registration_challenge(&pool, sid, uid),
-            consume_registration_challenge(&pool, sid, uid)
-        );
-        assert_eq!(usize::from(a?.is_some()) + usize::from(b?.is_some()), 1);
         Ok(())
     }
 
@@ -1001,28 +574,6 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn record_use_reports_a_deleted_row(pool: PgPool) -> cja::Result<()> {
-        let uid = user(&pool, "record-use").await?;
-        let pk = passkey_row(&pool, uid, "cred-record-use").await?;
-
-        assert!(
-            record_use(&pool, uid, pk, &serde_json::json!({})).await?,
-            "existing row reports true"
-        );
-
-        // A concurrent revoke deleting the credential mid-login: the next
-        // update must report the row is gone so the login is refused.
-        sqlx::query!("DELETE FROM passkey_credentials WHERE passkey_id = $1", pk)
-            .execute(&pool)
-            .await?;
-        assert!(
-            !record_use(&pool, uid, pk, &serde_json::json!({})).await?,
-            "deleted row reports false"
-        );
-        Ok(())
-    }
-
-    #[sqlx::test(migrations = "../migrations")]
     async fn rename_requires_ownership(pool: PgPool) -> cja::Result<()> {
         let alice = user(&pool, "rename-alice").await?;
         let bob = user(&pool, "rename-bob").await?;
@@ -1039,22 +590,146 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn credential_ids_for_user_is_newest_first_and_capped(pool: PgPool) -> cja::Result<()> {
-        let uid = user(&pool, "ids").await?;
-        for n in 0..3 {
-            let pk = passkey_row(&pool, uid, &format!("cred-ids-{n}")).await?;
-            sqlx::query!(
-                "UPDATE passkey_credentials SET created_at = NOW() - make_interval(mins => $2) WHERE passkey_id = $1",
-                pk,
-                10 - n
+    async fn challenge_scope_replacement_expiry_and_logout(pool: PgPool) -> cja::Result<()> {
+        use cja_passkey::Enrollment::{Add, Recovery};
+        use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+        let sid = session(&pool).await?;
+        let owner = user(&pool, "slot-owner").await?;
+        let other = user(&pool, "slot-other").await?;
+        let origin = url::Url::parse("http://localhost:3000")?;
+        let keys = cja_passkey::Passkeys::new(
+            "localhost",
+            "Battlesnake",
+            origin.clone(),
+            cja_passkey::ResidentPolicy::Preferred,
+        )?;
+        for (start, finish) in [(Add, Recovery), (Recovery, Add), (Add, Add)] {
+            let options = keys
+                .start_enrollment(&pool, sid, owner, start, "name", "name")
+                .await?;
+            let mut device = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let answer = device.do_registration(origin.clone(), options).unwrap();
+            let json = serde_json::to_string(&answer)?;
+            assert!(!discard(&pool, sid, "authentication", None).await?);
+            assert!(!discard(&pool, sid, "registration", Some(other)).await?);
+            let result = keys
+                .finish_enrollment(&pool, sid, owner, finish, answer)
+                .await;
+            if start == finish {
+                assert_eq!(result?.handle(), owner);
+            } else {
+                assert!(matches!(result, Err(cja_passkey::Error::Refused)));
+            }
+            assert!(matches!(
+                keys.finish_enrollment(&pool, sid, owner, start, serde_json::from_str(&json)?)
+                    .await,
+                Err(cja_passkey::Error::Refused)
+            ));
+        }
+        keys.start_signup(&pool, sid, other, "name", "name", serde_json::json!({}))
+            .await?;
+        keys.start_login(&pool, sid, true).await?;
+        assert!(!discard(&pool, sid, "registration", None).await?);
+        assert!(discard(&pool, sid, "authentication", None).await?);
+        keys.start_login(&pool, sid, false).await?;
+        backdate_challenge(&pool, sid).await?;
+        assert!(!discard(&pool, sid, "authentication", None).await?);
+        keys.start_enrollment(&pool, sid, owner, Add, "name", "name")
+            .await?;
+        crate::models::session::disassociate_user_from_session(&pool, sid).await?;
+        assert!(!discard(&pool, sid, "registration", Some(owner)).await?);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn newest_twenty_exclusions_for_both_purposes(pool: PgPool) -> cja::Result<()> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let owner = user(&pool, "many-keys").await?;
+        let sid = session(&pool).await?;
+        let keys = cja_passkey::Passkeys::new(
+            "localhost",
+            "Battlesnake",
+            "http://localhost:3000".parse()?,
+            cja_passkey::ResidentPolicy::Preferred,
+        )?;
+        for n in 0..65u8 {
+            sqlx::query(
+                "INSERT INTO passkey_credentials(user_id,credential_id,passkey,name,created_at)
+                 VALUES($1,$2,'{}','Key',date '2026-01-01'+$3::int)",
             )
+            .bind(owner)
+            .bind(URL_SAFE_NO_PAD.encode([n]))
+            .bind(i32::from(n))
             .execute(&pool)
             .await?;
         }
-        assert_eq!(
-            credential_ids_for_user(&pool, uid, 2).await?,
-            vec!["cred-ids-2".to_string(), "cred-ids-1".to_string()]
-        );
+        let expected: Vec<_> = (45..65u8)
+            .rev()
+            .map(|n| URL_SAFE_NO_PAD.encode([n]))
+            .collect();
+        for purpose in [
+            cja_passkey::Enrollment::Add,
+            cja_passkey::Enrollment::Recovery,
+        ] {
+            let options = keys
+                .start_enrollment(&pool, sid, owner, purpose, "many", "many")
+                .await?;
+            let actual: Vec<_> = options
+                .public_key
+                .exclude_credentials
+                .unwrap()
+                .into_iter()
+                .map(|c| URL_SAFE_NO_PAD.encode(c.id.as_ref()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        // Reproduce a restored key whose ID predates the newest twenty.
+        use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+        let purpose = cja_passkey::Enrollment::Add;
+        let options = keys
+            .start_enrollment(&pool, sid, owner, purpose, "many", "many")
+            .await?;
+        let mut device = WebauthnAuthenticator::new(SoftPasskey::new(true));
+        let answer = device
+            .do_registration("http://localhost:3000".parse()?, options)
+            .unwrap();
+        let id = URL_SAFE_NO_PAD.encode(answer.raw_id.as_ref());
+        sqlx::query("UPDATE passkey_credentials SET credential_id=$1 WHERE credential_id=$2")
+            .bind(id)
+            .bind(URL_SAFE_NO_PAD.encode([0]))
+            .execute(&pool)
+            .await?;
+        let proof = keys
+            .finish_enrollment(&pool, sid, owner, purpose, answer)
+            .await?;
+        let mut tx = pool.begin().await?;
+        assert!(lock_owner(&mut tx, owner).await?);
+        assert!(matches!(
+            proof.insert(&mut tx, "Duplicate").await,
+            Err(cja_passkey::Error::DuplicateCredential)
+        ));
+        tx.rollback().await?;
+        assert_eq!(passkey_count(&pool, owner).await?, 65);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn waiting_revoke_sees_committed_github_removal(pool: PgPool) -> cja::Result<()> {
+        let owner = user(&pool, "waiting-revoke").await?;
+        link_github(&pool, owner, 3211005).await?;
+        let key = passkey_row(&pool, owner, "AQID").await?;
+        let mut tx = pool.begin().await?;
+        assert!(lock_owner(&mut tx, owner).await?);
+        sqlx::query("DELETE FROM github_identities WHERE user_id=$1")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let db = pool.clone();
+        let waiter = tokio::spawn(async move { revoke(&db, owner, key).await });
+        wait_for_revoke_lock_waiters(&pool, 1).await?;
+        tx.commit().await?;
+        assert_eq!(waiter.await??, RevokeOutcome::RefusedLastLoginMethod);
+        assert_eq!(passkey_count(&pool, owner).await?, 1);
         Ok(())
     }
 }

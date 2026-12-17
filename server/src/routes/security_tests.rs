@@ -287,19 +287,18 @@ async fn register_finish_survives_user_switch(pool: PgPool) {
 
     // A real registration state started by alice, sitting on bob's session
     // (a ceremony started before the session's user changed).
-    let (_ccr, reg_state) = fx
-        .state
+    fx.state
         .webauthn
-        .start_passkey_registration(alice, "alice", "alice", None)
+        .start_enrollment(
+            fx.db(),
+            bob_session,
+            alice,
+            cja_passkey::Enrollment::Add,
+            "alice",
+            "alice",
+        )
+        .await
         .unwrap();
-    passkey::store_registration_challenge(
-        fx.db(),
-        bob_session,
-        alice,
-        &serde_json::to_string(&reg_state).unwrap(),
-    )
-    .await
-    .unwrap();
 
     let response = fx
         .post_form(

@@ -77,7 +77,7 @@ pub async fn login_page(
                 }
                 p class="help" { "New to Battlesnake? " a href="/signup" { "Create an account" } }
             }
-            script src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
+            script data-passkeys-module="/assets/passkeys.mjs" src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
         }),
     );
     Ok(page.into_response())
@@ -104,6 +104,25 @@ pub(crate) async fn complete_login(
     old_session_id: Uuid,
     completion: LoginCompletion,
 ) -> ServerResult<Response, StatusCode> {
+    // Rotate the session at login (DEV-2185): a fresh session id, a fresh
+    // 30-day expiry, and a re-issued cookie in this response — the
+    // pre-login id dies with the request (no fixation) and the cookie's
+    // max-age always agrees with the DB `expires_at`. The old row's saved
+    // post-login redirect carries over; its form draft deliberately does
+    // not (see `rotate_session`).
+    let new_session =
+        crate::models::session::rotate_session(&state.db, old_session_id, completion.user.user_id)
+            .await
+            .wrap_err("Failed to rotate session at login")?;
+    complete_login_after_rotation(state, cookie_jar, new_session, completion).await
+}
+
+pub(crate) async fn complete_login_after_rotation(
+    state: &AppState,
+    cookie_jar: cja::server::cookies::CookieJar<AppState>,
+    new_session: crate::models::session::Session,
+    completion: LoginCompletion,
+) -> ServerResult<Response, StatusCode> {
     let LoginCompletion {
         user,
         method,
@@ -112,16 +131,6 @@ pub(crate) async fn complete_login(
         flash,
     } = completion;
 
-    // Rotate the session at login (DEV-2185): a fresh session id, a fresh
-    // 30-day expiry, and a re-issued cookie in this response — the
-    // pre-login id dies with the request (no fixation) and the cookie's
-    // max-age always agrees with the DB `expires_at`. The old row's saved
-    // post-login redirect carries over; its form draft deliberately does
-    // not (see `rotate_session`).
-    let new_session =
-        crate::models::session::rotate_session(&state.db, old_session_id, user.user_id)
-            .await
-            .wrap_err("Failed to rotate session at login")?;
     cookie_jar.add(build_session_cookie(new_session.session_id));
 
     cja::product_event!(

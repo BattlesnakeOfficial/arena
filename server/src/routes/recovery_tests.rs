@@ -84,7 +84,10 @@ async fn seed_recoverable(pool: &PgPool, username: &str, email: &str) -> Uuid {
         "INSERT INTO passkey_credentials (user_id, credential_id, passkey, name)
          VALUES ($1, $2, $3, 'Key')",
         user_id,
-        format!("cred-{username}"),
+        base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            format!("cred-{username}")
+        ),
         serde_json::json!({}),
     )
     .execute(pool)
@@ -1483,4 +1486,229 @@ async fn recovery_global_cap_alerts_once_without_pii(pool: PgPool) {
         .unwrap();
     assert_global_refusal(request_link(&fx, session_id, "leak-check-next@example.com").await).await;
     assert_eq!(wait_for_webhooks(&mock, 2).await.len(), 2);
+}
+
+async fn redeem(fx: &Fx, sid: Uuid, owner: Uuid) -> Uuid {
+    let secret = recovery::create_token(&mut fx.db().acquire().await.unwrap(), owner)
+        .await
+        .unwrap();
+    let response = fx
+        .post_form("/recover/verify", sid, &[("token", &secret)])
+        .await;
+    assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
+    recovery::pending_recovery(fx.db(), sid)
+        .await
+        .unwrap()
+        .unwrap()
+        .grant_id
+        .unwrap()
+}
+
+async fn recovery_answer(fx: &Fx, sid: Uuid) -> String {
+    let start = fx
+        .post_json("/recover/passkey/start", Some(sid), serde_json::json!({}))
+        .await;
+    assert_eq!(start.status(), StatusCode::OK);
+    let options = serde_json::from_str(&body_string(start).await).unwrap();
+    serde_json::to_string(&authenticator().do_registration(origin(), options).unwrap()).unwrap()
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn replacing_even_the_same_owner_invalidates_recovery_proofs(
+    pool: PgPool,
+) -> cja::Result<()> {
+    use super::passkey_auth_tests::{assert_lost, race};
+    let fx = Fx::new(pool);
+    let owner = seed_recoverable(fx.db(), "grant-test", "grant@example.com").await;
+    let sid = fx.anonymous_session().await;
+    let mut grant = redeem(&fx, sid, owner).await;
+    for mode in ["cancel", "replace", "starting", "verified"] {
+        let raw = recovery_answer(&fx, sid).await;
+        let fields = [("credential", raw.as_str())];
+        let finish = || fx.post_form("/recover/passkey/finish", sid, &fields);
+        let replace = async {
+            if mode == "cancel" {
+                fx.post_form("/recover/cancel", sid, &[]).await;
+            }
+            let token = recovery::create_token(&mut fx.db().acquire().await.unwrap(), owner)
+                .await
+                .unwrap();
+            fx.post_form("/recover/verify", sid, &[("token", &token)])
+                .await
+        };
+        match mode {
+            "starting" => {
+                let (stale, other) = race(
+                    "starting",
+                    fx.post_json("/recover/passkey/start", Some(sid), serde_json::json!({})),
+                    replace,
+                )
+                .await;
+                assert_eq!(other.headers()[header::LOCATION], "/recover/passkey");
+                assert_eq!(stale.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(body_string(stale).await.contains("try again"));
+            }
+            "verified" => {
+                let (stale, other) = race("verified", finish(), replace).await;
+                assert_eq!(other.headers()[header::LOCATION], "/recover/passkey");
+                assert_lost(stale, "/login");
+            }
+            _ => {
+                assert_eq!(
+                    replace.await.headers()[header::LOCATION],
+                    "/recover/passkey"
+                );
+                assert_lost(finish().await, "/recover/passkey");
+            }
+        }
+        let next = recovery::pending_recovery(fx.db(), sid)
+            .await?
+            .unwrap()
+            .grant_id
+            .unwrap();
+        assert_ne!(grant, next);
+        grant = next;
+        assert_eq!(fx.session_count_of(owner).await, 0);
+        assert_eq!(notification_count(&fx, "security_recovery_used").await, 0);
+        assert_eq!(notification_count(&fx, "security_passkey_added").await, 0);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM passkey_credentials")
+                .fetch_one(fx.db())
+                .await?,
+            1
+        );
+    }
+    let raw = recovery_answer(&fx, sid).await;
+    let fields = [("credential", raw.as_str())];
+    let finish = || fx.post_form("/recover/passkey/finish", sid, &fields);
+    let (loser, winner) = race("extracted", finish(), finish()).await;
+    assert_lost(loser, "/login");
+    assert_eq!(winner.headers()[header::LOCATION], "/");
+    assert!(!fx.session_exists(sid).await);
+    assert_eq!(fx.session_count_of(owner).await, 1);
+    assert_eq!(notification_count(&fx, "security_recovery_used").await, 1);
+    assert_eq!(notification_count(&fx, "security_passkey_added").await, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn recovery_expiry_and_notice_failure_restore_grant(pool: PgPool) -> cja::Result<()> {
+    use super::passkey_auth_tests::{assert_lost, expire_during_rotation};
+    let fx = Fx::new(pool);
+    let owner = seed_recoverable(fx.db(), "notice-test", "notice@example.com").await;
+    let sid = fx.anonymous_session().await;
+    let grant = redeem(&fx, sid, owner).await;
+    expire_during_rotation(fx.db()).await?;
+    for fail_notice in [false, true] {
+        if fail_notice {
+            sqlx::query("ALTER TABLE notifications ADD CONSTRAINT fail_notice CHECK (kind <> 'security_passkey_added')").execute(fx.db()).await?;
+        }
+        let raw = recovery_answer(&fx, sid).await;
+        let response = fx
+            .post_form("/recover/passkey/finish", sid, &[("credential", &raw)])
+            .await;
+        if fail_notice {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        } else {
+            assert_lost(response, "/login");
+        }
+        assert_eq!(
+            recovery::pending_recovery(fx.db(), sid)
+                .await?
+                .unwrap()
+                .grant_id,
+            Some(grant)
+        );
+        assert_eq!(fx.session_count_of(owner).await, 0);
+        assert_eq!(notification_count(&fx, "security_recovery_used").await, 0);
+        assert_eq!(notification_count(&fx, "security_passkey_added").await, 0);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM passkey_credentials")
+                .fetch_one(fx.db())
+                .await?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn cancellation_waits_for_start_and_removes_its_slot(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let owner = seed_recoverable(fx.db(), "start-cancel", "cancel@example.com").await;
+    let sid = fx.anonymous_session().await;
+    redeem(&fx, sid, owner).await;
+    let db = fx.db().clone();
+    let waiter_query =
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+        AND wait_event_type='Lock' AND query LIKE '%SELECT pending_recovery%FOR NO KEY UPDATE%')";
+    let (started, cancel) = super::passkey_auth_tests::race(
+        "locked",
+        fx.post_json("/recover/passkey/start", Some(sid), serde_json::json!({})),
+        async {
+            let request =
+                tokio::spawn(async move { recovery::clear_pending_recovery(&db, sid).await });
+            while !sqlx::query_scalar::<_, bool>(waiter_query)
+                .fetch_one(fx.db())
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+            request
+        },
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    assert!(body_string(started).await.contains("publicKey"));
+    cancel.await??;
+    assert!(recovery::pending_recovery(fx.db(), sid).await?.is_none());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM webauthn_challenges WHERE session_id=$1"
+        )
+        .bind(sid)
+        .fetch_one(fx.db())
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn recovery_proof_cannot_outlive_another_accounts_login(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let owner = seed_recoverable(fx.db(), "proof-loser", "loser@example.com").await;
+    let mut device = authenticator();
+    let other = create_user_session(fx.db(), 3211201, false).await;
+    let winner = user_of_session(fx.db(), other).await;
+    let key = fx.register(other, &mut device, "Winner").await;
+    let sid = fx.anonymous_session().await;
+    redeem(&fx, sid, owner).await;
+    let raw = recovery_answer(&fx, sid).await;
+    let (a, b) = super::passkey_auth_tests::race(
+        "verified",
+        fx.post_form("/recover/passkey/finish", sid, &[("credential", &raw)]),
+        async {
+            let assertion = fx
+                .passkey_login_credential(sid, serde_json::json!({}), &key, &mut device)
+                .await;
+            fx.finish_login(sid, &assertion).await
+        },
+    )
+    .await;
+    super::passkey_auth_tests::assert_lost(a, "/login");
+    assert_eq!(b.headers()[header::LOCATION], "/");
+    assert_eq!(fx.session_count_of(winner).await, 2);
+    assert_eq!(fx.session_count_of(owner).await, 0);
+    assert_eq!(notification_count(&fx, "security_recovery_used").await, 0);
+    assert_eq!(notification_count(&fx, "security_passkey_added").await, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM passkey_credentials WHERE user_id=$1")
+            .bind(owner)
+            .fetch_one(fx.db())
+            .await?,
+        1
+    );
+    Ok(())
 }

@@ -67,6 +67,9 @@ impl Flasher {
     }
 
     /// Add an error flash message
+    pub async fn passkey_error(&self, message: &str) -> cja::Result<()> {
+        session::passkey_flash(&self.db_pool, self.session_id, message, FLASH_TYPE_ERROR).await
+    }
     pub async fn error(&self, message: impl Into<String>) -> cja::Result<()> {
         session::set_flash_message(
             &self.db_pool,
