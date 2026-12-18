@@ -153,9 +153,12 @@ pub fn sections_html(sections: &[super::StoredSection], base_url: &str) -> Marku
                                         a href=(format!("{base}/og/games/{game_id}.png?showSpoilers=true"))
                                           style="min-height:44px;display:inline-flex;align-items:center;font-size:16px"
                                           { "Card" }
-                                        a href=(crate::routes::game::view::export_gif_url(game_id))
-                                          style="min-height:44px;display:inline-flex;align-items:center;font-size:16px"
-                                          { "Export GIF" }
+                                        form action=(crate::routes::game::view::export_gif_url(game_id))
+                                          method="post" style="display:inline-flex;margin:0" {
+                                            button type="submit"
+                                              style="min-height:44px;display:inline-flex;align-items:center;font-size:16px"
+                                              { "Download GIF" }
+                                        }
                                     }
                                     img loading="lazy"
                                         src=(format!("/og/games/{game_id}.png?showSpoilers=true"))
@@ -430,7 +433,9 @@ mod tests {
         ];
         let markup = sections_html(&sections, "https://arena.battlesnake.com").into_string();
         assert!(markup.contains(&format!("/og/games/{game_id}.png?showSpoilers=true")));
-        assert!(markup.contains(&format!("href=\"/games/{game_id}/gif\"")));
+        // GIF export is a POST form: no crawlable link to the render route.
+        assert!(markup.contains(&format!("action=\"/games/{game_id}/gif\" method=\"post\"")));
+        assert!(!markup.contains(&format!("href=\"/games/{game_id}/gif")));
         // Snake names are user-controlled: rendered text is escaped, and
         // the raw subject never reaches the page.
         assert!(!markup.contains("<script>"));

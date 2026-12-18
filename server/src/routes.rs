@@ -232,7 +232,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         .route(
             "/games/{id}/gif",
-            get(exporter_host::game::serve)
+            // GET serves cached renders only; the game page's POST form is
+            // the only thing that renders (crawlers follow links, not forms).
+            get(exporter_host::game::site_cached)
+                .post(exporter_host::game::site_render)
                 .layer(axum::middleware::from_fn(exporter_host::head_aware)),
         )
         .route(
