@@ -278,6 +278,14 @@ Cja's enqueue receipt (`event_type=job_enqueued`) identifies the persisted job
 UUID, which matches `job.id` on the later worker attempt. Enqueue spans alone
 include failed attempts and are not proof that work entered the queue.
 
+Since the cja bump to rev `7fecf45` (cja #116, DEV-3255), the worker's
+outcome log events carry the claimed job's identity: `job.name` and
+`job.context` appear on "Job Ran" (info), "Job Errored" (error), "Job
+failed, retry scheduled" (warn), and the dead-letter lines, all with target
+`cja::jobs::worker`. Job outcomes therefore classify by type and origin
+without a per-run `job_id` lookup — Blink (DEV-2813) reads exactly these
+fields from PostHog log records.
+
 ## Telemetry delivery
 
 Production used `EYES_TRANSPORT=batching` with eyes-subscriber 0.8.1 or later
