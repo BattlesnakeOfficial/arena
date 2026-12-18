@@ -161,10 +161,14 @@ fn season_phase(row: SeasonRow) -> (LeaderboardSeason, SeasonPhase) {
     )
 }
 
-pub(super) async fn default_seasons(
+/// Every requested leaderboard's full [`SeasonSelection`] (default view,
+/// all seasons with phases judged against one `statement_timestamp()`),
+/// including empty groups for boards with no seasons. Callers that only
+/// need the default standings pair should use [`default_seasons`].
+pub(crate) async fn default_selections(
     pool: &sqlx::PgPool,
     ids: &[Uuid],
-) -> cja::Result<std::collections::HashMap<Uuid, (Option<Uuid>, bool)>> {
+) -> cja::Result<std::collections::HashMap<Uuid, SeasonSelection>> {
     let rows = sqlx::query_as!(
         SeasonRow,
         r#"SELECT s.season_id, s.leaderboard_id, s.name, s.starts_at, s.ends_at,
@@ -184,25 +188,38 @@ pub(super) async fn default_seasons(
             .or_insert_with(Vec::new)
             .push(season_phase(row));
     }
-    let mut defaults = std::collections::HashMap::new();
+    let mut selections = std::collections::HashMap::new();
     for &id in ids {
         let SeasonLookup::Found(selection) =
             build_selection(grouped.remove(&id).unwrap_or_default(), None)
         else {
             color_eyre::eyre::bail!("Foreign default season");
         };
-        defaults.insert(
-            id,
-            (
-                selection
-                    .selected
-                    .as_ref()
-                    .map(|info| info.season.season_id),
-                selection.league_active().is_some(),
-            ),
-        );
+        selections.insert(id, selection);
     }
-    Ok(defaults)
+    Ok(selections)
+}
+
+pub(super) async fn default_seasons(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+) -> cja::Result<std::collections::HashMap<Uuid, (Option<Uuid>, bool)>> {
+    let selections = default_selections(pool, ids).await?;
+    Ok(selections
+        .into_iter()
+        .map(|(id, selection)| {
+            (
+                id,
+                (
+                    selection
+                        .selected
+                        .as_ref()
+                        .map(|info| info.season.season_id),
+                    selection.league_active().is_some(),
+                ),
+            )
+        })
+        .collect())
 }
 
 /// Pure selection rule: requested (must be one of `seasons`, else

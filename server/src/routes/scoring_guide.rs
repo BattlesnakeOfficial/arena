@@ -2,9 +2,10 @@
 //! scoring — the Weng-Lin rating model, the live score μ - 3σ, the smoothed
 //! score every leaderboard ranks by, how τ keeps ratings moving, how the
 //! matchmaker pairs snakes, and how seasons and the global player rankings
-//! work. Every number is interpolated from the code constant it describes
-//! (the Season 1 dates are literal copy — there is no code constant for
-//! them), so the copy cannot drift from the implementation (DEV-3021).
+//! work. Every number is interpolated from the code constant it describes,
+//! and the season schedule is read from `leaderboard_seasons` at request
+//! time (DEV-3051, rendered by the `seasons` module), so the copy cannot
+//! drift from the implementation (DEV-3021).
 //! Describes the post-DEV-3020 split: public ranking (leaderboards,
 //! /rankings grades) follows the smoothed score; the matchmaker follows the live
 //! score. The chart description matches the entry page after #446: the
@@ -26,6 +27,7 @@ use crate::scoring::weng_lin::DYNAMICS_FACTOR;
 pub const SCORING_GUIDE_PATH: &str = "/leaderboards/scoring";
 
 mod curves;
+mod seasons;
 
 /// GET /leaderboards/scoring — public, with optional live board charts.
 pub async fn scoring_guide_page(
@@ -36,10 +38,16 @@ pub async fn scoring_guide_page(
         tracing::warn!(?error, "Scoring charts unavailable");
         html! {}
     });
+    let schedule = seasons::load(&state.db).await.unwrap_or_else(|error| {
+        // A failed read cannot establish a gap: fall back to the picker
+        // guidance, never "between seasons".
+        tracing::warn!(?error, "Scoring seasons unavailable");
+        seasons::fallback()
+    });
     page_factory
         .create_page(
             "How scoring works".to_string(),
-            Box::new(scoring_guide_content(charts)),
+            Box::new(scoring_guide_content(charts, schedule)),
         )
         .with_description(
             "How Battlesnake ratings work: the skill estimate, the \
@@ -47,7 +55,7 @@ pub async fn scoring_guide_page(
         )
 }
 
-fn scoring_guide_content(charts: Markup) -> Markup {
+fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
     let tau = format!("{DYNAMICS_FACTOR:.2}");
     let initial = WengLinRating::default();
     let initial_mu = format!("{:.0}", initial.rating);
@@ -239,14 +247,11 @@ fn scoring_guide_content(charts: Markup) -> Markup {
             section #seasons class="guide-section" aria-labelledby="guide-seasons" {
                 h2 #guide-seasons { "Seasons" }
                 p {
-                    "Ladders run in seasons. Each season has a fixed start time and a fixed "
-                    "end time, set when the season is scheduled, and seasons do not all have "
-                    "to be the same length. Until Season 1 starts, every ladder is in "
-                    "\"Preseason\". Season 1 runs on every ladder from January 1, 2027 at "
-                    "12:00 ET (17:00 UTC) to April 1, 2027 at 12:00 ET (16:00 UTC), which "
-                    "is three months. \"Preseason\" ends at the moment Season 1 starts, with "
-                    "no gap between them. A scheduled season appears in the season picker "
-                    "before it starts, and selecting it shows when it starts."
+                    "Ladders run in seasons. Seasons can be different lengths."
+                }
+                (schedule)
+                p {
+                    "A scheduled season appears in the season picker before it starts, and selecting it shows when it starts."
                 }
                 p {
                     "When a season starts, every snake registered on the ladder moves into "
@@ -277,9 +282,9 @@ fn scoring_guide_content(charts: Markup) -> Markup {
                     "next season is scheduled, the leaderboard page shows when it starts."
                 }
                 p {
-                    "Past seasons, including \"Preseason\", stay viewable with the season "
-                    "picker and show their final standings. Ratings from past seasons are "
-                    "kept; a new season does not delete them."
+                    "Past seasons stay viewable with the season picker and show their "
+                    "final standings. Ratings from past seasons are kept; a new season "
+                    "does not delete them."
                 }
             }
 
@@ -325,14 +330,15 @@ mod tests {
         let duel_rank_band = format!("{:.0}", DUEL_RANK_JITTER);
         let window_days = SMOOTHED_SCORE_WINDOW_DAYS;
 
-        let html = scoring_guide_content(html! {}).into_string();
+        let html = scoring_guide_content(html! {}, seasons::fallback()).into_string();
         assert!(html.contains(" page, each board is graded on a curve. The typical snake (the median) gets 50 and the top-10% line gets 90, with the same scale everywhere in between. Run away with a board and you can go past 100. Grades never go below 0. Your global score adds up your grades across every board you're ranked on."));
         assert!(html.contains(&format!("Each board's curve uses every player's best snake on that board. Only the current season counts, and only snakes with at least {min_games} games on that board. If you have no qualifying snake on a board, it shows as Unranked and adds nothing. If a board's median and top-10% line are the same, everyone on that board gets 50.")));
         assert!(!html.contains("the sum, over every public ladder"));
         // The surrounding words make each needle unique to the sentence it
         // came from, so a bare number elsewhere in the markup can never
-        // satisfy it. "about 0", the "3 ×" in the worked formula, and the
-        // Season 1 dates are literal copy, per the chosen text.
+        // satisfy it. "about 0" and the "3 ×" in the worked formula are
+        // literal copy, per the chosen text; the season dates are not —
+        // they are server-rendered by the `seasons` module (DEV-3051).
         for needle in [
             format!("μ = {initial_mu} and σ = {initial_sigma}"),
             format!("= {tau} of uncertainty"),
@@ -372,10 +378,28 @@ mod tests {
             "the live rating",
             "The live score is used for matchmaking",
             "Live rating after each game",
-            "January 1, 2027 at 12:00 ET (17:00 UTC)",
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
+        // Red-first (DEV-3051): the Seasons section must render dates from
+        // `leaderboard_seasons` at request time, so no literal Season 1
+        // dates or names may survive in the served copy.
+        assert!(!html.contains("January 1, 2027"));
+        assert!(!html.contains("April 1, 2027"));
+        assert!(!html.contains("Season 1"));
+        // The schedule placeholder used by these inline tests is the
+        // fallback copy, and it lands inside the Seasons section.
+        let seasons_section = html
+            .split_once(r#"id="seasons""#)
+            .expect("seasons section")
+            .1
+            .split_once(r#"id="global-rankings""#)
+            .expect("seasons section ends before global rankings")
+            .0;
+        assert!(
+            seasons_section.contains("See each ladder’s season picker for available seasons."),
+            "fallback schedule copy must render inside the Seasons section"
+        );
         // Red-first by inspection: before the DEV-1751 name fix, the sub and
         // the first paragraph rendered "Battlesnake Arena", so this failed.
         assert!(
@@ -394,7 +418,7 @@ mod tests {
 
     #[test]
     fn scoring_guide_toc_links_all_resolve() {
-        let html = scoring_guide_content(html! {}).into_string();
+        let html = scoring_guide_content(html! {}, seasons::fallback()).into_string();
         for id in [
             "rating-model",
             "ratings-move",

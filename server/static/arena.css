@@ -2274,3 +2274,4 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .grade-leader { overflow-wrap: anywhere; }
 .grade-charts figure { margin: 0; overflow-wrap: anywhere; }
 .grade-charts svg, .grade-bar { display: block; width: 100%; color: inherit; }
+.guide section#seasons p { overflow-wrap: anywhere; }
