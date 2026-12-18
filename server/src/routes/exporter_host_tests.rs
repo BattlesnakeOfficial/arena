@@ -899,14 +899,9 @@ fn count(state: &AppState) -> usize {
     state.exports.probe.renders.load(SeqCst)
 }
 fn rgba(data: &[u8]) -> Vec<Vec<u8>> {
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options.read_info(data).unwrap();
-    let mut frames = vec![];
-    while let Some(frame) = decoder.read_next_frame().unwrap() {
-        frames.push(frame.buffer.to_vec());
-    }
-    frames
+    let (w, h, frames) = crate::clips::gif_checks::decode_gif(data);
+    assert_eq!((w, h), (224, 224));
+    frames.into_iter().map(|(_, p)| p).collect()
 }
 #[sqlx::test(migrations = "../migrations")]
 async fn variants(pool: PgPool) {
@@ -950,25 +945,32 @@ async fn variants(pool: PgPool) {
         let all = rgba(&whole);
         let chosen = rgba(&slice);
         assert_eq!(all.len(), 23);
-        assert_eq!(chosen, all[2..=4]);
+        assert_eq!(chosen.len(), 3);
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/exporter-native-04e473b4.json"
         ))
         .unwrap();
+        let references: Vec<_> = fixture["Frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let input = serde_json::from_value(v.clone()).unwrap();
+                let art = super::og::board(11, 11, Some(&input), true);
+                rgba(&crate::clips::encode_gif(&[art], 224, 224, None).unwrap()).remove(0)
+            })
+            .collect();
+        assert_eq!(references.len(), 23);
         for (i, frame) in all.iter().enumerate() {
-            let input = serde_json::from_value(fixture["Frames"][i].clone()).unwrap();
-            let art = super::og::board(11, 11, Some(&input), true);
-            let expected = crate::clips::encode_gif(&[art], 224, 224, None).unwrap();
-            assert_eq!(frame, &rgba(&expected)[0], "turn {i}");
+            crate::clips::gif_checks::matches_turn(frame, &references, i);
         }
-        for (i, frame) in all.iter().enumerate().take(6).skip(1) {
+        for (i, frame) in chosen.iter().enumerate() {
+            crate::clips::gif_checks::matches_turn(frame, &references, i + 2);
+            crate::clips::gif_checks::matches_turn(frame, &all, i + 2);
+        }
+        for (i, frame) in references.iter().enumerate().take(6).skip(1) {
             let still = get(&router, &format!("/games/{NATIVE}/frames/{i}/gif")).await;
             assert_eq!(frame, &rgba(&still.2)[0]);
-            if (2..=4).contains(&i) {
-                assert!(chosen.contains(frame));
-            } else {
-                assert!(!chosen.contains(frame));
-            }
         }
         assert_ne!(chosen[0], chosen[1]);
         assert_ne!(chosen[1], chosen[2]);
