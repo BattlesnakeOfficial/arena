@@ -508,7 +508,8 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(&format!("/og/games/{game_id}.png?showSpoilers=true")));
-        assert!(body.contains(&format!("/games/{game_id}/gif")));
+        assert!(body.contains(&format!("action=\"/games/{game_id}/gif\" method=\"post\"")));
+        assert!(!body.contains(&format!("href=\"/games/{game_id}/gif")));
 
         // Unknown digest 404s.
         let (status, _, _) = f

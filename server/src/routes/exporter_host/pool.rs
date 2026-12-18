@@ -1,4 +1,5 @@
 use super::game::{Failure, Job, Output};
+use crate::object_store::ObjectStore;
 use axum::body::Bytes;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
@@ -43,6 +44,31 @@ fn unpack(data: Vec<u8>, now: u64) -> Option<Bytes> {
 }
 fn seconds() -> u64 {
     Utc::now().timestamp().unsigned_abs()
+}
+
+/// A still-valid cached render, or `None` on a miss, an expired or corrupt
+/// entry, or a store error. Never renders.
+async fn read(store: &dyn ObjectStore, key: &str) -> Option<Bytes> {
+    match timeout(IO, store.get(key)).await {
+        Ok(Ok(Some(data))) => unpack(data, seconds()),
+        Ok(Ok(None)) => None,
+        Err(_) => {
+            tracing::warn!("export cache read failed for {key}: timed out");
+            None
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("export cache read failed for {key}: {e:#}");
+            None
+        }
+    }
+}
+/// Cache-only lookup for the site's `GET /games/{id}/gif`. Only finished
+/// games are ever persisted, so anything else is a miss.
+pub(super) async fn cached(store: &dyn ObjectStore, key: &str, finished: bool) -> Option<Bytes> {
+    if !finished || !store.is_configured() {
+        return None;
+    }
+    read(store, key).await
 }
 
 type Flights = HashMap<(String, bool), watch::Sender<Option<Output>>>;
@@ -122,17 +148,8 @@ impl ExportPool {
         let store = job.state.object_store.clone();
         let persist = finished && store.is_configured();
         let ttl = job.state.config.exporter_cache_ttl_secs;
-        if persist {
-            match timeout(IO, store.get(key)).await {
-                Ok(Ok(Some(data))) => {
-                    if let Some(bytes) = unpack(data, seconds()) {
-                        return Ok(bytes);
-                    }
-                }
-                Ok(Ok(None)) => {}
-                Err(_) => tracing::warn!("export cache read failed for {key}: timed out"),
-                Ok(Err(e)) => tracing::warn!("export cache read failed for {key}: {e:#}"),
-            }
+        if persist && let Some(bytes) = read(store.as_ref(), key).await {
+            return Ok(bytes);
         }
         let permits = if gif {
             let admitted = self

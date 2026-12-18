@@ -1112,7 +1112,8 @@ async fn hidden_and_redirect(pool: PgPool) {
         redirect.1["location"],
         format!("{}{path}", state.config.base_url.trim_end_matches('/'))
     );
-    let (code, h, b) = send(&router, request(SITE, &path, "GET")).await;
+    // The site only renders on POST (the game page's Download GIF form).
+    let (code, h, b) = send(&router, request(SITE, &path, "POST")).await;
     assert_eq!(code, 200);
     assert!(!h.contains_key("location"));
     assert_eq!(metadata(&b)["frames"], 2);
@@ -1151,6 +1152,88 @@ async fn hidden_and_redirect(pool: PgPool) {
     }
     assert_eq!(store.get_count(), reads);
     assert_eq!(count(&state), 1);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn site_get_serves_cache_only_and_post_renders(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+    state.object_store = store.clone();
+    let router = app(state.clone());
+    let path = format!("/games/{NATIVE}/gif");
+
+    // Cache miss: GET and HEAD answer 404 without rendering.
+    for method in ["GET", "HEAD"] {
+        let (code, h, body) = send(&router, request(SITE, &path, method)).await;
+        assert_eq!(code, 404, "{method}");
+        assert_no_store(&h);
+        if method == "GET" {
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains(&format!("/games/{NATIVE}")), "{body}");
+            assert!(body.contains("Download GIF"), "{body}");
+        }
+    }
+    assert_eq!(count(&state), 0);
+    assert_eq!(store.put_count(), 0);
+
+    // POST renders, persists, and downloads as an attachment.
+    let (code, h, posted) = send(&router, request(SITE, &path, "POST")).await;
+    assert_eq!(code, 200);
+    assert_eq!(h[header::CONTENT_TYPE], "image/gif");
+    assert_eq!(
+        h[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"battlesnake-{NATIVE}.gif\"")
+    );
+    assert_no_store(&h);
+    assert_eq!(metadata(&posted)["frames"], 23);
+    assert_eq!(count(&state), 1);
+    assert_eq!(store.put_count(), 1);
+
+    // Cache hit: GET serves the same bytes, inline and publicly cacheable,
+    // with no new render.
+    let (code, h, cached) = send(&router, request(SITE, &path, "GET")).await;
+    assert_eq!(code, 200);
+    assert_eq!(h[header::CONTENT_TYPE], "image/gif");
+    assert!(!h.contains_key(header::CONTENT_DISPOSITION));
+    assert_eq!(h[header::CACHE_CONTROL], "public, max-age=604800");
+    assert_eq!(cached, posted);
+    assert_eq!(count(&state), 1);
+
+    // A different variant is a separate cache entry: still a miss on GET.
+    let variant = format!("{path}?frames=0-1");
+    assert_eq!(send(&router, request(SITE, &variant, "GET")).await.0, 404);
+    assert_eq!(count(&state), 1);
+
+    // Unfinished games are never persisted, so GET never renders them.
+    sqlx::query("UPDATE games SET status='running' WHERE game_id=$1")
+        .bind(uuid::Uuid::parse_str(NATIVE).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, h, _) = send(&router, request(SITE, &variant, "GET")).await;
+    assert_eq!(code, 404);
+    assert_no_store(&h);
+    assert_eq!(count(&state), 1);
+
+    // The legacy exporter host keeps Go parity: GET still renders.
+    let (code, _, _) = get(&router, &variant).await;
+    assert_eq!(code, 200);
+    assert_eq!(count(&state), 2);
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn game_page_has_no_crawlable_gif_link(pool: PgPool) {
+    let state = seed(&pool).await;
+    let router = app(state);
+    let (code, _, body) = send(&router, request(SITE, &format!("/games/{NATIVE}"), "GET")).await;
+    assert_eq!(code, 200);
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.contains(&format!("action=\"/games/{NATIVE}/gif\" method=\"post\"")),
+        "missing Download GIF form"
+    );
+    assert!(body.contains("Download GIF"));
+    assert!(!body.contains(&format!("href=\"/games/{NATIVE}/gif")));
 }
 
 #[sqlx::test(migrations = "../migrations")]
