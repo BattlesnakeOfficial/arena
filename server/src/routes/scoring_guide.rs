@@ -376,6 +376,12 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
+        // Red-first (DEV-3051): the Seasons section must render dates from
+        // `leaderboard_seasons` at request time, so no literal Season 1
+        // dates or names may survive in the served copy.
+        assert!(!html.contains("January 1, 2027"));
+        assert!(!html.contains("April 1, 2027"));
+        assert!(!html.contains("Season 1"));
         // Red-first by inspection: before the DEV-1751 name fix, the sub and
         // the first paragraph rendered "Battlesnake Arena", so this failed.
         assert!(
