@@ -603,6 +603,9 @@ fn gif_export_bench() {
 
 #[test]
 fn small_snake_survives_overflow() {
+    use crate::og::board::shape;
+    use arena::design_kit::AssetKind;
+
     for (width, height) in [(11, 11), (19, 11)] {
         let art = BoardArt {
             width,
@@ -632,13 +635,29 @@ fn small_snake_survives_overflow() {
         art.snakes.push(crate::og::board::BoardSnake {
             color: crate::og::canvas::snake_color(c),
             body: (0..len).map(|x| (23 - x, y)).collect(),
-            head: None,
-            tail: None,
+            // Layered cosmetics supply antialiased shades even on straight bodies.
+            head: shape(AssetKind::Head, "pirate-special"),
+            tail: shape(AssetKind::Tail, "pirate-special"),
             eliminated: false,
         });
     }
     let mut early = art.clone();
     early.snakes.pop();
+    // All discovery paints are identical. Force overflow before the encoder
+    // could scan beyond its sample and learn the short snake's fill on turn 13.
+    let early_colors = frame_rgba(&early, 504, 504)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect::<std::collections::HashSet<_>>();
+    assert!(
+        early_colors.len() > 256,
+        "expected palette overflow, got {} distinct RGBs",
+        early_colors.len()
+    );
+    assert!(!early_colors.contains(&[25, 121, 171]));
     let mut arts = vec![early; 16];
     arts[13] = art;
     let fills = gif_encode::fills(&arts);
