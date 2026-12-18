@@ -346,6 +346,22 @@ mod tests {
     }
 
     #[test]
+    fn immediate_overflow_limits_discovery_to_eight_paints() {
+        let raw = ramp(257);
+        for count in [8, 9, 250] {
+            let mut calls = vec![0usize; count];
+            encode_with_paints(count, 257, 1, None, &[], &mut |i| {
+                calls[i] += 1;
+                Ok(raw.clone())
+            })
+            .unwrap();
+            // Every turn is written once, and eight distinct turns train the palette.
+            assert_eq!(calls.iter().sum::<usize>(), count + 8);
+            assert!(calls.iter().all(|&n| n == 1 || n == 2));
+        }
+    }
+
+    #[test]
     fn late_overflow_and_errors() {
         COUNTS.set((0, 0));
         let mut calls = [0; 16];
@@ -360,6 +376,7 @@ mod tests {
         .unwrap();
         assert_eq!(COUNTS.get(), (1, 1));
         assert_eq!(calls[13], 2);
+        assert_eq!(calls[14], 1);
         assert_eq!(calls[15], 2);
         assert_eq!(decode_gif(&bytes).2.len(), 16);
         for (n, w, h) in [(0, 1, 1), (2, 0, 1), (2, 1, 0), (2, 2, 2)] {

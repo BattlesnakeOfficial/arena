@@ -37,9 +37,19 @@ def offline():
     game, total = metadata(json.loads((root / "engine_game.json").read_bytes()),
                            "addedb91-93ef-4889-a936-d0caef728a8c")
     check((game["Width"], game["Height"], total) == (11, 11, 78), "fixture metadata")
+    page = json.loads((root / "engine_frames_offset0_limit100.json").read_bytes())
     frames = []
-    append_page(frames, json.loads((root / "engine_frames_offset0_limit100.json").read_bytes()), total)
+    append_page(frames, page, total)
     check(len(frames) == total, "fixture turns")
+    for case, invalid in [
+        ("mismatched Count", {**page, "Count": total - 1}),
+        ("early short page", {"Count": total - 1, "Frames": frames[:-1]}),
+    ]:
+        try:
+            append_page([], invalid, total)
+        except ValueError:
+            continue
+        raise AssertionError(f"fixture accepted {case}")
 
 
 last = 0
