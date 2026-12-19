@@ -129,11 +129,6 @@ pub mod tournament;
 pub mod users;
 pub mod welcome_back;
 
-/// Response media types the site compresses: documents only. Binary
-/// downloads (PNG cards, archives, fonts), event streams and anything
-/// unparsable stay identity by exclusion — tower-http's built-in image and
-/// SSE exclusions don't cover arbitrary archive media types, so this is a
-/// positive list. Matches tower-http's callable-predicate shape.
 /// Re-adds `Content-Length` from an exact body size hint when absent.
 async fn restore_content_length(
     mut response: axum::response::Response,
@@ -151,6 +146,11 @@ async fn restore_content_length(
     response
 }
 
+/// Response media types the site compresses: documents only. Binary
+/// downloads (PNG cards, archives, fonts), event streams and anything
+/// unparsable stay identity by exclusion — tower-http's built-in image and
+/// SSE exclusions don't cover arbitrary archive media types, so this is a
+/// positive list. Matches tower-http's callable-predicate shape.
 fn compressible_content_type(
     _: StatusCode,
     _: axum::http::Version,
