@@ -1431,8 +1431,6 @@ async fn profile_page(
         crate::models::discord_identity::get_by_user_id(&state.db, user.user_id).await?;
     let needs_verification =
         crate::models::user::needs_email_verification(&state.db, user.user_id).await?;
-    let has_authorized_apps =
-        crate::models::oauth::has_active_grants(&state.db, user.user_id).await?;
 
     Ok(page_factory.create_page_with_flash(
         "My Profile".to_string(),
@@ -1473,9 +1471,7 @@ async fn profile_page(
             div class="profile-actions" {
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
-                @if has_authorized_apps {
-                    a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
-                }
+                a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
                 a href="/settings/api-tokens" class="btn" { "API Tokens" }
                 a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
