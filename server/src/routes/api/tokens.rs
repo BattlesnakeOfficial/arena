@@ -4,7 +4,7 @@ use std::str::FromStr;
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,14 @@ pub async fn create_token(
     Json(request): Json<CreateTokenRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let response = create_token_for(&state, &auth, request).await?;
-    Ok((StatusCode::CREATED, Json(response)))
+    // `no-store` on the only plaintext copy of the secret (same convention
+    // as the one-time token page): keeps it out of the compression layer's
+    // reach — compressing a secret next to caller-chosen input is BREACH.
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(response),
+    ))
 }
 
 /// Validate a create request against `auth` and mint the token: the single
