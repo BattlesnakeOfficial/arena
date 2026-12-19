@@ -344,7 +344,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rebuilds_canonical_history(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, c, d, _]) = setup(&pool).await?;
         let mut games = vec![
@@ -431,7 +431,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn inventory_counts_missing_and_insufficient_seats_once(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         let missing = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
@@ -469,7 +469,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retries_only_lock_acquisition(pool: PgPool) -> cja::Result<()> {
         setup(&pool).await?;
         let before = capture(&pool).await?;
@@ -494,7 +494,7 @@ pub(crate) mod tests {
         replay(&pool).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn invalid_history_and_late_page_failures_roll_back(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         for n in 1..=2 {
@@ -551,7 +551,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn waiting_worker_uses_rebuilt_priors(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         let first = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
@@ -573,7 +573,7 @@ pub(crate) mod tests {
         )
         .await
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn replay_uses_applied_order_and_seat_tau(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         let legacy = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;

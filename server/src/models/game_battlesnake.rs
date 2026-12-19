@@ -749,7 +749,7 @@ mod tests {
     use super::*;
     use crate::models::battlesnake::EngineRegion;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_projection_carries_engine_region(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username)
@@ -845,7 +845,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_membership_winner_and_stat_semantics(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -983,7 +983,7 @@ mod tests {
 
     /// Two snakes that die on the same final turn share first place: the game
     /// is a draw, so the profile shows no winner and counts no win.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn shared_first_place_is_a_draw_on_the_profile(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -1019,7 +1019,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_paging_keeps_full_history_stats(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -1087,7 +1087,7 @@ mod tests {
     /// via `leaderboard_games` appear — through both arms (direct-participant
     /// and entry-linked), entry-linked games of an unlinked league stay out
     /// (the `EXISTS` is load-bearing), and the unfiltered walk is untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn filtered_history_returns_only_that_leagues_games(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username) VALUES ('profile-filter') RETURNING user_id",
@@ -1180,7 +1180,7 @@ mod tests {
     /// reason this is named non-ladder, not custom) and a direct row that
     /// is also a league game (direct-branch semantics) — in recency order,
     /// with the matching count.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn non_ladder_history_returns_only_direct_games(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username) VALUES ('nonladder-model') RETURNING user_id",

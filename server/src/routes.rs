@@ -2038,7 +2038,7 @@ mod home_tombstone_tests {
     /// The home "Top of the ladder" preview tombstones deleted snakes once
     /// their season ended. The featured ladder is the oldest active public
     /// league, so the fixture backdates its league past the two seeded ones.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn home_ladder_tombstones_deleted_snakes(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('home-tombstone') RETURNING leaderboard_id",

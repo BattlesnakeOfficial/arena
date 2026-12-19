@@ -105,7 +105,7 @@ fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn achievement_drawer_respects_in_app_toggle(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     fx.seed(
@@ -150,7 +150,7 @@ async fn achievement_drawer_respects_in_app_toggle(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn empty_and_item_accessible_names(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     for path in ["/notifications", "/notifications/drawer"] {
@@ -207,7 +207,7 @@ async fn empty_and_item_accessible_names(pool: PgPool) {
     assert!(unread_button.contains("aria-hidden=\"true\">New"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn opening_one_decrements_badge(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let id = fx
@@ -230,7 +230,7 @@ async fn opening_one_decrements_badge(pool: PgPool) {
     assert_eq!(fx.badge().await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn bell_count_and_guest_access(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let guest = fx.request("GET", "/", false, "").await;
@@ -302,7 +302,7 @@ async fn bell_count_and_guest_access(pool: PgPool) {
     assert!(page.contains(">9+</span>"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn pagination_and_no_js_actions(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let base = now();
@@ -560,7 +560,7 @@ async fn pagination_and_no_js_actions(pool: PgPool) {
     assert_eq!(fx.badge().await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn safe_targets_and_email_only_recorder(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let no_link = fx
@@ -638,7 +638,7 @@ async fn safe_targets_and_email_only_recorder(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn current_preference_filters_every_surface(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let id = fx
@@ -774,7 +774,7 @@ async fn current_preference_filters_every_surface(pool: PgPool) {
 /// drawer; legacy rows (the achievements-page link) and other kinds
 /// don't. The CTA is a second submit in the row's existing open form, so
 /// tapping it marks the row read and lands on the share page.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn share_linked_reward_notifications_show_share_cta(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let share_link = format!("/challenges/survive_box/cleared/base/{}", fx.user_id);

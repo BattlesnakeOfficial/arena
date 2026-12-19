@@ -2208,7 +2208,7 @@ mod owner_name_route_tests {
 
     /// A veteran's history shows real numbers for tiny rating changes, and a
     /// shared first place reads as a draw while an outright win keeps the medal.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_history_shows_small_deltas_and_draws(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -2295,7 +2295,7 @@ mod owner_name_route_tests {
     /// Leaderboard surfaces show the owner's display name as link text while
     /// keeping the GitHub login as the `/users/{login}` URL key; owners
     /// without a display name fall back to their login.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_pages_show_owner_display_name(pool: PgPool) {
         // The homepage features the first active leaderboard, so use it.
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
@@ -2490,7 +2490,7 @@ mod tombstone_route_tests {
     /// Ended-season standings tombstone soft-deleted snakes on the league
     /// page and the rankings API: the row and its rank stay, identity is
     /// blanked, no links to the snake or its owner.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ended_season_standings_tombstone_deleted_snakes(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('tombstone-league') RETURNING leaderboard_id",
@@ -2664,7 +2664,7 @@ mod column_route_tests {
     };
     use crate::state::AppState;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn future_entry_can_opt_out(pool: PgPool) -> cja::Result<()> {
         let (board, id) = ranked_entry(&pool, 31322, "Standard 11x11").await;
         let state = AppState::test_from_pool(pool.clone());
@@ -2787,7 +2787,7 @@ mod column_route_tests {
             .unwrap();
         format!("action={action}&csrf={token}")
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owner_boost_forms(pool: PgPool) -> cja::Result<()> {
         use StatusCode as S;
         let (board, id) = ranked_entry(&pool, 31320, "Standard 11x11").await;
@@ -2996,7 +2996,7 @@ mod column_route_tests {
     /// number twice). Constrictor never has food, so its pages drop every
     /// food stat, even if stale scores exist and even when the URL asks to
     /// sort by food (#233).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_columns_by_mode(pool: PgPool) {
         for (github_id, name, has_food) in [
             (2331, "Standard 11x11", true),
@@ -3028,7 +3028,7 @@ mod column_route_tests {
     /// The entry page shows both numbers (DEV-3020): the big "Rating" stat
     /// is the smoothed ranking score (matching the rank shown next to it),
     /// and the Weng-Lin details row carries the raw live rating.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_shows_smoothed_stat_and_raw_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
         sqlx::query(
@@ -3064,7 +3064,7 @@ mod column_route_tests {
     /// The trajectory chart covers only the most recent games, so its x axis
     /// says when the first and last plotted games were played and how many
     /// games it spans.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_labels_rating_trajectory_time_range(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30202, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3130,7 +3130,7 @@ mod column_route_tests {
     /// scores, and the x positions the polylines draw — as one numbers-only
     /// JSON block for the hover crosshair (DEV-3072). Order is charting order
     /// (oldest first) and every value matches get_rating_history_for_entry.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_embeds_trajectory_point_data(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30721, "Standard 11x11").await;
         let (season_id, snake_id) = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -3272,7 +3272,7 @@ mod column_route_tests {
     /// get_rating_history_for_entry rows) serves the empty-state message and
     /// neither the hover payload block nor the rating-trajectory script
     /// asset (DEV-3072). get() asserts a 200 response, so the page rendered.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_skips_trajectory_data_below_two_points(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30722, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3331,7 +3331,7 @@ mod column_route_tests {
     /// live rating, so the big "Rating" stat lands on a line in the chart.
     /// Each smoothed point averages the trailing 7 days of results, the same
     /// window `update_smoothed_score` writes.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_charts_smoothed_score_beside_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30203, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3410,7 +3410,7 @@ mod column_route_tests {
     /// window's input is bounded to start one window before the oldest of
     /// them. The oldest plotted points must still average the games just
     /// before the cap, exactly as an unbounded window would.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rating_history_smooths_across_the_500_game_cap(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30204, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3554,7 +3554,7 @@ mod cosmetics_route_tests {
     /// Ranked and placement rows each show their own snake's head and tail
     /// art (the mini avatar that replaced the plain colour chip), and the
     /// declared colour flows through `--snake`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ranked_and_placement_rows_show_their_own_head_and_tail(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -3628,7 +3628,7 @@ mod cosmetics_route_tests {
     }
 
     /// The home page's "Top of the ladder" preview shows the same avatar.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn home_ladder_preview_shows_head_and_tail(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -3673,7 +3673,7 @@ mod your_snakes_rail_tests {
 
     /// The signed-in "Your Snakes" rail links each snake with an
     /// active-season entry to that entry's page (rating trajectory).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn your_snakes_rail_links_to_entry_page(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",

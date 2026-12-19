@@ -971,8 +971,7 @@ pub async fn run_import() -> cja::Result<()> {
         .await
         .wrap_err("Failed to connect to arena database")?;
 
-    sqlx::migrate!("../migrations")
-        .run(&arena)
+    cja::db::migrate_all(&arena, &sqlx::migrate!("../migrations"))
         .await
         .wrap_err("Failed to run arena migrations")?;
 
@@ -1027,7 +1026,7 @@ mod tests {
         assert_eq!(legacy_tokens(i32::MAX), 10_737_419);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn point_conversion_reads_current_balances_and_is_idempotent(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1119,7 +1118,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn point_conversion_precheck_and_play_read_only_guard(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let mut read_only = begin_read_only_play_transaction(&pool).await?;
@@ -1145,7 +1144,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn negative_points_on_missing_account_are_rejected(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         test_play_account(&pool, 706, None).await?;
@@ -1159,7 +1158,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_point_converters_wait_then_skip(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let account = test_imported_account(&pool, 705).await?;
@@ -1278,7 +1277,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_grant_bought_after_claim(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let account = test_imported_account(&pool, 1).await?;
@@ -1326,7 +1325,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_refunds_only_token_sourced_grants(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let mut users = Vec::new();
@@ -1392,7 +1391,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_grant_bought_before_claim(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let account = test_imported_account(&pool, 2).await?;
@@ -1427,7 +1426,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_filters_and_is_idempotent(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let account = test_imported_account(&pool, 3).await?;
@@ -1476,7 +1475,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_stages_new_account_with_active_snakes_and_grants(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1601,17 +1600,17 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_skips_claimed_github_uid_conflict(pool: PgPool) -> cja::Result<()> {
         assert_conflict_skips_account(pool, false).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_skips_claimed_snake_id_conflict(pool: PgPool) -> cja::Result<()> {
         assert_conflict_skips_account(pool, true).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_repairs_claim_race(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let account = test_imported_account(&pool, 4).await?;
@@ -1659,7 +1658,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_one_unstageable_new_account_does_not_block_other_grants(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1735,7 +1734,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn play_transaction_is_read_only(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         let mut tx = begin_read_only_play_transaction(&pool).await?;
@@ -1752,7 +1751,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn missing_play_database_is_skipped(pool: PgPool) -> cja::Result<()> {
         let database_url = std::env::var("DATABASE_URL")?;
         let missing = format!("missing_play_{}", Uuid::new_v4().simple());
@@ -1928,7 +1927,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn import_stages_accounts_snakes_and_grants(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         seed_play_data(&pool).await?;
@@ -2023,7 +2022,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn import_is_idempotent(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         seed_play_data(&pool).await?;
@@ -2067,7 +2066,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn play_snapshot_is_read_only_and_repeatable(pool: PgPool) -> cja::Result<()> {
         let mut tx = begin_read_only_play_transaction(&pool).await?;
         let (read_only, isolation): (String, String) = sqlx::query_as(
@@ -2084,7 +2083,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn importer_counts_failed_account_and_continues(pool: PgPool) -> cja::Result<()> {
         create_play_tables(&pool).await?;
         seed_play_data(&pool).await?;
@@ -2139,7 +2138,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn importer_replaces_unclaimed_children_and_preserves_no_change_rows(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2169,7 +2168,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn importer_counts_claimed_skips_and_keeps_imported_snakes(
         pool: PgPool,
     ) -> cja::Result<()> {

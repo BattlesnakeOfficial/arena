@@ -41,6 +41,8 @@ mod leaderboard_ratings;
 mod leaderboard_seasons_p2_tests;
 #[cfg(test)]
 mod leaderboard_seasons_p4_tests;
+#[cfg(test)]
+mod migration_adoption;
 mod models;
 mod moderation;
 mod native_backup;
@@ -478,7 +480,7 @@ async fn spawn_application_tasks(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_inventory_passes_posthog_boot_manifest_validation(pool: sqlx::PgPool) {
         let state = AppState::test_from_pool(pool);
         let registry = cron::cron_registry(&state.config);

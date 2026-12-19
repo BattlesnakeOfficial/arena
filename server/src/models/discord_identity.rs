@@ -173,7 +173,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_attaches_a_new_identity(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         let DiscordLinkOutcome::Linked { identity } = link(&pool, uid, 424_242, "mockuser").await?
@@ -189,7 +189,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_replaces_the_users_own_row_same_id(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         discord_row(&pool, uid, 424_242, "old").await?;
@@ -205,7 +205,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_replaces_the_users_own_row_different_id(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         discord_row(&pool, uid, 424_242, "old").await?;
@@ -221,7 +221,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_refuses_when_the_discord_id_belongs_to_another_user(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -240,7 +240,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_replacing_onto_a_taken_id_is_owned_by_another(pool: PgPool) -> cja::Result<()> {
         // The user's UPDATE lands on a discord id another account owns.
         let a = user(&pool, "a").await?;
@@ -263,7 +263,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_true_then_false(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         assert!(!unlink(&pool, uid).await?);
@@ -274,7 +274,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn lookup_by_usernames_is_case_insensitive_and_omits_unlinked(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -313,7 +313,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn lookup_omits_users_unlinked_after_linking(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "waslinked").await?;
         discord_row(&pool, uid, 424_242, "mockuser").await?;

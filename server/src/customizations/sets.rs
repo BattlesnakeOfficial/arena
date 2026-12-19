@@ -1343,7 +1343,7 @@ mod tests {
 
     /// Completion inserts one set_clear, one grant (source 'set'), and
     /// exactly one notification; a second call is a no-op.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_completion_grants_notifies_once(pool: PgPool) {
         let user_id = user(&pool, 274_2001).await;
         let set = fixture_set(
@@ -1498,7 +1498,7 @@ mod tests {
 
     /// A user who already owns the reward from another source still gets
     /// the set_clear row and one bare-name notification.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_completion_notifies_with_bare_name_when_item_already_owned(pool: PgPool) {
         let user_id = user(&pool, 274_2002).await;
         let set = fixture_set(
@@ -1565,7 +1565,7 @@ mod tests {
     }
 
     /// A future release never awards, even with every member cleared.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn future_release_set_never_awards(pool: PgPool) {
         let user_id = user(&pool, 274_2003).await;
         let set = fixture_set(
@@ -1622,7 +1622,7 @@ mod tests {
     /// display-only; awarding keys on `release` alone. The sibling of
     /// [`future_release_set_never_awards`], differing only in the
     /// passed reveal.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revealed_set_before_release_never_awards(pool: PgPool) {
         let user_id = user(&pool, 274_2006).await;
         let set = SetDef {
@@ -1678,7 +1678,7 @@ mod tests {
 
     /// A season-shaped set spans both families: challenge clears plus
     /// one moment clear complete it on the moment side.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn season_set_spans_families(pool: PgPool) {
         let user_id = user(&pool, 274_2004).await;
         let set = fixture_set(
@@ -1729,7 +1729,7 @@ mod tests {
     /// evaluation sees the first's committed clear and the set awards
     /// exactly once. Without the lock, both would read 2/3 members and
     /// neither would award.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_member_clears_award_the_set_exactly_once(pool: PgPool) {
         let user_id = user(&pool, 274_2005).await;
         let set = fixture_set(
@@ -1910,7 +1910,7 @@ mod tests {
     /// that finishes the set inserts the challenge clear, the set clear,
     /// the set grant — and EXACTLY ONE notification (the set's; the
     /// member clears silently), all in one transaction.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_path_completes_set_with_one_notification(pool: PgPool) {
         let owner = user(&pool, 274_2101).await;
         let solo = snake(&pool, owner, "set member snake").await;
@@ -2012,7 +2012,7 @@ mod tests {
     /// The challenge scoring path, reward-bearing member: the completing
     /// game produces EXACTLY TWO notifications — the member's own line
     /// plus the set's — both recorded in the same transaction.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_path_rewarding_member_notifies_twice(pool: PgPool) {
         let owner = user(&pool, 274_2102).await;
         let solo = snake(&pool, owner, "rewarding member snake").await;
@@ -2127,7 +2127,7 @@ mod tests {
     /// The moment scoring path: a reward-less moment whose clear
     /// finishes a set produces EXACTLY TWO notifications — the moment's
     /// own bare-name line plus the set's — in the same transaction.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn moment_path_completes_set_with_two_notifications(pool: PgPool) {
         let winner = user(&pool, 274_2103).await;
         let moment = MomentDef {

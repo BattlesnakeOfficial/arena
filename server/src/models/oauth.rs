@@ -1534,7 +1534,7 @@ mod tests {
         assert!(err.contains("xn--softmx-7nf.com"), "{err}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_client_domains_are_transactional(pool: sqlx::PgPool) {
         // Force the hosting-domain insert to fail: the client row must not
         // survive.

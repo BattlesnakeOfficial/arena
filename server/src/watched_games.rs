@@ -623,7 +623,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn remote_poller_catches_up_and_reports_terminal(pool: PgPool) {
         let id = sqlx::query_scalar!("INSERT INTO games (board_size, game_type, status) VALUES ('11x11', 'Solo', 'running') RETURNING game_id")
             .fetch_one(&pool).await.unwrap();
@@ -679,7 +679,7 @@ mod tests {
     /// commit. A watched game's subscriber receives `Reset` through the
     /// real listener; an unwatched game's prune is a healthy no-op for
     /// it. The probe game proves LISTEN was live before the prunes.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_notify_resets_watched_game_and_listener_survives_unwatched(pool: sqlx::PgPool) {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let now = chrono::Utc::now();

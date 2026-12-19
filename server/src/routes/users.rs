@@ -1323,7 +1323,7 @@ mod tests {
             .expect("valid earn instant")
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn joined_date_prefers_claimed_play_account_creation(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1361,7 +1361,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn earned_achievements_render_newest_first_on_both_profile_routes(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1445,7 +1445,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn token_holder_without_earn_rows_gets_no_section(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1500,7 +1500,7 @@ mod tests {
         assert!(body.contains(&format!("href=\"/achievements/first_win/{holder}\"")));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_slug_rows_are_skipped_without_error(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1533,7 +1533,7 @@ mod tests {
         assert!(!body.contains("mystery_badge"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn earn_from_private_game_shows_no_game_context(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1588,7 +1588,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn anonymous_other_and_owner_see_the_same_section(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1636,7 +1636,7 @@ mod tests {
         assert!(signed_owner.1.contains("Edit Profile"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_renders_clears_and_completions_with_share_links(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1823,7 +1823,7 @@ mod tests {
         assert!(hard < achievement, "achievement is oldest");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_badges_hidden_before_release_needle_sweep(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1898,7 +1898,7 @@ mod tests {
         assert!(!body.contains("Season complete"), "{body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_badges_needle_sweep_mid_season(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1976,7 +1976,7 @@ mod tests {
         assert!(!body.contains(&format!("/moments/clean_sweep/cleared/base/{owner}")));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn season_one_badge_requires_set_clear_row(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());

@@ -337,7 +337,7 @@ async fn prime_state(fx: &Fixture) -> String {
 
 // --- Route tests ---
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn me_page_renders_the_discord_section_only_when_configured(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "section-user").await;
@@ -355,7 +355,7 @@ async fn me_page_renders_the_discord_section_only_when_configured(pool: PgPool) 
     assert!(!body.contains("Discord"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn connect_start_requires_sign_in(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::new(pool.clone(), &discord).await;
@@ -366,7 +366,7 @@ async fn connect_start_requires_sign_in(pool: PgPool) {
     assert_eq!(discord_state_of(&pool, fx.session_id).await, None);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn connect_start_redirects_to_discord_and_primes_state(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "connect-user").await;
@@ -402,7 +402,7 @@ async fn connect_start_redirects_to_discord_and_primes_state(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn connect_and_callback_paths_404_when_unconfigured(pool: PgPool) {
     let fx = Fixture::unconfigured_signed_in(pool.clone(), "dark-user").await;
 
@@ -428,7 +428,7 @@ async fn connect_and_callback_paths_404_when_unconfigured(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn full_round_trip_links_the_account(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "round-trip-user").await;
@@ -450,7 +450,7 @@ async fn full_round_trip_links_the_account(pool: PgPool) {
     assert_eq!(discord_state_of(&pool, fx.session_id).await, None);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn callback_with_error_param_is_neutral_and_writes_no_row(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "deny-user").await;
@@ -475,7 +475,7 @@ async fn callback_with_error_param_is_neutral_and_writes_no_row(pool: PgPool) {
     assert_eq!(discord_state_of(&pool, fx.session_id).await, None);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn callback_with_missing_or_mismatched_state_writes_no_row(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "csrf-user").await;
@@ -515,7 +515,7 @@ async fn callback_with_missing_or_mismatched_state_writes_no_row(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn callback_replay_fails_the_state_check(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "replay-user").await;
@@ -543,7 +543,7 @@ async fn callback_replay_fails_the_state_check(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn callback_when_the_discord_id_is_owned_by_another_user(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "owner-a").await;
@@ -569,7 +569,7 @@ async fn callback_when_the_discord_id_is_owned_by_another_user(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn reconnecting_replaces_the_users_own_row(pool: PgPool) {
     // First callback answers (X, "new"); the second (Y, "other").
     let discord = discord_mocks_two_users(
@@ -602,7 +602,7 @@ async fn reconnecting_replaces_the_users_own_row(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_exchange_failure_flashes_and_writes_no_row(pool: PgPool) {
     let discord = discord_token_failure().await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "token-fail-user").await;
@@ -621,7 +621,7 @@ async fn token_exchange_failure_flashes_and_writes_no_row(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn users_me_failure_flashes_and_writes_no_row(pool: PgPool) {
     let discord = discord_users_me_failure().await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "me-fail-user").await;
@@ -640,7 +640,7 @@ async fn users_me_failure_flashes_and_writes_no_row(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unparseable_discord_id_flashes_and_writes_no_row(pool: PgPool) {
     let discord = discord_mocks_with_user("not-a-number", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "bad-id-user").await;
@@ -659,7 +659,7 @@ async fn unparseable_discord_id_flashes_and_writes_no_row(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_out_callback_redirects_to_login(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::new(pool.clone(), &discord).await;
@@ -680,7 +680,7 @@ async fn signed_out_callback_redirects_to_login(pool: PgPool) {
     assert_eq!(count_identities(&pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn disconnect_deletes_the_row(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "disconnect-user").await;
@@ -722,7 +722,7 @@ async fn disconnect_deletes_the_row(pool: PgPool) {
     assert!(flash.contains("isn't connected"), "flash: {flash}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn disconnect_requires_sign_in(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::new(pool.clone(), &discord).await;
@@ -752,7 +752,7 @@ async fn disconnect_requires_sign_in(pool: PgPool) {
 /// A ceremony primed before logout must not survive into whoever signs in
 /// next on the same browser — the callback must fail the state check
 /// instead of linking B's arena account to A's Discord.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn callback_after_account_switch_writes_no_row(pool: PgPool) {
     let discord = discord_mocks_with_user("424242424242424242", "mockuser").await;
     let fx = Fixture::signed_in(pool.clone(), &discord, "switch-a").await;
@@ -797,7 +797,7 @@ async fn admin_token(pool: &PgPool, github_id: i64) -> String {
     .secret
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lookup_returns_linked_owners_only(pool: PgPool) {
     let linked = create_native_user(&pool, "linkeduser").await;
     let _unlinked = create_native_user(&pool, "unlinkeduser").await;
@@ -840,7 +840,7 @@ async fn lookup_returns_linked_owners_only(pool: PgPool) {
     assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lookup_rejects_bad_callers(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let app = api_app(&state);
@@ -878,7 +878,7 @@ async fn lookup_rejects_bad_callers(pool: PgPool) {
     assert!(body.contains("missing permission"), "body: {body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lookup_validates_the_batch(pool: PgPool) {
     let token = admin_token(&pool, 994_0004).await;
     let state = AppState::test_from_pool(pool.clone());
@@ -941,7 +941,7 @@ async fn lookup_validates_the_batch(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lookup_omits_users_disconnected_after_linking(pool: PgPool) {
     let was_linked = create_native_user(&pool, "waslinked").await;
     insert_identity(&pool, was_linked, MOCK_DISCORD_ID, "mockuser").await;

@@ -970,7 +970,7 @@ dependencies = [
 [[package]]
 name = "cja"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "async-trait",
  "axum",
@@ -1018,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "cja-build"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1039,7 +1039,7 @@ dependencies = [
 [[package]]
 name = "cja-macros"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1049,7 +1049,7 @@ dependencies = [
 [[package]]
 name = "cja-passkey"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "base64 0.23.1",
  "color-eyre",
@@ -1069,7 +1069,7 @@ dependencies = [
 [[package]]
 name = "cja-secret"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "cja",
  "cja-secret-macros",
@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "cja-secret-macros"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1094,7 +1094,7 @@ dependencies = [
 [[package]]
 name = "cja-tailnet"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "reqwest 0.13.5",
  "rustls",
@@ -7245,7 +7245,7 @@ dependencies = [
 [[package]]
 name = "setec"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "base64 0.23.1",
  "bytes",

@@ -129,7 +129,7 @@ fn assert_invalid_link_page(body: &str) {
     assert!(!body.contains("Check your email"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn request_link_is_enumeration_safe(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -204,7 +204,7 @@ async fn request_link_is_enumeration_safe(pool: PgPool) {
     assert_eq!((request_rows, sent_rows), (0, 1));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn request_link_enqueues_recovery_email(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -248,7 +248,7 @@ async fn request_link_enqueues_recovery_email(pool: PgPool) {
     assert_eq!(notification_count(&fx, "passkey_recovery").await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn request_link_rate_limits_and_spacing(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -438,7 +438,7 @@ async fn request_link_rate_limits_and_spacing(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_single_use_and_expiry_at_the_route(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "route-token", "route-token@example.com").await;
@@ -492,7 +492,7 @@ async fn token_single_use_and_expiry_at_the_route(pool: PgPool) {
     assert_invalid_link_page(&body_string(expired).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_session_cannot_enter_recovery(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "signed-in", "signed-in@example.com").await;
@@ -528,7 +528,7 @@ async fn signed_in_session_cannot_enter_recovery(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn restricted_session_cannot_do_anything_but_enroll(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "restricted", "restricted@example.com").await;
@@ -645,7 +645,7 @@ fn secret_naming(forms: &[std::collections::HashMap<String, String>], username: 
     secret_of(form)
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_happy_path_end_to_end(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -782,7 +782,7 @@ async fn recovery_happy_path_end_to_end(pool: PgPool) {
     }));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_finish_refuses_duplicate_credential(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -858,7 +858,7 @@ async fn recovery_finish_refuses_duplicate_credential(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn passkey_removed_between_mint_and_redeem_refuses(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "dekeyed", "dekeyed@example.com").await;
@@ -893,7 +893,7 @@ async fn passkey_removed_between_mint_and_redeem_refuses(pool: PgPool) {
 /// under the users-row lock, and redemption re-requires the anchor. A
 /// GitHub+passkey hybrid that clears its address from settings leaves no
 /// live link behind for the old inbox.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn redeem_refused_after_verified_email_removed(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "email-clearer", "old@example.com").await;
@@ -950,7 +950,7 @@ async fn redeem_refused_after_verified_email_removed(pool: PgPool) {
 /// outstanding tokens in the same tx under the users-row lock. The anchor
 /// check alone would NOT catch this case (the account still HAS a verified
 /// email — a different one), so this test pins the retirement itself.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn redeem_refused_after_verified_email_replaced(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "email-swapper", "old@example.com").await;
@@ -1017,7 +1017,7 @@ async fn redeem_refused_after_verified_email_replaced(pool: PgPool) {
     assert!(pending.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn redeem_failure_rolls_back_token_so_link_survives(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "boom-redeem", "boom-redeem@example.com").await;
@@ -1076,7 +1076,7 @@ async fn redeem_failure_rolls_back_token_so_link_survives(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/recover/passkey");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn redeem_kills_sibling_tokens(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "siblings", "siblings@example.com").await;
@@ -1109,7 +1109,7 @@ async fn redeem_kills_sibling_tokens(pool: PgPool) {
     assert_eq!(used, 2, "both rows retired by the first redemption");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cancel_clears_recovery(pool: PgPool) {
     let fx = Fx::new(pool);
     let known = seed_recoverable(fx.db(), "canceller", "canceller@example.com").await;
@@ -1137,7 +1137,7 @@ async fn cancel_clears_recovery(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/login");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn shared_email_fans_out_per_account_and_redeems_independently(pool: PgPool) {
     let fx = Fx::new(pool);
     let shared = "twin@example.com";
@@ -1288,7 +1288,7 @@ fn pending_user_id(value: serde_json::Value) -> Uuid {
 /// The exclude_credentials cap is a client-side cliff: seed more than the
 /// limit and assert the returned challenge stays capped (Chromium refuses
 /// past 64 descriptors; the server caps at 20).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_start_caps_exclude_credentials(pool: PgPool) {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1361,7 +1361,7 @@ async fn assert_global_refusal(response: axum::response::Response) {
     assert!(!body.contains("Check your email"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_global_cap_ignores_xff_and_identifier(pool: PgPool) {
     let fx = Fx::with_state(global_cap_state(pool, 5));
     let session_id = fx.anonymous_session().await;
@@ -1431,7 +1431,7 @@ async fn wait_for_webhooks(mock: &wiremock::MockServer, expected: usize) -> Vec<
     .expect("spawned Discord send completed")
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_global_cap_alerts_once_without_pii(pool: PgPool) {
     let mock = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -1513,7 +1513,7 @@ async fn recovery_answer(fx: &Fx, sid: Uuid) -> String {
     serde_json::to_string(&authenticator().do_registration(origin(), options).unwrap()).unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replacing_even_the_same_owner_invalidates_recovery_proofs(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -1592,7 +1592,7 @@ async fn replacing_even_the_same_owner_invalidates_recovery_proofs(
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_expiry_and_notice_failure_restore_grant(pool: PgPool) -> cja::Result<()> {
     use super::passkey_auth_tests::{assert_lost, expire_during_rotation};
     let fx = Fx::new(pool);
@@ -1633,7 +1633,7 @@ async fn recovery_expiry_and_notice_failure_restore_grant(pool: PgPool) -> cja::
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cancellation_waits_for_start_and_removes_its_slot(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let owner = seed_recoverable(fx.db(), "start-cancel", "cancel@example.com").await;
@@ -1679,7 +1679,7 @@ async fn cancellation_waits_for_start_and_removes_its_slot(pool: PgPool) -> cja:
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn recovery_proof_cannot_outlive_another_accounts_login(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let owner = seed_recoverable(fx.db(), "proof-loser", "loser@example.com").await;

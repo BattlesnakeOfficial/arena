@@ -1758,7 +1758,7 @@ mod tests {
     /// a ladder game reports `Source: "arena"`, `LastFrame` is the latest
     /// turn, and a frame persisted before DEV-1502 (Latency "timeout", no
     /// engine fields) is served in the engine's shape.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_info_serves_engine_game_and_last_frame(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1823,7 +1823,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_info_omits_last_frame_before_turn_zero(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "waiting").await?;
@@ -1841,7 +1841,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn frames_endpoint_returns_engine_envelope(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1888,7 +1888,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn frames_endpoint_paginates_with_offset_and_limit(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1923,7 +1923,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn frames_endpoint_offset_past_end_returns_empty(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1955,7 +1955,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn frames_endpoint_unknown_game_is_404(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool);
 
@@ -1978,7 +1978,7 @@ mod tests {
     /// A finished Solo game's frames flow through the unchanged endpoint
     /// with the full progression: ordered from turn 0 through the final
     /// death frame, with the death cause present on the last frame only.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn frames_endpoint_serves_full_solo_progression(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id: Uuid = sqlx::query_scalar(
@@ -2041,7 +2041,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_info_includes_id_and_status(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -2165,7 +2165,7 @@ mod tests {
 
     /// v1 archive: both id kinds serve the archived engine game and its
     /// last frame through the DB path's exact response shape.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_info_serves_engine_game_and_last_frame(pool: PgPool) -> cja::Result<()> {
         let (state, game_id, play_id, _store) =
             archived_play_fixture(&pool, fx::v1_archive).await?;
@@ -2189,7 +2189,7 @@ mod tests {
 
     /// Every endpoint blanks the archived snake's private fields — the v1
     /// object's real URL never leaks, and the typed-Option nulls are filled.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_snake_private_fields_blank_in_every_endpoint(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2229,7 +2229,7 @@ mod tests {
 
     /// The frames endpoint keeps the engine envelope over archived frames,
     /// including the short-page "no more frames" signal past the end.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_frames_page_serves_engine_envelope(pool: PgPool) -> cja::Result<()> {
         let (state, _game_id, play_id, _store) =
             archived_play_fixture(&pool, fx::v1_archive).await?;
@@ -2278,7 +2278,7 @@ mod tests {
     /// A v2 object built by the REAL writer serves exactly like v1 — pins
     /// the writer↔reader contract end-to-end, including URL keys that the
     /// writer omits and `normalize_public_frame` inserts as "".
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn v2_archive_object_serves_like_v1(pool: PgPool) -> cja::Result<()> {
         let (state, game_id, play_id, _store) =
             archived_play_fixture(&pool, fx::v2_archive).await?;
@@ -2302,7 +2302,7 @@ mod tests {
     /// A v1 object whose header carries NUMERIC Created 0 (the pre-2023
     /// missing-key shape) serves the arena row's corrected created_at;
     /// a nonzero header value still wins (DEV-1984).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn created_zero_header_serves_row_date(pool: PgPool) -> cja::Result<()> {
         fn v1_with(game: serde_json::Value) -> Vec<u8> {
             let object = serde_json::json!({
@@ -2361,7 +2361,7 @@ mod tests {
 
     /// A header without RulesetName serves Ruleset.name; with both keys,
     /// RulesetName wins (DEV-1984).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ruleset_name_falls_back_to_ruleset_name_key(pool: PgPool) -> cja::Result<()> {
         let (state, _game_id, play_id, _store) = archived_play_fixture(&pool, |engine_id| {
             let mut game = fx::archived_engine_game_json(engine_id);
@@ -2409,7 +2409,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_object_missing_is_404(pool: PgPool) -> cja::Result<()> {
         let (state, _game_id, play_id, _store) =
             archived_play_fixture(&pool, fx::v1_archive).await?;
@@ -2442,7 +2442,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_lookup_unknown_id_is_404(pool: PgPool) -> cja::Result<()> {
         let state = crate::state::AppState::test_from_pool(pool);
         let info = get_game_info(State(state.clone()), Path(Uuid::new_v4()))
@@ -2468,7 +2468,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_object_corrupt_is_500_then_recovers(pool: PgPool) -> cja::Result<()> {
         let (state, _game_id, play_id, store) =
             archived_play_fixture(&pool, fx::v1_archive).await?;
@@ -2498,7 +2498,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_storage_error_is_500_then_recovers(pool: PgPool) -> cja::Result<()> {
         let (state, _game_id, play_id, store) =
             archived_play_fixture(&pool, fx::v1_archive).await?;
@@ -2522,7 +2522,7 @@ mod tests {
 
     /// The status guard: a live row with a stale `gcs_path` never touches
     /// storage and serves the DB path's arena defaults.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nonterminal_row_with_gcs_path_takes_db_path(pool: PgPool) -> cja::Result<()> {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -2586,7 +2586,7 @@ mod tests {
     /// nulls (Shout/Squad/Latency/Death.EliminatedBy/…) come back as the
     /// engine's `""` (jsonpb EmitDefaults). This fails before the null
     /// fills and passes after.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_play_frames_match_engine_capture(pool: PgPool) -> cja::Result<()> {
         let (state, _arena_id) = fx::capture_fixture(&pool).await?;
         let play_id = Uuid::parse_str(fx::CAPTURE_ADDEDB91).unwrap();
@@ -2624,7 +2624,7 @@ mod tests {
     /// `GET /games/{id}` by the PLAY id serves the capture's `Game`
     /// field-for-field (ID excepted — DEV-1979 canonicalizes to the arena
     /// id), with `ArenaStatus: "finished"` and the capture's `LastFrame`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_info_matches_engine_capture(pool: PgPool) -> cja::Result<()> {
         let (state, arena_id) = fx::capture_fixture(&pool).await?;
         let play_id = Uuid::parse_str(fx::CAPTURE_ADDEDB91).unwrap();
@@ -2826,7 +2826,7 @@ mod live_tests {
         (admin, db_name.replace('"', "\"\""))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn different_process_receives_every_frame_and_finish(pool: PgPool) {
         let id = game(&pool).await;
         let writer = AppState::test_from_pool(pool.clone());
@@ -2883,7 +2883,7 @@ mod live_tests {
     /// after — the collected sequence must be every turn exactly once,
     /// in order. Turn 10 then proves the catch-up→live hand-off across
     /// the chunk boundary.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn live_game_chunked_catchup_no_drop_or_dup(pool: PgPool) {
         let id = game(&pool).await;
         let writer = AppState::test_from_pool(pool.clone());
@@ -2958,7 +2958,7 @@ mod live_tests {
     /// for the poller's status sweep), and the reread covers the
     /// pre-seed window. The test fails by `next()` timeout if a terminal
     /// signal is ever lost.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn terminal_flip_mid_catchup_delivers_game_end(pool: PgPool) {
         let id = game(&pool).await;
         let writer = AppState::test_from_pool(pool.clone());
@@ -3015,7 +3015,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn different_process_failure_and_reconnect(pool: PgPool) {
         let id = game(&pool).await;
         let writer = AppState::test_from_pool(pool.clone());
@@ -3063,7 +3063,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn terminal_with_stale_cursor_drains_frames_before_game_end(pool: PgPool) {
         use axum::{Router, extract::WebSocketUpgrade, routing::get};
 
@@ -3129,7 +3129,7 @@ mod live_tests {
         server.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_process_reconnect_replays_then_streams(pool: PgPool) {
         let id = game(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -3171,7 +3171,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn listener_disconnect_catches_up_all_frames(pool: PgPool) {
         let id = game(&pool).await;
         let writer = AppState::test_from_pool(pool.clone());
@@ -3228,7 +3228,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_listener_rebuild_catches_up_terminal(pool: PgPool) {
         let id = game(&pool).await;
         let reader = AppState::test_from_pool(pool.clone());
@@ -3304,7 +3304,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn listener_outage_rewind_and_regrow_closes_old_stream(pool: PgPool) {
         let id = game(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -3377,7 +3377,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retry_reset_closes_old_stream_before_regrowth(pool: PgPool) {
         let id = game(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -3412,7 +3412,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rolled_back_turn_has_no_frame(pool: PgPool) {
         let id = game(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -3474,7 +3474,7 @@ mod live_tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_websocket_streams_frames_then_game_end(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -3514,7 +3514,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_websocket_missing_object_closes_socket(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -3535,7 +3535,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_websocket_storage_error_closes_socket(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -3563,7 +3563,7 @@ mod live_tests {
 
     /// One viewer load — info, two frames pages, one websocket — triggers
     /// exactly one object fetch while the game stays cached.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_is_fetched_once_while_cached(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -3613,7 +3613,7 @@ mod live_tests {
     /// prune deletes the turns: `Game` from the arena row all three
     /// times, frames from the archive once the pointer exists, authors
     /// filled from `game_battlesnakes`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pruned_native_game_serves_from_archive_like_db(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let (game_id, snake_id) = fx::fixture_native_game(&pool).await.unwrap();
@@ -3748,7 +3748,7 @@ mod live_tests {
     /// then `game_end` whose `Data` matches the capture's
     /// `nonFrame[0]["Data"]` on the nine non-ID fields (ID is the arena
     /// id, DEV-1979), then a close with code 1000 like the engine.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_websocket_game_end_matches_engine(pool: PgPool) {
         let (state, arena_id) = fx::capture_fixture(&pool).await.unwrap();
         let play_id = Uuid::parse_str(fx::CAPTURE_ADDEDB91).unwrap();
@@ -3786,7 +3786,7 @@ mod live_tests {
     /// `?startFrame=N`: starts at turn N; missing/unparseable/empty → 0;
     /// N past the end → no frames, straight to game_end; repeated param
     /// → first wins (raw-query parse, never a serde 400).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn websocket_startframe_skips_earlier_turns(pool: PgPool) {
         let id = game(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -3868,7 +3868,7 @@ mod live_tests {
 
     /// The archived websocket honors `?startFrame` too: a two-frame v1
     /// archive with `startFrame=1` replays only turn 1, then game_end.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_websocket_startframe_skips_earlier_turns(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
         let engine_id = Uuid::new_v4().to_string();
@@ -3902,7 +3902,7 @@ mod live_tests {
         web.await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     #[ignore = "controlled local load run: 500 sockets and a job worker"]
     async fn watched_games_local_load_harness(pool: PgPool) {
         use std::{collections::HashMap, sync::Arc, time::Instant};
@@ -4017,7 +4017,7 @@ mod live_tests {
     /// exactly one `game_end`, close), and the `/games/{id}` page. The
     /// fixture's persisted frames carry NON-empty URL/ProxyURL/APIVersion
     /// so the blanking is proven on all paths (all must serve them blank).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn replays_identical_before_and_after_prune(pool: PgPool) {
         use tower::ServiceExt as _;
 
@@ -4266,7 +4266,7 @@ mod live_tests {
     /// the uncached rule is proven through the real WS entry point —
     /// every failed archive socket re-fetches the object, while a
     /// finished-game socket is a cache hit.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_game_replays_identically_while_turns_remain(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
 
@@ -4613,7 +4613,7 @@ mod live_tests {
     /// messages — including shout suppression, author fill, and
     /// `startFrame` — for a 13-frame game that spans 4 pages at the test
     /// chunk of 4.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn db_replay_chunked_matches_archive(pool: PgPool) {
         let store = Arc::new(InMemoryObjectStore::default());
 
@@ -4827,7 +4827,7 @@ mod live_tests {
     /// by `next()` timeout instead of hanging. Every turn must arrive
     /// exactly once and in order, and `game_end` must follow for the
     /// finished game.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chunked_replay_exact_multiple_terminates_on_empty_page(pool: PgPool) {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO games (board_size, game_type, status)

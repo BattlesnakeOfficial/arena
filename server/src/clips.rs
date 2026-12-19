@@ -1469,7 +1469,7 @@ mod tests {
 
     // ---- render path, DB frames ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_public_live_earn_from_db_frames(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1556,7 +1556,7 @@ mod tests {
         assert!(events[0].contains_key("ms"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn not_yet_archived_game_renders_from_turns(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -1598,7 +1598,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clip_range_decoded_first_and_last_turn(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1684,7 +1684,7 @@ mod tests {
         super::gif_checks::matches_turn(&frames[20], &[expected_frame(40), expected_frame(39)], 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn attempt_cap_fails_terminally_with_failing_renderer(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1784,7 +1784,7 @@ mod tests {
         earn
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn transient_put_failure_then_success(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1825,7 +1825,7 @@ mod tests {
         assert_eq!(clip_events(ClipSubject::AchievementEarn(earn)).len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_error_render_failure_contained(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1877,7 +1877,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unparseable_frame_fails_render_not_dropped(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1924,7 +1924,7 @@ mod tests {
         assert_eq!(events[0].get("result").map(String::as_str), Some("failed"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_renders_claim_once(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1944,7 +1944,7 @@ mod tests {
         assert_eq!(clip_events(ClipSubject::AchievementEarn(earn)).len(), 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duplicate_render_after_success_noops(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -1971,7 +1971,7 @@ mod tests {
 
     // ---- sweep behavior ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_respects_pending_cap(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2045,7 +2045,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_skips_backfilled_earns(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2098,7 +2098,7 @@ mod tests {
         assert_eq!(store.put_count(), 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn two_sweeps_one_row_one_job(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2121,7 +2121,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_pending_is_re_enqueued_once(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2147,7 +2147,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stranded_pending_at_cap_marked_failed_by_sweep(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2194,7 +2194,7 @@ mod tests {
         assert_eq!(events[0].get("bytes").map(String::as_str), Some("0"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_game_between_sweep_and_render_fails_terminally(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2237,7 +2237,7 @@ mod tests {
 
     // ---- pruned game via archive ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_pruned_game_from_archive(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2310,7 +2310,7 @@ mod tests {
     /// An archived frame inside the window whose `Turn` isn't numeric: the
     /// same contract as the DB path's unparseable frame. The render fails;
     /// the clip never silently skips a turn.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_frame_with_non_numeric_turn_fails_render_not_dropped(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2385,7 +2385,7 @@ mod tests {
     /// `clip_rendered` carries ms on every attempt, success and failure. A
     /// failure at the object put comes after the whole paint and encode,
     /// which take well over a millisecond at 504px, so its ms can't be 0.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_attempt_event_reports_elapsed_ms(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2412,7 +2412,7 @@ mod tests {
 
     // ---- sweep predicate vs game_is_hidden ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_predicate_matches_game_is_hidden(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2530,7 +2530,7 @@ mod tests {
 
     // ---- clear sources: sweep ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_creates_clip_rows_for_challenge_and_moment_clears(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2607,7 +2607,7 @@ mod tests {
         assert_eq!(store.put_count(), 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_sweep_skips_unlive_unknown_null_and_missing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2882,7 +2882,7 @@ mod tests {
         games
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_sweep_predicate_matches_game_is_hidden(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2945,7 +2945,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_reserves_a_slot_per_source(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3005,7 +3005,7 @@ mod tests {
 
     // ---- privacy and page ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn private_leaderboard_earn_gets_no_row_render_or_object(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3076,7 +3076,7 @@ mod tests {
 
     // ---- clear sources: render ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_challenge_clear_from_db_frames(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3134,7 +3134,7 @@ mod tests {
         assert!(events[0].contains_key("ms"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_moment_clear_from_db_frames(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3192,7 +3192,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn missing_game_fails_challenge_clear_clip(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3247,7 +3247,7 @@ mod tests {
         assert_eq!(rows, 1, "no new clips row for a gameless clear");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_clear_attempt_cap_fails_terminally(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3320,7 +3320,7 @@ mod tests {
         assert_eq!(clip_events(subject).len(), CLIP_MAX_ATTEMPTS as usize);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_pending_challenge_clear_re_enqueued_once(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3354,7 +3354,7 @@ mod tests {
         assert_eq!(clip(&pool, subject).await.unwrap().status, "rendered");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hidden_game_deletes_challenge_clear_clip_row_at_render(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3419,7 +3419,7 @@ mod tests {
         assert!(clip_events(subject).is_empty());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleting_a_clear_cascades_its_clip_row(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3486,7 +3486,7 @@ mod tests {
 
     // ---- accessor (PR 3's entry point) ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rendered_clip_object_path_by_subject(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3606,7 +3606,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clip_route_rechecks_privacy_at_serve_time(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3681,7 +3681,7 @@ mod tests {
         assert!(!body.contains("clip.gif"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clip_markup_on_share_page(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3765,7 +3765,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleting_the_user_removes_the_clip(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3789,7 +3789,7 @@ mod tests {
         assert_eq!(reply.status, axum::http::StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_pending_failed_and_malformed_clip_requests_404_alike(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3850,7 +3850,7 @@ mod tests {
 
     // ---- nothing at view time ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn view_time_never_renders(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -3920,7 +3920,7 @@ mod tests {
 
     // ---- award path ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn award_path_unchanged_by_clips(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3981,27 +3981,21 @@ mod tests {
 
     /// The migration's filename prefix — the carry-over regression must
     /// run against the schema as it was BEFORE this migration.
-    const CLIPS_MIGRATION_CUTOFF: &str = "20261206015710";
+    const CLIPS_MIGRATION_CUTOFF: i64 = 20261206015710;
 
     /// Run only migrations whose filename prefix sorts before `cutoff`
     /// (same shape as server/tests/league_season_schema.rs).
-    async fn migrate_before(pool: &PgPool, cutoff: &str) {
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
-        let scratch = tempfile::tempdir().unwrap();
-        for file in std::fs::read_dir(&source).unwrap() {
-            let file = file.unwrap();
-            let name = file.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.ends_with(".sql") && &name_str[..14] < cutoff {
-                std::fs::copy(file.path(), scratch.path().join(name)).unwrap();
-            }
-        }
-        sqlx::migrate::Migrator::new(scratch.path())
+    async fn migrate_before(pool: &PgPool, cutoff: i64) {
+        arena::MIGRATOR.run_to(cutoff - 1, pool).await.unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM _sqlx_migrations WHERE version = $1)"
+            )
+            .bind(cutoff)
+            .fetch_one(pool)
             .await
             .unwrap()
-            .run(pool)
-            .await
-            .unwrap();
+        );
     }
 
     /// DEV-2867's core regression: every achievement_clips row is carried
@@ -4083,7 +4077,9 @@ mod tests {
         );
 
         // Apply the rest of the migrations (the clips carry-over).
-        sqlx::migrate!("../migrations").run(&pool).await.unwrap();
+        cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
+            .await
+            .unwrap();
 
         // The old table is gone; the rows carried over with every column.
         let old: Option<String> =

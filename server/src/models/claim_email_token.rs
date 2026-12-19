@@ -115,7 +115,7 @@ mod tests {
         Ok(id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn token_consumes_exactly_once_for_the_requesting_user(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 8001).await?;
         let account = create_imported_account(&pool, 1).await?;
@@ -143,7 +143,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn token_is_bound_to_the_requesting_user(pool: PgPool) -> cja::Result<()> {
         let requester = create_user(&pool, 8002).await?;
         let someone_else = create_user(&pool, 8003).await?;
@@ -165,7 +165,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_and_bogus_tokens_are_rejected(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 8004).await?;
         let account = create_imported_account(&pool, 3).await?;

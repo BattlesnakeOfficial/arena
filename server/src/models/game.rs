@@ -1275,7 +1275,7 @@ mod tests {
         assert!(GameStatus::Failed.is_terminal());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn games_status_check_rejects_unknown_status(pool: sqlx::PgPool) {
         let err = sqlx::query(
             "INSERT INTO games (board_size, game_type, status) VALUES ('11x11', 'Standard', 'bogus')",
@@ -1363,7 +1363,7 @@ mod tests {
     /// End-to-end DB round trip: a created Solo game reads back as
     /// `GameType::Solo` (not `Other("Solo")`), proving the hand-mapped
     /// text read path covers the new variant.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn solo_game_round_trips_through_db(pool: sqlx::PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username)
@@ -1444,7 +1444,7 @@ mod tests {
         .await?)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owned_creation_requires_verified_email_or_github(pool: PgPool) -> cja::Result<()> {
         let unverified =
             crate::routes::test_support::create_native_user(&pool, "unverified-game-user").await;
@@ -1498,7 +1498,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owned_creation_preserves_creator_and_duplicate_order(pool: PgPool) -> cja::Result<()> {
         let creator = rematch_user(&pool, 81281).await?;
         let a = rematch_snake(&pool, creator, "A", "private").await?;
@@ -1530,7 +1530,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owned_creation_rejects_inaccessible_without_partial_game(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1559,7 +1559,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owned_creation_rejects_retired_snake_and_restores_after_unretire(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1603,7 +1603,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn privacy_change_race_waits_then_rejects_without_partial_rows(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1648,7 +1648,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn system_creation_has_no_rematch_provenance(pool: PgPool) -> cja::Result<()> {
         let owner = rematch_user(&pool, 81284).await?;
         let snake = rematch_snake(&pool, owner, "System", "public").await?;
@@ -1674,7 +1674,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn custom_busy_holds_ladder_until_deadline_but_custom_starts_immediately(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1730,7 +1730,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn running_tournament_game_holds_ladder_claim(pool: PgPool) -> cja::Result<()> {
         let owner = rematch_user(&pool, 161305).await?;
         let snake = rematch_snake(&pool, owner, "Tournament", "public").await?;
@@ -1773,7 +1773,7 @@ mod tests {
         );
         Ok(())
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_entry_survives_pause_and_leaderboard_disable_holds_claim(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1831,7 +1831,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn empty_roster_cannot_start(pool: PgPool) -> cja::Result<()> {
         let game_id = sqlx::query_scalar!("INSERT INTO games (board_size, game_type) VALUES ('11x11', 'Standard') RETURNING game_id")
             .fetch_one(&pool).await?;
@@ -1843,7 +1843,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duplicate_custom_snake_rows_claim_once(pool: PgPool) -> cja::Result<()> {
         let owner = rematch_user(&pool, 161303).await?;
         let snake = rematch_snake(&pool, owner, "Duplicate", "public").await?;
@@ -1870,7 +1870,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_same_ladder_claims_serialize_on_participant(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1969,7 +1969,7 @@ mod tests {
     /// start. Pins that the claim re-reads the schedule only after taking its
     /// participant locks: with the snapshot read first, both start and overlap
     /// on a in the same ladder.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_rechecks_schedule_after_participant_locks(pool: PgPool) -> cja::Result<()> {
         let owner = rematch_user(&pool, 999_001).await?;
         let a = rematch_snake(&pool, owner, "ClaimRaceA", "public").await?;
@@ -2056,7 +2056,7 @@ mod tests {
     /// DEV-2061: `get_game_source` resolves tournament-first (pinning the
     /// precedence flip), and `analytics_label` maps to product vocabulary
     /// (`ladder`, not the wire value `arena`).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn get_game_source_precedence_and_labels(pool: sqlx::PgPool) -> cja::Result<()> {
         use crate::engine::GameSource;
 
@@ -2190,7 +2190,7 @@ mod tests {
     /// DEV-2175: a second finish on an already-finished game must error and
     /// change nothing — including archive bookkeeping a real archiver wrote
     /// after the first finish.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_finish_on_a_finished_game_errors_and_changes_nothing(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2256,7 +2256,7 @@ mod tests {
     /// DEV-1980 both-ways control: a `failed` game (e.g. one the sweeper
     /// failed mid-run) can still be finished by a live runner — `failed`
     /// stays in the guard's allowed from-states.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finishing_a_failed_game_is_still_allowed(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_bare_game(&pool, "failed").await?;
 
@@ -2275,7 +2275,7 @@ mod tests {
 
     /// No caller legitimately finishes a `waiting` game (the runner always
     /// claims it to `running` first) — the guard refuses it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finishing_a_waiting_game_is_refused(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_bare_game(&pool, "waiting").await?;
 
@@ -2301,7 +2301,7 @@ mod tests {
     /// Under READ COMMITTED the blocked UPDATE re-evaluates against the new
     /// row version, matches 0 rows, and the whole straggler transaction
     /// errors — the winner's result stands untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_second_finish_loses_cleanly(pool: sqlx::PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username, notification_email)

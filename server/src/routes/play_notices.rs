@@ -254,7 +254,7 @@ mod tests {
 
     // Returns cja::Result<()> (like admin.rs::email_tests) because the
     // user-setup query below uses `?`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn send_test_carries_only_the_test_tag_and_the_page_renders(
         pool: PgPool,
     ) -> cja::Result<()> {

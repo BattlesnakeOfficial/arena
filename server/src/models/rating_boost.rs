@@ -152,7 +152,7 @@ mod tests {
         models::leaderboard,
     };
     use arena::rating_math::WINDOW_GAMES;
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn activates_only_current_entries_without_rating_edits(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, 3132).await?;
         let snake = create_snake(&pool, owner, "active").await?;

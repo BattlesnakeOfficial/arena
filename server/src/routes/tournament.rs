@@ -2799,7 +2799,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn per_user_cap_and_dupes_enforced_inside_locked_transaction(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2840,7 +2840,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn total_registration_cap_refuses_the_129th_snake(pool: PgPool) -> cja::Result<()> {
         let owner = fixture_user(&pool, "owner").await?;
         let t = tournament::create_tournament(&pool, owner, create_params(32)).await?;
@@ -2889,7 +2889,7 @@ mod tests {
     /// `participants_only` is "unlisted": off every listing, 404 for
     /// anonymous viewers, but anyone signed in with the direct link can view
     /// it and register under the normal registration rules.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlisted_tournaments_open_to_signed_in_link_holders(pool: PgPool) -> cja::Result<()> {
         use crate::routes::test_support::{
             create_user_session, session_user_id, signed_session_cookie,
@@ -3085,7 +3085,7 @@ mod tests {
     // --- DB tests: the start flow validates against the locked row and
     // in-transaction registrations, and refuses cleanly instead of 500ing. ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_with_one_registration_is_refused_under_the_lock(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -3127,7 +3127,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn double_start_gets_a_friendly_refusal_not_a_raw_error(pool: PgPool) -> cja::Result<()> {
         let user_id = fixture_user(&pool, "double-starter").await?;
         let t = tournament::create_tournament(&pool, user_id, create_params(2)).await?;

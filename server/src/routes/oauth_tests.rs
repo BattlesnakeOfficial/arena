@@ -425,7 +425,7 @@ fn form_encode(fields: &[(&str, &str)]) -> String {
 // Happy path
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn full_flow_authorize_to_api(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -595,7 +595,7 @@ async fn full_flow_authorize_to_api(pool: PgPool) {
 // Consent-decision behavior
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -647,7 +647,7 @@ async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
     assert_eq!(json["scope"], "profile.read snakes.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -733,7 +733,7 @@ async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
     assert_eq!(codes, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
     use crate::models::session::rotate_session;
 
@@ -777,7 +777,7 @@ async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
     assert_eq!(codes, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -808,7 +808,7 @@ async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) 
     assert_eq!(body, "missing permission: profile.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn email_read_checked_grants_email(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     crate::routes::test_support::set_github_email(&pool, fx.user_id, Some("dev1766@example.com"))
@@ -839,7 +839,7 @@ async fn email_read_checked_grants_email(pool: PgPool) {
     assert_eq!(me["email"], "dev1766@example.com", "{me}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_foreign_or_deleted_snakes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -904,7 +904,7 @@ async fn decision_rejects_foreign_or_deleted_snakes(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_deny_redirects_without_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -939,7 +939,7 @@ async fn decision_deny_redirects_without_code(pool: PgPool) {
     assert_eq!(codes, 0, "deny must not create a code");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_requires_explicit_approve(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -982,7 +982,7 @@ async fn decision_requires_explicit_approve(pool: PgPool) {
 // Negative tests: authorize
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unknown_client_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1006,7 +1006,7 @@ async fn unknown_client_no_redirect(pool: PgPool) {
     assert!(location.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1035,7 +1035,7 @@ async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
     assert!(location.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1071,7 +1071,7 @@ async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
     assert_eq!(query_param(&location, "state").as_deref(), Some("st2"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn banned_scope_is_invalid_scope(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1091,7 +1091,7 @@ async fn banned_scope_is_invalid_scope(pool: PgPool) {
 // Negative tests: token exchange
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1121,7 +1121,7 @@ async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replayed_code_revokes_issued_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1162,7 +1162,7 @@ async fn replayed_code_revokes_issued_token(pool: PgPool) {
     assert!(revoked.is_some(), "no zombie grant after replay");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn expired_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1198,7 +1198,7 @@ async fn expired_code(pool: PgPool) {
     assert_eq!(json["error"], "invalid_grant");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let other = make_client(&pool, "Other Client", &["https://other.example/cb"]).await;
@@ -1257,7 +1257,7 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Register a second URI on the fixture client.
@@ -1298,7 +1298,7 @@ async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn disabled_client_and_revival(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1396,7 +1396,7 @@ async fn disabled_client_and_revival(pool: PgPool) {
     assert!(revoked.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoked_grant_token_dies(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1426,7 +1426,7 @@ async fn revoked_grant_token_dies(pool: PgPool) {
     assert!(revoked.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_grant_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant via an earlier exchange (the Authorized apps revoke only
@@ -1481,7 +1481,7 @@ async fn revoke_grant_invalidates_outstanding_codes(pool: PgPool) {
     assert_eq!(active, 0, "no active grant may survive the revoke");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn earlier_code_cannot_supersede_newer_exchange(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1532,7 +1532,7 @@ async fn earlier_code_cannot_supersede_newer_exchange(pool: PgPool) {
     assert_eq!(active, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_deletes_coexisting_outstanding_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1613,7 +1613,7 @@ async fn exchange_deletes_coexisting_outstanding_code(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn newer_consent_kills_older_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1673,7 +1673,7 @@ async fn newer_consent_kills_older_code(pool: PgPool) {
     assert_eq!(json["scope"], "profile.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant narrowed to [A], via an earlier exchange.
@@ -1727,7 +1727,7 @@ async fn grant_snake_edit_invalidates_outstanding_codes(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_can_remove_and_widen_selection(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx
@@ -1780,7 +1780,7 @@ async fn edit_grant_can_remove_and_widen_selection(pool: PgPool) {
     assert!(url_of(&token, "oauth-b").await.is_string());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_rejects_foreign_snake(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let _token = fx
@@ -1809,7 +1809,7 @@ async fn grant_snake_edit_rejects_foreign_snake(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]], "selection must be unchanged");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -1863,7 +1863,7 @@ async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_waits_for_lock_and_fails_on_revoked_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Live grant G and token T with snake_access = all.
@@ -1965,7 +1965,7 @@ async fn grant_snake_edit_waits_for_lock_and_fails_on_revoked_token(pool: PgPool
     assert_eq!(rows, 0, "nothing was written onto the dead token");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_delete_only_own_snakes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // OAuth token with snake.delete (all access, so every snake passes the
@@ -2084,7 +2084,7 @@ async fn oauth_delete_only_own_snakes(pool: PgPool) {
 // Grant lifecycle
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_is_atomic_code_not_consumed_on_failure(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2143,7 +2143,7 @@ async fn exchange_is_atomic_code_not_consumed_on_failure(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_after_selected_snake_deleted(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2195,7 +2195,7 @@ async fn exchange_after_selected_snake_deleted(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2239,7 +2239,7 @@ async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
     assert_eq!(total, 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_snakes_takes_effect_immediately(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx
@@ -2312,7 +2312,7 @@ async fn edit_grant_snakes_takes_effect_immediately(pool: PgPool) {
     assert_eq!(token_id, token_id_after, "no re-issue");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("snakes.read snake.url.read", "all", &[]).await;
@@ -2366,7 +2366,7 @@ async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn authorized_apps_page_renders(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     fx.full_flow("profile.read snake.url.read", "selected", &[fx.snakes[0]])
@@ -2428,7 +2428,7 @@ async fn authorized_apps_page_renders(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_revoke_via_api_kills_grant(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -2468,7 +2468,7 @@ async fn token_revoke_via_api_kills_grant(pool: PgPool) {
     assert!(revoked.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Approve → exchange → token T.
@@ -2541,7 +2541,7 @@ async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
 // Token-endpoint client auth
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_basic_auth_and_dual_method(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2654,7 +2654,7 @@ async fn token_endpoint_basic_auth_and_dual_method(pool: PgPool) {
     assert_eq!(json["error"], "invalid_request");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_rejects_malformed_bodies(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -2702,7 +2702,7 @@ async fn token_endpoint_rejects_malformed_bodies(pool: PgPool) {
     assert_eq!(json["error"], "invalid_request");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_invalid_utf8_still_returns_json_error(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let response = fx
@@ -2729,7 +2729,7 @@ async fn token_endpoint_invalid_utf8_still_returns_json_error(pool: PgPool) {
 // Admin
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_client_admin_lifecycle(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -2881,7 +2881,7 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_rejects_javascript_urls(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922011, true).await;
@@ -2930,7 +2930,7 @@ async fn admin_create_rejects_javascript_urls(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_validates_redirect_uris(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922012, true).await;
@@ -3023,7 +3023,7 @@ async fn admin_create_validates_redirect_uris(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922013, true).await;
@@ -3217,7 +3217,7 @@ async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     assert!(flash.contains("IP address"), "flash: {flash}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_standard_kind_ignores_or_omits_hosting_fields(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922014, true).await;
@@ -3293,7 +3293,7 @@ async fn admin_standard_kind_ignores_or_omits_hosting_fields(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_hosting_create_collapses_domains_after_normalization(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922015, true).await;
@@ -3341,7 +3341,7 @@ async fn admin_hosting_create_collapses_domains_after_normalization(pool: PgPool
     assert_eq!(domains, vec!["softmax.com"]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn consent_screen_renders_no_javascript_urls(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -3529,7 +3529,7 @@ mod resume {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn login_resume_returns_to_authorize(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3587,7 +3587,7 @@ mod resume {
         assert!(cleared.is_none(), "take clears the stored path");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_resume_is_cleared_by_normal_login(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3619,7 +3619,7 @@ mod resume {
         assert!(cleared.is_none());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn welcome_back_login_returns_to_welcome_back(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3643,7 +3643,7 @@ mod resume {
         assert_eq!(final_location, crate::routes::welcome_back::PATH);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn saved_paths_outside_the_allowlist_are_not_resumed(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3708,7 +3708,7 @@ async fn native_decision(fx: &Fixture, scope: &str, challenge: &str) -> String {
     location
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_authorization_limits(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let (_, challenge) = make_verifier_pair();
@@ -3768,7 +3768,7 @@ async fn native_authorization_limits(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_verifier_length_limits(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     for (length, expected) in [
@@ -3803,7 +3803,7 @@ async fn native_verifier_length_limits(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -3889,7 +3889,7 @@ async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
     assert!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["email"].is_null());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -3947,7 +3947,7 @@ async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn confidential_clients_still_require_secrets(pool: PgPool) {
     let mut fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -4006,7 +4006,7 @@ async fn confidential_clients_still_require_secrets(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn public_admin_lifecycle(pool: PgPool) {
     let mut fx = Fixture::new(&pool).await;
     fx.cookie = signed_session_cookie(&fx.state, create_user_session(&pool, 9922010, true).await);
@@ -4112,7 +4112,7 @@ async fn public_admin_lifecycle(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn anonymous_apple_association_only_claims_callback(pool: PgPool) {
     let app = api_app(&AppState::test_from_pool(pool));
     let response = app
@@ -4163,14 +4163,14 @@ async fn native_standings(pool: &PgPool, scope: &str) -> ([Uuid; 3], StatusCode,
     (fx.snakes, status, body)
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_standings_requires_snakes_read(pool: PgPool) {
     let (_, status, body) = native_standings(&pool, "profile.read").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, "missing permission: snakes.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_standings_account(pool: PgPool) {
     let (mut snakes, status, body) = native_standings(&pool, "snakes.read").await;
     assert_eq!(status, StatusCode::OK);

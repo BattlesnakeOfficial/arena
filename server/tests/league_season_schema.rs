@@ -1,25 +1,22 @@
-use sqlx::{PgPool, Row, migrate::Migrator};
-use std::path::Path;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-async fn migrate_before(pool: &PgPool, cutoff: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
-    let scratch = tempfile::tempdir()?;
-    for file in std::fs::read_dir(source)? {
-        let file = file?;
-        let name = file.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.ends_with(".sql") && &name_str[..14] < cutoff {
-            std::fs::copy(file.path(), scratch.path().join(name))?;
-        }
-    }
-    Migrator::new(scratch.path()).await?.run(pool).await?;
+async fn migrate_before(pool: &PgPool, cutoff: i64) -> Result<(), Box<dyn std::error::Error>> {
+    arena::MIGRATOR.run_to(cutoff - 1, pool).await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM _sqlx_migrations WHERE version = $1)"
+        )
+        .bind(cutoff)
+        .fetch_one(pool)
+        .await?
+    );
     Ok(())
 }
 
 /// First DEV-2642 PR 2 (contract) migration: drops the (league, snake)
 /// unique constraint, then the fill and sync triggers.
-const PR2_CONTRACT: &str = "20261122120000";
+const PR2_CONTRACT: i64 = 20261122120000;
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
     let statement = match table {
@@ -44,7 +41,7 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 
 #[sqlx::test(migrations = false)]
 async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
-    migrate_before(&pool, "20261121120000").await.unwrap();
+    migrate_before(&pool, 20261121120000).await.unwrap();
     let before_columns: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns WHERE table_name IN ('leaderboard_entries', 'leaderboard_games') AND column_name = 'season_id'",
     )
@@ -89,7 +86,7 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
         "leaderboard_game_results",
     ];
     let before: Vec<i64> = futures::future::join_all(tables.iter().map(|t| count(&pool, t))).await;
-    migrate_before(&pool, "20261121120500").await.unwrap();
+    migrate_before(&pool, 20261121120500).await.unwrap();
     // Lock the newest game by UUID: with 10,001 games it lands in the second
     // and final game batch, so the entry batch and the first 10,000-game
     // batch commit before the procedure aborts on this row. That exercises
@@ -133,7 +130,9 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
     .unwrap();
     assert!(still_null.is_none());
     // Retrying the unapplied migration resumes past the committed batches.
-    sqlx::migrate!("../migrations").run(&pool).await.unwrap();
+    cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
+        .await
+        .unwrap();
     let after: Vec<i64> = futures::future::join_all(tables.iter().map(|t| count(&pool, t))).await;
     assert_eq!(after, before);
     let seasons =
@@ -234,7 +233,7 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn seasons_enforce_ranges_and_entries_bind_their_season(pool: PgPool) {
     let league: Uuid = sqlx::query_scalar(
         "INSERT INTO leaderboards (name) VALUES ('Season Test') RETURNING leaderboard_id",
@@ -576,7 +575,9 @@ async fn registration_backfill_carries_entry_state(pool: PgPool) {
     assert_eq!(active, 3, "the other three stay in rotation");
 
     // The contract migrations replay on top and leave registrations intact.
-    sqlx::migrate!("../migrations").run(&pool).await.unwrap();
+    cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
+        .await
+        .unwrap();
     let after_contract: i64 = sqlx::query_scalar("SELECT count(*) FROM leaderboard_registrations")
         .fetch_one(&pool)
         .await

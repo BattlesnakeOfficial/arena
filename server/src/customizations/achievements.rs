@@ -1439,7 +1439,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn live_awards_group_new_unlocks_into_one_notification(pool: PgPool) {
         let owner = user(&pool, 1669001).await;
         let rival = user(&pool, 1669002).await;
@@ -1556,7 +1556,7 @@ mod tests {
         assert_eq!(count_after, count);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn preowned_head_only_notifies_for_new_tail(pool: PgPool) {
         let owner = user(&pool, 1669004).await;
         let rival = user(&pool, 1669005).await;
@@ -1587,7 +1587,7 @@ mod tests {
         assert_eq!(row.body, "First Win: head frog\nCrowd Pleaser: tail monkey");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_visibility_follows_in_app_preference(pool: PgPool) {
         use crate::models::notification;
         use crate::notifications::NotificationChannel;
@@ -1651,7 +1651,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_evaluations_do_not_double_notify(pool: PgPool) {
         let owner = user(&pool, 1669009).await;
         let rival = user(&pool, 1669010).await;
@@ -1674,7 +1674,7 @@ mod tests {
         assert_eq!(count, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn live_win_boundaries_and_provenance(pool: PgPool) {
         let owner = user(&pool, 1644001).await;
         sqlx::query("INSERT INTO customization_active_weeks (user_id, week_start) VALUES ($1, '2026-10-05')")
@@ -1778,7 +1778,7 @@ mod tests {
         assert_eq!(grants(&pool, owner).await, owned);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn distinct_thresholds_fallback_soft_delete_and_partial_grant(pool: PgPool) {
         let owner = user(&pool, 1644011).await;
         let first = snake(&pool, owner, "first").await;
@@ -1912,7 +1912,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ladder_counts_exclude_non_ladder_and_unfinished_candidates(pool: PgPool) {
         let owner = user(&pool, 1663001).await;
         let opponent = user(&pool, 1663002).await;
@@ -1967,7 +1967,7 @@ mod tests {
         assert!(has(&grants(&pool, owner).await, Tail::KIND, "turtle"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn draws_never_count_as_wins(pool: PgPool) {
         let owner = user(&pool, 2035011).await;
         let opponent = user(&pool, 2035012).await;
@@ -2018,7 +2018,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ladder_wins_require_owned_winning_row_and_peers(pool: PgPool) {
         let owner = user(&pool, 1663011).await;
         let opponent = user(&pool, 1663012).await;
@@ -2081,7 +2081,7 @@ mod tests {
         assert!(has(&grants(&pool, owner).await, Tail::KIND, "judge"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn recent_reconciliation_ors_qualifying_rows_but_live_gate_stays_local(pool: PgPool) {
         let owner = user(&pool, 1663031).await;
         let opponent = user(&pool, 1663032).await;
@@ -2145,7 +2145,7 @@ mod tests {
         assert_eq!(owner_notifications, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn existing_achievement_grants_survive_live_and_backfill(pool: PgPool) {
         let full = user(&pool, 1663021).await;
         let partial = user(&pool, 1663022).await;
@@ -2351,7 +2351,7 @@ mod tests {
         println!("reconciliation_transaction={:?}", start.elapsed());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_pagination_contention_and_recent_window(pool: PgPool) {
         let mut users = Vec::new();
         for number in 0..27 {
@@ -2430,7 +2430,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_matches_live_at_win_and_distinct_game_boundaries(pool: PgPool) {
         let owner = user(&pool, 1644300).await;
         let opponent = user(&pool, 1644301).await;
@@ -2600,7 +2600,7 @@ mod tests {
         assert_eq!(grants(&pool, owner).await, live_3000);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_awards_and_backfill_rollback(pool: PgPool) {
         let owner = user(&pool, 1644200).await;
         let a = snake(&pool, owner, "a").await;
@@ -2681,7 +2681,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn live_earn_records_provenance_and_emits_event(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1669104).await;
@@ -2747,7 +2747,7 @@ mod tests {
         assert_eq!(events.len(), 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_live_earner_is_not_first(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let first_owner = user(&pool, 1669106).await;
@@ -2784,7 +2784,7 @@ mod tests {
         assert_eq!(second_events[0]["first"], "false");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfilled_holder_means_next_live_earn_is_not_first(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let holder = user(&pool, 1669109).await;
@@ -2837,7 +2837,7 @@ mod tests {
         assert!(!holder_after.live);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_attributes_each_achievement_to_its_own_game(pool: PgPool) {
         let owner = user(&pool, 1669112).await;
         let rival = user(&pool, 1669113).await;
@@ -2878,7 +2878,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_earns_from_grants_records_holders_once_and_silently(pool: PgPool) {
         let full = user(&pool, 1669114).await;
         let partial = user(&pool, 1669115).await;
@@ -2978,7 +2978,7 @@ mod tests {
         assert_eq!(total, 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_achievements_job_records_earns_without_cursor_reset(pool: PgPool) {
         let holder = user(&pool, 1669116).await;
         sqlx::query(
@@ -3018,7 +3018,7 @@ mod tests {
         assert!(completed_at.is_some());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn other_source_items_never_count_as_earned(pool: PgPool) {
         let token_holder = user(&pool, 1669117).await;
         let code_holder = user(&pool, 1669118).await;
@@ -3105,7 +3105,7 @@ mod tests {
         assert_eq!(side_effects, (0, 0, 0));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_rule_fire_records_partial_other_source_holder(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let partial = user(&pool, 1669120).await;
@@ -3217,7 +3217,7 @@ mod tests {
         assert_eq!(crowd_again.earned_at, row.earned_at);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn live_win_earns_recorded_for_other_source_holders(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1669122).await;
@@ -3264,7 +3264,7 @@ mod tests {
         assert_eq!(events[0]["slug"], "first_win");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn count_based_live_earn_recorded_for_other_source_both_owner(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1669124).await;
@@ -3337,7 +3337,7 @@ mod tests {
         assert_eq!(events[0]["slug"], "slow_and_steady");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_records_live_earns_without_notifying(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1669126).await;
@@ -3425,7 +3425,7 @@ mod tests {
         assert_eq!(Achievement::from_slug("nope"), None);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn earn_recording_failure_never_costs_a_grant(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let a = user(&pool, 1669101).await;
@@ -3607,7 +3607,7 @@ mod tests {
     /// A game that STARTED before the achievement's release never earns it,
     /// even if it finishes after — and the release passing does not
     /// resurrect old games.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn scheduled_achievement_never_earns_from_pre_release_game(pool: PgPool) {
         let owner = user(&pool, 1669601).await;
         let winner = snake(&pool, owner, "pre release winner").await;
@@ -3724,7 +3724,7 @@ mod tests {
     /// started after release earns — the no-leak proof for the
     /// achievement family ("at release time it appears and works without
     /// a deploy").
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn scheduled_achievement_earns_from_post_release_game(pool: PgPool) {
         let owner = user(&pool, 1669611).await;
         let winner = snake(&pool, owner, "post release winner").await;
@@ -3791,7 +3791,7 @@ mod tests {
     /// Backfill never touches scheduled achievements; the both-items-held
     /// verification branch (record_earns) is gated too; an empty provenance
     /// slot fails closed for scheduled achievements.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_and_held_items_respect_the_gate(pool: PgPool) {
         // (a) Backfill: a user with a qualifying historical win (started
         // before the schedule) gets nothing for the scheduled achievement,
@@ -3953,7 +3953,7 @@ mod tests {
     /// Reconcile's 2-hour window straddles a release: only the
     /// post-release-started game earns, and the pre-release one never
     /// does — the documented self-heal at the reconcile seam.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_straddle_only_post_release_game_earns(pool: PgPool) {
         let early_owner = user(&pool, 1669641).await;
         let late_owner = user(&pool, 1669642).await;
@@ -4055,7 +4055,7 @@ mod tests {
     /// post-release game earns once the window slides or through its own
     /// `AwardAchievementsForGameJob` run). The pre-release game never
     /// earns either way.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reconcile_straddle_same_user_defers_the_earn(pool: PgPool) {
         let owner = user(&pool, 1669651).await;
         let winner = snake(&pool, owner, "same-user straddler").await;

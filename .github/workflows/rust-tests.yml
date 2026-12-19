@@ -69,13 +69,44 @@ jobs:
           free -m
           df -h / "$(dirname "$swapfile")"
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+
+      - name: Verify ledger and schema contract
+        run: cja migrate status --manifest-path server/Cargo.toml --source migrations
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+
+      - name: Reject unverified contract identity
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+        run: |
+          set -euo pipefail
+          probe="$(mktemp -d)"
+          mkdir -p "$probe"/{server/src,cja/src}
+          touch "$probe/server/src/lib.rs" "$probe/cja/src/lib.rs"
+          printf '%s\n' '[package]' 'name="probe"' 'version="0.1.0"' '[dependencies]' 'cja={path="../cja"}' > "$probe/server/Cargo.toml"
+          printf '%s\n' '[package]' 'name="cja"' 'version="0.0.1"' > "$probe/cja/Cargo.toml"
+          locked=$(cargo metadata --locked --manifest-path server/Cargo.toml --format-version 1 | jq -er '.packages[] | select(.name=="cja") | .manifest_path')
+          cp -r "$(dirname "$locked")/migrations" "$probe/cja/"
+          ln -s "$PWD/migrations" "$probe/migrations"
+          cd "$probe"
+          cargo generate-lockfile --offline --manifest-path server/Cargo.toml
+          status=0
+          cja migrate status --manifest-path server/Cargo.toml --source migrations > report || status=$?
+          test "$status" = 1
+          grep -F 'schema contract: unverified' report
+          grep -F 'checksum drift: 0' report
+          grep -F 'dirty (failed) rows: 0' report
 
       # The `arena` package compiles two ~230k-line crates under `cargo test`:
       # the bin's unit-test target AND the plain bin (needed by server/tests/*).
@@ -101,7 +132,10 @@ jobs:
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           free -m
           cargo test --workspace --no-run --test '*'
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres arena_reference
+          cargo test -p arena --bin arena -- --ignored --exact migration_adoption::prepare_reference
           cargo test --workspace
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+          ARENA_REFERENCE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_reference
           CARGO_INCREMENTAL: "0"

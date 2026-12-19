@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(titled.display_title(), "Epic comeback");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn save_game_upserts_on_user_and_game(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9101).await?;
         let game_id = create_test_game(&pool).await?;
@@ -253,7 +253,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn delete_saved_game_is_owner_scoped(pool: PgPool) -> cja::Result<()> {
         let owner_id = create_user(&pool, 9103).await?;
         let stranger_id = create_user(&pool, 9104).await?;

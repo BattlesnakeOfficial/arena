@@ -468,7 +468,7 @@ pub fn chip_color(declared: &str) -> String {
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn legacy_sources_spend_and_refund_as_tokens(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         let staged = sqlx::query_scalar!(
@@ -653,7 +653,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn week_credit_spend_and_permanence(pool: PgPool) -> cja::Result<()> {
         use chrono::{TimeZone as _, Utc};
         let owner = create_test_user(&pool).await?;
@@ -761,7 +761,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_is_idempotent_and_skips_new_finishes(pool: PgPool) -> cja::Result<()> {
         use chrono::{TimeZone as _, Utc};
         let user = create_test_user(&pool).await?;
@@ -829,7 +829,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_catches_late_finish_in_lookback(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         let snake = sqlx::query_scalar!(
@@ -878,7 +878,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_backfill_batch_rolls_back_credit_and_cursor(pool: PgPool) -> cja::Result<()> {
         let a = create_test_user(&pool).await?;
         let b = sqlx::query_scalar!(
@@ -939,7 +939,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn overlapping_backfills_wait_for_cursor_lock(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         let snake = sqlx::query_scalar!(
@@ -981,7 +981,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn seven_day_boundary_is_in_next_batch_and_catches_up(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         let snake = sqlx::query_scalar!("INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'Boundary Snake', 'https://example.com') RETURNING battlesnake_id", user)
@@ -1006,7 +1006,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_spends_serialize_on_user_lock(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         sqlx::query!("INSERT INTO customization_active_weeks (user_id, week_start) VALUES ($1, '2026-10-05')", user).execute(&pool).await?;
@@ -1059,7 +1059,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_double_submit_spends_once(pool: PgPool) -> cja::Result<()> {
         let user = create_test_user(&pool).await?;
         sqlx::query!("INSERT INTO customization_active_weeks (user_id, week_start) VALUES ($1, '2026-10-05')", user).execute(&pool).await?;
@@ -1112,7 +1112,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_entry_link_credits_owner(pool: PgPool) -> cja::Result<()> {
         use chrono::{TimeZone as _, Utc};
         let user = create_test_user(&pool).await?;
@@ -1146,7 +1146,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_week_insert_does_not_wait_for_spend_lock(pool: PgPool) -> cja::Result<()> {
         use chrono::{TimeZone as _, Utc};
         let user = create_test_user(&pool).await?;
@@ -1186,7 +1186,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn randomized_finish_and_unlock_model(pool: PgPool) -> cja::Result<()> {
         use chrono::{TimeZone as _, Utc};
         use proptest::{prelude::*, strategy::ValueTree as _};
@@ -1409,7 +1409,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn free_slugs_allowed_without_grant(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
 
@@ -1430,7 +1430,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn paid_slug_requires_grant(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
 
@@ -1456,7 +1456,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hidden_slug_usable_only_with_grant(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
 
@@ -1476,7 +1476,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_slug_falls_back_to_default(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
         assert_eq!(
@@ -1486,7 +1486,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn granted_slugs_round_trip(pool: PgPool) -> cja::Result<()> {
         let user_id = create_test_user(&pool).await?;
         assert!(get_granted_slugs(&pool, user_id).await?.is_empty());
@@ -1529,7 +1529,7 @@ mod tests {
     /// `legacy_finishes` fall back to the prune-bumped `updated_at`),
     /// further backfill runs change nothing — the cursor has already
     /// scanned past the link.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_weeks_unchanged_after_prune(pool: PgPool) -> cja::Result<()> {
         use chrono::{Datelike as _, Utc};
 

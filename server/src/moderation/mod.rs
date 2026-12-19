@@ -808,7 +808,7 @@ mod tests {
         assert_eq!(criteria.as_object().map(|c| c.len()), Some(3));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn moderate_field_skips_oversize_text_without_call_or_row(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1366,7 +1366,7 @@ mod moderation_tests {
 
     // --- HTML snake paths ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn offensive_name_blocked_on_html_path(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9401).await?;
         let jev = MockServer::start().await;
@@ -1415,7 +1415,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn offensive_name_blocked_on_api_path(pool: PgPool) -> cja::Result<()> {
         let (user, _session) = user_with_session(&pool, 9402).await?;
         let jev = MockServer::start().await;
@@ -1449,7 +1449,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn borderline_name_accepted_and_flagged(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9403).await?;
         let jev = MockServer::start().await;
@@ -1498,7 +1498,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn benign_name_no_row(pool: PgPool) -> cja::Result<()> {
         let (user, _session) = user_with_session(&pool, 9404).await?;
         let jev = MockServer::start().await;
@@ -1529,7 +1529,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn jev_timeout_accepts_and_records_unchecked(pool: PgPool) -> cja::Result<()> {
         let (user, _session) = user_with_session(&pool, 9405).await?;
         let jev = MockServer::start().await;
@@ -1579,7 +1579,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unset_key_makes_no_call_and_creates_no_row(pool: PgPool) -> cja::Result<()> {
         let (user, _session) = user_with_session(&pool, 9406).await?;
         let jev = MockServer::start().await;
@@ -1612,7 +1612,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn flagged_name_not_relayed_to_discord_but_allowed_name_is(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1706,7 +1706,7 @@ mod moderation_tests {
         state
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn update_without_name_change_skips_moderation(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9408).await?;
         let jev = MockServer::start().await;
@@ -1781,7 +1781,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn update_clears_hosting_mark_on_moderation_path(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9488).await?;
         let jev = MockServer::start().await;
@@ -1869,7 +1869,7 @@ mod moderation_tests {
             .battlesnake_id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn update_with_new_name_blocks(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9409).await?;
         let jev = MockServer::start().await;
@@ -1933,7 +1933,7 @@ mod moderation_tests {
 
     // --- Saved games ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn saved_game_title_moderated_and_blocked_then_skips_unchanged(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2051,7 +2051,7 @@ mod moderation_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tournament_name_blocked_on_create(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9411).await?;
         let jev = MockServer::start().await;
@@ -2140,7 +2140,7 @@ mod moderation_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tournament_fields_moderated_concurrently(pool: PgPool) -> cja::Result<()> {
         let (user, session) = user_with_session(&pool, 9412).await?;
         let tournament_id = seed_tournament(&pool, user.user_id).await?;
@@ -2221,7 +2221,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn update_settings_pre_validates_before_moderation(pool: PgPool) -> cja::Result<()> {
         // Case A: oversize description is rejected before any Jev call.
         let (user_a, session_a) = user_with_session(&pool, 9413).await?;
@@ -2288,7 +2288,7 @@ mod moderation_tests {
 
     // --- Admin page ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_page_renders_for_admin(pool: PgPool) -> cja::Result<()> {
         let admin_id = create_user_row(&pool, 9415, true).await?;
         let admin = get_user_by_id(&pool, admin_id).await?.expect("admin user");
@@ -2342,7 +2342,7 @@ mod moderation_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_route_is_gated_by_admin_extractor(pool: PgPool) -> cja::Result<()> {
         // Non-admin session -> 403; admin session -> Ok. Driven through the
         // real AdminUser extractor with a hand-encrypted private cookie —

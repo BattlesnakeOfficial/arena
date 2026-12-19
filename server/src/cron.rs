@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(interval.0, Duration::from_secs(60 * 60));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn turn_retention_cron_row_seeded_so_first_prune_is_not_at_boot(pool: sqlx::PgPool) {
         // 20261103210000 seeds the crons row: without it, cja's
         // IntervalSchedule::should_run treats the cron as never-run and
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(SESSION_PRUNE_INTERVAL_SECS, 60 * 60);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn session_prune_cron_row_seeded_so_first_prune_is_not_at_boot(pool: sqlx::PgPool) {
         // 20261108160000 seeds the crons row: without it, cja's
         // IntervalSchedule::should_run treats the cron as never-run and
@@ -501,7 +501,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_schedules_enqueue_background_priority(pool: sqlx::PgPool) {
         let app = AppState::test_from_pool(pool.clone());
         let registry = cron_registry(&AppConfig::test_default());
@@ -545,7 +545,7 @@ mod tests {
         assert!(rows.contains(&("AwardAchievementsForGameJob".to_string(), 0)));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn next_backfill_schedule_resumes_an_unfinished_page(pool: sqlx::PgPool) {
         let app = AppState::test_from_pool(pool.clone());
         for number in 0..27_i64 {

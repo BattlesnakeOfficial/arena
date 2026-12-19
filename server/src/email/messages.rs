@@ -1270,7 +1270,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sample_image_fixture_resolves_through_production_router(pool: sqlx::PgPool) {
         use axum::{
             body::{Body, to_bytes},

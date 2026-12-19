@@ -47,7 +47,7 @@ impl ActivityRecorder {
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn records_once_per_day_and_preserves_reservation_after_failure(db: PgPool) {
         let user_id =
             sqlx::query_scalar!("INSERT INTO users(username) VALUES ('active') RETURNING user_id")
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(count, 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stalled_insert_times_out_without_retrying(db: PgPool) {
         let user_id = sqlx::query_scalar!(
             "INSERT INTO users(username) VALUES ('timed-out') RETURNING user_id"

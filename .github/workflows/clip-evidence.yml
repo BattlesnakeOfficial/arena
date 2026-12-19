@@ -61,11 +61,15 @@ jobs:
           free -m
           df -h / "$(dirname "$swapfile")"
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
 
       - name: Render and verify samples
         shell: bash
@@ -112,11 +116,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
 
       - name: Measure cold GIF exports
         shell: bash

@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(flow.selected_battlesnake_ids, vec![a, b]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn availability_groups_duplicates_without_mutating_lineup(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -772,7 +772,7 @@ mod tests {
         assert!(request.battlesnake_ids.iter().all(|&id| id == snake_id));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_for_challenge_preselects_the_snake(pool: PgPool) -> cja::Result<()> {
         let user = sqlx::query!(
             "INSERT INTO users (username)
@@ -832,7 +832,7 @@ mod tests {
         Ok((user, snake, flow.flow_id))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn field_specific_updates_do_not_overwrite_each_other(pool: PgPool) -> cja::Result<()> {
         let (user, snake, flow_id) = persisted_fixture(&pool).await?;
         assert_eq!(
@@ -856,7 +856,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn atomic_add_and_remove_preserve_duplicates_and_precedence(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -894,7 +894,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_appends_never_exceed_four(pool: PgPool) -> cja::Result<()> {
         let (user, snake, flow_id) = persisted_fixture(&pool).await?;
         let mut tasks = Vec::new();

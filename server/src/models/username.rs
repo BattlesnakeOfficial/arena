@@ -102,7 +102,7 @@ pub async fn username_available(pool: &PgPool, username: &str) -> cja::Result<bo
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn availability_is_case_insensitive_and_fresh_names_are_free(
         pool: PgPool,
     ) -> cja::Result<()> {

@@ -698,7 +698,7 @@ mod tests {
     /// both feed round-2 position 1, so that match is fully populated
     /// immediately — but stays `scheduled`, because matches are started by
     /// the round-execution scan, not by an event when they fill.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn five_participants_double_bye_fills_round_two_but_stays_scheduled(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -751,7 +751,7 @@ mod tests {
 
     /// Completing a match and advancing its winner must be safe under job
     /// retries: same-winner repeats are no-ops, conflicting results error.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn completion_and_advancement_are_retry_safe(pool: PgPool) -> cja::Result<()> {
         // Three participants: seed 1 gets a bye into the final (round 2),
         // 2v3 plays round 1.
@@ -833,7 +833,7 @@ mod tests {
 
     /// DEV-2180: completing a canceled match must be refused, not silently
     /// flipped to completed.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn completing_a_canceled_match_is_refused(pool: PgPool) -> cja::Result<()> {
         let (tournament_id, snakes) = fixture_persisted_bracket(&pool, 2).await?;
         let matches = get_matches_for_tournament(&pool, tournament_id).await?;

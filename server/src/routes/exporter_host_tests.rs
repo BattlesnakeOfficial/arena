@@ -199,7 +199,7 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
     assert!(actual_pixels.contains(&accent));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn hashless_png_preserves_group_clips_and_opacity(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool));
     for tile in [
@@ -264,7 +264,7 @@ async fn compare_body(router: &Router, row: &Value, expected: &[u8], body: &[u8]
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replay(pool: PgPool) {
     let router = app(seed(&pool).await);
     let mut incomplete = BTreeSet::new();
@@ -329,7 +329,7 @@ async fn replay(pool: PgPool) {
     assert_eq!(seen, IDS.iter().copied().collect());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn isolation(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let router = app(state.clone());
@@ -405,7 +405,7 @@ async fn sessions(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn gates_and_profile(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool.clone()));
     let before = sessions(&pool).await;
@@ -467,7 +467,7 @@ async fn gates_and_profile(pool: PgPool) {
     assert_eq!(before, sessions(&pool).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn parsing_and_query_variants(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool));
     for suffix in [
@@ -540,7 +540,7 @@ async fn parsing_and_query_variants(pool: PgPool) {
     assert_eq!(plain.2, repeat.2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn credentials_never_bypass_ip_limits(pool: PgPool) {
     use super::test_support::{create_user, create_user_session, signed_session_cookie};
     use crate::models::{
@@ -884,7 +884,7 @@ fn no_legacy_links() {
         &format!("#[cfg(test)] pub(crate) mod t {{ fn check() {{ {assertion}"),
         "example"
     ));
-    let standalone = r#"#[sqlx::test(migrations = "../migrations")]
+    let standalone = r#"#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn check(pool: PgPool) { if ready() {"#;
     assert!(negative(&format!("{standalone} {assertion}"), "example"));
     assert!(!negative(
@@ -903,7 +903,7 @@ fn rgba(data: &[u8]) -> Vec<Vec<u8>> {
     assert_eq!((w, h), (224, 224));
     frames.into_iter().map(|(_, p)| p).collect()
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn variants(pool: PgPool) {
     let mut state = seed(&pool).await;
     let path = format!("/games/{NATIVE}/gif");
@@ -996,7 +996,7 @@ async fn variants(pool: PgPool) {
     assert_eq!(metadata(&body)["delays_cs"], serde_json::json!([0, 65535]));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn storage_and_status(pool: PgPool) {
     let mut state = seed(&pool).await;
     let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
@@ -1042,7 +1042,7 @@ async fn wait_for(condition: impl Fn() -> bool) {
     .await
     .unwrap();
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admission(pool: PgPool) {
     let mut state = seed(&pool).await;
     for queue in [0, 1] {
@@ -1086,7 +1086,7 @@ async fn admission(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn hidden_and_redirect(pool: PgPool) {
     let mut state = seed(&pool).await;
     let resolved =
@@ -1156,7 +1156,7 @@ async fn hidden_and_redirect(pool: PgPool) {
     assert_eq!(count(&state), 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn site_get_serves_cache_only_and_post_renders(pool: PgPool) {
     let mut state = seed(&pool).await;
     let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
@@ -1223,7 +1223,7 @@ async fn site_get_serves_cache_only_and_post_renders(pool: PgPool) {
     assert_eq!(count(&state), 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn game_page_has_no_crawlable_gif_link(pool: PgPool) {
     let state = seed(&pool).await;
     let router = app(state);
@@ -1238,7 +1238,7 @@ async fn game_page_has_no_crawlable_gif_link(pool: PgPool) {
     assert!(!body.contains(&format!("href=\"/games/{NATIVE}/gif")));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn limits_and_recovery(pool: PgPool) {
     let mut state = seed(&pool).await;
     let router = app(state.clone());
@@ -1323,18 +1323,18 @@ async fn measure(pool: PgPool, id: &str, expected: usize) {
         state.exports.probe.micros.load(SeqCst)
     );
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 #[ignore]
 async fn measure_export_native(pool: PgPool) {
     measure(pool, NATIVE, 23).await;
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 #[ignore]
 async fn measure_export_play(pool: PgPool) {
     measure(pool, PLAY, 78).await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn release_filter(pool: PgPool) {
     let state = seed(&pool).await;
     let id = uuid::Uuid::parse_str(NATIVE).unwrap();
@@ -1356,7 +1356,7 @@ async fn release_filter(pool: PgPool) {
     assert_ne!(images[0], images[2]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cold_play_reads_archive_once(pool: PgPool) {
     use crate::object_store::{InMemoryObjectStore, ObjectStore};
     let mut state = seed(&pool).await;

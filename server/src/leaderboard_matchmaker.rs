@@ -1181,7 +1181,7 @@ mod tests {
     }
 
     /// A pool short of the configured match size still gets games — sized to the pool.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn matchmaker_creates_short_handed_games(pool: sqlx::PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let leaderboard_id = leaderboard_with_snakes(&pool, 3).await?;
@@ -1197,7 +1197,7 @@ mod tests {
     }
 
     /// Below MIN_MATCH_SIZE the matchmaker pauses instead of erroring.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn matchmaker_pauses_below_min_match_size(pool: sqlx::PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let leaderboard_id = leaderboard_with_snakes(&pool, 1).await?;
@@ -1265,7 +1265,7 @@ mod tests {
     /// DEV-2871: a leaderboard game must never contain two snakes owned by
     /// the same arena user — clustered same-owner ranks (the collusion
     /// shape) must not land in one game, across repeated rounds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_owner_snakes_never_share_a_leaderboard_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1333,7 +1333,7 @@ mod tests {
     /// DEV-2871: two snakes of one owner on a match-size-2 league defer
     /// rather than pairing — the ladder pauses instead of scheduling a
     /// colluding duel.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duels_same_owner_pair_defers_instead_of_pairing(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1473,12 +1473,12 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, expected_games, match_size as usize).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn standard_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Standard 11x11", "Standard", 4, 21, 6).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_snake_is_not_scheduled_and_unretirement_restores_eligibility(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1536,7 +1536,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_selected_group_is_skipped_but_next_group_runs(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1588,22 +1588,22 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duels_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Duels 11x11", "Standard", 2, 17, 9).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn royale_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Royale 11x11", "Royale", 4, 12, 3).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn constrictor_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Constrictor 11x11", "Constrictor", 4, 8, 2).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_entries_do_not_join_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, mut ids) = seeded_mode(&pool, "Standard 11x11", 6).await?;
         let disabled = *ids.iter().next().unwrap();
@@ -1651,7 +1651,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn waiting_backlog_skips_then_running_allows_round(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1671,7 +1671,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn old_waiting_game_does_not_block_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let game_id = insert_backlog_game(&pool, lb.leaderboard_id, true).await?;
@@ -1690,7 +1690,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn other_ladder_backlog_does_not_block(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let other = sqlx::query_scalar!(
@@ -1705,7 +1705,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claimed_old_job_does_not_block_new_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let game_id = insert_backlog_game(&pool, lb.leaderboard_id, true).await?;
@@ -1722,7 +1722,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unenqueued_waiting_game_does_not_block(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         insert_backlog_game(&pool, lb.leaderboard_id, false).await?;
@@ -1731,7 +1731,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn held_rounds_dispatch_once_and_same_ladder_never_overlap(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1802,7 +1802,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_busy_job_is_redispatched_after_throttle(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1843,7 +1843,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_leaderboard_waits_then_dispatches_after_enable(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1885,7 +1885,7 @@ mod tests {
     /// the durable job; a concurrent pass waits on the row and sees it." A pass
     /// blocked on the `leaderboard_games` lock must not enqueue a second runner
     /// once the holder's job is committed and the holder rolls back.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn blocked_dispatch_sees_job_enqueued_by_rolled_back_holder(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1960,7 +1960,7 @@ mod tests {
 
     /// queue_wait must measure enqueue-to-claim, not the deliberate hold, or the
     /// Eyes "Game queue delay" monitor (p95 > 30s critical) fires on every hold.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn dispatch_stamps_enqueued_at_and_claim_reads_it(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, _) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let app = crate::state::AppState::test_from_pool(pool.clone());
@@ -2034,7 +2034,7 @@ mod tests {
 
     /// A season that ended (ends_at is exclusive) creates no game, while the
     /// same group in an active season does.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_selected_game_requires_an_active_season(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, selected, board, game_type) = two_snake_group(&pool).await?;
         sqlx::query(
@@ -2074,7 +2074,7 @@ mod tests {
 
     /// Game start vs season end: the creator waits on the season row, the
     /// season ends meanwhile, and the re-check after the wait skips the group.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn season_ending_while_creator_waits_skips_the_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2110,7 +2110,7 @@ mod tests {
 
     /// Registration variant: a pause committed while the creator waits on
     /// the registration lock skips the group; an uncontended group is created.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pause_while_creator_waits_skips_the_game(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, selected, board, game_type) = two_snake_group(&pool).await?;
         let paused_snake = selected[0].entry.battlesnake_id;
@@ -2158,7 +2158,7 @@ mod tests {
 
     /// The round itself does nothing in a gap, and resumes when a season
     /// starts (the gap-join arrangement creates the first entries lazily).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn round_waits_out_a_gap_and_runs_once_a_season_starts(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2279,7 +2279,7 @@ mod tests {
     /// default-rated entry (with its scoring rows) without rejoining, leaves
     /// the Preseason entries untouched, and stays one entry per snake across
     /// repeated rounds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rollover_gives_registered_snakes_fresh_entries_without_rejoin(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2368,7 +2368,7 @@ mod tests {
     /// A waiting game whose season ended reserves no snakes: the same snakes'
     /// younger game in the new season dispatches and claims, while the
     /// expired one is never dispatched and claims Busy.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_season_game_does_not_reserve_the_next_seasons_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2402,7 +2402,7 @@ mod tests {
 
     /// The expired season's leftover unclaimed runner job doesn't count as
     /// backlog for the league's next-season round.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_season_backlog_does_not_starve_the_next_season(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {

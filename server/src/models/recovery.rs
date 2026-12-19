@@ -497,7 +497,7 @@ mod tests {
         Ok(id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn token_consumes_exactly_once(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, "token-roundtrip").await?;
 
@@ -540,7 +540,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_tokens_are_rejected(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, "token-expiry").await?;
         let secret = create_token(&mut *pool.acquire().await?, id).await?;
@@ -562,7 +562,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn invalidate_outstanding_tokens_retires_only_that_account(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -607,7 +607,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn find_recovery_targets_matches_username_and_email(pool: PgPool) -> cja::Result<()> {
         let a = recoverable_user(&pool, "alpha", "beta@example.com").await?;
         let b = user(&pool, "gamma").await?;
@@ -647,7 +647,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn find_recovery_targets_requires_email_and_passkey(pool: PgPool) -> cja::Result<()> {
         // Verified email but NO passkey row: the eligibility predicate —
         // GitHub-only accounts (or a user who revoked their last passkey)
@@ -675,7 +675,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn find_recovery_targets_fans_out_on_a_shared_email(pool: PgPool) -> cja::Result<()> {
         let a = recoverable_user(&pool, "shared-a", "shared@example.com").await?;
         let b = user(&pool, "shared-b").await?;
@@ -733,7 +733,7 @@ mod tests {
         Ok(rows)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn global_request_count_excludes_sent_rows_and_slides(pool: PgPool) -> cja::Result<()> {
         assert_eq!(
             record_and_count_requests(&pool, Some("203.0.113.1"))
@@ -754,7 +754,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn requests_record_one_row_per_post_and_count_by_ip(pool: PgPool) -> cja::Result<()> {
         // One row per request, counted by IP — the request is the charge,
         // not the accounts it resolves to (there is no per-account request
@@ -816,7 +816,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sent_spacing_window_checks_and_slides_per_account(pool: PgPool) -> cja::Result<()> {
         let a = recoverable_user(&pool, "spacing-a", "spacing-a@example.com").await?;
         let b = recoverable_user(&pool, "spacing-b", "spacing-b@example.com").await?;
@@ -849,7 +849,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pending_recovery_round_trip_and_clearing(pool: PgPool) -> cja::Result<()> {
         let sid = session(&pool).await?;
         let id = user(&pool, "pending-user").await?;
@@ -899,7 +899,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_pending_recovery_is_lazily_cleared(pool: PgPool) -> cja::Result<()> {
         let sid = session(&pool).await?;
         let id = user(&pool, "expired-pending").await?;
@@ -935,7 +935,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_cleanup_preserves_replacement_and_legacy_grants_read(
         pool: PgPool,
     ) -> cja::Result<()> {
