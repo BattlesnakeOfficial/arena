@@ -251,3 +251,117 @@ async fn chart_failure_keeps_guide(pool: PgPool) {
     assert!(html.contains("Grades never go below 0."));
     assert!(!html.contains("grade-charts"));
 }
+
+/// The `#seasons` section slice of a rendered guide page: bounded by the
+/// section and its successor, so season-copy needles cannot match copy
+/// elsewhere on the page.
+fn seasons_section(html: &str) -> &str {
+    html.split_once(r#"id="seasons""#)
+        .expect("seasons section")
+        .1
+        .split_once(r#"id="global-rankings""#)
+        .expect("seasons section ends before global rankings")
+        .0
+}
+
+/// The DEV-3051 flow's per-board seeding: close the seeded open Preseason
+/// at `t` via `update_season`, then `create_season` a successor named
+/// `name` starting exactly at `t`, returning its id. Ends are exclusive,
+/// so a successor starting exactly at `t` does not overlap the row closed
+/// at `t`.
+async fn schedule_successor(
+    pool: &PgPool,
+    leaderboard_id: Uuid,
+    t: chrono::DateTime<chrono::Utc>,
+    name: &str,
+) -> Uuid {
+    let active = crate::models::leaderboard_season::get_active_season(pool, leaderboard_id)
+        .await
+        .unwrap()
+        .expect("migrations seed an active Preseason");
+    crate::models::leaderboard_season::update_season(
+        pool,
+        leaderboard_id,
+        active.season_id,
+        crate::models::leaderboard_season::SeasonEdit {
+            name: active.name,
+            starts_at: None,
+            ends_at: Some(Some(t)),
+        },
+    )
+    .await
+    .unwrap()
+    .expect("closing the seeded season");
+    crate::models::leaderboard_season::create_season(
+        pool,
+        leaderboard_id,
+        crate::models::leaderboard_season::NewSeason {
+            name: name.to_string(),
+            starts_at: t,
+            ends_at: None,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("a future start is accepted")
+    .season_id
+}
+
+/// DEV-3051: the guide's Seasons section reads the schedule from
+/// `leaderboard_seasons` at request time, so a database edit reaches the
+/// served copy on the next GET. Closing every public board's seeded
+/// Preseason at a shared instant and scheduling a same-named successor
+/// makes the successor's name appear (the boards share name and `ends_at`;
+/// their backfilled `starts_at` may differ); renaming the successors swaps
+/// the name without ever tripping the "Season schedules vary" line.
+#[sqlx::test(migrations = "../migrations")]
+async fn scoring_guide_renders_seasons_from_the_database(pool: PgPool) {
+    let boards = crate::models::leaderboard::get_active_public_leaderboards(&pool)
+        .await
+        .unwrap();
+    assert!(!boards.is_empty(), "migrations seed public boards");
+
+    // 30 days out, far from the DB clock: phase classification compares
+    // against `statement_timestamp()`, so a boundary within clock skew of
+    // database `now()` would race.
+    let t = chrono::Utc::now() + chrono::Duration::days(30);
+    let name = "Guide Successor Season";
+    let mut ids = Vec::new();
+    for board in &boards {
+        ids.push(schedule_successor(&pool, board.leaderboard_id, t, name).await);
+    }
+
+    let (status, html) = get(&pool, "/leaderboards/scoring").await;
+    assert_eq!(status, StatusCode::OK);
+    let seasons = seasons_section(&html);
+    assert!(
+        seasons.contains(name),
+        "successor name renders in the Seasons section"
+    );
+    assert!(!html.contains("Season schedules vary"));
+
+    // A rename with both time fields unset (`None` = not submitted) must
+    // reach the page on the next request.
+    let renamed = "Guide Renamed Season";
+    for (board, id) in boards.iter().zip(ids) {
+        crate::models::leaderboard_season::update_season(
+            &pool,
+            board.leaderboard_id,
+            id,
+            crate::models::leaderboard_season::SeasonEdit {
+                name: renamed.to_string(),
+                starts_at: None,
+                ends_at: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("renaming the successor");
+    }
+    let (status, html) = get(&pool, "/leaderboards/scoring").await;
+    assert_eq!(status, StatusCode::OK);
+    let seasons = seasons_section(&html);
+    assert!(seasons.contains(renamed));
+    assert!(!seasons.contains(name));
+    assert!(!html.contains("Season schedules vary"));
+}

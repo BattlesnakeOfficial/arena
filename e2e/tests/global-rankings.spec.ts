@@ -273,3 +273,34 @@ test('guide wraps the leader and separates skewed curve labels at 375px', async 
     await query('DELETE FROM users WHERE username LIKE $1', [prefix + '%']);
   }
 });
+
+test('guide wraps a long season name at 375px', async ({ page }) => {
+  // Exactly MAX_SEASON_NAME_CHARS unbroken characters, so the schedule
+  // paragraph only fits at 375px if the scoped overflow-wrap rule works.
+  const name = 'W'.repeat(100);
+  const actives = await query<{ season_id: string; name: string }>(
+    `SELECT s.season_id, s.name
+     FROM leaderboard_seasons s JOIN leaderboards l USING (leaderboard_id)
+     WHERE l.disabled_at IS NULL AND l.visibility = 'public'
+       AND s.starts_at <= now() AND (s.ends_at IS NULL OR now() < s.ends_at)`,
+  );
+  try {
+    await query(
+      `UPDATE leaderboard_seasons SET name = $1 WHERE season_id = ANY($2::uuid[])`,
+      [name, actives.map((season) => season.season_id)],
+    );
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/leaderboards/scoring');
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator('section#seasons p', { hasText: name })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  } finally {
+    // The fixture must not leak onto other pages or other specs.
+    for (const season of actives) {
+      await query('UPDATE leaderboard_seasons SET name = $1 WHERE season_id = $2', [
+        season.name,
+        season.season_id,
+      ]);
+    }
+  }
+});
