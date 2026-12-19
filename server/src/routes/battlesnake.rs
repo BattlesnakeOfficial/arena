@@ -3280,6 +3280,78 @@ mod profile_page_tests {
         assert!(!history.contains("No games played yet."));
     }
 
+    /// DEV-3027 red-first: pushed as a test-only commit before the
+    /// implementation. On HEAD `?leaderboard=none` fails `Option<Uuid>`
+    /// deserialization in `Query<ProfilePagination>`, so the request 400s
+    /// and this fails on the status assertion — never a compile error (it
+    /// uses only helpers that exist on main). The implementation commit
+    /// refactors it onto the widened `get_page_filtered` and extends it.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_filters_non_ladder_games_and_keeps_pagination(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let (_entry_id, lb_id, _lb_name) = fx.seed_league_games().await;
+        // 58 more unlinked direct games so direct rows total 60: the seed
+        // contributes n=58..=59, this adds n=60..=117.
+        sqlx::query(
+            "INSERT INTO games (game_id, board_size, game_type, status, created_at)
+             SELECT md5('profile-filter-' || n)::uuid, '11x11', 'Standard', 'finished',
+                    now() - n * interval '1 minute'
+             FROM generate_series(60, 117) n",
+        )
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement, created_at)
+             SELECT g.game_id, $1, 2, g.created_at
+             FROM generate_series(60, 117) n
+             JOIN games g ON g.game_id = md5('profile-filter-' || n)::uuid",
+        )
+        .bind(fx.snake_id)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        let ladder_game: Uuid = sqlx::query_scalar("SELECT md5('profile-filter-0')::uuid")
+            .fetch_one(&fx.db)
+            .await
+            .unwrap();
+        let snake_url = format!("/battlesnakes/{}/profile", fx.snake_id);
+        let history_section = |html: &str| {
+            html.split("Game History")
+                .nth(1)
+                .unwrap()
+                .split("</section>")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+
+        // Inline request: `get_page_filtered` cannot carry `none` on main.
+        let response = fx
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{snake_url}?leaderboard=none"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+
+        assert_eq!(status, StatusCode::OK); // RED on main: 400
+        let history = history_section(&html);
+        assert!(history.contains("aria-current=\"true\">Non-ladder games<"));
+        assert!(history.contains(&format!("{snake_url}?leaderboard={lb_id}")));
+        let tbody = history.split("</tbody>").next().unwrap();
+        assert_eq!(tbody.matches("class=\"btn sm\"").count(), 50);
+        assert!(history.contains("Showing 1–50 of 60 games"));
+        assert!(!history.contains(&format!("/games/{ladder_game}")));
+    }
+
     #[sqlx::test(migrations = "../migrations")]
     async fn finished_unplaced_game_has_no_average_placement(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
