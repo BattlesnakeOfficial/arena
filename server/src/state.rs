@@ -629,3 +629,29 @@ mod webauthn_rp_id_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "run only against the isolated recovery matrix database"]
+async fn recovery_boot() {
+    let db = std::env::var("RECOVERY_DATABASE_URL").unwrap();
+    let pool = PgPool::connect(&db).await.unwrap();
+    if let Ok(old) = std::env::var("SERVING_MIGRATIONS") {
+        let archived = Migrator::new(std::path::Path::new(&old)).await.unwrap();
+        let failure = run_migrations_with_lock(&pool, &archived)
+            .await
+            .unwrap_err();
+        let Some(sqlx::migrate::MigrateError::VersionMissing(v)) =
+            failure.downcast_ref::<sqlx::migrate::MigrateError>()
+        else {
+            panic!("{failure:?}");
+        };
+        assert!([20_250_413_180_000, 20_250_413_182_934, 20_250_414_000_000].contains(v));
+    } else {
+        run_migrations_with_lock(&pool, &sqlx::migrate!("../migrations"))
+            .await
+            .unwrap();
+    }
+    pool.close().await;
+    println!("recovery-boot-verified");
+}
