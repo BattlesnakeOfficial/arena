@@ -1012,7 +1012,7 @@ fn finish_import(counts: &ImportCounts) -> cja::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::imported_account::{StageAccount, claim_account};
     use uuid::Uuid;
@@ -1811,9 +1811,9 @@ mod tests {
     }
 
     /// Minimal play-shaped tables (just the columns the importer reads),
-    /// created in the arena test database so play-pool == arena-pool in
-    /// tests. Column types match play's real schema.
-    async fn create_play_tables(pool: &PgPool) -> cja::Result<()> {
+    /// with column types matching Play. The binary smoke test uses a
+    /// separate source database while the unit tests share one pool.
+    pub(crate) async fn create_play_tables(pool: &PgPool) -> cja::Result<()> {
         sqlx::raw_sql(
             r#"
             CREATE TABLE authentication_user (
@@ -1878,7 +1878,7 @@ mod tests {
         Ok(())
     }
 
-    async fn seed_play_data(pool: &PgPool) -> cja::Result<()> {
+    pub(crate) async fn seed_play_data(pool: &PgPool) -> cja::Result<()> {
         sqlx::raw_sql(
             r#"
             INSERT INTO authentication_user (id, email, password, is_email_verified, is_staff, is_superuser) VALUES

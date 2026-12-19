@@ -132,10 +132,15 @@ jobs:
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           free -m
           cargo test --workspace --no-run --test '*'
+          # Use the plain binary built above for the migration smoke tests.
+          export ARENA_TEST_BINARY="$PWD/target/debug/arena"
+          test -x "$ARENA_TEST_BINARY"
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres arena_play
           docker exec ${{ job.services.postgres.id }} createdb -U postgres arena_reference
           cargo test -p arena --bin arena -- --ignored --exact migration_adoption::prepare_reference
           cargo test --workspace
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
+          ARENA_TEST_PLAY_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_play
           ARENA_REFERENCE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_reference
           CARGO_INCREMENTAL: "0"

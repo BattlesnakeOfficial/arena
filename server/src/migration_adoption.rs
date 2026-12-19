@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::LazyLock,
+    time::Duration,
 };
 
 const RENAME: i64 = 20_250_413_180_000;
@@ -466,18 +467,18 @@ async fn effects(pool: &PgPool, prefix: usize) {
         .unwrap();
 }
 
-async fn cli(pool: &PgPool, action: &str, success: bool) {
+async fn database_url(pool: &PgPool) -> url::Url {
     let name: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(pool)
         .await
         .unwrap();
     let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
     url.set_path(&name);
-    let before = if action == "status" {
-        Some(snapshot(pool).await)
-    } else {
-        None
-    };
+    url
+}
+
+async fn cli(pool: &PgPool, action: &str, expected_exit: i32) -> String {
+    let url = database_url(pool).await;
     let output = Command::new("cja")
         .args([
             "migrate",
@@ -493,44 +494,108 @@ async fn cli(pool: &PgPool, action: &str, success: bool) {
         .unwrap();
     assert_eq!(
         output.status.code(),
-        Some(i32::from(!success)),
+        Some(expected_exit),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if let Some(before) = before {
-        let report = String::from_utf8(output.stdout).unwrap();
-        assert!(report.contains("schema contract: OK"), "{report}");
-        if success {
-            assert!(
-                report.contains("checksum drift: 0") && report.contains("dirty (failed) rows: 0"),
-                "{report}"
-            );
-        } else {
-            assert!(
-                report.contains("checksum drift: 1") || report.contains("dirty (failed) rows: 1"),
-                "{report}"
-            );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+async fn cli_status(pool: &PgPool, drift: usize, dirty: usize) {
+    let before = snapshot(pool).await;
+    let report = cli(pool, "status", i32::from(drift != 0 || dirty != 0)).await;
+    for expected in [
+        "schema contract: OK".to_owned(),
+        format!("checksum drift: {drift}"),
+        format!("dirty (failed) rows: {dirty}"),
+    ] {
+        assert!(
+            report.lines().any(|line| line.trim() == expected),
+            "missing {expected:?} in {report}"
+        );
+    }
+    assert_eq!(snapshot(pool).await, before);
+}
+
+// The integration-test build in rust-tests.yml produces the plain binary.
+// Clear ambient configuration so neither process can enable external services.
+async fn arena_command(pool: &PgPool) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(std::env::var_os("ARENA_TEST_BINARY").unwrap());
+    command
+        .env_clear()
+        .env("DATABASE_URL", database_url(pool).await.as_str())
+        .kill_on_drop(true);
+    command
+}
+
+async fn server_boot(pool: &PgPool) {
+    let mut command = arena_command(pool).await;
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = command
+        .env("PORT", port.to_string())
+        .env("BASE_URL", format!("http://localhost:{port}"))
+        .env("JOBS_DISABLED", "true")
+        .env("CRON_DISABLED", "true")
+        .spawn()
+        .unwrap();
+    let health = format!("http://127.0.0.1:{port}/health");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(status) = server.try_wait().unwrap() {
+                panic!("Arena exited before readiness: {status}");
+            }
+            if let Ok(response) = client.get(&health).send().await
+                && response.status() == reqwest::StatusCode::OK
+            {
+                let body: serde_json::Value = response.json().await.unwrap();
+                assert_eq!(body["database_reachable"], true);
+                assert_eq!(body["git_sha"], env!("VERGEN_GIT_SHA"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert_eq!(snapshot(pool).await, before);
+    })
+    .await
+    .expect("Arena did not become ready");
+    server.kill().await.unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum Runner {
+    Helper,
+    Cli,
+    Server,
+}
+
+impl Runner {
+    async fn migrate(self, pool: &PgPool) {
+        match self {
+            Self::Helper => boot(pool).await,
+            Self::Cli => {
+                cli(pool, "run", 0).await;
+                cli_status(pool, 0, 0).await;
+            }
+            Self::Server => server_boot(pool).await,
+        }
     }
 }
 
-async fn repeat(pool: &PgPool, use_cli: bool) {
+async fn repeat(pool: &PgPool, runner: Runner) {
     let before = snapshot(pool).await;
     let schema = catalog(pool).await;
-    if use_cli {
-        cli(pool, "run", true).await;
-        cli(pool, "status", true).await;
-    } else {
-        boot(pool).await;
-    }
+    runner.migrate(pool).await;
     assert_eq!(before, snapshot(pool).await);
     assert_eq!(schema, catalog(pool).await);
     effects(pool, 3).await;
     complete(pool).await;
 }
 
-async fn upgrade(pool: &PgPool, prefix: usize, use_cli: bool) {
+async fn upgrade(pool: &PgPool, prefix: usize, runner: Runner) {
     seed(pool).await;
     let schema = catalog(pool).await;
     let original = preserved(pool).await;
@@ -549,12 +614,10 @@ async fn upgrade(pool: &PgPool, prefix: usize, use_cli: bool) {
     }
     let before = snapshot(pool).await;
     observe(pool).await;
-    if use_cli {
-        cli(pool, "status", true).await;
-        cli(pool, "run", true).await;
-    } else {
-        boot(pool).await;
+    if matches!(runner, Runner::Cli) {
+        cli_status(pool, 0, 0).await;
     }
+    runner.migrate(pool).await;
     effects(pool, prefix).await;
     let after = snapshot(pool).await;
     for (v, row) in before {
@@ -563,7 +626,7 @@ async fn upgrade(pool: &PgPool, prefix: usize, use_cli: bool) {
     assert_eq!(preserved(pool).await, original);
     assert_eq!(catalog(pool).await, schema);
     complete(pool).await;
-    repeat(pool, use_cli).await;
+    repeat(pool, runner).await;
     assert_eq!(preserved(pool).await, original);
 }
 
@@ -572,28 +635,80 @@ async fn second_boot_is_a_no_op(pool: PgPool) {
     boot(&pool).await;
     complete(&pool).await;
     observe(&pool).await;
-    repeat(&pool, false).await;
+    repeat(&pool, Runner::Helper).await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn upgrade_from_old_style_ledger_completes_and_preserves_data(pool: PgPool) {
-    upgrade(&pool, 0, false).await;
+    upgrade(&pool, 0, Runner::Helper).await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn interrupted_after_rename_still_updates_and_recovers(pool: PgPool) {
-    upgrade(&pool, 1, false).await;
+    upgrade(&pool, 1, Runner::Helper).await;
 }
 
 #[sqlx::test(migrations = false)]
 async fn interrupted_after_cja_addsessions_still_updates_and_recovers(pool: PgPool) {
-    upgrade(&pool, 2, false).await;
+    upgrade(&pool, 2, Runner::Helper).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn server_upgrades_old_ledger_and_restarts(pool: PgPool) {
+    if isolated_ci() {
+        upgrade(&pool, 0, Runner::Server).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn import_play_bootstraps_empty_destination(pool: PgPool) {
+    if !isolated_ci() {
+        return;
+    }
+    let play_url = std::env::var("ARENA_TEST_PLAY_DATABASE_URL").unwrap();
+    let play = PgPool::connect(&play_url).await.unwrap();
+    crate::play_import::tests::create_play_tables(&play)
+        .await
+        .unwrap();
+    crate::play_import::tests::seed_play_data(&play)
+        .await
+        .unwrap();
+    play.close().await;
+
+    let empty: bool = sqlx::query_scalar(
+        "SELECT to_regclass('_sqlx_migrations') IS NULL AND to_regclass('imported_accounts') IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(empty);
+    let status = tokio::time::timeout(
+        Duration::from_secs(90),
+        arena_command(&pool)
+            .await
+            .arg("import-play")
+            .env("PLAY_DATABASE_URL", play_url)
+            .status(),
+    )
+    .await
+    .expect("arena import-play timed out")
+    .unwrap();
+    assert!(status.success(), "arena import-play exited with {status}");
+    complete(&pool).await;
+    let staged: Vec<String> = sqlx::query_scalar(
+        "SELECT a.play_user_id FROM imported_accounts a JOIN imported_snakes s
+         USING (imported_account_id) WHERE s.play_snake_id = 'snk_1'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(staged, ["usr_linked"]);
 }
 
 #[sqlx::test(migrations = false)]
 async fn cli_upgrade(pool: PgPool) {
     if isolated_ci() {
-        upgrade(&pool, 0, true).await;
+        upgrade(&pool, 0, Runner::Cli).await;
     }
 }
 
@@ -602,16 +717,16 @@ async fn cli_fresh(pool: PgPool) {
     if !isolated_ci() {
         return;
     }
-    cli(&pool, "run", true).await;
+    Runner::Cli.migrate(&pool).await;
     complete(&pool).await;
     observe(&pool).await;
-    repeat(&pool, true).await;
+    repeat(&pool, Runner::Cli).await;
     sqlx::query("UPDATE _sqlx_migrations SET success=false WHERE version=$1")
         .bind(ADD)
         .execute(&pool)
         .await
         .unwrap();
-    cli(&pool, "status", false).await;
+    cli_status(&pool, 0, 1).await;
     sqlx::query(
         "UPDATE _sqlx_migrations SET success=true, checksum=decode('deadbeef','hex')
          WHERE version=$1",
@@ -620,7 +735,7 @@ async fn cli_fresh(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    cli(&pool, "status", false).await;
+    cli_status(&pool, 1, 0).await;
 }
 
 // Invoked once before the workspace suite, on the ephemeral CI service.
