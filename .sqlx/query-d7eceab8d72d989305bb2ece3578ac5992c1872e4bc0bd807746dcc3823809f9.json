@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT EXISTS (\n            SELECT 1\n            FROM oauth_grants g\n            JOIN api_tokens t ON t.oauth_grant_id = g.id AND t.revoked_at IS NULL\n            JOIN oauth_clients c ON c.id = g.oauth_client_id\n            WHERE g.user_id = $1 AND g.revoked_at IS NULL\n        ) AS \"exists!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d7eceab8d72d989305bb2ece3578ac5992c1872e4bc0bd807746dcc3823809f9"
+}
