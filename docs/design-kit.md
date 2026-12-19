@@ -509,8 +509,12 @@ become one `#ffffff` composite, emitted only for assets that keep at least one a
 (single-colour art keeps its white details as cut-outs and renders exactly as before); an
 off-white too tinted to flatten is fatal.
 
-An accent may be absent for exactly two reasons: its isolate renders nothing (`Empty`, an
-element fully covered by later paint) or it covers under 0.5% of the box (`BelowFloor`).
+An accent may be absent for exactly two reasons. `Empty` means no drawable ink
+survived isolation: an element fully covered by later paint, dead CSS (the `weight`
+rule that is defined but never used), effective alpha below the pipeline's 128/255
+ink threshold (the `shades` lens), or off-canvas artboard copies (`nr-rocket`,
+`nr-booster` ship negative-x duplicates that never render). `BelowFloor` means it
+survives but covers under 0.5% of the box — too small to matter at avatar size.
 Everything else, including a layer that fails the oracle, fails the generator and the
 corpus test. Every drop is pinned with its reason in the test's `EXPECTED_ACCENT_DROPS`,
 checked in both directions, and the test pins the 14 assets with accent candidates
