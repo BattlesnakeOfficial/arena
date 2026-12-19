@@ -305,7 +305,18 @@ impl<'a> Avatar<'a> {
         {
             Ok(Some(bytes)) => ([(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
             Ok(None) => Status::INTERNAL_SERVER_ERROR.into_response(),
-            Err(()) => (Status::SERVICE_UNAVAILABLE, "service unavailable").into_response(),
+            // The fixed 19-byte body states its own length: the site
+            // branch's compression layer (DEV-2384) hides body size hints,
+            // so axum's automatic Content-Length insertion can't fire for
+            // responses that pass through it.
+            Err(()) => (
+                [(
+                    header::CONTENT_LENGTH,
+                    header::HeaderValue::from_static("19"),
+                )],
+                (Status::SERVICE_UNAVAILABLE, "service unavailable"),
+            )
+                .into_response(),
         }
     }
 }
