@@ -6,6 +6,8 @@ CREATE TABLE leaderboard_rotation (
     cursor_id uuid,
     visited_at timestamptz,
     pause_until timestamptz,
+    -- Admission waits for a post-commit check against the previous expiry.
+    renewal_from timestamptz,
     activated_at timestamptz,
     drained_at timestamptz
 );
