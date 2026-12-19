@@ -58,7 +58,7 @@ static FILES: LazyLock<BTreeMap<(i64, bool), PathBuf>> = LazyLock::new(|| {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
-            if name.ends_with(".sql") {
+            if path.extension().and_then(std::ffi::OsStr::to_str) == Some("sql") {
                 let version = name.split_once('_').unwrap().0.parse::<i64>().unwrap();
                 let down = name.ends_with(".down.sql");
                 assert!(

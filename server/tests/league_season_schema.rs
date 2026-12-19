@@ -16,7 +16,7 @@ async fn migrate_before(pool: &PgPool, cutoff: i64) -> Result<(), Box<dyn std::e
 
 /// First DEV-2642 PR 2 (contract) migration: drops the (league, snake)
 /// unique constraint, then the fill and sync triggers.
-const PR2_CONTRACT: i64 = 20261122120000;
+const PR2_CONTRACT: i64 = 20_261_122_120_000;
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
     let statement = match table {
@@ -41,7 +41,7 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 
 #[sqlx::test(migrations = false)]
 async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
-    migrate_before(&pool, 20261121120000).await.unwrap();
+    migrate_before(&pool, 20_261_121_120_000).await.unwrap();
     let before_columns: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns WHERE table_name IN ('leaderboard_entries', 'leaderboard_games') AND column_name = 'season_id'",
     )
@@ -86,7 +86,7 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
         "leaderboard_game_results",
     ];
     let before: Vec<i64> = futures::future::join_all(tables.iter().map(|t| count(&pool, t))).await;
-    migrate_before(&pool, 20261121120500).await.unwrap();
+    migrate_before(&pool, 20_261_121_120_500).await.unwrap();
     // Lock the newest game by UUID: with 10,001 games it lands in the second
     // and final game batch, so the entry batch and the first 10,000-game
     // batch commit before the procedure aborts on this row. That exercises

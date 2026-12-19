@@ -3981,7 +3981,7 @@ mod tests {
 
     /// The migration's filename prefix — the carry-over regression must
     /// run against the schema as it was BEFORE this migration.
-    const CLIPS_MIGRATION_CUTOFF: i64 = 20261206015710;
+    const CLIPS_MIGRATION_CUTOFF: i64 = 20_261_206_015_710;
 
     /// Run only migrations whose filename prefix sorts before `cutoff`
     /// (same shape as server/tests/league_season_schema.rs).

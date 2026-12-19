@@ -7,7 +7,7 @@ pub mod observability_declarations;
 pub mod rating_math;
 pub mod studio_worker;
 
-/// SQLx tests share the merged set. cja's macro assumes server/migrations,
+/// `SQLx` tests share the merged set. cja's macro assumes server/migrations,
 /// while Arena embeds the repository root. Boot propagates conflicts as errors.
 pub static MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
     std::sync::LazyLock::new(|| {
