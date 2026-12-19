@@ -1352,6 +1352,9 @@ pub struct LeaderboardGameHistoryEntry {
     pub placement: i32,
     /// First place shared with another snake: nobody won.
     pub is_draw: bool,
+    /// A finished game with exactly two actual participants — a duel, where
+    /// second place is a loss rather than silver.
+    pub is_duel: bool,
     pub display_score_change: f64,
     pub mu_before: f64,
     pub mu_after: f64,
@@ -1361,7 +1364,10 @@ pub struct LeaderboardGameHistoryEntry {
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Get paginated game history for a leaderboard entry
+/// Get paginated game history for a leaderboard entry. Duels — finished
+/// games with exactly two `game_battlesnakes` participants — are flagged
+/// `is_duel` so history and recent form can render Win/Loss instead of
+/// medals.
 pub async fn get_game_history_for_entry(
     pool: &PgPool,
     leaderboard_entry_id: Uuid,
@@ -1372,27 +1378,37 @@ pub async fn get_game_history_for_entry(
     let entries = sqlx::query_as!(
         LeaderboardGameHistoryEntry,
         r#"SELECT
-            lgr.leaderboard_game_id,
-            lg.game_id,
-            lgr.placement,
-            lgr.placement = 1 AND EXISTS (
+            p.leaderboard_game_id,
+            p.game_id,
+            p.placement,
+            p.placement = 1 AND EXISTS (
                 SELECT 1 FROM leaderboard_game_results tied
-                WHERE tied.leaderboard_game_id = lgr.leaderboard_game_id
+                WHERE tied.leaderboard_game_id = p.leaderboard_game_id
                   AND tied.placement = 1
-                  AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id
+                  AND tied.leaderboard_entry_id <> $1
             ) AS "is_draw!",
-            lgr.display_score_change,
-            lgr.mu_before,
-            lgr.mu_after,
-            lgr.sigma_before,
-            lgr.sigma_after,
-            lgr.food_eaten,
-            lg.created_at as game_created_at
-         FROM leaderboard_game_results lgr
-         JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
-         WHERE lgr.leaderboard_entry_id = $1
-         ORDER BY lg.created_at DESC
-         LIMIT $2 OFFSET $3"#,
+            (COALESCE((SELECT g.status = 'finished' FROM games g WHERE g.game_id = p.game_id), false)
+             AND (SELECT COUNT(*) FROM game_battlesnakes gb
+                  WHERE gb.game_id = p.game_id) = 2) AS "is_duel!",
+            p.display_score_change,
+            p.mu_before,
+            p.mu_after,
+            p.sigma_before,
+            p.sigma_after,
+            p.food_eaten,
+            p.game_created_at
+         FROM (
+             SELECT lgr.leaderboard_game_id, lg.game_id, lgr.placement,
+                    lgr.display_score_change, lgr.mu_before, lgr.mu_after,
+                    lgr.sigma_before, lgr.sigma_after, lgr.food_eaten,
+                    lg.created_at AS game_created_at
+             FROM leaderboard_game_results lgr
+             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
+             WHERE lgr.leaderboard_entry_id = $1
+             ORDER BY lg.created_at DESC
+             LIMIT $2 OFFSET $3
+         ) p
+         ORDER BY p.game_created_at DESC"#,
         leaderboard_entry_id,
         per_page,
         offset
