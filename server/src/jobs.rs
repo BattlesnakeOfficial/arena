@@ -766,8 +766,7 @@ impl Job<AppState> for PruneGameTurnsJob {
     }
 }
 
-/// Cron job to create leaderboard match games.
-/// Runs once per nominal matchmaker interval, creating one round for each active ladder.
+/// Consume queued legacy work during cutover. Remove after the retirement window.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LeaderboardMatchmakerJob;
 
@@ -775,10 +774,29 @@ pub struct LeaderboardMatchmakerJob;
 impl Job<AppState> for LeaderboardMatchmakerJob {
     const NAME: &'static str = "LeaderboardMatchmakerJob";
 
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::leaderboard_matchmaker::run_matchmaker(&app_state).await?;
+    async fn run(&self, _app_state: AppState) -> cja::Result<()> {
+        tracing::info!(
+            "Retired LeaderboardMatchmakerJob consumed without running a round (DEV-3289 cutover)"
+        );
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaderboardRoundJob {
+    pub generation: i64,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for LeaderboardRoundJob {
+    const NAME: &'static str = "LeaderboardRoundJob";
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::leaderboard_matchmaker::run_scheduled_round(&app_state, self.generation).await
+    }
+}
+
+pub async fn round_job_exists(pool: &sqlx::PgPool, generation: i64) -> cja::Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM jobs WHERE name='LeaderboardRoundJob' AND payload->>'generation'=$1)").bind(generation.to_string()).fetch_one(pool).await?)
 }
 
 /// Job to update ratings after a leaderboard game completes.
@@ -987,6 +1005,7 @@ cja::impl_job_registry!(
     TurnRetentionJob,
     PruneGameTurnsJob,
     LeaderboardMatchmakerJob,
+    LeaderboardRoundJob,
     LeaderboardRatingUpdateJob,
     RunTournamentRoundJob,
     RunMatchJob,
