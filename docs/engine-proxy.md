@@ -178,6 +178,11 @@ process_age_secs=8
   `?token=`-style query are stripped by `redact_host_or_url` before the
   line is written (snake URLs are user-supplied; pinned by
   `userinfo_credentials_in_snake_url_are_never_logged`).
+  `timeout_path_never_logs_url_credentials`, `connect_failure_path_never_logs_url_credentials`
+  and `encoded_userinfo_and_query_secrets_never_logged` check that request lines
+  and the transport DEBUG event omit userinfo and query secrets, including
+  encoded userinfo (Hyper’s connection refusal contains no URL, so `logging.rs`
+  unit tests cover URL stripping from error text).
 - `error` carries the redacted transport-failure detail on failed requests
   (empty otherwise) — failed requests stay **one-line events**: the
   standalone failure WARNs are DEBUG-level and dropped by the production
