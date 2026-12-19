@@ -395,7 +395,7 @@ pub async fn list_entry_games(
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
-    use sqlx::PgPool;
+    use sqlx::{PgPool, Row};
     use uuid::Uuid;
 
     use crate::engine::frame::generate_snake_color;
@@ -762,5 +762,114 @@ mod tests {
             assert!(live_seat["head"].is_string(), "{path}");
             assert!(live_seat["tail"].is_string(), "{path}");
         }
+    }
+
+    /// Rows the plan touches in `games` / `leaderboard_games`, summed over loops.
+    fn games_plan_work(node: &serde_json::Value) -> f64 {
+        let own = if matches!(
+            node["Relation Name"].as_str(),
+            Some("games" | "leaderboard_games")
+        ) {
+            let rows = node["Actual Rows"].as_f64().unwrap_or(0.0);
+            let removed = node["Rows Removed by Filter"].as_f64().unwrap_or(0.0);
+            let loops = node["Actual Loops"].as_f64().unwrap_or(1.0);
+            (rows + removed) * loops
+        } else {
+            0.0
+        };
+        own + node["Plans"]
+            .as_array()
+            .map_or(0.0, |kids| kids.iter().map(games_plan_work).sum())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_games_plan_work_is_bounded_by_the_seat_window(pool: PgPool) {
+        let (lb, _) = two_leaderboards(&pool).await;
+        let user = owner(&pool, "gh-planner").await;
+        let mine = snake(&pool, user, "Mine").await;
+        let rival_snake = snake(&pool, user, "Rival").await;
+        let my_entry = join(&pool, lb, mine).await;
+        let rival = join(&pool, lb, rival_snake).await;
+        let season_id: Uuid = sqlx::query_scalar(
+            "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(my_entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let mut mine_ids = Vec::new();
+        for _ in 0..300 {
+            mine_ids.push(league_game(&pool, lb, "finished", &[(my_entry, Some(1))]).await);
+        }
+        let mut rival_ids = Vec::new();
+        for _ in 0..300 {
+            rival_ids.push(league_game(&pool, lb, "finished", &[(rival, Some(1))]).await);
+        }
+        // Stagger deterministically: one shared created_at would make the
+        // incremental sort consume the whole tie group.
+        sqlx::query(
+            "UPDATE games SET created_at = now() - (100 + 10 * rn) * interval '1 second'
+             FROM (SELECT game_id, row_number() OVER (ORDER BY game_id) AS rn
+                   FROM games WHERE game_id = ANY($1)) t
+             WHERE games.game_id = t.game_id",
+        )
+        .bind(&mine_ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE games SET created_at = now() - rn * interval '1 second'
+             FROM (SELECT game_id, row_number() OVER (ORDER BY game_id) AS rn
+                   FROM games WHERE game_id = ANY($1)) t
+             WHERE games.game_id = t.game_id",
+        )
+        .bind(&rival_ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE game_battlesnakes gb SET created_at = g.created_at
+             FROM games g WHERE g.game_id = gb.game_id AND gb.game_id = ANY($1)",
+        )
+        .bind(&mine_ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE games, leaderboard_games, game_battlesnakes, leaderboard_entries")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        for setting in [
+            "SET LOCAL enable_seqscan = off",
+            "SET LOCAL enable_hashjoin = off",
+            "SET LOCAL enable_mergejoin = off",
+        ] {
+            sqlx::query(setting).execute(&mut *tx).await.unwrap();
+        }
+        let explain = format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) {}",
+            include_str!("entry_games.sql")
+        );
+        let row = sqlx::query(&explain)
+            .bind(lb)
+            .bind(season_id)
+            .bind(None::<String>)
+            .bind(mine)
+            .bind(20_i64)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let raw: String = row.try_get_unchecked(0).unwrap();
+        let plan: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        tx.rollback().await.unwrap();
+
+        let work = games_plan_work(&plan[0]["Plan"]);
+        assert!(
+            work <= 160.0,
+            "games/leaderboard_games work {work} exceeds 2 x (4 x 20); plan: {raw}"
+        );
     }
 }
