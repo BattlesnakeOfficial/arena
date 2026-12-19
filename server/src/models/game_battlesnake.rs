@@ -284,14 +284,6 @@ impl GameHistoryEntry {
     pub fn is_draw(&self) -> bool {
         self.placement == Some(1) && self.winner_name.is_none()
     }
-
-    /// A finished game with exactly two actual participants — a duel, where
-    /// second place is a loss rather than silver. The count is the game's
-    /// own `game_battlesnakes` roster (any arm), never inferred from
-    /// placement, ladder config, or the page's opponents.
-    pub fn is_duel(&self) -> bool {
-        self.status == GameStatus::Finished && self.snake_count == 2
-    }
 }
 
 /// Return one page of profile history. Direct and per-leaderboard-entry paths

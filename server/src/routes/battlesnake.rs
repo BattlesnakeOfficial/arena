@@ -1709,11 +1709,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                         td class="r num" { (entry.snake_count) }
                                         td {
                                             @if let Some(placement) = entry.placement {
-                                                (super::leaderboard::placement_badge(
-                                                    placement,
-                                                    entry.is_draw(),
-                                                    entry.is_duel(),
-                                                ))
+                                                (super::leaderboard::placement_badge(placement, entry.is_draw()))
                                             } @else if finished {
                                                 span class="badge" { "—" }
                                             } @else {
