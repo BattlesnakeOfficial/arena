@@ -15,13 +15,16 @@ struct Sample {
 }
 impl Sample {
     fn direction(&self) -> &'static str {
-        if self.residual > 1e-12 {
-            "Improver"
-        } else if self.residual < -1e-12 {
-            "Regressor"
-        } else {
-            "Neutral"
-        }
+        direction(self.residual)
+    }
+}
+pub(super) fn direction(residual: f64) -> &'static str {
+    if residual > 1e-12 {
+        "Improver"
+    } else if residual < -1e-12 {
+        "Regressor"
+    } else {
+        "Neutral"
     }
 }
 #[derive(Default)]
@@ -35,6 +38,39 @@ pub(super) struct State {
     censored: [u64; 5],
 }
 impl State {
+    pub(super) fn prior(&self) -> bool {
+        self.prior
+    }
+    /// Candidate-grid rating: initial prior before the first multiplayer game,
+    /// an error once initialized slots are missing.
+    pub(super) fn rating(&self, index: usize) -> cja::Result<Rating> {
+        if !self.prior {
+            Ok((25., 8.333))
+        } else {
+            self.ratings
+                .get(index)
+                .copied()
+                .ok_or_else(|| eyre!("uninitialized sweep rating slot {index}"))
+        }
+    }
+    /// Shared grid-arm input construction: the sweep loop and the boost
+    /// analysis build identical (μ, σ, placement, τ) rows from this method.
+    pub(super) fn grid_input(
+        &self,
+        index: usize,
+        (window, peak): (i64, f64),
+        ordinal: i64,
+        placement: i32,
+    ) -> cja::Result<Input> {
+        let (mu, sigma) = self.rating(index)?;
+        let end = match self.activated {
+            None => 0,
+            Some(start) => start
+                .checked_add(window)
+                .ok_or_else(|| eyre!("boost overflow"))?,
+        };
+        Ok((mu, sigma, placement, step(ordinal, end, peak)))
+    }
     fn close(&mut self) {
         if let Some(x) = self.current.take() {
             self.censored[if x.games == 0 {
@@ -97,7 +133,7 @@ pub(super) struct Totals {
     snakes: BTreeSet<Uuid>,
     versions: BTreeSet<Uuid>,
 }
-fn residual(frozen: Rating, i: usize, b: &[Input]) -> f64 {
+pub(super) fn residual(frozen: Rating, i: usize, b: &[Input]) -> f64 {
     let rating = |(rating, s)| WengLinRating {
         rating,
         uncertainty: inflate(s, PUBLIC_DYNAMICS_FACTOR),
@@ -173,19 +209,16 @@ impl Totals {
                 1 => b,
                 _ => {
                     inputs.clear();
-                    let (window, peak) = self.grid[k - 2];
                     for r in rows {
                         let e = s.entries.get(&r.leaderboard_entry_id).ok_or_else(|| {
                             eyre!("unknown sweep entry {}", r.leaderboard_entry_id)
                         })?;
-                        let (m, sigma) = e.sweep.ratings[k - 2];
-                        let end = match e.sweep.activated {
-                            None => 0,
-                            Some(start) => start
-                                .checked_add(window)
-                                .ok_or_else(|| eyre!("boost overflow"))?,
-                        };
-                        inputs.push((m, sigma, r.placement, step(e.ordinal, end, peak)));
+                        inputs.push(e.sweep.grid_input(
+                            k - 2,
+                            self.grid[k - 2],
+                            e.ordinal,
+                            r.placement,
+                        )?);
                     }
                     &inputs
                 }
@@ -343,6 +376,14 @@ impl Totals {
             }
         }
         assert!(self.supported().is_none());
+    }
+    /// Independent checkpoint values for a single-change replay. Sweep groups
+    /// store A and B before the grid slots.
+    pub(super) fn boost_checkpoint(&self, label: &'static str, games: usize) -> [(Mean, f64); 2] {
+        let group = &self.groups[&(label, games)];
+        assert_eq!(group.samples, 1);
+        let candidate = self.grid.iter().position(|&p| p == (25, 0.03)).unwrap();
+        [1, candidate + 2].map(|i| (group.arms[i].loss, group.arms[i].score))
     }
 }
 #[cfg(test)]
