@@ -2155,30 +2155,48 @@ mod owner_name_route_tests {
         entry_id
     }
 
-    /// Records one finished two-snake leaderboard game for both entries.
-    async fn finished_duel(
+    /// Records one finished leaderboard game with the given
+    /// `(entry, placement, rating delta)` rows — two rows make a duel, three
+    /// or more a multiplayer game. The game and its `leaderboard_games` row
+    /// are stamped `age_minutes` old so history and recent-form order are
+    /// deterministic.
+    async fn finished_game(
         pool: &PgPool,
         leaderboard_id: Uuid,
-        results: [(Uuid, i32, f64); 2],
+        results: &[(Uuid, i32, f64)],
+        age_minutes: i64,
     ) -> Uuid {
-        let game = crate::models::game::create_game(
-            pool,
-            crate::models::game::CreateGame {
-                board_size: crate::models::game::GameBoardSize::Medium,
-                game_type: crate::models::game::GameType::Standard,
-            },
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status, created_at)
+             VALUES ('11x11', 'Standard', 'finished', now() - $1 * interval '1 minute')
+             RETURNING game_id",
         )
+        .bind(age_minutes)
+        .fetch_one(pool)
         .await
         .unwrap();
-        let lb_game = leaderboard::create_leaderboard_game(pool, leaderboard_id, game.game_id)
-            .await
-            .unwrap();
-        for (entry_id, placement, display_score_change) in results {
+        let lb_game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+             SELECT $1, $2,
+                    (SELECT season_id FROM leaderboard_seasons s
+                     WHERE s.leaderboard_id = $1
+                       AND s.starts_at <= clock_timestamp()
+                       AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)),
+                    now() - $3 * interval '1 minute'
+             RETURNING leaderboard_game_id",
+        )
+        .bind(leaderboard_id)
+        .bind(game_id)
+        .bind(age_minutes)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for &(entry_id, placement, display_score_change) in results {
             sqlx::query(
                 "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id, placement)
                  VALUES ($1, $2, $3)",
             )
-            .bind(game.game_id)
+            .bind(game_id)
             .bind(entry_id)
             .bind(placement)
             .execute(pool)
@@ -2190,7 +2208,7 @@ mod owner_name_route_tests {
                     public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
-                    leaderboard_game_id: lb_game.leaderboard_game_id,
+                    leaderboard_game_id: lb_game_id,
                     leaderboard_entry_id: entry_id,
                     placement,
                     mu_before: 50.0,
@@ -2203,11 +2221,12 @@ mod owner_name_route_tests {
             .await
             .unwrap();
         }
-        game.game_id
+        game_id
     }
 
-    /// A veteran's history shows real numbers for tiny rating changes, and a
-    /// shared first place reads as a draw while an outright win keeps the medal.
+    /// A veteran's history shows real numbers for tiny rating changes, a
+    /// shared first place reads as a draw, and a duel win reads as Win
+    /// rather than a medal.
     #[sqlx::test(migrations = "../migrations")]
     async fn entry_history_shows_small_deltas_and_draws(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
@@ -2220,10 +2239,11 @@ mod owner_name_route_tests {
         let veteran = entry(&pool, leaderboard_id, user, "Veteran", 3000, 0).await;
         let rival = entry(&pool, leaderboard_id, user, "Rival", 3000, 0).await;
 
-        let draw_game = finished_duel(
+        let draw_game = finished_game(
             &pool,
             leaderboard_id,
-            [(veteran, 1, -0.013), (rival, 1, 0.013)],
+            &[(veteran, 1, -0.013), (rival, 1, 0.013)],
+            2,
         )
         .await;
         let path = format!("/leaderboards/{leaderboard_id}/entries/{veteran}");
@@ -2233,7 +2253,7 @@ mod owner_name_route_tests {
         assert!(body.contains("🤝 Draw"), "shared first place is a draw");
         assert!(!body.contains("🥇 1st"), "a draw never gets the medal");
         assert!(
-            body.contains("<span>🤝</span>"),
+            body.contains(r#"aria-label="Draw">🤝</span>"#),
             "recent form shows the draw"
         );
         assert!(
@@ -2263,11 +2283,6 @@ mod owner_name_route_tests {
         assert!(body.contains("🤝 Draw"), "profile history shows the draw");
         assert!(!body.contains("🥇 1st"), "profile history has no medal");
 
-        sqlx::query("UPDATE games SET status = 'finished' WHERE game_id = $1")
-            .bind(draw_game)
-            .execute(&pool)
-            .await
-            .unwrap();
         let (status, body) = get(&pool, &format!("/games/{draw_game}")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -2277,19 +2292,211 @@ mod owner_name_route_tests {
         assert!(!body.contains("1st Place"), "game page has no first place");
         assert!(!body.contains("scard p1"), "game page highlights no winner");
 
-        finished_duel(
+        finished_game(
             &pool,
             leaderboard_id,
-            [(veteran, 1, 0.033), (rival, 2, -0.033)],
+            &[(veteran, 1, 0.033), (rival, 2, -0.033)],
+            1,
         )
         .await;
 
         let (_, body) = get(&pool, &path).await;
-        assert!(body.contains("🥇 1st"), "an outright win keeps the medal");
+        assert!(
+            body.contains(r#"<span class="badge ok">Win</span>"#),
+            "a duel win reads as Win, not a medal"
+        );
+        assert!(!body.contains("🥇 1st"), "no medal for the duel win");
+        assert!(!body.contains("🥈 2nd"), "no silver for the duel loss");
         assert!(body.contains(r#"<span class="rating-positive">+0.03</span>"#));
 
         let (_, body) = get(&pool, &format!("/leaderboards/{leaderboard_id}")).await;
         assert!(body.contains(r#"<span class="place p1">1st</span>"#));
+    }
+
+    /// Duel history reads as win/lose: sole first place in a finished
+    /// two-participant game is a Win, second is a Loss, a shared first keeps
+    /// Draw, and multiplayer placements keep their medals.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn entry_history_marks_duels_as_win_loss_and_draw(pool: PgPool) {
+        let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
+            .await
+            .unwrap()
+            .first()
+            .expect("migrations seed an active leaderboard")
+            .leaderboard_id;
+        let user = owner(&pool, "gh-duel-badges", None).await;
+        let ace = entry(&pool, leaderboard_id, user, "Ace", 4, 0).await;
+        let rival = entry(&pool, leaderboard_id, user, "Rival", 4, 0).await;
+        let third = entry(&pool, leaderboard_id, user, "Third", 1, 0).await;
+
+        // Newest first: duel win, duel loss, duel draw, 3-player silver.
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.02), (rival, 2, -0.02)],
+            3,
+        )
+        .await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.02), (ace, 2, -0.02)],
+            2,
+        )
+        .await;
+        finished_game(&pool, leaderboard_id, &[(ace, 1, 0.0), (rival, 1, 0.0)], 1).await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.0), (ace, 2, -0.01), (third, 3, -0.01)],
+            0,
+        )
+        .await;
+
+        let (status, body) = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{ace}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let tbody = body
+            .split("Game History")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        assert!(
+            tbody.contains(r#"<span class="badge ok">Win</span>"#),
+            "{tbody}"
+        );
+        assert!(
+            tbody.contains(r#"<span class="badge">Loss</span>"#),
+            "{tbody}"
+        );
+        assert!(tbody.contains("🤝 Draw"), "{tbody}");
+        assert!(
+            tbody.contains("🥈 2nd"),
+            "multiplayer silver keeps its medal"
+        );
+        assert!(!tbody.contains("🥇 1st"), "ace never got gold: {tbody}");
+
+        let (status, body) = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{rival}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let tbody = body
+            .split("Game History")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        assert!(
+            tbody.contains(r#"<span class="badge">Loss</span>"#),
+            "{tbody}"
+        );
+        assert!(tbody.contains("🤝 Draw"), "{tbody}");
+        assert!(tbody.contains("🥇 1st"), "multiplayer gold keeps its medal");
+        assert!(!tbody.contains("🥈 2nd"), "rival never got silver: {tbody}");
+    }
+
+    /// Recent form always shows the five newest outcomes regardless of the
+    /// history page being viewed — W/L/🤝 for duels and draws, medals for
+    /// multiplayer placements.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn recent_form_shows_five_newest_outcomes_on_later_page(pool: PgPool) {
+        let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
+            .await
+            .unwrap()
+            .first()
+            .expect("migrations seed an active leaderboard")
+            .leaderboard_id;
+        let user = owner(&pool, "gh-form-row", None).await;
+        let ace = entry(&pool, leaderboard_id, user, "Ace", 26, 0).await;
+        let rival = entry(&pool, leaderboard_id, user, "Rival", 26, 0).await;
+        let third = entry(&pool, leaderboard_id, user, "Third", 1, 0).await;
+
+        // Newest first: duel win, duel loss, duel draw, 3-player gold, 3-player
+        // silver, then 21 filler duel wins to push page 2 of the history.
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.01), (rival, 2, -0.01)],
+            0,
+        )
+        .await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.01), (ace, 2, -0.01)],
+            1,
+        )
+        .await;
+        finished_game(&pool, leaderboard_id, &[(ace, 1, 0.0), (rival, 1, 0.0)], 2).await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.01), (rival, 2, -0.01), (third, 3, 0.0)],
+            3,
+        )
+        .await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.0), (ace, 2, -0.01), (third, 3, -0.01)],
+            4,
+        )
+        .await;
+        for age in 5i64..=25 {
+            finished_game(
+                &pool,
+                leaderboard_id,
+                &[(ace, 1, 0.01), (rival, 2, -0.01)],
+                age,
+            )
+            .await;
+        }
+
+        let (status, body) = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{ace}?page=1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Page 2 of 2"), "{body}");
+        let formrow = body
+            .split(r#"class="formrow""#)
+            .nth(1)
+            .unwrap()
+            .split("</div>")
+            .next()
+            .unwrap();
+        assert_eq!(formrow.matches("<span").count(), 5, "{formrow}");
+        let expected = concat!(
+            r#"<span role="img" title="Win" aria-label="Win">W</span>"#,
+            r#"<span role="img" title="Loss" aria-label="Loss">L</span>"#,
+            r#"<span role="img" title="Draw" aria-label="Draw">🤝</span>"#,
+            "<span>🥇</span>",
+            "<span>🥈</span>",
+        );
+        assert!(formrow.contains(expected), "{formrow}");
+        let tbody = body
+            .split("Game History")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        // Page 2's rows are all filler duel wins, so the formrow above is not
+        // simply mirroring the table.
+        assert_eq!(
+            tbody.matches(r#"class="badge ok">Win"#).count(),
+            6,
+            "{tbody}"
+        );
     }
 
     /// Leaderboard surfaces show the owner's display name as link text while

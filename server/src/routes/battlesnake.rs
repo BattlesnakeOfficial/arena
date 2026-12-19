@@ -3695,6 +3695,213 @@ mod profile_page_tests {
         assert!(html.contains("1 of 3 moves timed out"));
         assert!(html.contains("p95 Latency"));
     }
+
+    /// One game in the given status with direct `(snake, placement)`
+    /// participants; `None` placement keeps the row unplaced (live games).
+    /// Stamped `age_minutes` old so history order is deterministic.
+    async fn game_with_snakes(
+        db: &PgPool,
+        status: &str,
+        age_minutes: i64,
+        participants: &[(Uuid, Option<i32>)],
+    ) -> Uuid {
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status, created_at)
+             VALUES ('11x11', 'Standard', $1, now() - $2 * interval '1 minute')
+             RETURNING game_id",
+        )
+        .bind(status)
+        .bind(age_minutes)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        for &(snake_id, placement) in participants {
+            sqlx::query(
+                "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement, created_at)
+                 SELECT $1, $2, $3, created_at FROM games WHERE game_id = $1",
+            )
+            .bind(game_id)
+            .bind(snake_id)
+            .bind(placement)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+        game_id
+    }
+
+    /// A finished ladder duel — two entry-linked `game_battlesnakes` rows,
+    /// no direct snake links — that the fixture's snake loses, aged for
+    /// deterministic history order. Pins the entry-linked participant arm.
+    async fn ladder_duel(fx: &Fixture, rival: Uuid) -> Uuid {
+        let snake_entry: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+             SELECT leaderboard_id,
+                    (SELECT season_id FROM leaderboard_seasons s
+                     WHERE s.leaderboard_id = leaderboards.leaderboard_id
+                       AND s.starts_at <= clock_timestamp()
+                       AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)),
+                    $1
+             FROM leaderboards ORDER BY created_at LIMIT 1
+             RETURNING leaderboard_entry_id",
+        )
+        .bind(fx.snake_id)
+        .fetch_one(&fx.db)
+        .await
+        .unwrap();
+        let rival_entry: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+             SELECT leaderboard_id,
+                    (SELECT season_id FROM leaderboard_seasons s
+                     WHERE s.leaderboard_id = leaderboards.leaderboard_id
+                       AND s.starts_at <= clock_timestamp()
+                       AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)),
+                    $1
+             FROM leaderboards ORDER BY created_at LIMIT 1
+             RETURNING leaderboard_entry_id",
+        )
+        .bind(rival)
+        .fetch_one(&fx.db)
+        .await
+        .unwrap();
+        crate::routes::test_support::register_snake_entries(&fx.db, fx.snake_id).await;
+        crate::routes::test_support::register_snake_entries(&fx.db, rival).await;
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status, created_at)
+             VALUES ('11x11', 'Standard', 'finished', now() - 6 * interval '1 minute')
+             RETURNING game_id",
+        )
+        .fetch_one(&fx.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id, placement, created_at)
+             SELECT $1, $2, 2, created_at FROM games WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .bind(snake_entry)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id, placement, created_at)
+             SELECT $1, $2, 1, created_at FROM games WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .bind(rival_entry)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        game_id
+    }
+
+    /// Duel history on the snake profile reads as win/lose — Win for sole
+    /// first, Loss for second, Draw for a shared first — while solo,
+    /// multiplayer, failed and live games keep their existing badges, and
+    /// the ladder arm classifies duels by participant count too.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_marks_duels_as_win_loss_and_draw(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let owner_id = session_user_id(&fx.db, fx.owner_session).await;
+        let rival: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, visibility)
+             VALUES ($1, 'Duel Rival', 'https://rival.example.com/api', 'public')
+             RETURNING battlesnake_id",
+        )
+        .bind(owner_id)
+        .fetch_one(&fx.db)
+        .await
+        .unwrap();
+        let third: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, visibility)
+             VALUES ($1, 'Duel Third', 'https://third.example.com/api', 'public')
+             RETURNING battlesnake_id",
+        )
+        .bind(owner_id)
+        .fetch_one(&fx.db)
+        .await
+        .unwrap();
+
+        let ladder_loss = ladder_duel(&fx, rival).await;
+        let win = game_with_snakes(
+            &fx.db,
+            "finished",
+            5,
+            &[(fx.snake_id, Some(1)), (rival, Some(2))],
+        )
+        .await;
+        let draw = game_with_snakes(
+            &fx.db,
+            "finished",
+            4,
+            &[(fx.snake_id, Some(1)), (rival, Some(1))],
+        )
+        .await;
+        let silver = game_with_snakes(
+            &fx.db,
+            "finished",
+            3,
+            &[(rival, Some(1)), (fx.snake_id, Some(2)), (third, Some(3))],
+        )
+        .await;
+        let solo = game_with_snakes(&fx.db, "finished", 2, &[(fx.snake_id, Some(1))]).await;
+        let failed = game_with_snakes(
+            &fx.db,
+            "failed",
+            1,
+            &[(fx.snake_id, Some(1)), (rival, Some(2))],
+        )
+        .await;
+        let live =
+            game_with_snakes(&fx.db, "running", 0, &[(fx.snake_id, None), (rival, None)]).await;
+
+        let (status, body) = fx.get_page(None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = body
+            .split("Game History")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        let row = |gid: Uuid| {
+            history
+                .split("<tr>")
+                .find(|c| c.contains(&format!("/games/{gid}")))
+                .unwrap_or_else(|| panic!("row for {gid}"))
+                .to_string()
+        };
+        assert_row(
+            &row(win),
+            &[r#"<span class="badge ok">Win</span>"#],
+            &["🥇"],
+        );
+        assert_row(
+            &row(ladder_loss),
+            &[r#"<span class="badge">Loss</span>"#],
+            &["🥈"],
+        );
+        assert_row(&row(draw), &["🤝 Draw"], &["🥇"]);
+        assert_row(&row(silver), &["🥈 2nd"], &["Loss"]);
+        assert_row(&row(solo), &["🥇 1st"], &["Win"]);
+        assert_row(&row(failed), &["🥇 1st"], &["Win"]);
+        assert_row(
+            &row(live),
+            &[r#"<span class="badge warn">Live</span>"#],
+            &["Win", "Loss"],
+        );
+    }
+
+    /// Asserts a history row contains each `must` string and no `must_not`
+    /// string, failing with the row for diagnosis.
+    fn assert_row(row: &str, must: &[&str], must_not: &[&str]) {
+        for text in must {
+            assert!(row.contains(text), "expected {text} in {row}");
+        }
+        for text in must_not {
+            assert!(!row.contains(text), "unexpected {text} in {row}");
+        }
+    }
 }
 
 #[cfg(test)]
