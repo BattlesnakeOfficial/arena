@@ -3543,3 +3543,149 @@ fn video_render_job_types_share_one_budget() {
         "the shared key IS video-render, not a same-limit look-alike"
     );
 }
+
+/// The captured record for `job_id`'s outcome event with `message`,
+/// selected by EXACT target, message, and `job_id` field equality — the
+/// same keys Blink's job queries filter on (`splitByChar('@',
+/// instrumentation_scope)[1] = 'cja::jobs::worker'`, `body = 'Job Ran' |
+/// 'Job Errored'`, `attributes['job_id']` for failure grouping). A move
+/// of the events to a child module, a renamed message, or a renamed id
+/// field makes this return None and redden the caller. Returns None
+/// until the event is observed.
+fn worker_outcome_record(
+    capture: &crate::test_capture::Capture,
+    job_id: &Uuid,
+    message: &str,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    capture.worker_outcome_lines().into_iter().find(|fields| {
+        fields.get("target").map(String::as_str) == Some("cja::jobs::worker")
+            && fields.get("message").map(String::as_str) == Some(message)
+            && fields.get("job_id").map(String::as_str) == Some(&job_id.to_string())
+    })
+}
+
+/// DEV-3255: the two game-critical job types must stay in the production
+/// registry — the boot manifest, cron dispatch, and Blink's job
+/// classification all key off registry membership.
+#[test]
+fn critical_game_jobs_remain_registered() {
+    let names = <Jobs as cja::jobs::registry::JobRegistry<AppState>>::job_names();
+    assert!(
+        names.contains(&"RunMatchJob"),
+        "RunMatchJob must remain in the production job registry"
+    );
+    assert!(
+        names.contains(&"GameRunnerJob"),
+        "GameRunnerJob must remain in the production job registry"
+    );
+}
+
+/// DEV-3255 (cja #116): the worker's outcome log events carry the claimed
+/// job's identity (`job.name`, `job.context`), so Blink can classify job
+/// outcomes from log records without a per-run job_id lookup. One
+/// real-registry worker observes both outcomes: a `NoopJob` (success ->
+/// "Job Ran") and a `GameRunnerJob` for a nonexistent game (fast
+/// "Game not found" failure -> "Job Errored"). The global `Capture`
+/// subscriber records the events in its exact-target
+/// `worker_outcome_lines` buffer — the target must equal
+/// `cja::jobs::worker` exactly, because Blink's HogQL filters the scope
+/// by equality, so a move to a child module must redden this test rather
+/// than silently pass. Each record is selected by exact target, message,
+/// and its unique context-keyed job UUID (recovered from this test's
+/// private database before the worker spawns), so sibling tests' worker
+/// traffic cannot collide.
+#[sqlx::test(migrations = "../migrations")]
+async fn worker_outcome_logs_carry_job_identity(pool: PgPool) -> cja::Result<()> {
+    let capture = crate::test_capture::Capture::shared();
+    let state = AppState::test_from_pool(pool.clone()); // keep `&pool` usable below
+    let shutdown = CancellationToken::new();
+
+    // enqueue returns Result<(), _> — it does not hand back the job id.
+    // Recover the ids by their unique contexts BEFORE the worker spawns
+    // (each #[sqlx::test] database is private to this test, so these two
+    // rows are the only ones there). Function-form sqlx only: no macros,
+    // zero .sqlx churn.
+    crate::jobs::NoopJob
+        .enqueue(state.clone(), "identity-probe-noop".to_owned(), None)
+        .await?;
+    crate::jobs::GameRunnerJob {
+        game_id: Uuid::new_v4(),
+    }
+    .enqueue(state.clone(), "identity-probe-runner".to_owned(), None)
+    .await?;
+    let noop_id: Uuid = sqlx::query_scalar("SELECT job_id FROM jobs WHERE context = $1")
+        .bind("identity-probe-noop")
+        .fetch_one(&pool)
+        .await?;
+    let runner_id: Uuid = sqlx::query_scalar("SELECT job_id FROM jobs WHERE context = $1")
+        .bind("identity-probe-runner")
+        .fetch_one(&pool)
+        .await?;
+
+    let worker = job_worker(
+        state.clone(),
+        Jobs,
+        Duration::from_millis(10),
+        DEFAULT_MAX_RETRIES,
+        shutdown.clone(),
+        AppConfig::test_default().job.worker_config(
+            Duration::from_secs(DEFAULT_JOB_SHUTDOWN_DRAIN_SECS),
+            state.idle_poll_gate.clone(),
+        ),
+    );
+    let observe = async {
+        let _cancel = shutdown.drop_guard();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if worker_outcome_record(capture, &noop_id, "Job Ran").is_some()
+                    && worker_outcome_record(capture, &runner_id, "Job Errored").is_some()
+                {
+                    return Ok::<(), cja::color_eyre::Report>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    };
+    let (worker_result, observed) = tokio::join!(worker, observe);
+    worker_result?;
+    observed?;
+
+    let ran = worker_outcome_record(capture, &noop_id, "Job Ran")
+        .expect("Job Ran record (exact target cja::jobs::worker) for the NoopJob id");
+    assert_eq!(
+        ran.get("target").map(String::as_str),
+        Some("cja::jobs::worker")
+    );
+    assert_eq!(ran.get("job.name").map(String::as_str), Some("NoopJob"));
+    assert_eq!(
+        ran.get("job.context").map(String::as_str),
+        Some("identity-probe-noop")
+    );
+
+    let errored = worker_outcome_record(capture, &runner_id, "Job Errored")
+        .expect("Job Errored record (exact target cja::jobs::worker) for the GameRunnerJob id");
+    assert_eq!(
+        errored.get("target").map(String::as_str),
+        Some("cja::jobs::worker")
+    );
+    assert_eq!(
+        errored.get("job.name").map(String::as_str),
+        Some("GameRunnerJob")
+    );
+    assert_eq!(
+        errored.get("job.context").map(String::as_str),
+        Some("identity-probe-runner")
+    );
+    // Blink's failure grouping reads error_count from the Job Errored
+    // event — the selected record must carry it as a value that parses
+    // as an integer.
+    let error_count = errored
+        .get("error_count")
+        .expect("Job Errored record carries error_count");
+    assert!(
+        error_count.parse::<i64>().is_ok(),
+        "Job Errored record's error_count must parse as an integer (Blink failure grouping), got: {error_count:?}"
+    );
+    Ok(())
+}
