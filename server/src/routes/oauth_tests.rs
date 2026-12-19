@@ -2367,6 +2367,10 @@ async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
+const NO_AUTHORIZED_APPS: &str = "You haven't authorized any applications.";
+static GRANT_REVOKE_FORM: Lazy<Regex> =
+    lazy_regex!(r#"<form\b[^>]*\saction="/settings/authorized-apps/[^"/]+/revoke""#);
+
 #[sqlx::test(migrations = "../migrations")]
 async fn authorized_apps_page_renders(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
@@ -2375,6 +2379,8 @@ async fn authorized_apps_page_renders(pool: PgPool) {
 
     let (status, _location, body, headers) = fx.get_authorize("/settings/authorized-apps").await;
     assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains(NO_AUTHORIZED_APPS));
+    assert!(GRANT_REVOKE_FORM.is_match(&body));
     assert!(body.contains("Test Client"), "{body}");
     assert!(body.contains("oauth-a"), "{body}");
     assert!(
@@ -4275,6 +4281,10 @@ async fn revoke_grant_via_route(fx: &Fixture, grant: Uuid) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/settings/authorized-apps"
+    );
 }
 
 #[sqlx::test(migrations = "../migrations")]
@@ -4296,7 +4306,8 @@ async fn profile_authorized_apps_button_hidden_without_grants(pool: PgPool) {
     // The page itself stays reachable and shows the empty state.
     let (status, _location, body, _headers) = fx.get_authorize("/settings/authorized-apps").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("You haven't authorized any applications."));
+    assert!(body.contains(NO_AUTHORIZED_APPS));
+    assert!(!GRANT_REVOKE_FORM.is_match(&body));
 }
 
 #[sqlx::test(migrations = "../migrations")]
