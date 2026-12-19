@@ -64,6 +64,7 @@ impl Rotation {
         let interval = MATCHMAKER_INTERVAL_SECS as i64 * 1000;
         let n = active.len() as i64;
         let step = (interval / n - 8000.min(interval / (4 * n))).max(1);
+        let step = step.min(0_i64);
         if self
             .visited_at
             .is_some_and(|t| now - t < TimeDelta::milliseconds(step))
