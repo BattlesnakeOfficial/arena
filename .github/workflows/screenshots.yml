@@ -10,7 +10,8 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ubicloud-standard-8
+    if: github.ref == 'refs/heads/dev-3269-pedantic-probe'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,11 +20,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --locked --workspace --all-targets --message-format=json -- -W clippy::pedantic > diagnostics.json
+      - run: |
+          set -euo pipefail
+          git rev-parse HEAD > revision.txt
+          test "$(cat revision.txt)" = "$REVISION"
+          rustc -Vv > toolchain.txt
+          cargo clippy --locked --workspace --all-targets --message-format=json -- -W clippy::pedantic > diagnostics.json
+          jq -se 'any(.[]; .reason == "build-finished" and .success)' diagnostics.json
         env:
           SQLX_OFFLINE: 'true'
+          REVISION: ${{ inputs.revision }}
       - uses: actions/upload-artifact@v4
         with:
           name: pedantic
-          path: diagnostics.json
+          path: |
+            diagnostics.json
+            revision.txt
+            toolchain.txt
           if-no-files-found: error
