@@ -307,6 +307,7 @@ async fn timeout_header_absent_defaults_to_1000ms() {
 /// Serves `expected_path` with `PATH-OK` and everything else with `FALLBACK`
 /// so tests can assert the forwarded path actually landed.
 struct RecordingSnake {
+    captured_uri: Arc<Mutex<Option<String>>>,
     addr: SocketAddr,
     captured: Arc<Mutex<Option<reqwest::header::HeaderMap>>>,
 }
@@ -322,13 +323,17 @@ impl RecordingSnake {
         expected_path: &'static str,
     ) -> Self {
         let captured: Arc<Mutex<Option<reqwest::header::HeaderMap>>> = Arc::new(Mutex::new(None));
+        let captured_uri = Arc::new(Mutex::new(None));
+        let captured_uri_req = captured_uri.clone();
         let captured_req = captured.clone();
         let app = axum::Router::new()
             .route(
                 expected_path,
                 axum::routing::any(move |req: axum::extract::Request| {
+                    let captured_uri_req = captured_uri_req.clone();
                     let captured_req = captured_req.clone();
                     async move {
+                        *captured_uri_req.lock().unwrap() = Some(req.uri().to_string());
                         *captured_req.lock().unwrap() = Some(req.headers().clone());
                         (status, body)
                     }
@@ -340,7 +345,15 @@ impl RecordingSnake {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        Self { addr, captured }
+        Self {
+            addr,
+            captured,
+            captured_uri,
+        }
+    }
+
+    fn last_uri(&self) -> Option<String> {
+        self.captured_uri.lock().unwrap().clone()
     }
 
     fn last_headers(&self) -> reqwest::header::HeaderMap {
@@ -1286,4 +1299,137 @@ async fn userinfo_credentials_in_snake_url_are_never_logged() {
         all.iter().all(|l| !l.contains(secret)),
         "userinfo password leaked into an engine_proxy log line"
     );
+}
+
+/// Only fresh events can prove delivery, since earlier tests may have used the same port.
+async fn assert_no_credentials_leaked(
+    port_key: &str,
+    expected_outcome: &str,
+    pre_len: usize,
+    needles: &[&str],
+) -> Vec<String> {
+    let outcome = format!("outcome={expected_outcome} ");
+    let host = format!("host=127.0.0.1:{port_key} ");
+    wait_for_line(port_key, &outcome, Duration::from_secs(3))
+        .await
+        .expect("expected proxy outcome");
+    let all = CAPTURE.lock().unwrap().clone();
+    let fresh: Vec<_> = all[pre_len..]
+        .iter()
+        .filter(|line| line.contains(&host))
+        .cloned()
+        .collect();
+    assert!(
+        fresh.iter().any(|line| line.contains(&outcome)),
+        "no fresh {outcome} for {host}"
+    );
+    for needle in needles {
+        assert!(
+            all.iter().all(|line| !line.contains(needle)),
+            "{needle} leaked into proxy logs"
+        );
+    }
+    fresh
+}
+
+#[tokio::test]
+async fn timeout_path_never_logs_url_credentials() {
+    let mut stall = StallSnake::accept_and_go_quiet().await;
+    let proxy = ProxyUnderTest::start().await;
+    let secrets = ["pinTOuser8301", "pinTOpass8302", "pinTOquery8303"];
+    let [user, pass, query] = secrets;
+    let target = format!("http://{user}:{pass}@{}/move?token={query}", stall.addr);
+    let pre_len = CAPTURE.lock().unwrap().len();
+    let res = proxied_request(&proxy, &target, "300")
+        .send()
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), stall.accepted.recv())
+        .await
+        .expect("accept signal within 10s")
+        .expect("snake accepted connection");
+    assert_eq!(res.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        res.headers()["x-battlesnake-server-error"],
+        "1:A response was not received before the timeout"
+    );
+    assert_no_credentials_leaked(
+        &stall.addr.port().to_string(),
+        "timeout:headers",
+        pre_len,
+        &secrets,
+    )
+    .await;
+}
+
+/// Hyper's refused connection has no URL in its detail. The unit tests for
+/// `redact_error_string` cover URL-bearing input separately.
+#[tokio::test]
+async fn connect_failure_path_never_logs_url_credentials() {
+    let proxy = ProxyUnderTest::start().await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let secrets = ["pinCFuser8304", "pinCFpass8305", "pinCFquery8306"];
+    let [user, pass, query] = secrets;
+    let target = format!("http://{user}:{pass}@127.0.0.1:{port}/move?token={query}");
+    let pre_len = CAPTURE.lock().unwrap().len();
+    let res = proxied_request(&proxy, &target, "500")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        res.headers()["x-battlesnake-server-error"],
+        "3:Failed to connect to Battlesnake host"
+    );
+    let fresh =
+        assert_no_credentials_leaked(&port.to_string(), "transport:connect", pre_len, &secrets)
+            .await;
+    let request = fresh
+        .iter()
+        .find(|line| line.contains("outcome=transport:connect "))
+        .unwrap();
+    let debug = fresh
+        .iter()
+        .find(|line| line.contains("snake transport failure"))
+        .expect("missing DEBUG diagnostic");
+    assert!(debug.contains("kind="));
+    for line in [request, debug] {
+        assert!(
+            line.contains("error=") && !line.contains("error= "),
+            "missing transport detail: {line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn encoded_userinfo_and_query_secrets_never_logged() {
+    let proxy = ProxyUnderTest::start().await;
+    let snake = RecordingSnake::start(reqwest::StatusCode::OK, "pin-enc-body").await;
+    let target = format!(
+        "http://pinEnc%3Auser9451:pinEnc%40Pw9452@{}/move?token=pinEncQ9453",
+        snake.addr
+    );
+    let pre_len = CAPTURE.lock().unwrap().len();
+    let res = proxied_request(&proxy, &target, "1000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(res.text().await.unwrap(), "pin-enc-body");
+    assert_eq!(snake.last_uri().as_deref(), Some("/move?token=pinEncQ9453"));
+    assert_no_credentials_leaked(
+        &snake.addr.port().to_string(),
+        "success",
+        pre_len,
+        &[
+            "pinEnc%3Auser9451",
+            "pinEnc:user9451",
+            "pinEnc%40Pw9452",
+            "pinEnc@Pw9452",
+            "pinEncQ9453",
+        ],
+    )
+    .await;
 }
