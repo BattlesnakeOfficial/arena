@@ -166,3 +166,6 @@ csv = "1"
 webauthn-rs = { version = "=0.5.5", features = ["danger-allow-state-serialisation", "conditional-ui"] }
 # DEV-2851: software authenticator for passkey registration/login tests.
 webauthn-authenticator-rs = { version = "=0.5.5", features = ["softpasskey"] }
+# DEV-2384: response-compression tests decode gzip bodies from the real router
+# (already transitive via google-cloud-storage; no new crate in the graph).
+flate2 = "1"

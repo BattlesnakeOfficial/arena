@@ -50,6 +50,8 @@ mod challenge_leak_tests;
 pub mod challenges;
 pub mod claim;
 pub mod clear_share;
+#[cfg(test)]
+mod compression_tests;
 pub mod customizations;
 pub mod discord_auth;
 #[cfg(test)]

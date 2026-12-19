@@ -197,6 +197,7 @@ dependencies = [
  "engine-core",
  "engine-proxy",
  "eyes-subscriber",
+ "flate2",
  "futures",
  "gif",
  "google-cloud-storage",
