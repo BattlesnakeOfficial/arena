@@ -657,13 +657,6 @@ pub async fn create_battlesnake(
     CurrentUserWithSession { user, session }: CurrentUserWithSession,
     RawForm(form_bytes): RawForm,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
-    tracing::info!(
-        "create_battlesnake: session_id={}, user_id={}, has_flash={:?}",
-        session.session_id,
-        user.user_id,
-        session.flash_message.is_some()
-    );
-
     // Native accounts must verify their email before creating snakes
     // (DEV-2852): one predicate, four entry points, this is the web one.
     if crate::models::user::needs_email_verification(&state.db, user.user_id).await? {
@@ -788,7 +781,7 @@ pub async fn create_battlesnake(
                     .notify_snake_registered(&snake.name, &user.username);
             }
             // Flash message for success and redirect
-            let updated_session = session::set_flash_message(
+            session::set_flash_message(
                 &state.db,
                 session.session_id,
                 "Battlesnake created successfully!".to_string(),
@@ -796,12 +789,6 @@ pub async fn create_battlesnake(
             )
             .await
             .wrap_err("Failed to set flash message")?;
-
-            tracing::info!(
-                "Flash set: session_id={}, flash_message={:?}",
-                updated_session.session_id,
-                updated_session.flash_message
-            );
 
             Ok(Redirect::to("/battlesnakes").into_response())
         }
