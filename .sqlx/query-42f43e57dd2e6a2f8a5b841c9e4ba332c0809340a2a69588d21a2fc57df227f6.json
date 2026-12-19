@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.game_id, g.status, g.board_size, g.game_type,\n                    g.created_at, g.updated_at, g.finished_at\n             FROM games g\n             JOIN leaderboard_games lg\n               ON lg.game_id = g.game_id\n              AND lg.leaderboard_id = $1\n              AND lg.season_id = $2\n             WHERE g.status = 'running'\n               AND EXISTS (\n                   SELECT 1\n                   FROM game_battlesnakes gb\n                   WHERE gb.game_id = g.game_id\n                     AND (gb.battlesnake_id = $3\n                          OR gb.leaderboard_entry_id IN (\n                              SELECT le.leaderboard_entry_id\n                              FROM leaderboard_entries le\n                              WHERE le.leaderboard_id = $1\n                                AND le.season_id = $2\n                                AND le.battlesnake_id = $3)))\n             ORDER BY g.created_at DESC, g.game_id\n             LIMIT $4",
+  "query": "SELECT g.game_id, g.status, g.board_size, g.game_type,\n                    g.created_at, g.updated_at, g.finished_at\n             FROM leaderboard_games lg\n             JOIN games g ON g.game_id = lg.game_id\n             WHERE lg.leaderboard_id = $1\n               AND lg.season_id = $2\n               AND g.status <> 'failed'\n               AND ($3::text IS NULL OR g.status = $3)\n               AND lg.game_id IN (\n                   SELECT gb.game_id\n                   FROM game_battlesnakes gb\n                   JOIN leaderboard_entries le\n                     ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n                   WHERE le.leaderboard_id = $1\n                     AND le.season_id = $2\n                     AND le.battlesnake_id = $4\n                   UNION ALL\n                   SELECT gb.game_id\n                   FROM game_battlesnakes gb\n                   WHERE gb.battlesnake_id = $4\n               )\n             ORDER BY g.created_at DESC, g.game_id\n             LIMIT $5",
   "describe": {
     "columns": [
       {
@@ -85,6 +85,7 @@
       "Left": [
         "Uuid",
         "Uuid",
+        "Text",
         "Uuid",
         "Int8"
       ]
@@ -99,5 +100,5 @@
       true
     ]
   },
-  "hash": "f813ce20f7ee1d3b4476207467edc9af32da662dcf695d90ea3891964230fd7d"
+  "hash": "42f43e57dd2e6a2f8a5b841c9e4ba332c0809340a2a69588d21a2fc57df227f6"
 }
