@@ -49,6 +49,16 @@ pub(crate) struct Capture {
     /// for tests that assert what reaches the log sinks. Never cleared;
     /// each test filters on its own unique values.
     log_lines: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    /// Fields of every event emitted with target EXACTLY
+    /// `cja::jobs::worker` (the worker's outcome and infrastructure
+    /// events), with the `target` retained in each record. Blink's job
+    /// queries filter the instrumentation scope by exact equality
+    /// (`splitByChar('@', instrumentation_scope)[1] =
+    /// 'cja::jobs::worker'`), so this buffer pins the exact target: a
+    /// prefix match would stay green if the events moved to a child
+    /// module while Blink loses every worker outcome. Never cleared;
+    /// each test filters on its own unique `job_id`.
+    worker_outcome_lines: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
 }
 
 /// Modules whose log lines are captured into `log_lines`.
@@ -119,6 +129,14 @@ where
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
         }) {
             self.log_lines.lock().unwrap().push(fields.0.clone());
+        }
+        // Exact-target capture for the worker's outcome events (see the
+        // `worker_outcome_lines` field docs): equality, not the prefix
+        // match above, because Blink's scope filter is equality.
+        if target == "cja::jobs::worker" {
+            let mut record = fields.0.clone();
+            record.insert("target".into(), target.into());
+            self.worker_outcome_lines.lock().unwrap().push(record);
         }
         match fields.0.get("event_type").map(String::as_str) {
             Some("game_phase") => self.phases.lock().unwrap().push((false, fields.0)),
@@ -251,6 +269,13 @@ impl Capture {
     /// order. Never clears the buffer — filter on your own unique values.
     pub(crate) fn log_lines(&self) -> Vec<BTreeMap<String, String>> {
         self.log_lines.lock().unwrap().clone()
+    }
+
+    /// Fields of every event with target exactly `cja::jobs::worker`,
+    /// `target` retained in each record, in emission order. Never clears
+    /// the buffer — filter on your own unique `job_id`.
+    pub(crate) fn worker_outcome_lines(&self) -> Vec<BTreeMap<String, String>> {
+        self.worker_outcome_lines.lock().unwrap().clone()
     }
 
     /// Captured log lines with `needle` in any field value or the message.
