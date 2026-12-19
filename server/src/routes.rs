@@ -9,6 +9,8 @@ use axum::{
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
 use serde::Deserialize;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
@@ -50,6 +52,8 @@ mod challenge_leak_tests;
 pub mod challenges;
 pub mod claim;
 pub mod clear_share;
+#[cfg(test)]
+mod compression_tests;
 pub mod customizations;
 pub mod discord_auth;
 #[cfg(test)]
@@ -124,6 +128,88 @@ pub(crate) mod test_support;
 pub mod tournament;
 pub mod users;
 pub mod welcome_back;
+
+/// Re-adds `Content-Length` from an exact body size hint when absent.
+async fn restore_content_length(
+    mut response: axum::response::Response,
+) -> axum::response::Response {
+    use axum::body::HttpBody as _;
+    if !response
+        .headers()
+        .contains_key(axum::http::header::CONTENT_LENGTH)
+        && let Some(len) = response.body().size_hint().exact()
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len.into());
+    }
+    response
+}
+
+/// Response media types the site compresses: documents only. Binary
+/// downloads (PNG cards, archives, fonts), event streams and anything
+/// unparsable stay identity by exclusion — tower-http's built-in image and
+/// SSE exclusions don't cover arbitrary archive media types, so this is a
+/// positive list. Matches tower-http's callable-predicate shape.
+fn compressible_content_type(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    let Some(content_type) = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    // Media type only: parameters (`charset=...`) drop at the first semicolon.
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    [
+        "text/html",
+        "text/plain",
+        "text/css",
+        "text/javascript",
+        "application/javascript",
+        "application/json",
+        "application/xml",
+        "text/xml",
+        "image/svg+xml",
+    ]
+    .iter()
+    .any(|allowed| media_type.eq_ignore_ascii_case(allowed))
+}
+
+/// `false` when any `Cache-Control` value carries a `no-store` directive.
+/// Every secret-bearing site response already signals with that header (the
+/// one-time token pages, OAuth JSON, admin client-secret reveals, passkey
+/// challenges, and `POST /api/tokens` below), and compressing a response
+/// that mixes a secret with reflected input is the BREACH attack shape.
+/// Multiple `Cache-Control` header values are legal; values that aren't
+/// valid text can never be the ASCII directive `no-store` and are skipped.
+fn cache_control_allows_compression(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    headers
+        .get_all(axum::http::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .all(|directive| !directive.trim().eq_ignore_ascii_case("no-store"))
+}
+
+/// The site's response-compression predicate, shared by [`routes`] and the
+/// compression tests: tower-http's defaults (the 32-byte floor and its
+/// image/SSE exclusions) plus the positive document media-type list and the
+/// `no-store` guard above.
+fn site_compression_predicate() -> impl Predicate {
+    DefaultPredicate::new()
+        .and(compressible_content_type)
+        .and(cache_control_allows_compression)
+}
 
 pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     // CORS layer for API routes - allows board.battlesnake.com to access our API
@@ -799,6 +885,17 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        // tower-http 0.5's `CompressionBody` hides the inner size hint, which
+        // stops axum deriving `Content-Length` for identity responses. Restore
+        // it just inside the compression layer; compressed responses still
+        // lose it there.
+        .layer(axum::middleware::map_response(restore_content_length))
+        // Site-wide response compression (DEV-2384): gzip/br for compressible
+        // document responses, identity for everything else (PNG cards,
+        // archives, streams) and for every `Cache-Control: no-store`
+        // response. Inside rate limiting and trace injection so nothing
+        // rewrites headers after the handler answers.
+        .layer(CompressionLayer::new().compress_when(site_compression_predicate()))
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             crate::rate_limit::enforce,
