@@ -252,13 +252,17 @@ fn public_snakes_href(search: &str, page: i64) -> String {
     format!("/snakes?{}", query.finish())
 }
 
-fn profile_history_href(battlesnake_id: Uuid, page: i64, leaderboard: Option<Uuid>) -> String {
-    match leaderboard {
-        None => format!("/battlesnakes/{battlesnake_id}/profile?page={page}"),
-        Some(leaderboard_id) => format!(
-            "/battlesnakes/{battlesnake_id}/profile?page={page}&leaderboard={leaderboard_id}"
-        ),
-    }
+fn profile_history_href(battlesnake_id: Uuid, page: i64, filter: HistoryFilter) -> String {
+    // `Invalid` never renders a pager, so its arm is unreachable; keep the
+    // match total with the unfiltered shape.
+    let suffix = match filter {
+        HistoryFilter::All | HistoryFilter::Invalid => String::new(),
+        HistoryFilter::NonLadder => "&leaderboard=none".to_string(),
+        HistoryFilter::Leaderboard(leaderboard_id) => {
+            format!("&leaderboard={leaderboard_id}")
+        }
+    };
+    format!("/battlesnakes/{battlesnake_id}/profile?page={page}{suffix}")
 }
 
 fn render_public_battlesnake_list(
@@ -1185,13 +1189,28 @@ pub async fn unretire_battlesnake(
 
 const PROFILE_HISTORY_PER_PAGE: i64 = 50;
 
+/// DEV-3027: the Game History filter selected via `?leaderboard=`. `NonLadder`
+/// is the snake's direct-participant games (custom, challenge and tournament
+/// games — everything outside the ladders; NOT the same set as
+/// `GameSource::Custom`, which excludes tournaments); `Invalid` is a
+/// requested-but-refused filter (unknown/unrelated/private league id or a
+/// garbage value) — it renders the empty state, never an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryFilter {
+    All,
+    NonLadder,
+    Leaderboard(Uuid),
+    Invalid,
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ProfilePagination {
     #[serde(default)]
     page: Option<i64>,
-    /// `?leaderboard=<id>`: restrict Game History to one league's games.
+    /// `?leaderboard=<id|none>`: restrict Game History to one league's
+    /// games, or (`none`) to the snake's non-ladder games.
     #[serde(default)]
-    leaderboard: Option<Uuid>,
+    leaderboard: Option<String>,
 }
 
 /// POST /battlesnakes/{id}/reactivate — owner recovery from a health-sweeper
@@ -1290,15 +1309,13 @@ struct ProfileView<'a> {
     stats: &'a game_battlesnake::GameHistoryStats,
     page: i64,
     total_pages: i64,
-    /// DEV-3074: active Game History filter (a viewer-visible leaderboard id).
-    history_filter: Option<Uuid>,
+    /// DEV-3027: active Game History filter. `Leaderboard(id)` is a
+    /// viewer-visible league; `NonLadder` is direct-participant games;
+    /// `Invalid` renders the empty state, never an error or a leak.
+    history_filter: HistoryFilter,
     /// Total history rows for the current view: filtered count when a filter
     /// is active, else stats.total_games. Drives the pager's "of N games".
     history_total: i64,
-    /// `?leaderboard=` was requested but isn't one of this snake's
-    /// viewer-visible leaderboards: render the empty state, never an error
-    /// or a leak.
-    filter_requested_invalid: bool,
     leaderboard_entries: &'a [leaderboard::BattlesnakeLeaderboardSummary],
     /// Entries the health sweeper pulled; only ever shown to the owner.
     health_paused: &'a [leaderboard_registration::HealthPausedLeague],
@@ -1632,14 +1649,14 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
             section class="section" {
                 h2 { "Game History" }
                 @if stats.total_games > 0 && !view.leaderboard_entries.is_empty() {
-                    nav class="filter-row" aria-label="Filter game history by leaderboard" {
-                        @if view.history_filter.is_none() && !view.filter_requested_invalid {
+                    nav class="filter-row" aria-label="Filter game history" {
+                        @if view.history_filter == HistoryFilter::All {
                             span class="on" aria-current="true" { "All games" }
                         } @else {
                             a href={"/battlesnakes/"(battlesnake_id)"/profile"} { "All games" }
                         }
                         @for entry in view.leaderboard_entries {
-                            @if view.history_filter == Some(entry.leaderboard_id) {
+                            @if view.history_filter == HistoryFilter::Leaderboard(entry.leaderboard_id) {
                                 span class="on" aria-current="true" { (entry.leaderboard_name) }
                             } @else {
                                 a href={"/battlesnakes/"(battlesnake_id)"/profile?leaderboard="(entry.leaderboard_id)} {
@@ -1647,12 +1664,19 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                 }
                             }
                         }
+                        @if view.history_filter == HistoryFilter::NonLadder {
+                            span class="on" aria-current="true" { "Non-ladder games" }
+                        } @else {
+                            a href={"/battlesnakes/"(battlesnake_id)"/profile?leaderboard=none"} { "Non-ladder games" }
+                        }
                     }
                 }
-                @if view.history_total == 0
-                    && (view.history_filter.is_some() || view.filter_requested_invalid)
-                {
-                    p class="empty" { "No games in this leaderboard yet." }
+                @if view.history_total == 0 && view.history_filter != HistoryFilter::All {
+                    @if view.history_filter == HistoryFilter::NonLadder {
+                        p class="empty" { "No games outside leaderboards yet." }
+                    } @else {
+                        p class="empty" { "No games in this leaderboard yet." }
+                    }
                 } @else if stats.total_games == 0 {
                     p class="empty" { "No games played yet." }
                 } @else {
@@ -1783,49 +1807,75 @@ pub async fn view_battlesnake_profile(
         .await
         .wrap_err("Failed to get game stats")?;
 
-    // DEV-3074: `?leaderboard=<id>` filters Game History to that league's
-    // games. Only leaderboards the viewer can see this snake on are honored;
-    // anything else (unknown, unrelated, or a private ladder the viewer
-    // can't see) is the empty state, never an error.
-    let requested_leaderboard = params.leaderboard;
-    let valid_leaderboard = requested_leaderboard
-        .is_some_and(|id| leaderboard_entries.iter().any(|e| e.leaderboard_id == id));
-    let history_filter = requested_leaderboard.filter(|_| valid_leaderboard);
-    let filter_requested_invalid = requested_leaderboard.is_some() && !valid_leaderboard;
+    // DEV-3027/DEV-3074: `?leaderboard=<id|none>` filters Game History.
+    // Only leaderboards the viewer can see this snake on are honored;
+    // "none" selects the snake's non-ladder (direct-participant) games;
+    // anything else (unknown, unrelated, private, or garbage) is the empty
+    // state, never an error.
+    let history_filter = match params.leaderboard.as_deref() {
+        None => HistoryFilter::All,
+        Some("none") => HistoryFilter::NonLadder,
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(id) if leaderboard_entries.iter().any(|e| e.leaderboard_id == id) => {
+                HistoryFilter::Leaderboard(id)
+            }
+            _ => HistoryFilter::Invalid,
+        },
+    };
 
-    let (page, total_pages, history_total, history) = if let Some(leaderboard_id) = history_filter {
-        let total = game_battlesnake::count_game_history_for_battlesnake_in_leaderboard(
-            &state.db,
-            battlesnake_id,
-            leaderboard_id,
-        )
-        .await
-        .wrap_err("Failed to count filtered game history")?;
-        let (page, total_pages) = resolve_page(params.page, total, PROFILE_HISTORY_PER_PAGE);
-        let history = game_battlesnake::get_game_history_for_battlesnake_in_leaderboard(
-            &state.db,
-            battlesnake_id,
-            leaderboard_id,
-            PROFILE_HISTORY_PER_PAGE,
-            page * PROFILE_HISTORY_PER_PAGE,
-        )
-        .await
-        .wrap_err("Failed to get filtered game history")?;
-        (page, total_pages, total, history)
-    } else if filter_requested_invalid {
-        (0, 1, 0, Vec::new())
-    } else {
-        let (page, total_pages) =
-            resolve_page(params.page, stats.total_games, PROFILE_HISTORY_PER_PAGE);
-        let history = game_battlesnake::get_game_history_for_battlesnake(
-            &state.db,
-            battlesnake_id,
-            PROFILE_HISTORY_PER_PAGE,
-            page * PROFILE_HISTORY_PER_PAGE,
-        )
-        .await
-        .wrap_err("Failed to get game history")?;
-        (page, total_pages, stats.total_games, history)
+    let (page, total_pages, history_total, history) = match history_filter {
+        HistoryFilter::Leaderboard(leaderboard_id) => {
+            let total = game_battlesnake::count_game_history_for_battlesnake_in_leaderboard(
+                &state.db,
+                battlesnake_id,
+                leaderboard_id,
+            )
+            .await
+            .wrap_err("Failed to count filtered game history")?;
+            let (page, total_pages) = resolve_page(params.page, total, PROFILE_HISTORY_PER_PAGE);
+            let history = game_battlesnake::get_game_history_for_battlesnake_in_leaderboard(
+                &state.db,
+                battlesnake_id,
+                leaderboard_id,
+                PROFILE_HISTORY_PER_PAGE,
+                page * PROFILE_HISTORY_PER_PAGE,
+            )
+            .await
+            .wrap_err("Failed to get filtered game history")?;
+            (page, total_pages, total, history)
+        }
+        HistoryFilter::NonLadder => {
+            let total = game_battlesnake::count_game_history_for_battlesnake_non_ladder(
+                &state.db,
+                battlesnake_id,
+            )
+            .await
+            .wrap_err("Failed to count non-ladder game history")?;
+            let (page, total_pages) = resolve_page(params.page, total, PROFILE_HISTORY_PER_PAGE);
+            let history = game_battlesnake::get_game_history_for_battlesnake_non_ladder(
+                &state.db,
+                battlesnake_id,
+                PROFILE_HISTORY_PER_PAGE,
+                page * PROFILE_HISTORY_PER_PAGE,
+            )
+            .await
+            .wrap_err("Failed to get non-ladder game history")?;
+            (page, total_pages, total, history)
+        }
+        HistoryFilter::Invalid => (0, 1, 0, Vec::new()),
+        HistoryFilter::All => {
+            let (page, total_pages) =
+                resolve_page(params.page, stats.total_games, PROFILE_HISTORY_PER_PAGE);
+            let history = game_battlesnake::get_game_history_for_battlesnake(
+                &state.db,
+                battlesnake_id,
+                PROFILE_HISTORY_PER_PAGE,
+                page * PROFILE_HISTORY_PER_PAGE,
+            )
+            .await
+            .wrap_err("Failed to get game history")?;
+            (page, total_pages, stats.total_games, history)
+        }
     };
 
     // Health-sweeper pauses, for the owner-facing deactivation banner
@@ -1880,7 +1930,6 @@ pub async fn view_battlesnake_profile(
         total_pages,
         history_filter,
         history_total,
-        filter_requested_invalid,
         leaderboard_entries: &leaderboard_entries,
         health_paused: &health_paused,
         tags: &snake_tags,
@@ -2584,7 +2633,7 @@ mod profile_page_tests {
 
         async fn get_page(&self, session: Option<Uuid>, page: Option<i64>) -> (StatusCode, String) {
             let uri = if let Some(page) = page {
-                profile_history_href(self.snake_id, page, None)
+                profile_history_href(self.snake_id, page, HistoryFilter::All)
             } else {
                 format!("/battlesnakes/{}/profile", self.snake_id)
             };
@@ -2614,15 +2663,15 @@ mod profile_page_tests {
             &self,
             session: Option<Uuid>,
             page: Option<i64>,
-            leaderboard: Option<Uuid>,
+            leaderboard: Option<String>,
         ) -> (StatusCode, String) {
             let mut uri = format!("/battlesnakes/{}/profile", self.snake_id);
             let mut query: Vec<String> = Vec::new();
             if let Some(page) = page {
                 query.push(format!("page={page}"));
             }
-            if let Some(leaderboard_id) = leaderboard {
-                query.push(format!("leaderboard={leaderboard_id}"));
+            if let Some(raw) = leaderboard {
+                query.push(format!("leaderboard={raw}"));
             }
             if !query.is_empty() {
                 uri.push('?');
@@ -3244,7 +3293,9 @@ mod profile_page_tests {
 
         // Filtered page 1: 50 of 57 league games, sticky pager links, the
         // league pill active, "All games" a plain link.
-        let (status, html) = fx.get_page_filtered(None, None, Some(lb_id)).await;
+        let (status, html) = fx
+            .get_page_filtered(None, None, Some(lb_id.to_string()))
+            .await;
         assert_eq!(status, StatusCode::OK);
         let history = history_section(&html);
         let tbody = history.split("</tbody>").next().unwrap();
@@ -3260,7 +3311,9 @@ mod profile_page_tests {
         assert!(!history.contains("aria-current=\"true\">All games<"));
 
         // Filtered page 2: the remaining 7 rows; the prev link keeps the filter.
-        let (status, html) = fx.get_page_filtered(None, Some(1), Some(lb_id)).await;
+        let (status, html) = fx
+            .get_page_filtered(None, Some(1), Some(lb_id.to_string()))
+            .await;
         assert_eq!(status, StatusCode::OK);
         let history = history_section(&html);
         let tbody = history.split("</tbody>").next().unwrap();
@@ -3271,13 +3324,202 @@ mod profile_page_tests {
         )));
 
         // An unrelated leaderboard id is the empty state, never an error.
-        let (status, html) = fx.get_page_filtered(None, None, Some(Uuid::new_v4())).await;
+        let (status, html) = fx
+            .get_page_filtered(None, None, Some(Uuid::new_v4().to_string()))
+            .await;
         assert_eq!(status, StatusCode::OK);
         let history = history_section(&html);
         assert!(history.contains("No games in this leaderboard yet."));
         assert!(!history.contains("class=\"btn sm\""));
         assert!(!history.contains("class=\"pager\""));
         assert!(!history.contains("No games played yet."));
+    }
+
+    /// `?leaderboard=none` on the profile's Game History (DEV-3027): the
+    /// non-ladder filter selects the snake's direct-participant games,
+    /// pagination keeps the filter, garbage sentinel values render the
+    /// empty state, and the unfiltered view gains the Non-ladder pill.
+    /// (Red-first: the test-only first commit failed on the status
+    /// assertion, where `?leaderboard=none` 400s on `Option<Uuid>`
+    /// deserialization.)
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_filters_non_ladder_games_and_keeps_pagination(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let (_entry_id, lb_id, _lb_name) = fx.seed_league_games().await;
+        // 58 more unlinked direct games so direct rows total 60: the seed
+        // contributes n=58..=59, this adds n=60..=117.
+        sqlx::query(
+            "INSERT INTO games (game_id, board_size, game_type, status, created_at)
+             SELECT md5('profile-filter-' || n)::uuid, '11x11', 'Standard', 'finished',
+                    now() - n * interval '1 minute'
+             FROM generate_series(60, 117) n",
+        )
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement, created_at)
+             SELECT g.game_id, $1, 2, g.created_at
+             FROM generate_series(60, 117) n
+             JOIN games g ON g.game_id = md5('profile-filter-' || n)::uuid",
+        )
+        .bind(fx.snake_id)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        let ladder_game: Uuid = sqlx::query_scalar("SELECT md5('profile-filter-0')::uuid")
+            .fetch_one(&fx.db)
+            .await
+            .unwrap();
+        let snake_url = format!("/battlesnakes/{}/profile", fx.snake_id);
+        let history_section = |html: &str| {
+            html.split("Game History")
+                .nth(1)
+                .unwrap()
+                .split("</section>")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+
+        // Unfiltered: the full 118-game listing now carries the Non-ladder
+        // pill next to All games and the league pill.
+        let (status, html) = fx.get_page(None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Showing 1–50 of 118 games"));
+        let history = history_section(&html);
+        assert!(history.contains("?leaderboard=none\">Non-ladder games<"));
+        assert!(history.contains("aria-current=\"true\">All games<"));
+
+        // Non-ladder page 1: 50 of 60 direct games, sticky pager links, the
+        // Non-ladder pill active, "All games" a plain link, and the league
+        // pill still a plain link.
+        let (status, html) = fx.get_page_filtered(None, None, Some("none".into())).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        let tbody = history.split("</tbody>").next().unwrap();
+        assert_eq!(tbody.matches("class=\"btn sm\"").count(), 50);
+        assert!(history.contains("Page 1 of 2"));
+        assert!(history.contains("Showing 1–50 of 60 games"));
+        // Maud escapes `&` in attribute values as `&amp;`.
+        assert!(history.contains(&format!("href=\"{snake_url}?page=1&amp;leaderboard=none\"")));
+        assert!(history.contains("aria-current=\"true\">Non-ladder games<"));
+        assert!(history.contains(&format!("href=\"{snake_url}\">All games<")));
+        assert!(!history.contains("aria-current=\"true\">All games<"));
+        assert!(history.contains(&format!("{snake_url}?leaderboard={lb_id}")));
+        // The ladder game (n=0, entry-linked) is a league game, not a
+        // direct participant: its replay link must be absent.
+        assert!(!history.contains(&format!("/games/{ladder_game}")));
+
+        // Non-ladder page 2: the remaining 10 direct rows; the prev link
+        // keeps the filter.
+        let (status, html) = fx
+            .get_page_filtered(None, Some(1), Some("none".into()))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        let tbody = history.split("</tbody>").next().unwrap();
+        assert_eq!(tbody.matches("class=\"btn sm\"").count(), 10);
+        assert!(history.contains("Showing 51–60 of 60 games"));
+        assert!(history.contains(&format!("href=\"{snake_url}?page=0&amp;leaderboard=none\"")));
+
+        // A garbage sentinel — including the retired name `custom` — is the
+        // empty state, never an error.
+        for sentinel in ["banana", "custom"] {
+            let (status, html) = fx
+                .get_page_filtered(None, None, Some(sentinel.into()))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            let history = history_section(&html);
+            assert!(history.contains("No games in this leaderboard yet."));
+            assert!(!history.contains("class=\"btn sm\""));
+            assert!(!history.contains("class=\"pager\""));
+            assert!(!history.contains("No games played yet."));
+        }
+    }
+
+    /// DEV-3027: `?leaderboard=none` with only ladder games renders the
+    /// non-ladder empty state, keeps the selected pill active, and never
+    /// falls back to the zero-games profile.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_non_ladder_filter_empty_state(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        fx.seed_league_games().await;
+        // Drop the two direct rows: only the 58 ladder games remain, so
+        // the stats band stays populated while the non-ladder filter has
+        // nothing to show.
+        sqlx::query(
+            "DELETE FROM game_battlesnakes
+             WHERE battlesnake_id = $1 AND leaderboard_entry_id IS NULL",
+        )
+        .bind(fx.snake_id)
+        .execute(&fx.db)
+        .await
+        .unwrap();
+        let snake_url = format!("/battlesnakes/{}/profile", fx.snake_id);
+        let history_section = |html: &str| {
+            html.split("Game History")
+                .nth(1)
+                .unwrap()
+                .split("</section>")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+
+        let (status, html) = fx.get_page_filtered(None, None, Some("none".into())).await;
+        assert_eq!(status, StatusCode::OK);
+        let history = history_section(&html);
+        assert!(history.contains("No games outside leaderboards yet."));
+        assert!(!history.contains("class=\"btn sm\""));
+        assert!(!history.contains("class=\"pager\""));
+        assert!(!history.contains("No games played yet."));
+        // The selected pill stays active even with zero results.
+        assert!(history.contains("aria-current=\"true\">Non-ladder games<"));
+        assert!(history.contains(&format!("href=\"{snake_url}\">All games<")));
+    }
+
+    /// DEV-3027: the `none` sentinel is not entry-gated — a snake with no
+    /// leaderboard entries still gets the filtered listing, and no filter
+    /// row renders (there is nothing to filter between).
+    #[sqlx::test(migrations = "../migrations")]
+    async fn profile_history_non_ladder_filter_without_entries(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        for _ in 0..3 {
+            let game_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO games (board_size, game_type, status)
+                 VALUES ('11x11', 'Standard', 'finished') RETURNING game_id",
+            )
+            .fetch_one(&fx.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement)
+                 VALUES ($1, $2, 1)",
+            )
+            .bind(game_id)
+            .bind(fx.snake_id)
+            .execute(&fx.db)
+            .await
+            .unwrap();
+        }
+
+        for page in [
+            fx.get_page_filtered(None, None, Some("none".into())).await,
+            fx.get_page(None, None).await,
+        ] {
+            let (status, html) = page;
+            assert_eq!(status, StatusCode::OK);
+            let history = html
+                .split("Game History")
+                .nth(1)
+                .unwrap()
+                .split("</section>")
+                .next()
+                .unwrap();
+            assert_eq!(history.matches("class=\"btn sm\"").count(), 3);
+            assert!(!html.contains("filter-row"));
+        }
     }
 
     #[sqlx::test(migrations = "../migrations")]
