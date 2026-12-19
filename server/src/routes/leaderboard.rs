@@ -1182,11 +1182,13 @@ pub async fn show_leaderboard_entry(
                     @if !recent_games.is_empty() {
                         div class="formrow" title="Recent form, newest first" {
                             @for game in &recent_games {
-                                @match (game.is_draw, game.placement) {
-                                    (true, _) => span { "🤝" },
-                                    (_, 1) => span { "🥇" },
-                                    (_, 2) => span { "🥈" },
-                                    (_, 3) => span { "🥉" },
+                                @match (game.is_draw, game.is_duel, game.placement) {
+                                    (true, _, _) => span role="img" title="Draw" aria-label="Draw" { "🤝" },
+                                    (_, true, 1) => span role="img" title="Win" aria-label="Win" { "W" },
+                                    (_, true, 2) => span role="img" title="Loss" aria-label="Loss" { "L" },
+                                    (_, _, 1) => span { "🥇" },
+                                    (_, _, 2) => span { "🥈" },
+                                    (_, _, 3) => span { "🥉" },
                                     _ => span { "▪️" },
                                 }
                             }
@@ -1339,7 +1341,7 @@ pub async fn show_leaderboard_entry(
                                             }
                                         }
                                         td class="r" {
-                                            (placement_badge(game.placement, game.is_draw))
+                                            (placement_badge(game.placement, game.is_draw, game.is_duel))
                                         }
                                         td class="r num" {
                                             (render_score_delta(game.display_score_change, "rating-positive", "rating-negative"))
@@ -1820,11 +1822,17 @@ pub(crate) fn render_score_delta(delta: f64, up_class: &str, down_class: &str) -
 }
 
 /// A game's placement as a badge. Sharing first place is a draw, not a win, so
-/// it never gets the gold medal.
-pub(crate) fn placement_badge(placement: i32, is_draw: bool) -> Markup {
+/// it never gets the gold medal. Duels — finished games with exactly two
+/// actual participants — read as win/lose instead: sole first place is a Win
+/// and second is a Loss, because silver in a two-player game is just a loss.
+pub(crate) fn placement_badge(placement: i32, is_draw: bool, is_duel: bool) -> Markup {
     html! {
         @if is_draw {
             span class="badge" { "🤝 Draw" }
+        } @else if is_duel && placement == 1 {
+            span class="badge ok" { "Win" }
+        } @else if is_duel && placement == 2 {
+            span class="badge" { "Loss" }
         } @else {
             @match placement {
                 1 => span class="badge ok" { "🥇 1st" },
@@ -2042,7 +2050,11 @@ mod tests {
     #[test]
     fn draws_never_show_a_medal() {
         assert_eq!(
-            placement_badge(1, true).into_string(),
+            placement_badge(1, true, false).into_string(),
+            r#"<span class="badge">🤝 Draw</span>"#
+        );
+        assert_eq!(
+            placement_badge(1, true, true).into_string(),
             r#"<span class="badge">🤝 Draw</span>"#
         );
         assert_eq!(
@@ -2054,16 +2066,34 @@ mod tests {
     #[test]
     fn outright_placements_keep_their_labels() {
         assert_eq!(
-            placement_badge(1, false).into_string(),
+            placement_badge(1, false, false).into_string(),
             r#"<span class="badge ok">🥇 1st</span>"#
         );
         assert_eq!(
-            placement_badge(3, false).into_string(),
+            placement_badge(3, false, false).into_string(),
             r#"<span class="badge">🥉 3rd</span>"#
         );
         assert_eq!(
             render_feed_place(1, false).into_string(),
             r#"<span class="place p1">1st</span>"#
+        );
+    }
+
+    #[test]
+    fn duels_read_as_win_and_loss() {
+        assert_eq!(
+            placement_badge(1, false, true).into_string(),
+            r#"<span class="badge ok">Win</span>"#
+        );
+        assert_eq!(
+            placement_badge(2, false, true).into_string(),
+            r#"<span class="badge">Loss</span>"#
+        );
+        // Corrupt data (a two-participant game with placement 3) falls back
+        // to the medal rather than guessing.
+        assert_eq!(
+            placement_badge(3, false, true).into_string(),
+            r#"<span class="badge">🥉 3rd</span>"#
         );
     }
 }
