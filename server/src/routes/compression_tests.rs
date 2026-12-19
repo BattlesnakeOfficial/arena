@@ -340,7 +340,7 @@ async fn created_token_secret_stays_identity(pool: PgPool) {
 fn compressible(headers: &axum::http::HeaderMap) -> bool {
     super::compressible_content_type(
         StatusCode::OK,
-        axum::http::Version::HTTP_1_1,
+        axum::http::Version::HTTP_11,
         headers,
         &axum::http::Extensions::new(),
     )
@@ -349,7 +349,7 @@ fn compressible(headers: &axum::http::HeaderMap) -> bool {
 fn cache_control_ok(headers: &axum::http::HeaderMap) -> bool {
     super::cache_control_allows_compression(
         StatusCode::OK,
-        axum::http::Version::HTTP_1_1,
+        axum::http::Version::HTTP_11,
         headers,
         &axum::http::Extensions::new(),
     )
