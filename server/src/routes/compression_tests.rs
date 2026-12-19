@@ -247,8 +247,17 @@ async fn og_default_card_png_stays_identity(pool: PgPool) {
             None,
             "PNG responses must never be compressed"
         );
+        assert!(
+            response.headers().contains_key("content-length"),
+            "identity PNG keeps Content-Length"
+        );
     }
 
+    let plain_len = plain
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let plain_bytes = body_bytes(plain).await;
     let gzip_bytes = body_bytes(gzipped).await;
     assert!(
@@ -256,6 +265,11 @@ async fn og_default_card_png_stays_identity(pool: PgPool) {
         "default card starts with the PNG signature"
     );
     assert_eq!(plain_bytes, gzip_bytes, "identical PNG bytes either way");
+    assert_eq!(
+        plain_len,
+        Some(plain_bytes.len().to_string()),
+        "Content-Length matches the PNG body"
+    );
 }
 
 /// POST `/api/tokens` with a bearer and an explicit `Accept-Encoding`,

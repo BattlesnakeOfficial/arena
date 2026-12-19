@@ -134,6 +134,23 @@ pub mod welcome_back;
 /// unparsable stay identity by exclusion — tower-http's built-in image and
 /// SSE exclusions don't cover arbitrary archive media types, so this is a
 /// positive list. Matches tower-http's callable-predicate shape.
+/// Re-adds `Content-Length` from an exact body size hint when absent.
+async fn restore_content_length(
+    mut response: axum::response::Response,
+) -> axum::response::Response {
+    use axum::body::HttpBody as _;
+    if !response
+        .headers()
+        .contains_key(axum::http::header::CONTENT_LENGTH)
+        && let Some(len) = response.body().size_hint().exact()
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len.into());
+    }
+    response
+}
+
 fn compressible_content_type(
     _: StatusCode,
     _: axum::http::Version,
@@ -868,6 +885,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        // tower-http 0.5's `CompressionBody` hides the inner size hint, which
+        // stops axum deriving `Content-Length` for identity responses. Restore
+        // it just inside the compression layer; compressed responses still
+        // lose it there.
+        .layer(axum::middleware::map_response(restore_content_length))
         // Site-wide response compression (DEV-2384): gzip/br for compressible
         // document responses, identity for everything else (PNG cards,
         // archives, streams) and for every `Cache-Control: no-store`
