@@ -2869,6 +2869,26 @@ mod profile_page_tests {
             (status, String::from_utf8(body.to_vec()).unwrap())
         }
 
+        /// GET the run-scoped Test Snake results page (DEV-3304).
+        async fn get_test_run(&self, session: Uuid, run_id: Uuid) -> (StatusCode, String) {
+            let request = Request::builder()
+                .uri(format!("/battlesnakes/{}/test/{run_id}", self.snake_id))
+                .header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        session::SESSION_COOKIE_NAME,
+                        signed_session_cookie(&self.state, session)
+                    ),
+                )
+                .body(Body::empty())
+                .unwrap();
+            let response = self.app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+
         async fn deactivate(&self) {
             sqlx::query(
                 "INSERT INTO leaderboard_entries
@@ -3200,7 +3220,31 @@ mod profile_page_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(server.received_requests().await.unwrap().is_empty());
 
-        let (status, html) = fx.post(fx.owner_session, "test").await;
+        // The POST starts a background run and redirects to its results
+        // page (DEV-3304). Route tests run no job worker, so the run is
+        // driven to completion here against the wiremock snake.
+        let response = fx.post_response(fx.owner_session, "test").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .expect("test run redirect")
+            .to_string();
+        let run_id: Uuid = location
+            .rsplit('/')
+            .next()
+            .and_then(|id| id.parse().ok())
+            .expect("run id in Location");
+        assert_eq!(
+            location,
+            format!("/battlesnakes/{}/test/{run_id}", fx.snake_id)
+        );
+        crate::snake_test_run::execute_run(&fx.state, run_id, std::time::Duration::from_secs(3600))
+            .await
+            .unwrap();
+
+        let (status, html) = fx.get_test_run(fx.owner_session, run_id).await;
 
         assert_eq!(status, StatusCode::OK);
         for name in &active {

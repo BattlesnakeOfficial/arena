@@ -248,7 +248,14 @@ async fn load_games(
                     source: match row.source.as_str() {
                         "arena" => GameSource::Ladder,
                         "custom" => GameSource::Custom,
-                        other => color_eyre::eyre::bail!("unknown test game source {other:?}"),
+                        // A `bail!` arm would expand with a trailing
+                        // semicolon in expression position (clippy:
+                        // semicolon_in_expressions_from_non_local_macros).
+                        other => {
+                            return Err(color_eyre::eyre::eyre!(
+                                "unknown test game source {other:?}"
+                            ));
+                        }
                     },
                 },
                 calls: Vec::new(),
@@ -603,11 +610,16 @@ pub(crate) mod test_util {
     }
 
     pub async fn seed_snake(db: &PgPool, owner: Uuid, url: &str) -> Uuid {
+        // `unique_battlesnake_name_per_user` allows one name per owner, and
+        // some tests seed a second snake for the same owner, so every seed
+        // gets its own name.
+        let name = format!("Run Snake {}", Uuid::new_v4());
         sqlx::query_scalar(
             "INSERT INTO battlesnakes (user_id, name, url, visibility)
-             VALUES ($1, 'Run Snake', $2, 'public') RETURNING battlesnake_id",
+             VALUES ($1, $2, $3, 'public') RETURNING battlesnake_id",
         )
         .bind(owner)
+        .bind(name)
         .bind(url)
         .fetch_one(db)
         .await
@@ -908,16 +920,20 @@ mod tests {
         let view = load_run(&db, s.snake_id, run_id).await.unwrap().unwrap();
         assert_eq!(view.identity.as_ref().unwrap().name, "GET /");
         assert!(view.is_complete());
+        // The persisted spec order is the eligibility helper's order
+        // (`created_at ASC, name ASC` — Duels and Royale share a created_at,
+        // so the name tiebreak puts Duels first), not a hand-picked list.
+        let expected: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM leaderboards
+             WHERE disabled_at IS NULL AND visibility = 'public'
+             ORDER BY created_at ASC, name ASC",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(expected.len(), usize::try_from(ladders).unwrap());
         let order: Vec<String> = view.games.iter().map(|g| g.spec.label.clone()).collect();
-        assert_eq!(
-            order,
-            [
-                "Standard 11x11",
-                "Royale 11x11",
-                "Duels 11x11",
-                "Constrictor 11x11"
-            ]
-        );
+        assert_eq!(order, expected);
         assert!(view.games.iter().all(|g| g.calls.len() == 4));
         assert_eq!(view.games[0].calls[0].name, "POST /start");
     }
