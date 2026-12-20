@@ -1,8 +1,7 @@
 name: CI
 
+# Throwaway red-on-main probe for arena#513: only the targeted rust tests run.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
 
@@ -11,109 +10,5 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rustfmt:
-    uses: ./.github/workflows/rustfmt.yml
-
-  clippy:
-    uses: ./.github/workflows/clippy.yml
-
   rust-tests:
     uses: ./.github/workflows/rust-tests.yml
-
-  e2e:
-    uses: ./.github/workflows/e2e.yml
-
-  docker-build:
-    name: Docker Build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Build Docker image
-        run: docker build -t arena:${{ github.sha }} .
-
-      - name: Check runtime linkage
-        shell: bash
-        run: |
-          set -euo pipefail
-          status=0
-          linkage=$(docker run --rm --entrypoint /usr/bin/ldd arena:${{ github.sha }} /app/arena 2>&1) || status=$?
-          printf '%s\n' "$linkage"
-          [[ $status -eq 0 && -n "$linkage" && "$linkage" != *"not found"* ]]
-
-      - name: Save Docker image
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: docker save arena:${{ github.sha }} | zstd -o arena-image.tar.zst
-
-      - name: Upload Docker image artifact
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-artifact@v4
-        with:
-          name: docker-image
-          path: arena-image.tar.zst
-          retention-days: 1
-
-  deploy:
-    name: Deploy to Cloud Run
-    needs: [rustfmt, clippy, rust-tests, e2e, docker-build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - name: Download Docker image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: docker-image
-
-      - name: Load Docker image
-        run: zstd -d arena-image.tar.zst -o arena-image.tar && docker load -i arena-image.tar
-
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT_EMAIL }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ secrets.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Tag and push Docker image
-        run: |
-          docker tag arena:${{ github.sha }} ${{ secrets.GCP_REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REGISTRY }}/arena:${{ github.sha }}
-          docker tag arena:${{ github.sha }} ${{ secrets.GCP_REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REGISTRY }}/arena:latest
-          docker push ${{ secrets.GCP_REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REGISTRY }}/arena:${{ github.sha }}
-          docker push ${{ secrets.GCP_REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REGISTRY }}/arena:latest
-
-      - name: Deploy to Cloud Run
-        env:
-          ENGINE_PROXY_AUTH_TOKEN: ${{ secrets.ENGINE_PROXY_AUTH_TOKEN }}
-        run: |
-          # --update-env-vars *merges*; --set-env-vars would wipe DATABASE_URL,
-          # GCP_LOGGING and friends off the service.
-          update_env_vars="BASE_URL=https://arena.battlesnake.com"
-
-          if [ -n "$ENGINE_PROXY_AUTH_TOKEN" ]; then
-            update_env_vars="$update_env_vars,ENGINE_PROXY_AUTH_TOKEN=$ENGINE_PROXY_AUTH_TOKEN"
-          fi
-
-          gcloud run services update ${{ secrets.GCP_CLOUD_RUN_SERVICE }} \
-            --region ${{ secrets.GCP_REGION }} \
-            --image ${{ secrets.GCP_REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.GCP_ARTIFACT_REGISTRY }}/arena:${{ github.sha }} \
-            --update-env-vars "$update_env_vars"
-
-  posthog:
-    name: Sync PostHog declarations
-    needs: deploy
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: coreyja-studio/.github/.github/workflows/posthog-sync.yml@main
-    with:
-      project-id: ${{ vars.POSTHOG_PROJECT_ID }}
-    secrets:
-      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}

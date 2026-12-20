@@ -100,8 +100,16 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           free -m
-          cargo test --workspace --no-run --test '*'
-          cargo test --workspace
+          cargo test -p arena --bin arena --no-run
+          set +e
+          cargo test -p arena --bin arena -- large_round_releases_shared_snakes_promptly --nocapture
+          red=$?
+          echo "RESULT large_round_releases_shared_snakes_promptly exit=$red"
+          cargo test -p arena --bin arena -- round_samples --nocapture --test-threads=1
+          echo "RESULT round_samples exit=$?"
+          cargo test -p arena --bin arena -- leaderboard_matchmaker:: --skip large_round_releases_shared_snakes_promptly --skip round_samples
+          echo "RESULT leaderboard_matchmaker_module exit=$?"
+          exit "$red"
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
           CARGO_INCREMENTAL: "0"
