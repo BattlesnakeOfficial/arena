@@ -1,5 +1,5 @@
 {
-  "serving_sha": "ef81373bca814013e2905e462dfc730703592798",
+  "serving_sha": "54860d9593278a9cdad0eeb729ab4a476461c481",
   "ledger": [
     [
       20231210151519,
@@ -978,6 +978,12 @@
       "global scores spread",
       true,
       "cce3546b98ae8dc4aeb44c1b611b5bd8751897a599512063464f0f4e111914a299f12bba4f900c5f0db5c2857b7dfab0"
+    ],
+    [
+      20261219220000,
+      "stagger matchmaker rounds",
+      true,
+      "3c380ed3374efe375db72a82b4b51e50a1f88067ad5821eec7458350f701898ed18283606be7cc2cf3172d825d0bf88c"
     ]
   ]
 }
