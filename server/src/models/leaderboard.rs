@@ -1925,6 +1925,8 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[sqlx::test(migrations = "../migrations")]
     async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
         use crate::scoring::{batch_tests, default_registry};
@@ -1936,8 +1938,6 @@ mod tests {
         }
         Ok(())
     }
-
-    use super::*;
 
     /// The league's auto-created Preseason (its only season in these tests).
     async fn preseason_id(pool: &PgPool, leaderboard_id: Uuid) -> cja::Result<Uuid> {

@@ -1175,6 +1175,7 @@ mod tests {
     use crate::models::leaderboard::LeaderboardEntry;
     use proptest::prelude::*;
     use rand::SeedableRng;
+    use std::io::Write as _;
     use uuid::Uuid;
 
     const SETTLED: Duration = Duration::from_secs(120);
@@ -1260,6 +1261,7 @@ mod tests {
         assert_eq!(totals(&pool).await?, (1, 4, 1));
         Ok(())
     }
+
     #[derive(Default)]
     struct LinkBarrier {
         reached: tokio::sync::Notify,
@@ -1408,6 +1410,10 @@ mod tests {
         let seen:Uuid=sqlx::query_scalar("SELECT first_seen_game_id FROM battlesnake_versions WHERE battlesnake_id=$1 AND version='round-lock-test'").bind(shared[0]).fetch_one(&pool).await?;
         assert_eq!(seen, game_id);
         assert_eq!(totals(&pool).await?, (57, 116, 57));
+        writeln!(
+            std::io::stderr().lock(),
+            "cross-ladder waiters={waiters} claim=Started after {ct:?}, version=persisted after {vt:?}"
+        )?;
         Ok(())
     }
 
@@ -1445,19 +1451,22 @@ mod tests {
         .await?;
         let commit = std::time::Instant::now();
         tx.commit().await?;
-        eprintln!(
+        let end = std::time::Instant::now();
+        // Keep the samples visible in CI even when libtest captures passing tests.
+        writeln!(
+            std::io::stderr().lock(),
             "games={n} full={:?} selection={:?} lock_phase={:?} stamp={:?} commit={:?}",
-            start.elapsed(),
+            end - start,
             selected.get() - start,
             commit - completed.lock_started,
             commit - stamp,
-            commit.elapsed()
-        );
+            end - commit
+        )?;
         Ok(())
     }
 
     #[sqlx::test(migrations = "../migrations")]
-    async fn duels_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+    async fn benchmark_duels_60_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
         let app = AppState::test_from_pool(pool.clone());
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
         for _ in 0..3 {
@@ -1465,8 +1474,9 @@ mod tests {
         }
         Ok(())
     }
+
     #[sqlx::test(migrations = "../migrations")]
-    async fn duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+    async fn benchmark_duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
         let app = AppState::test_from_pool(pool.clone());
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
         for _ in 0..3 {
@@ -3596,6 +3606,41 @@ mod tests {
         Err(cja::color_eyre::eyre::eyre!(
             "timed out waiting for a lock waiter"
         ))
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn create_selected_game_rejects_swapped_snakes(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        // Both sets of IDs remain valid. Only the entry-to-snake pairs change.
+        let (first, second) = selected.split_at_mut(1);
+        std::mem::swap(
+            &mut first[0].entry.battlesnake_id,
+            &mut second[0].entry.battlesnake_id,
+        );
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn create_selected_game_rejects_another_ladders_entry(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        let (other, _) = seeded_mode(&pool, "Duels 11x11", 0).await?;
+        let snake = selected[0].entry.battlesnake_id;
+        selected[0].entry = leaderboard::get_or_create_entry(&pool, other.leaderboard_id, snake)
+            .await?
+            .expect("same snake joins both ladders");
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
     }
 
     /// A season that ended (ends_at is exclusive) creates no game, while the

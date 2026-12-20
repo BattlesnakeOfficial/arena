@@ -70,6 +70,8 @@ pub trait ScoringAlgorithm: Send + Sync {
     /// Must use INSERT ... ON CONFLICT DO NOTHING for idempotency.
     async fn initialize_entry(&self, pool: &PgPool, leaderboard_entry_id: Uuid) -> cja::Result<()>;
 
+    /// Initialize missing scores without changing existing ones, even on retries.
+    /// Prefer a single set-based INSERT ... ON CONFLICT DO NOTHING in overrides.
     async fn initialize_entries(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<()> {
         for &id in entry_ids {
             self.initialize_entry(pool, id).await?;
@@ -345,6 +347,9 @@ mod tests {
 pub(crate) mod batch_tests {
     use super::*;
 
+    // Only these literal identifiers are interpolated into the fixture SQL.
+    const TABLES: [&str; 3] = ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"];
+
     pub(crate) async fn fixture(pool: &PgPool) -> cja::Result<(Uuid, Vec<Uuid>)> {
         let lb: Uuid =
             sqlx::query_scalar("SELECT leaderboard_id FROM leaderboards WHERE name='Duels 11x11'")
@@ -357,8 +362,14 @@ pub(crate) mod batch_tests {
         .await?;
         let mut ids = Vec::new();
         for name in ["alpha", "beta", "gamma"] {
-            let snake:Uuid=sqlx::query_scalar("INSERT INTO battlesnakes(user_id,name,url) VALUES ($1,$2,'http://example.com') RETURNING battlesnake_id")
-                .bind(owner).bind(name).fetch_one(pool).await?;
+            let snake: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'http://example.com') RETURNING battlesnake_id",
+            )
+            .bind(owner)
+            .bind(name)
+            .fetch_one(pool)
+            .await?;
             let entry = crate::models::leaderboard::get_or_create_entry(pool, lb, snake)
                 .await?
                 .unwrap();
@@ -367,9 +378,9 @@ pub(crate) mod batch_tests {
         ids.sort_unstable();
         // Joining initializes scores. Start both tests with the rows missing.
         for table in TABLES {
-            let deleted = sqlx::query(&format!(
-                "DELETE FROM {table} WHERE leaderboard_entry_id=ANY($1)"
-            ))
+            let deleted = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE leaderboard_entry_id = ANY($1)"
+            )))
             .bind(&ids)
             .execute(pool)
             .await?;
@@ -378,13 +389,11 @@ pub(crate) mod batch_tests {
         Ok((lb, ids))
     }
 
-    const TABLES: [&str; 3] = ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"];
-
     pub(crate) async fn assert_scores(pool: &PgPool, ids: &[Uuid]) -> cja::Result<()> {
         for table in TABLES {
-            let actual: Vec<Uuid> = sqlx::query_scalar(&format!(
+            let actual: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT leaderboard_entry_id FROM {table} ORDER BY leaderboard_entry_id"
-            ))
+            )))
             .fetch_all(pool)
             .await?;
             assert_eq!(actual, ids, "{table}");
