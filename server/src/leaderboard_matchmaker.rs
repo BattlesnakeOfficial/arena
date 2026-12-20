@@ -1287,21 +1287,37 @@ mod tests {
             expected: i64,
             hold: Duration,
         ) -> cja::Result<i64> {
-            let start = std::time::Instant::now();
-            let result = async {
-                loop {
-                    let count: i64 = sqlx::query_scalar("SELECT count(DISTINCT pid) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $1")
-                        .bind(pattern).fetch_one(&mut *conn).await?;
-                    if count == expected {
-                        tokio::time::sleep(hold).await;
-                        return Ok(count);
-                    }
-                    if start.elapsed() >= Duration::from_millis(750) {return Ok(count);}
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            }.await;
+            let result = wait_for_lock_waiters(conn, pattern, expected).await;
+            if result.is_ok() {
+                tokio::time::sleep(hold).await;
+            }
             self.release.notify_one();
             result
+        }
+    }
+
+    async fn wait_for_lock_waiters(
+        conn: &mut sqlx::PgConnection,
+        pattern: &str,
+        expected: i64,
+    ) -> cja::Result<i64> {
+        let start = std::time::Instant::now();
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(pattern)
+            .fetch_one(&mut *conn)
+            .await?;
+            if count == expected {
+                return Ok(count);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_millis(750),
+                "Expected {expected} lock waiters for {pattern}, observed {count}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -1313,13 +1329,15 @@ mod tests {
         let (duels, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
         let (standard, _) = seeded_mode(&pool, "Standard 11x11", 0).await?;
         let app = AppState::test_from_pool(pool.clone());
-        let shared: Vec<_> =
+        let mut shared: Vec<_> =
             leaderboard::get_active_entries_with_owners(&pool, duels.leaderboard_id)
                 .await?
                 .into_iter()
                 .take(4)
                 .map(|p| p.entry.battlesnake_id)
                 .collect();
+        // claim_game_start locks participants in ascending UUID order.
+        shared.sort_unstable();
         for &id in &shared {
             assert!(
                 leaderboard::get_or_create_entry(&pool, standard.leaderboard_id, id)
@@ -1373,6 +1391,7 @@ mod tests {
         };
         let clients = async {
             barrier.reached.notified().await;
+            let claim_waiting = tokio::sync::Notify::new();
             let start = std::time::Instant::now();
             tokio::join!(
                 async {
@@ -1380,6 +1399,10 @@ mod tests {
                     (result, start.elapsed())
                 },
                 async {
+                    // The claim holds the game FOR UPDATE. If the writer gets the
+                    // snake first its first_seen_game_id FK waits on that game,
+                    // creating a cycle that cannot occur on a real fresh start.
+                    claim_waiting.notified().await;
                     let result = crate::models::battlesnake_version::record_battlesnake_version(
                         &pool,
                         shared[0],
@@ -1389,7 +1412,18 @@ mod tests {
                     .await;
                     (result, start.elapsed())
                 },
-                barrier.observe(&mut observer, "%FOR NO KEY UPDATE%", 2, Duration::ZERO)
+                async {
+                    let pattern = "%FOR NO KEY UPDATE%";
+                    let first = wait_for_lock_waiters(&mut observer, pattern, 1).await;
+                    claim_waiting.notify_one();
+                    if let Err(error) = first {
+                        barrier.release.notify_one();
+                        return Err(error);
+                    }
+                    barrier
+                        .observe(&mut observer, pattern, 2, Duration::ZERO)
+                        .await
+                }
             )
         };
         let (result, ((claim, ct), (version, vt), waiters)) =
@@ -1467,7 +1501,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn benchmark_duels_60_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
-        let app = AppState::test_from_pool(pool.clone());
+        let app = scoring_state(&pool);
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
         for _ in 0..3 {
             sample_round(&pool, &lb, &app, 60).await?;
@@ -1477,7 +1511,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../migrations")]
     async fn benchmark_duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
-        let app = AppState::test_from_pool(pool.clone());
+        let app = scoring_state(&pool);
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
         for _ in 0..3 {
             sample_round(&pool, &lb, &app, 56).await?;
