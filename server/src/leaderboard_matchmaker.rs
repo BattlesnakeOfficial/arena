@@ -20,6 +20,9 @@ use std::time::Duration;
 const LEGACY_PAUSE_TTL_SECS: u64 = 1200;
 const LEGACY_PAUSE_RENEW_BELOW_SECS: u64 = 900;
 const LADDER_ROUND_ACTIVATION_SETTLE_SECS: u64 = 120;
+/// cja 7fecf45 registry.rs `claim_due` sets `statement_timeout` to 5s for a legacy claim.
+#[allow(dead_code)]
+const LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS: u64 = 5;
 const _: () = assert!(
     LEGACY_PAUSE_RENEW_BELOW_SECS
         >= MATCHMAKER_INTERVAL_SECS + 2 * LADDER_ROUND_SCHEDULER_TICK_SECS
@@ -1143,6 +1146,24 @@ mod tests {
             operator: false,
             legacy: false,
             now,
+        }
+    }
+    #[test]
+    fn confirm_renewal_requires_margin_over_legacy_claim_statement_timeout() {
+        let margin = TimeDelta::seconds(LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS as i64);
+        let mut r = released();
+        let old_expiry = r.now + TimeDelta::seconds(1000);
+        r.renewal_from = Some(old_expiry);
+        r.pause_until = Some(r.now + TimeDelta::seconds(LEGACY_PAUSE_TTL_SECS as i64));
+        for (left, want) in [
+            (margin + TimeDelta::milliseconds(1), Action::ConfirmRenewal),
+            (margin, Action::Relapse),
+            (TimeDelta::milliseconds(1), Action::Relapse),
+            (TimeDelta::zero(), Action::Relapse),
+            (-TimeDelta::seconds(1), Action::Relapse),
+        ] {
+            r.renewal_from = Some(r.now + left);
+            assert_eq!(cutover_action(&r, SETTLED), want, "old expiry {left} ahead");
         }
     }
     fn four() -> Vec<Member> {
