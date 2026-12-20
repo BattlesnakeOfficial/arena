@@ -162,7 +162,10 @@ async fn handle(
 fn center_move(json: Option<&serde_json::Value>) -> String {
     let direction = (|| {
         let j = json?;
-        let (x, y) = (j["you"]["head"]["x"].as_i64()?, j["you"]["head"]["y"].as_i64()?);
+        let (x, y) = (
+            j["you"]["head"]["x"].as_i64()?,
+            j["you"]["head"]["y"].as_i64()?,
+        );
         let (cx, cy) = (
             j["board"]["width"].as_i64()? / 2,
             j["board"]["height"].as_i64()? / 2,
