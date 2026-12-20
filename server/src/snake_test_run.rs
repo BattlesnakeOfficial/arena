@@ -247,7 +247,8 @@ async fn load_games(
                     snake_count: usize::try_from(row.snake_count)?,
                     source: match row.source.as_str() {
                         "arena" => GameSource::Ladder,
-                        _ => GameSource::Custom,
+                        "custom" => GameSource::Custom,
+                        other => color_eyre::eyre::bail!("unknown test game source {other:?}"),
                     },
                 },
                 calls: Vec::new(),
@@ -519,7 +520,7 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
         }
     }
 
-    sqlx::query!(
+    let finished = sqlx::query!(
         "UPDATE snake_test_runs SET status = 'finished', finished_at = now()
          WHERE run_id = $1 AND status = 'running'",
         run_id
@@ -527,6 +528,15 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
     .execute(&state.db)
     .await
     .wrap_err("Failed to finish test run")?;
+    if finished.rows_affected() != 1 {
+        tracing::info!(
+            event_type = "snake_test_run",
+            %run_id,
+            outcome = "cancelled",
+            "Test run was replaced or deleted before it could finish"
+        );
+        return Ok(());
+    }
     let calls = sqlx::query_scalar!(
         r#"SELECT count(*) AS "count!" FROM snake_test_run_calls WHERE run_id = $1"#,
         run_id
@@ -1260,10 +1270,11 @@ mod tests {
             "snake_test_run_games",
             "snake_test_run_calls",
         ] {
-            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-                .fetch_one(&db)
-                .await
-                .unwrap();
+            let rows: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
             assert_eq!(rows, 0, "{table}");
         }
         // The job treats the missing run as cancellation.
