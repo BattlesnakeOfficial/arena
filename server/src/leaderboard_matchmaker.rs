@@ -20,8 +20,9 @@ use std::time::Duration;
 const LEGACY_PAUSE_TTL_SECS: u64 = 1200;
 const LEGACY_PAUSE_RENEW_BELOW_SECS: u64 = 900;
 const LADDER_ROUND_ACTIVATION_SETTLE_SECS: u64 = 120;
-/// cja 7fecf45 registry.rs `claim_due` sets `statement_timeout` to 5s for a legacy claim.
-#[allow(dead_code)]
+/// cja 7fecf45 registry.rs `claim_due` sets `statement_timeout` to 5s for a legacy
+/// claim: a claim can snapshot just before a renewal commits and still evaluate
+/// the old expiry up to 5s later, so renewal confirms only with more than this left.
 const LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS: u64 = 5;
 const _: () = assert!(
     LEGACY_PAUSE_RENEW_BELOW_SECS
@@ -104,7 +105,9 @@ fn cutover_action(s: &Rotation, uptime: Duration) -> Action {
         return if s.activated { Relapse } else { RenewPause };
     }
     if let Some(previous_expiry) = s.renewal_from {
-        return if s.now < previous_expiry {
+        return if previous_expiry - s.now
+            > TimeDelta::seconds(LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS as i64)
+        {
             ConfirmRenewal
         } else {
             Relapse
