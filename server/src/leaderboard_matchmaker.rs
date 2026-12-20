@@ -1134,6 +1134,217 @@ mod tests {
     use uuid::Uuid;
 
     const SETTLED: Duration = Duration::from_secs(120);
+    #[derive(Default)]
+    struct LinkBarrier {
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        entered: std::sync::atomic::AtomicBool,
+    }
+
+    impl LinkBarrier {
+        async fn hook(&self, point: Point) -> cja::Result<()> {
+            if point == Point::Linked
+                && !self.entered.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            Ok(())
+        }
+
+        async fn observe(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            pattern: &str,
+            expected: i64,
+            hold: Duration,
+        ) -> cja::Result<i64> {
+            let start = std::time::Instant::now();
+            let result = async {
+                loop {
+                    let count: i64 = sqlx::query_scalar("SELECT count(DISTINCT pid) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $1")
+                        .bind(pattern).fetch_one(&mut *conn).await?;
+                    if count == expected {
+                        tokio::time::sleep(hold).await;
+                        return Ok(count);
+                    }
+                    if start.elapsed() >= Duration::from_millis(750) {return Ok(count);}
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }.await;
+            self.release.notify_one();
+            result
+        }
+    }
+
+    /// On main Linked fires after group one, leaving 55 groups of rechecks and
+    /// writes behind the barrier. Batched linking fires once after all writes.
+    #[sqlx::test(migrations = "../migrations")]
+    async fn large_round_releases_shared_snakes_promptly(pool: sqlx::PgPool) -> cja::Result<()> {
+        const GREEN_BOUND: Duration = Duration::from_millis(880); // 0.4 × 55 × 40 ms
+        let (duels, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        let (standard, _) = seeded_mode(&pool, "Standard 11x11", 0).await?;
+        let app = AppState::test_from_pool(pool.clone());
+        let shared: Vec<_> =
+            leaderboard::get_active_entries_with_owners(&pool, duels.leaderboard_id)
+                .await?
+                .into_iter()
+                .take(4)
+                .map(|p| p.entry.battlesnake_id)
+                .collect();
+        for &id in &shared {
+            assert!(
+                leaderboard::get_or_create_entry(&pool, standard.leaderboard_id, id)
+                    .await?
+                    .is_some()
+            );
+        }
+        for (lb, n) in [(&duels, 112), (&standard, 4)] {
+            let season = leaderboard_season::get_active_season(&pool, lb.leaderboard_id)
+                .await?
+                .unwrap();
+            let entries =
+                leaderboard::get_active_entries_with_owners(&pool, lb.leaderboard_id).await?;
+            assert_eq!(entries.len(), n);
+            assert!(
+                entries
+                    .iter()
+                    .all(|p| p.entry.season_id == season.season_id)
+            );
+        }
+        run_matchmaker_for_leaderboard(&app, &standard).await?;
+        let game_id: Uuid = sqlx::query_scalar("SELECT game_id FROM games WHERE status='waiting'")
+            .fetch_one(&pool)
+            .await?;
+        dispatch_pending_ladder_games(&app).await?;
+        let seats: i64=sqlx::query_scalar("SELECT count(DISTINCT e.battlesnake_id) FROM game_battlesnakes g JOIN leaderboard_entries e USING(leaderboard_entry_id) WHERE g.game_id=$1 AND e.battlesnake_id=ANY($2)").bind(game_id).bind(&shared).fetch_one(&pool).await?;
+        assert_eq!(seats, 4);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM games WHERE status='running'")
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+        let mut observer = pool.acquire().await?;
+        drop((
+            pool.acquire().await?,
+            pool.acquire().await?,
+            pool.acquire().await?,
+        ));
+        sqlx::raw_sql("CREATE FUNCTION delay_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.04); RETURN NULL; END $$;
+        CREATE TRIGGER delay_games AFTER INSERT ON games FOR EACH STATEMENT EXECUTE FUNCTION delay_insert()").execute(&pool).await?;
+        let barrier = LinkBarrier::default();
+        let round = async {
+            let mut tx = pool.begin().await?;
+            round_core(&app, &duels, &mut tx, |r| async { Ok(r) }, &|p| {
+                barrier.hook(p)
+            })
+            .await?;
+            tx.commit().await?;
+            Ok::<_, color_eyre::Report>(())
+        };
+        let clients = async {
+            barrier.reached.notified().await;
+            let start = std::time::Instant::now();
+            tokio::join!(
+                async {
+                    let result = game::claim_game_start(&pool, game_id, 480).await;
+                    (result, start.elapsed())
+                },
+                async {
+                    let result = crate::models::battlesnake_version::record_battlesnake_version(
+                        &pool,
+                        shared[0],
+                        game_id,
+                        Some("round-lock-test"),
+                    )
+                    .await;
+                    (result, start.elapsed())
+                },
+                barrier.observe(&mut observer, "%FOR NO KEY UPDATE%", 2, Duration::ZERO)
+            )
+        };
+        let (result, ((claim, ct), (version, vt), waiters)) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(round, clients)
+            })
+            .await?;
+        result?;
+        let waiters = waiters?;
+        assert!(
+            waiters == 2
+                && matches!(claim, Ok(game::StartClaim::Started { .. }))
+                && version.is_ok()
+                && ct < GREEN_BOUND
+                && vt < GREEN_BOUND,
+            "waiters={waiters} claim={claim:?} after {ct:?}, version={version:?} after {vt:?}"
+        );
+        let seen:Uuid=sqlx::query_scalar("SELECT first_seen_game_id FROM battlesnake_versions WHERE battlesnake_id=$1 AND version='round-lock-test'").bind(shared[0]).fetch_one(&pool).await?;
+        assert_eq!(seen, game_id);
+        assert_eq!(totals(&pool).await?, (57, 116, 57));
+        Ok(())
+    }
+
+    async fn sample_round(
+        pool: &sqlx::PgPool,
+        lb: &Leaderboard,
+        app: &AppState,
+        n: usize,
+    ) -> cja::Result<()> {
+        let start = std::time::Instant::now();
+        let mut tx = pool.begin().await?;
+        let selected = std::cell::Cell::new(start);
+        let result = round_core(
+            app,
+            lb,
+            &mut tx,
+            |groups| {
+                assert_eq!(groups.len(), n);
+                selected.set(std::time::Instant::now());
+                async { Ok(groups) }
+            },
+            &noop,
+        )
+        .await?;
+        assert!(matches!(result, Outcome::Completed(_)));
+        let stamp = std::time::Instant::now();
+        sqlx::query(
+            "UPDATE leaderboards SET matchmaker_last_round_at=now() WHERE leaderboard_id=$1",
+        )
+        .bind(lb.leaderboard_id)
+        .execute(&mut *tx)
+        .await?;
+        let commit = std::time::Instant::now();
+        tx.commit().await?;
+        eprintln!(
+            "games={n} full={:?} selection={:?} through_stamp={:?} stamp={:?} commit={:?}",
+            start.elapsed(),
+            selected.get() - start,
+            commit - selected.get(),
+            commit - stamp,
+            commit.elapsed()
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "../migrations")]
+    async fn duels_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = AppState::test_from_pool(pool.clone());
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 60).await?;
+        }
+        Ok(())
+    }
+    #[sqlx::test(migrations = "../migrations")]
+    async fn duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = AppState::test_from_pool(pool.clone());
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 56).await?;
+        }
+        Ok(())
+    }
 
     fn released() -> Rotation {
         let now = Time::from_timestamp(1_700_000_000, 0).unwrap();
