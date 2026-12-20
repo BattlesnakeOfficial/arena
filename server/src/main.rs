@@ -28,6 +28,8 @@ mod email;
 mod engine;
 mod engine_models;
 mod errors;
+#[cfg(test)]
+pub(crate) mod fake_snake;
 mod flasher;
 mod game_clips;
 mod game_progress;
@@ -62,6 +64,7 @@ mod snake_client;
 mod snake_client_contract_tests;
 mod snake_health;
 mod snake_health_sweeper;
+mod snake_test_run;
 mod state;
 cja::include_assets!(arena_assets);
 mod stuck_game_sweeper;

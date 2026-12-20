@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO snake_test_run_calls\n                (run_id, game_index, seq, name, status, http_status, latency_ms, summary, body_excerpt)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n             ON CONFLICT (run_id, game_index, seq) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Text",
+        "Text",
+        "Int4",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eea855fc9c1cd9ebe3f8c194fbe98ae4db3d07b3756f4ffbd01a54ad1caf518b"
+}

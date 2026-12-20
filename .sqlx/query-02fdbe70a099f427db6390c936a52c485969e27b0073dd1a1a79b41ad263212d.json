@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT game_index, name, status AS \"status: HealthCallStatus\",\n                  http_status, latency_ms, summary, body_excerpt\n           FROM snake_test_run_calls WHERE run_id = $1 ORDER BY game_index, seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "game_index"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "status: HealthCallStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "http_status",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "http_status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "latency_ms",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "latency_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "summary",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "body_excerpt",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "body_excerpt"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "02fdbe70a099f427db6390c936a52c485969e27b0073dd1a1a79b41ad263212d"
+}

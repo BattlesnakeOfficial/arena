@@ -217,10 +217,13 @@ pub async fn get_active_public_leaderboards(pool: &PgPool) -> cja::Result<Vec<Le
 /// the private ladders this snake is on. Test Snake is owner-only and the
 /// owner is a member of those, so nothing leaks — and a snake the health
 /// sweeper paused on a private ladder's shape can reproduce the failure.
-pub async fn get_active_leaderboards_for_battlesnake(
-    pool: &PgPool,
+pub async fn get_active_leaderboards_for_battlesnake<'e, E>(
+    executor: E,
     battlesnake_id: Uuid,
-) -> cja::Result<Vec<Leaderboard>> {
+) -> cja::Result<Vec<Leaderboard>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let rows = sqlx::query_as!(
         Leaderboard,
         r#"SELECT l.leaderboard_id, l.name, l.game_type, l.board_size, l.match_size,
@@ -235,7 +238,7 @@ pub async fn get_active_leaderboards_for_battlesnake(
          ORDER BY l.created_at ASC, l.name ASC"#,
         battlesnake_id
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .wrap_err("Failed to fetch leaderboards for battlesnake")?;
 

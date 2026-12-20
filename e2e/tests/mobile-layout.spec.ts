@@ -137,7 +137,11 @@ test.describe('Mobile layout (375px)', () => {
 
       // Test results give each call's details a full-width row instead of a squeezed column.
       await page.locator(`form[action="/battlesnakes/${snakeIds[0]}/test"] button`).click();
-      await expect(page.getByRole('button', { name: 'Run Test Again' })).toBeVisible({ timeout: 30_000 });
+      // The POST now redirects to a run page that fills in as a background job
+      // completes (this snake's URL is unreachable, so every call fails fast);
+      // wait for actual results before measuring overflow.
+      await expect(page.locator('table.test-results tr.call-details').first()).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole('button', { name: 'Run Test Again' })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
       const details = await page.locator('table.test-results tr.call-details td').first().boundingBox();
       expect((details?.x ?? Infinity) + (details?.width ?? 0)).toBeLessThanOrEqual(PHONE.width);
