@@ -1306,6 +1306,72 @@ mod tests {
         );
     }
 
+    /// DEV-3304 regression probe (never merged): the old `run_health_check`
+    /// fired every game at once, so a host shared across ladders saw
+    /// overlapping requests. A real HTTP fake records the peak in flight.
+    #[tokio::test]
+    async fn run_health_check_runs_calls_one_at_a_time_regression_probe() {
+        let fake = crate::fake_snake::FakeSnake::start(Duration::from_millis(40)).await;
+        let mut snake = test_snake();
+        snake.url = fake.origin().to_string();
+        let client = Client::new();
+        let config = no_proxy();
+        let specs = vec![
+            TestGameSpec::for_leaderboard("Sequencing Duel", "Standard", "7x7", 2).unwrap(),
+            TestGameSpec::for_leaderboard("Sequencing Royale", "Royale", "11x11", 4).unwrap(),
+            TestGameSpec::for_leaderboard("Sequencing Wide", "Standard", "19x19", 3).unwrap(),
+        ];
+
+        let report = run_health_check(
+            &proxy_clients(&client, &config),
+            &snake,
+            specs,
+            FailureMode::RunAll,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.calls().count(), 13);
+
+        assert_eq!(
+            fake.max_in_flight(),
+            1,
+            "observed concurrent arena calls against the snake host: peak in flight = {}",
+            fake.max_in_flight()
+        );
+        let entries = fake.entries();
+        let labels: Vec<String> = entries.iter().map(|e| e.label()).collect();
+        let mut expected = vec!["GET /".to_string()];
+        for _ in 0..3 {
+            expected.extend(
+                [
+                    "POST /start turn=0",
+                    "POST /move turn=0",
+                    "POST /move turn=1",
+                    "POST /end turn=2",
+                ]
+                .map(String::from),
+            );
+        }
+        assert_eq!(labels, expected);
+        let starts: Vec<_> = entries.iter().filter(|e| e.path == "/start").collect();
+        assert_eq!(
+            starts.iter().map(|e| e.board_width).collect::<Vec<_>>(),
+            [Some(7), Some(11), Some(19)]
+        );
+        assert_eq!(
+            starts.iter().map(|e| e.snakes).collect::<Vec<_>>(),
+            [Some(2), Some(4), Some(3)]
+        );
+        assert_eq!(
+            starts.iter().map(|e| e.occurrence).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        let ids: std::collections::BTreeSet<_> =
+            starts.iter().filter_map(|e| e.game_id.clone()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(entries.windows(2).all(|w| w[0].arrived <= w[1].arrived));
+    }
+
     #[tokio::test]
     async fn routed_checks_use_proxy_latency_for_every_call() {
         let proxy = MockServer::start().await;

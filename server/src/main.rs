@@ -28,6 +28,8 @@ mod email;
 mod engine;
 mod engine_models;
 mod errors;
+#[cfg(test)]
+pub(crate) mod fake_snake;
 mod flasher;
 mod game_clips;
 mod game_progress;
