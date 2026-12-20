@@ -5,6 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
+use lazy_regex::{Lazy, Regex, lazy_regex};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -2366,6 +2367,10 @@ async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
+const NO_AUTHORIZED_APPS: &str = "You haven't authorized any applications.";
+static GRANT_REVOKE_FORM: Lazy<Regex> =
+    lazy_regex!(r#"<form\b[^>]*\saction="/settings/authorized-apps/[^"/]+/revoke""#);
+
 #[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn authorized_apps_page_renders(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
@@ -2374,6 +2379,8 @@ async fn authorized_apps_page_renders(pool: PgPool) {
 
     let (status, _location, body, headers) = fx.get_authorize("/settings/authorized-apps").await;
     assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains(NO_AUTHORIZED_APPS));
+    assert!(GRANT_REVOKE_FORM.is_match(&body));
     assert!(body.contains("Test Client"), "{body}");
     assert!(body.contains("oauth-a"), "{body}");
     assert!(
@@ -4180,4 +4187,237 @@ async fn native_standings_account(pool: PgPool) {
         groups,
         serde_json::json!(snakes.map(|id| serde_json::json!({"battlesnake_id":id,"standings":[]})))
     );
+}
+
+// The rendered anchor: <a href="/settings/authorized-apps" class="btn">Authorized Apps</a>
+// Attribute-order tolerant, and requires the label — a plain link elsewhere
+// cannot substitute for the button.
+static AUTHORIZED_APPS_BUTTON: Lazy<Regex> =
+    lazy_regex!(r#"<a\s[^>]*href="/settings/authorized-apps"[^>]*>Authorized Apps</a>"#);
+
+fn profile_actions_slice(body: &str) -> &str {
+    let marker = r#"<div class="profile-actions">"#;
+    let start = body
+        .find(marker)
+        .map(|i| i + marker.len())
+        .unwrap_or_else(|| panic!("profile-actions div missing"));
+    let end = body[start..]
+        .find("</div>")
+        .map(|i| start + i)
+        .unwrap_or_else(|| panic!("profile-actions div unterminated"));
+    &body[start..end]
+}
+
+/// One assertion for every profile response: 200, the adjacent API Tokens
+/// button, and the expected Authorized Apps count — a redirect or 500
+/// renders zero links, so the count can never stand alone.
+fn assert_profile_actions(status: StatusCode, body: &str, expected_buttons: usize) {
+    assert_eq!(status, StatusCode::OK);
+    let slice = profile_actions_slice(body);
+    assert!(
+        slice.contains(r#"href="/settings/api-tokens""#),
+        "adjacent API Tokens button missing"
+    );
+    let count = AUTHORIZED_APPS_BUTTON.find_iter(slice).count();
+    assert_eq!(count, expected_buttons, "Authorized Apps button count");
+}
+
+/// A second active grant for `user_id` from a freshly-inserted synthetic
+/// client — direct rows, bypassing the flow (whose helpers are bound to
+/// the Fixture's client). Returns the grant id.
+async fn insert_synthetic_grant(
+    pool: &PgPool,
+    user_id: Uuid,
+    public_client_id: &str,
+    name: &str,
+) -> Uuid {
+    let client: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO oauth_clients (public_client_id, secret_hash, name) VALUES ($1, 'unused', $2) RETURNING id",
+    )
+    .bind(public_client_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let grant: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO oauth_grants (user_id, oauth_client_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(client)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, token_hash, name, snake_access, oauth_grant_id) VALUES ($1, $2, $3, 'all', $4)",
+    )
+    .bind(user_id)
+    .bind(format!("synthetic-{public_client_id}"))
+    .bind(name)
+    .bind(grant)
+    .execute(pool)
+    .await
+    .unwrap();
+    grant
+}
+
+/// GET `/me` as the fixture user, asserting the profile-actions state.
+async fn assert_me_buttons(fx: &Fixture, expected_buttons: usize) {
+    let (status, _location, body, _headers) = fx.get_authorize("/me").await;
+    assert_profile_actions(status, &body, expected_buttons);
+}
+
+/// POST the authorized-apps revoke for `grant` as the fixture user.
+async fn revoke_grant_via_route(fx: &Fixture, grant: Uuid) {
+    let (name, value) = fx.cookie_header();
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::post(format!("/settings/authorized-apps/{grant}/revoke"))
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/settings/authorized-apps"
+    );
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_without_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    // A personal API token never qualifies.
+    crate::models::api_token::create_api_token(
+        &pool,
+        fx.user_id,
+        "personal",
+        &[Permission::ProfileRead],
+        crate::models::api_token::SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_me_buttons(&fx, 0).await;
+
+    // The page itself stays reachable and shows the empty state.
+    let (status, _location, body, _headers) = fx.get_authorize("/settings/authorized-apps").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(NO_AUTHORIZED_APPS));
+    assert!(!GRANT_REVOKE_FORM.is_match(&body));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_for_other_users_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    assert_me_buttons(&fx, 1).await;
+
+    let other_session = create_user_session(&pool, 9922107, false).await;
+    let cookie = signed_session_cookie(&fx.state, other_session);
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/me")
+                .header(
+                    header::COOKIE,
+                    format!("{}={cookie}", crate::models::session::SESSION_COOKIE_NAME),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = body_string(response).await;
+    assert_profile_actions(status, &body, 0);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_renders_once_with_multiple_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    insert_synthetic_grant(
+        &pool,
+        fx.user_id,
+        "dev29770000000000000000000000000",
+        "Second Client",
+    )
+    .await;
+    assert_me_buttons(&fx, 1).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_after_final_revocation(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_a = fx.active_grant(&pool).await;
+    let grant_b = insert_synthetic_grant(
+        &pool,
+        fx.user_id,
+        "dev29770000000000000000000000001",
+        "Second Client",
+    )
+    .await;
+    assert_me_buttons(&fx, 1).await;
+
+    revoke_grant_via_route(&fx, grant_a).await;
+    assert_me_buttons(&fx, 1).await;
+
+    revoke_grant_via_route(&fx, grant_b).await;
+    assert_me_buttons(&fx, 0).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_when_token_revoked(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_id = fx.active_grant(&pool).await;
+    // Real revoke_token also revokes the grant, so write the token row directly.
+    let affected = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = NOW() WHERE oauth_grant_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(grant_id)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(affected, 1);
+    let grant_revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM oauth_grants WHERE id = $1")
+            .bind(grant_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(grant_revoked.is_none(), "grant must still be live");
+    assert_me_buttons(&fx, 0).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_when_grant_revoked(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_id = fx.active_grant(&pool).await;
+    let affected = sqlx::query(
+        "UPDATE oauth_grants SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(grant_id)
+    .bind(fx.user_id)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(affected, 1);
+    let token_revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM api_tokens WHERE oauth_grant_id = $1")
+            .bind(grant_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(token_revoked.is_none(), "token must still be live");
+    assert_me_buttons(&fx, 0).await;
 }

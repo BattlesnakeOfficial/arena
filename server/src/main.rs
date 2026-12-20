@@ -98,6 +98,7 @@ where
 }
 
 /// Frontend UI components only - do not place backend logic here
+/// New components are registered in this inline block, alphabetically
 mod components {
     pub mod avatar;
     pub mod flag;

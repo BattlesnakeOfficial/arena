@@ -762,6 +762,30 @@ pub async fn list_active_grants(pool: &PgPool, user_id: Uuid) -> cja::Result<Vec
         .collect())
 }
 
+/// True when the user has at least one active OAuth grant — the /me
+/// profile's Authorized Apps button renders only then. Existence-only
+/// projection of [`list_active_grants`]: same joins (non-revoked grant
+/// → live non-revoked token → its client, INNER JOIN, no
+/// client-liveness filter — matching the page), no grant details loaded.
+pub async fn has_active_grants(pool: &PgPool, user_id: Uuid) -> cja::Result<bool> {
+    let exists = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM oauth_grants g
+            JOIN api_tokens t ON t.oauth_grant_id = g.id AND t.revoked_at IS NULL
+            JOIN oauth_clients c ON c.id = g.oauth_client_id
+            WHERE g.user_id = $1 AND g.revoked_at IS NULL
+        ) AS "exists!"
+        "#,
+        user_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to check for active OAuth grants")?;
+    Ok(exists)
+}
+
 /// Delete every outstanding (unconsumed) authorization code for a (user,
 /// client), join rows cascading — run inside the same transaction as any
 /// grant-affecting change (approve, revoke, snake edit, token revoke,
