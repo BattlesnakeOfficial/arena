@@ -409,12 +409,15 @@ pub async fn ensure_active_season_entries(
     .await
     .wrap_err("Failed to create season leaderboard entries")?;
 
-    for entry in get_active_entries(pool, leaderboard_id).await? {
-        for algo in scoring.algorithms() {
-            algo.initialize_entry(pool, entry.leaderboard_entry_id)
-                .await
-                .wrap_err_with(|| format!("Failed to initialize {} for entry", algo.key()))?;
-        }
+    let ids: Vec<_> = get_active_entries(pool, leaderboard_id)
+        .await?
+        .into_iter()
+        .map(|e| e.leaderboard_entry_id)
+        .collect();
+    for algo in scoring.algorithms() {
+        algo.initialize_entries(pool, &ids)
+            .await
+            .wrap_err_with(|| format!("Failed to initialize {} for entries", algo.key()))?;
     }
     Ok(())
 }
@@ -1922,6 +1925,18 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 
 #[cfg(test)]
 mod tests {
+    #[sqlx::test(migrations = "../migrations")]
+    async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
+        use crate::scoring::{batch_tests, default_registry};
+        let (lb, ids) = batch_tests::fixture(&pool).await?;
+        let scoring = default_registry();
+        for _ in 0..2 {
+            ensure_active_season_entries(&pool, &scoring, lb).await?;
+            batch_tests::assert_scores(&pool, &ids).await?;
+        }
+        Ok(())
+    }
+
     use super::*;
 
     /// The league's auto-created Preseason (its only season in these tests).
