@@ -412,12 +412,15 @@ pub async fn ensure_active_season_entries(
     .await
     .wrap_err("Failed to create season leaderboard entries")?;
 
-    for entry in get_active_entries(pool, leaderboard_id).await? {
-        for algo in scoring.algorithms() {
-            algo.initialize_entry(pool, entry.leaderboard_entry_id)
-                .await
-                .wrap_err_with(|| format!("Failed to initialize {} for entry", algo.key()))?;
-        }
+    let ids: Vec<_> = get_active_entries(pool, leaderboard_id)
+        .await?
+        .into_iter()
+        .map(|e| e.leaderboard_entry_id)
+        .collect();
+    for algo in scoring.algorithms() {
+        algo.initialize_entries(pool, &ids)
+            .await
+            .wrap_err_with(|| format!("Failed to initialize {} for entries", algo.key()))?;
     }
     Ok(())
 }
@@ -1926,6 +1929,47 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
+        use crate::scoring::{batch_tests, default_registry};
+        let (lb, ids) = batch_tests::fixture(&pool).await?;
+        let scoring = default_registry();
+        ensure_active_season_entries(&pool, &scoring, lb).await?;
+        batch_tests::assert_scores(&pool, &ids).await?;
+
+        // The next round must preserve scores earned since initialization.
+        let entry_id = ids[0];
+        for sql in [
+            "UPDATE weng_lin_ratings SET mu = 32, sigma = 6, display_score = 14
+             WHERE leaderboard_entry_id = $1",
+            "UPDATE win_rate_stats SET wins = 3, losses = 1, games_played = 4, score = 75
+             WHERE leaderboard_entry_id = $1",
+            "UPDATE food_eaten_stats SET food_score = 17 WHERE leaderboard_entry_id = $1",
+        ] {
+            let result = sqlx::query(sql).bind(entry_id).execute(&pool).await?;
+            assert_eq!(result.rows_affected(), 1);
+        }
+
+        // Compare complete rows so replacing a score row also fails the test.
+        let snapshot = || {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT jsonb_build_object('rating', w, 'win_rate', r, 'food', f)
+                 FROM weng_lin_ratings w
+                 JOIN win_rate_stats r USING (leaderboard_entry_id)
+                 JOIN food_eaten_stats f USING (leaderboard_entry_id)
+                 WHERE leaderboard_entry_id = $1",
+            )
+            .bind(entry_id)
+            .fetch_one(&pool)
+        };
+        let before = snapshot().await?;
+
+        ensure_active_season_entries(&pool, &scoring, lb).await?;
+        batch_tests::assert_scores(&pool, &ids).await?;
+        assert_eq!(snapshot().await?, before);
+        Ok(())
+    }
 
     /// The league's auto-created Preseason (its only season in these tests).
     async fn preseason_id(pool: &PgPool, leaderboard_id: Uuid) -> cja::Result<Uuid> {

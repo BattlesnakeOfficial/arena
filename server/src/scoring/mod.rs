@@ -70,6 +70,15 @@ pub trait ScoringAlgorithm: Send + Sync {
     /// Must use INSERT ... ON CONFLICT DO NOTHING for idempotency.
     async fn initialize_entry(&self, pool: &PgPool, leaderboard_entry_id: Uuid) -> cja::Result<()>;
 
+    /// Initialize missing scores without changing existing ones, even on retries.
+    /// Prefer a single set-based INSERT ... ON CONFLICT DO NOTHING in overrides.
+    async fn initialize_entries(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<()> {
+        for &id in entry_ids {
+            self.initialize_entry(pool, id).await?;
+        }
+        Ok(())
+    }
+
     /// Process a completed game. Called within a transaction.
     /// Returns `true` when the game was applied (or there was nothing to
     /// apply), `false` when it was already applied by a concurrent run —
@@ -331,5 +340,73 @@ mod tests {
         assert_eq!(score.details.len(), 2);
         assert_eq!(score.details[0].0, "mu");
         assert_eq!(score.details[0].1, "25.0");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod batch_tests {
+    use super::*;
+
+    // Only these literal identifiers are interpolated into the fixture SQL.
+    const TABLES: [&str; 3] = ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"];
+
+    pub(crate) async fn fixture(pool: &PgPool) -> cja::Result<(Uuid, Vec<Uuid>)> {
+        let lb: Uuid =
+            sqlx::query_scalar("SELECT leaderboard_id FROM leaderboards WHERE name='Duels 11x11'")
+                .fetch_one(pool)
+                .await?;
+        let owner: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(username) VALUES ('batch-owner') RETURNING user_id",
+        )
+        .fetch_one(pool)
+        .await?;
+        let mut ids = Vec::new();
+        for name in ["alpha", "beta", "gamma"] {
+            let snake: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'http://example.com') RETURNING battlesnake_id",
+            )
+            .bind(owner)
+            .bind(name)
+            .fetch_one(pool)
+            .await?;
+            let entry = crate::models::leaderboard::get_or_create_entry(pool, lb, snake)
+                .await?
+                .unwrap();
+            ids.push(entry.leaderboard_entry_id);
+        }
+        ids.sort_unstable();
+        // Joining initializes scores. Start both tests with the rows missing.
+        for table in TABLES {
+            let deleted = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE leaderboard_entry_id = ANY($1)"
+            )))
+            .bind(&ids)
+            .execute(pool)
+            .await?;
+            assert_eq!(deleted.rows_affected(), 3);
+        }
+        Ok((lb, ids))
+    }
+
+    pub(crate) async fn assert_scores(pool: &PgPool, ids: &[Uuid]) -> cja::Result<()> {
+        for table in TABLES {
+            let actual: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT leaderboard_entry_id FROM {table} ORDER BY leaderboard_entry_id"
+            )))
+            .fetch_all(pool)
+            .await?;
+            assert_eq!(actual, ids, "{table}");
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn initializes_full_slice(pool: PgPool) -> cja::Result<()> {
+        let (_, ids) = fixture(&pool).await?;
+        for algo in default_registry().algorithms() {
+            algo.initialize_entries(&pool, &ids).await?;
+        }
+        assert_scores(&pool, &ids).await
     }
 }
