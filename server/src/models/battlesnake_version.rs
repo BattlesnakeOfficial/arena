@@ -127,7 +127,7 @@ mod tests {
         get_versions_for_battlesnake(pool, snake, DateTime::UNIX_EPOCH).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn records_only_transitions(pool: PgPool) -> cja::Result<()> {
         let (snake, other, game, second) = fixture(&pool).await?;
         let unset = [
@@ -199,7 +199,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn compares_capped_unicode_labels(pool: PgPool) -> cja::Result<()> {
         let (snake, _, game, _) = fixture(&pool).await?;
         let max = "蛇".repeat(64);
@@ -214,7 +214,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn simultaneous_observations_serialize(pool: PgPool) -> cja::Result<()> {
         let (snake, _, game, second) = fixture(&pool).await?;
         let pool = PgPoolOptions::new()
@@ -283,7 +283,7 @@ mod tests {
     async fn snapshot(pool: &PgPool, entry: Uuid) -> cja::Result<(Option<DateTime<Utc>>, i64)> {
         Ok(sqlx::query_as("SELECT last_rating_boost_at,boost_until_sequence FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(entry).fetch_one(pool).await?)
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn transitions_and_rollback(pool: PgPool) -> cja::Result<()> {
         let (snake, _, game, _) = fixture(&pool).await?;
         let (user, board, id) = active(&pool, snake).await?;
@@ -324,7 +324,7 @@ mod tests {
         );
         Ok(())
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_timeout_retries_observation(pool: PgPool) -> cja::Result<()> {
         let (snake, _, game, _) = fixture(&pool).await?;
         let (_, _, id) = active(&pool, snake).await?;
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(after.1, WINDOW_GAMES);
         Ok(())
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn manual_and_observers_share_one_cap(pool: PgPool) -> cja::Result<()> {
         let (snake, _, game, second) = fixture(&pool).await?;
         let (user, board, id) = active(&pool, snake).await?;

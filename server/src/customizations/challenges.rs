@@ -1804,7 +1804,7 @@ mod tests {
 
     // --- DB integration tests ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn qualifying_game_clears_base_awards_head_and_notifies(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671001).await;
@@ -1977,7 +1977,7 @@ mod tests {
         assert_eq!(hard["passed"], "false");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hard_clear_grants_tail_and_missing_head(pool: PgPool) {
         let owner = user(&pool, 1671002).await;
         let solo = snake(&pool, owner, "challenge framer").await;
@@ -2073,7 +2073,7 @@ mod tests {
         assert_eq!(notifications, 1, "one notification, not one per item");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_setup_hard_clear_also_clears_base(pool: PgPool) {
         let owner = user(&pool, 1671003).await;
         let solo = snake(&pool, owner, "challenge marathon").await;
@@ -2139,7 +2139,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_setup_hard_clear_with_preowned_tail_links_hard_page(pool: PgPool) {
         let owner = user(&pool, 1671018).await;
         let solo = snake(&pool, owner, "challenge reowned").await;
@@ -2252,7 +2252,7 @@ mod tests {
         )));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn non_qualifying_games_award_nothing(pool: PgPool) {
         let owner = user(&pool, 1671004).await;
         let solo = snake(&pool, owner, "challenge bystander").await;
@@ -2392,7 +2392,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reruns_and_sweep_do_not_double_award_or_notify(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671005).await;
@@ -2469,7 +2469,7 @@ mod tests {
         assert_eq!(base_events, 1, "the base event fires exactly once");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_scoring_does_not_double_notify(pool: PgPool) {
         let owner = user(&pool, 1671006).await;
         let solo = snake(&pool, owner, "challenge racer").await;
@@ -2520,7 +2520,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn errored_check_is_recorded_and_never_retried(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671007).await;
@@ -2671,7 +2671,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_retry_rescores_after_fix(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671008).await;
@@ -2804,7 +2804,7 @@ mod tests {
         assert!(message.contains("not found"), "{message}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_covers_missed_game_within_window(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let recent_owner = user(&pool, 1671009).await;
@@ -2902,7 +2902,7 @@ mod tests {
         assert_eq!(scored_notifications, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_continues_past_poisoned_game(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let good_owner = user(&pool, 1671011).await;
@@ -2980,7 +2980,7 @@ mod tests {
         assert_eq!(poisoned_attempts, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn no_reward_set_member_clears_silently(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671013).await;
@@ -3052,7 +3052,7 @@ mod tests {
         assert_eq!(events[0]["passed"], "true");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_source_grants_never_create_achievement_earns(pool: PgPool) {
         let a = user(&pool, 1671014).await;
         let snake_a = snake(&pool, a, "turtle overlap").await;
@@ -3178,7 +3178,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_challenge_retry_routes_guard_and_refuse(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&state.db, 1671016, true).await;
@@ -3282,7 +3282,7 @@ mod tests {
     /// admin can never retry it again. Contract: "a check that errors is
     /// recorded ... can be retried by an admin" — a failed retry must not
     /// erase the record it was retrying.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_retry_keeps_errored_attempt_for_out_of_window_game(pool: PgPool) {
         let owner = user(&pool, 1671777).await;
         let solo = snake(&pool, owner, "challenge failed retry").await;
@@ -3379,7 +3379,7 @@ mod tests {
         let _ = Release::scheduled(Some(at + chrono::Duration::hours(1)), at);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pre_release_game_never_earns_even_after_finishing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671101).await;
@@ -3449,7 +3449,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_release_game_earns_and_notifies(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let owner = user(&pool, 1671102).await;
@@ -3500,7 +3500,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_and_retry_respect_the_gate(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let early_owner = user(&pool, 1671103).await;
@@ -3642,7 +3642,7 @@ mod tests {
     /// avoid_walls (base, reward-less set member) and survive_box (base,
     /// head reward); the same game started an hour BEFORE the Jan 1
     /// release records nothing at all.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_defs_earn_only_after_release(pool: PgPool) {
         let owner = user(&pool, 1671301).await;
         let solo = snake(&pool, owner, "season1 release gate").await;
@@ -3763,7 +3763,7 @@ mod tests {
     /// False-clear matrix for the real defs — every arbiter's refusal
     /// side, at the boundary. The earning sides are pinned by
     /// `real_defs_earn_only_after_release`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_defs_false_clears(pool: PgPool) {
         let owner = user(&pool, 1671302).await;
         let solo = snake(&pool, owner, "season1 boundary").await;

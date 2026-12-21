@@ -619,7 +619,7 @@ mod tests {
         game_id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn serves_the_turn_as_a_json_download(pool: PgPool) {
         let game_id = fixture(&pool).await;
         crate::models::shout_moderation::insert_suppressed_shout(
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(request["board"]["snakes"][1]["latency"], "42");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn explains_why_there_is_no_request(pool: PgPool) {
         let game_id = fixture(&pool).await;
         let path = |query: &str| format!("/api/games/{game_id}/move-request?{query}");
@@ -738,7 +738,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_page_offers_the_download_as_the_viewers_snake(pool: PgPool) {
         use crate::routes::test_support::{
             create_user_session, session_user_id, signed_session_cookie,
@@ -948,7 +948,7 @@ mod tests {
     /// game's turns are pruned (same status, same download bytes); a turn
     /// beyond the archive 404s identically; a live game's missing turn
     /// 404s without ever consulting the archive (terminal gate).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn move_request_body_identical_before_and_after_prune(pool: PgPool) {
         let (state, game_id, gb_a) = prunable_game(&pool).await;
         let path = |turn: i32| format!("/api/games/{game_id}/move-request?turn={turn}&you={gb_a}");
@@ -1002,7 +1002,7 @@ mod tests {
     /// gcs_path, terminal, no turns, a real Play-shaped object at its
     /// path) 404s by its arena id — no 500 from parsing Play frames — and
     /// 404s "Game not found" by its engine id.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn move_request_fallback_is_native_only(pool: PgPool) {
         use crate::routes::game::api::fixtures as fx;
 

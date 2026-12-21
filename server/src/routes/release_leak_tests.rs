@@ -95,7 +95,7 @@ fn assert_no_new_content(html: &str, path: &str) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn player_surfaces_unchanged_and_clean(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
 
@@ -158,7 +158,7 @@ async fn player_surfaces_unchanged_and_clean(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let user_id = Uuid::new_v4();
@@ -342,7 +342,7 @@ async fn asset_and_share_routes_404_for_unknown_and_unreleased(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn drawer_and_profile_carry_no_new_content(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let session = create_user_session(&db, 1677012, false).await;
@@ -435,7 +435,7 @@ async fn set_leak_clear(db: &sqlx::PgPool, owner: Uuid, set_slug: &str) {
 /// (the award gate), not the DEV-2864 `reveal` — a seeded set_clears
 /// row pre-release still 404s, byte-identically to a made-up slug,
 /// even when the set card has long since been revealed.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn set_share_page_404s_before_set_release_even_when_cleared(db: PgPool) {
     crate::test_capture::Capture::shared();
     let state = AppState::test_from_pool(db.clone());

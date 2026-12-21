@@ -785,7 +785,7 @@ mod tests {
         server
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_probe_logs_snake_name_and_failure(pool: PgPool) -> cja::Result<()> {
         let capture = crate::test_capture::Capture::shared();
         let name = Uuid::new_v4().to_string();
@@ -848,7 +848,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn recovery_probe_logs_snake_name(pool: PgPool) -> cja::Result<()> {
         let capture = crate::test_capture::Capture::shared();
         let server = healthy_snake_server().await;
@@ -887,7 +887,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn healthy_snakes_get_no_probe_traffic(pool: PgPool) -> cja::Result<()> {
         let server = healthy_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -910,7 +910,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn timeouts_trigger_a_probe_shaped_like_the_leaderboard(pool: PgPool) -> cja::Result<()> {
         let server = healthy_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -941,7 +941,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn errored_moves_are_evidence_too(pool: PgPool) -> cja::Result<()> {
         let server = healthy_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -955,7 +955,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn evidence_from_before_the_last_probe_does_not_count(pool: PgPool) -> cja::Result<()> {
         let server = healthy_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -975,7 +975,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failing_entry_is_pulled_after_threshold_sweeps(pool: PgPool) -> cja::Result<()> {
         let server = broken_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -1024,7 +1024,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_notification_enqueue_rolls_back_health_transition(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1053,7 +1053,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_entry_rolls_back_its_snake_but_other_snake_commits(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1101,7 +1101,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn one_sweep_groups_pause_and_resume_and_records_without_email_address(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1167,7 +1167,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn a_royale_only_crash_pulls_only_the_royale_entry(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1208,7 +1208,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn paused_entry_comes_back_after_recovery_threshold(pool: PgPool) -> cja::Result<()> {
         let server = healthy_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -1245,7 +1245,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_recovery_probe_resets_the_streak(pool: PgPool) -> cja::Result<()> {
         let server = broken_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -1271,7 +1271,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retirement_during_probe_preserves_health_pause_and_sends_no_notice(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1335,7 +1335,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_boards_and_manual_pauses_are_never_probed(pool: PgPool) -> cja::Result<()> {
         let server = broken_snake_server().await;
         let seed = Seed::new(&pool, &server.uri()).await?;
@@ -1366,7 +1366,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn proxy_fault_preserves_entry_state(pool: PgPool) -> cja::Result<()> {
         let proxy = MockServer::start().await;
         Mock::given(any())

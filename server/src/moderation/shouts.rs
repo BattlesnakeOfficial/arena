@@ -790,7 +790,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn one_offensive_one_benign_exactly_one_suppression(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let (user_id, battlesnake_id, gb_a) = fixture_owned_snake(&pool, game_id).await?;
@@ -912,7 +912,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn details_endpoint_strips_too(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let (_user_id, _battlesnake_id, gb_a) = fixture_owned_snake(&pool, game_id).await?;
@@ -979,7 +979,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn no_shouts_makes_no_jev_call(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         fixture_turn(
@@ -1009,7 +1009,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn jev_error_fails_open_and_completes(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let gb = Uuid::new_v4();
@@ -1046,7 +1046,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn over_cap_round_robin_never_starves_a_snake(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let gb_a = "11111111-1111-1111-1111-111111111111";
@@ -1141,7 +1141,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rerun_after_partial_crash_does_not_duplicate_flags(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let (user_id, _battlesnake_id, gb_a) = fixture_owned_snake(&pool, game_id).await?;
@@ -1214,7 +1214,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_run_is_a_noop(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let gb = Uuid::new_v4();
@@ -1244,7 +1244,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_judge_is_inert(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let gb = Uuid::new_v4();
@@ -1278,7 +1278,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn load_suppressed_set_live_games_short_circuit(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "running").await?;
         crate::models::shout_moderation::insert_suppressed_shout(
@@ -1314,7 +1314,7 @@ mod tests {
     /// game's distinct shouts come from the archive and equal the
     /// pre-prune DB extraction; live games and imported Play rows keep
     /// `Ok(None)`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn distinct_shouts_from_archive_after_prune(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let old = chrono::Utc::now() - chrono::Duration::days(40);

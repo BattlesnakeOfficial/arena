@@ -168,7 +168,7 @@ async fn body_string(response: axum::response::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_callback_renders_token_page_without_url_secret(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, true).await;
@@ -217,7 +217,7 @@ async fn cli_callback_renders_token_page_without_url_secret(pool: PgPool) {
     assert_eq!(validated_permissions, 12);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_callback_refresh_does_not_regrant(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, true).await;
@@ -244,7 +244,7 @@ async fn cli_callback_refresh_does_not_regrant(pool: PgPool) {
     assert_eq!(tokens, Some(1));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_token_route_is_gone(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool, &github, true).await;
@@ -266,7 +266,7 @@ async fn cli_token_route_is_gone(pool: PgPool) {
 /// DEV-2185: login rotates the session — new id, old row deleted, fresh
 /// 30-day cookie re-issued on the response, saved post-login redirect
 /// carried, form draft deliberately NOT carried.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn web_login_rotates_session_and_reissues_cookie(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -384,7 +384,7 @@ async fn web_login_rotates_session_and_reissues_cookie(pool: PgPool) {
 /// The trigger scopes the failure to the sign-out transition ONLY
 /// (user_id -> NULL): set_flash_message is also an UPDATE on sessions and
 /// must keep working — that's what makes this test discriminate.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn logout_failure_logs_and_shows_no_success_flash(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let app = crate::routes::routes(state.clone())
@@ -443,7 +443,7 @@ async fn logout_failure_logs_and_shows_no_success_flash(pool: PgPool) {
 
 /// DEV-2185 happy-path sibling: a successful logout clears the user, the
 /// form draft, and writes the flash.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn logout_success_writes_flash(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let app = crate::routes::routes(state.clone())
@@ -480,7 +480,7 @@ async fn logout_success_writes_flash(pool: PgPool) {
     assert!(logged_out.pending_form_data.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn web_callback_still_redirects_home(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -503,7 +503,7 @@ async fn web_callback_still_redirects_home(pool: PgPool) {
 /// updated_at), `false` on the second (the UPDATE trigger has since moved
 /// updated_at). Asserted through the shared global capture, filtered by
 /// the user's id.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn user_authenticated_event_carries_new_user(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let github = github_mocks().await;
@@ -552,7 +552,7 @@ async fn user_authenticated_event_carries_new_user(pool: PgPool) {
     assert!(!events[1].contains_key("github_login"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_callback_auto_claim_emits_play_claim_event(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let github = github_mocks().await;
@@ -654,7 +654,7 @@ async fn count_cli_tokens(pool: &PgPool) -> i64 {
     .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn first_login_creates_user_and_identity_named_after_the_login(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -680,7 +680,7 @@ async fn first_login_creates_user_and_identity_named_after_the_login(pool: PgPoo
     assert_eq!(count_users(&pool).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn returning_login_refreshes_identity_but_never_renames_the_user(pool: PgPool) {
     let github = github_mocks().await;
     // The arena user already exists under a different handle, linked to the
@@ -786,12 +786,12 @@ async fn assert_username_taken_stash(pool: &PgPool, is_cli: bool) {
     assert_eq!(count_api_tokens(pool).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn web_login_whose_username_is_taken_redirects_to_the_prompt(pool: PgPool) {
     assert_username_taken_stash(&pool, false).await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_login_whose_username_is_taken_mints_no_token(pool: PgPool) {
     assert_username_taken_stash(&pool, true).await;
 }
@@ -833,7 +833,7 @@ async fn colliding_fixture(pool: &PgPool, github: &MockServer, is_cli: bool) -> 
     fx
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_username_prompt_completes_signup(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let github = github_mocks().await;
@@ -922,7 +922,7 @@ async fn github_username_prompt_completes_signup(pool: PgPool) {
     assert!(body.contains("fresh-handle"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_username_prompt_completes_cli_login_and_mints_the_token(pool: PgPool) {
     let github = github_mocks().await;
     let fx = colliding_fixture(&pool, &github, true).await;
@@ -986,7 +986,7 @@ async fn github_username_prompt_completes_cli_login_and_mints_the_token(pool: Pg
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_username_prompt_rejects_taken_and_invalid(pool: PgPool) {
     let github = github_mocks().await;
     let fx = colliding_fixture(&pool, &github, false).await;
@@ -1063,7 +1063,7 @@ async fn github_username_prompt_rejects_taken_and_invalid(pool: PgPool) {
 /// must not be consumable after a DIFFERENT user logs into that same
 /// browser session (arena logout only disassociates; the session id
 /// survives).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_username_prompt_refuses_signed_in_sessions(pool: PgPool) {
     let github = github_mocks().await;
     let fx = colliding_fixture(&pool, &github, false).await;
@@ -1093,7 +1093,7 @@ async fn github_username_prompt_refuses_signed_in_sessions(pool: PgPool) {
 
 /// Signed-in users keep today's flash refusal — no prompt, no stash, no
 /// second account mid-session.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_user_colliding_with_own_username_keeps_the_flash_refusal(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -1152,7 +1152,7 @@ async fn github_identities_of(pool: &PgPool, github_id: i64) -> i64 {
 /// case (`Support`) proves the check is case-insensitive, and no seeded
 /// user means the refusal can only come from the reserved check, never
 /// the unique index.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_login_that_is_reserved_redirects_to_the_prompt(pool: PgPool) {
     let github = github_mocks_with_login("Support").await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -1194,7 +1194,7 @@ async fn github_login_that_is_reserved_redirects_to_the_prompt(pool: PgPool) {
 
 /// Completing the reserved-name prompt with a normal name creates the
 /// user under that name, with the GitHub identity attached.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn reserved_login_prompt_completes_with_a_normal_name(pool: PgPool) {
     let github = github_mocks_with_login("Support").await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -1236,7 +1236,7 @@ async fn reserved_login_prompt_completes_with_a_normal_name(pool: PgPool) {
 /// (direct DB insert: username `staff` plus the identity row — the shape
 /// a pre-list account would have) still logs in normally: the identity
 /// lookup wins before the reserved check can run.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn existing_reserved_named_user_still_logs_in(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -1285,7 +1285,7 @@ fn assert_link_redirect(response: &axum::response::Response) {
     assert_eq!(response.headers()[header::LOCATION], "/settings/security");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn link_callback_attaches_the_identity_without_logging_in(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let github = github_mocks().await;
@@ -1335,7 +1335,7 @@ async fn link_callback_attaches_the_identity_without_logging_in(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn link_callback_refuses_a_github_id_owned_by_another_user(pool: PgPool) {
     let github = github_mocks().await;
     let owner = super::test_support::create_user(&pool, MOCK_GITHUB_ID, false).await;
@@ -1375,7 +1375,7 @@ async fn link_callback_refuses_a_github_id_owned_by_another_user(pool: PgPool) {
     assert_eq!(notices, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn link_callback_auto_claims_the_play_account(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let github = github_mocks().await;
@@ -1429,7 +1429,7 @@ async fn link_callback_auto_claims_the_play_account(pool: PgPool) {
     assert!(!flash.contains("you can now sign in with it"), "{flash}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn link_callback_on_an_anonymous_session_refuses_without_logging_in(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool.clone(), &github, false).await;
@@ -1450,7 +1450,7 @@ async fn link_callback_on_an_anonymous_session_refuses_without_logging_in(pool: 
     assert!(!flash.contains("GitHub linked —"), "{flash}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn link_callback_when_the_user_already_holds_another_identity_flashes_already_linked(
     pool: PgPool,
 ) {
@@ -1487,7 +1487,7 @@ async fn link_callback_when_the_user_already_holds_another_identity_flashes_alre
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_link_start_requires_sign_in(pool: PgPool) {
     let github = github_mocks().await;
     let fx = Fixture::new(pool, &github, false).await;
@@ -1503,7 +1503,7 @@ async fn github_link_start_requires_sign_in(pool: PgPool) {
     assert!(body.contains(r#"href="/login""#), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_link_start_redirects_to_github_and_primes_the_session(pool: PgPool) {
     let github = github_mocks().await;
     let (fx, _) = Fixture::new_signed_in(pool.clone(), &github).await;
@@ -1540,7 +1540,7 @@ async fn github_link_start_redirects_to_github_and_primes_the_session(pool: PgPo
     assert!(!session.is_cli_auth);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_link_start_refuses_when_already_linked(pool: PgPool) {
     let github = github_mocks().await;
     let (fx, uid) = Fixture::new_signed_in(pool.clone(), &github).await;

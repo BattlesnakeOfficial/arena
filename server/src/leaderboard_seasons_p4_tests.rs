@@ -298,7 +298,7 @@ async fn rollover(pool: &PgPool) -> Rollover {
 
 // --- League page ---
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn preseason_only_league_renders_as_today_plus_one_chip(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Deploy Safety").await;
@@ -381,7 +381,7 @@ async fn preseason_only_league_renders_as_today_plus_one_chip(pool: PgPool) {
     assert_eq!(mine["active"], true);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn between_seasons_shows_frozen_standings_and_next_start(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Gap League").await;
@@ -467,7 +467,7 @@ async fn between_seasons_shows_frozen_standings_and_next_start(pool: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_future_seasons_render_the_empty_state(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Not Yet").await;
@@ -505,7 +505,7 @@ async fn only_future_seasons_render_the_empty_state(pool: PgPool) {
     assert_eq!(json["placement"], serde_json::json!([]));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn past_season_shows_frozen_standings_with_leavers(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -568,7 +568,7 @@ async fn past_season_shows_frozen_standings_with_leavers(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn season_selector_must_belong_to_the_league(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Mine").await;
@@ -603,7 +603,7 @@ async fn season_selector_must_belong_to_the_league(pool: PgPool) {
     assert_eq!(body, "Season not found");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn legacy_entry_url_shows_the_entry_ranked_in_its_own_season(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -649,7 +649,7 @@ async fn legacy_entry_url_shows_the_entry_ranked_in_its_own_season(pool: PgPool)
 
 // --- Admin ---
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_season_endpoints_require_an_admin(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Guarded").await;
@@ -709,7 +709,7 @@ async fn admin_season_endpoints_require_an_admin(pool: PgPool) {
     assert_eq!(season_row(&pool, season).await.0, "Preseason");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_season_bearer_writes(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Bearer League").await;
@@ -787,7 +787,7 @@ async fn admin_season_bearer_writes(pool: PgPool) {
     assert_eq!(preseason(&pool, lb).await, pre);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_season_bearer_requires_admin_scope(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Bearer Scope").await;
@@ -839,7 +839,7 @@ async fn admin_season_bearer_requires_admin_scope(pool: PgPool) {
     assert_eq!(season_row(&pool, future).await, future_row);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_season_rules(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_050, true).await;
@@ -925,7 +925,7 @@ async fn admin_create_season_rules(pool: PgPool) {
     assert_eq!(season_count(&pool, lb).await, 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_edit_rules_by_phase(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_060, true).await;
@@ -1018,7 +1018,7 @@ async fn admin_edit_rules_by_phase(pool: PgPool) {
     assert_eq!(season_row(&pool, active).await.1, active_start);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_future_season_edit_and_delete(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_070, true).await;
@@ -1131,7 +1131,7 @@ async fn admin_future_season_edit_and_delete(pool: PgPool) {
     assert_eq!(season_count(&pool, lb2).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_page_renders_fields_by_phase(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_080, true).await;
@@ -1186,7 +1186,7 @@ async fn admin_page_renders_fields_by_phase(pool: PgPool) {
 /// A season created in UTC whose start reads as an ambiguous New York time
 /// can still be renamed from a New York form: the hidden current instant
 /// passes through. Without it, the same local value is refused.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_rename_passes_ambiguous_prefill_through(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_090, true).await;
@@ -1285,7 +1285,7 @@ async fn ladder_game(pool: &PgPool, leaderboard_id: Uuid, season_id: Uuid, minut
 /// Viewing a past season while one is live: the matchmaker countdown comes
 /// from the *active* season's last game, never the viewed season's
 /// (ever-staler) one.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn past_season_view_counts_down_from_the_active_seasons_last_game(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -1312,7 +1312,7 @@ async fn past_season_view_counts_down_from_the_active_seasons_last_game(pool: Pg
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_edit_while_season_row_is_held_flashes_busy(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_090, true).await;

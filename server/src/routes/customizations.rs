@@ -1186,7 +1186,7 @@ mod tests {
         assert!(!nav.contains("/customizations/studio"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn guest_achievement_ladder_and_catalog_tabs(db: sqlx::PgPool) {
         let app = crate::routes::routes(AppState::test_from_pool(db))
             .expect("asset router")
@@ -1255,7 +1255,7 @@ mod tests {
         assert_eq!(group.matches("class=\"cz-item").count(), 9);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_ladder_uses_all_rewards_and_marks_next_step(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -1313,7 +1313,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn legacy_only_owner_sees_source_note_and_unlock_form(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -1359,7 +1359,7 @@ mod tests {
         assert!(plural.contains("includes 2 tokens from your play points"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn redeem_route_messages_and_hidden_catalog(db: sqlx::PgPool) {
         use crate::models::customization_unlock_code::{CreateCode, create};
         use sha2::Digest as _;
@@ -1594,7 +1594,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn guest_zero_balance_and_unlock_form(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -2360,7 +2360,7 @@ mod tests {
 
     /// `cleared_moment_tiers` reads the viewer's `moment_clears` rows as
     /// `(moment slug, tier key)` pairs.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cleared_moment_tiers_reads_pairs(db: sqlx::PgPool) {
         let session = create_user_session(&db, 169301, false).await;
         let user = session_user_id(&db, session).await;
@@ -4375,7 +4375,7 @@ mod tests {
     /// one challenge collapse to a single slug in the `HashSet`, so a
     /// hard-only row on a distinct challenge is what detects a dropped
     /// tier filter.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cleared_challenge_bases_reads_base_only(db: sqlx::PgPool) {
         let session = create_user_session(&db, 169311, false).await;
         let user = session_user_id(&db, session).await;
@@ -4418,7 +4418,7 @@ mod tests {
     /// The response seam (fixture registries + injectable `now`, guest
     /// and a signed-in player with a seeded base clear): an unreleased
     /// set leaks nothing through the full response path either.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievements_page_response_hides_unreleased_set(db: sqlx::PgPool) {
         use crate::customizations::release::Release;
         let state = AppState::test_from_pool(db.clone());
@@ -4493,7 +4493,7 @@ mod tests {
     /// (base-only clear counting, hard-only moments staying Locked, the
     /// grant-based set badge) all flow into the rendered page. Guests
     /// get the card without the count line.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievements_page_response_renders_set_progress(db: sqlx::PgPool) {
         use crate::customizations::release::Release;
         let state = AppState::test_from_pool(db.clone());

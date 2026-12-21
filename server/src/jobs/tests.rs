@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command, time::Duration};
+use std::time::Duration;
 
 use cja::jobs::{
     Job,
@@ -173,17 +173,17 @@ async fn run_idle_gate_burst(pool: PgPool, via_enqueue: bool) -> cja::Result<()>
     result
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn gated_workers_pick_up_local_enqueue_burst(pool: PgPool) -> cja::Result<()> {
     run_idle_gate_burst(pool, true).await
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn gated_workers_pick_up_sql_insert_burst(pool: PgPool) -> cja::Result<()> {
     run_idle_gate_burst(pool, false).await
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn free_worker_takes_game_before_backup_backlog(pool: PgPool) -> cja::Result<()> {
     use idle_gate_probes::StartedJob;
 
@@ -543,7 +543,7 @@ mod shared_key_probes {
 /// and the cap silently becomes "one per worker" (100 concurrent
 /// backups on prod's worker count). Bypass probe: temporarily swap in
 /// `ConcurrencyTracker::isolated()` and this test fails.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja::Result<()> {
     use concurrency_probes::{CapOneProbeJob, FastProbeJob};
 
@@ -645,7 +645,7 @@ async fn capped_type_is_claimed_once_through_worker_config(pool: PgPool) -> cja:
 /// enqueues exactly the two archive rows + one `GameRunnerJob`). Every
 /// other worker test must use probe types with unique `NAME`s AND
 /// unique shared keys, never the real `"archive"` key.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::Result<()> {
     const ARCHIVE_JOB_NAMES: [&str; 2] = ["NativeBackupSingleGameJob", "PruneGameTurnsJob"];
 
@@ -766,7 +766,7 @@ async fn wedged_archive_key_does_not_starve_game_runners(pool: PgPool) -> cja::R
 /// enqueue wake and the periodic poller claim together) and at a few
 /// percent of handoffs (the periodic poll lands inside the finishing
 /// worker's next claim).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn shared_key_types_never_run_concurrently(pool: PgPool) -> cja::Result<()> {
     use shared_key_probes::serial::{SerialAProbeJob, SerialBProbeJob};
 
@@ -854,7 +854,7 @@ async fn shared_key_types_never_run_concurrently(pool: PgPool) -> cja::Result<()
 /// retries with backoff (its terminal state is NOT asserted); the
 /// load-bearing assertions are the sibling's completion and the
 /// "max runtime" error on the hung row.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn hung_holder_frees_shared_key_at_max_runtime(pool: PgPool) -> cja::Result<()> {
     use shared_key_probes::runtime::{FastSiblingProbeJob, HungRuntimeProbeJob};
 
@@ -942,7 +942,7 @@ async fn hung_holder_frees_shared_key_at_max_runtime(pool: PgPool) -> cja::Resul
 
 /// Run manually against an isolated PostgreSQL cluster with at least 200
 /// available connections. This measures the same table counters used in prod.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 #[ignore = "60-second before/after idle poll measurement"]
 async fn idle_claim_scan_rate_before_and_after_gate(pool: PgPool) -> cja::Result<()> {
     for gated in [false, true] {
@@ -1027,7 +1027,7 @@ async fn idle_claim_scan_rate_before_and_after_gate(pool: PgPool) -> cja::Result
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exhausted_job_is_archived_and_worker_continues(pool: PgPool) -> cja::Result<()> {
     let failed_id = uuid::Uuid::new_v4();
     let healthy_id = uuid::Uuid::new_v4();
@@ -1124,7 +1124,7 @@ async fn exhausted_job_is_archived_and_worker_continues(pool: PgPool) -> cja::Re
 /// rolling deploy where an old replica claims it. Assert that behaviour:
 /// the row stays in `jobs` with `error_count` untouched, nothing lands in
 /// `dead_letter_jobs`, and a healthy job in the same queue still completes.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unknown_job_name_is_released_uncharged_and_worker_continues(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -1280,7 +1280,7 @@ impl Drop for ProbeWorker {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn panicking_job_is_charged_and_arena_worker_continues(pool: PgPool) -> cja::Result<()> {
     let panic_id = uuid::Uuid::new_v4();
     let healthy_id = uuid::Uuid::new_v4();
@@ -1332,7 +1332,7 @@ async fn panicking_job_is_charged_and_arena_worker_continues(pool: PgPool) -> cj
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn arena_job_lease_uses_240_second_reclaim_window(pool: PgPool) -> cja::Result<()> {
     let stale_id = uuid::Uuid::new_v4();
     sqlx::query!(
@@ -1405,66 +1405,6 @@ async fn arena_job_lease_uses_240_second_reclaim_window(pool: PgPool) -> cja::Re
     Ok(())
 }
 
-#[test]
-fn cja_migrations_are_present_and_unchanged() {
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version=1", "--locked"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("run cargo metadata to locate the pinned cja dependency");
-    assert!(
-        output.status.success(),
-        "cargo metadata failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let manifests: Vec<_> = metadata["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|package| package["name"] == "cja")
-        .map(|package| package["manifest_path"].as_str().unwrap())
-        .collect();
-    assert_eq!(manifests.len(), 1, "expected exactly one cja dependency");
-    let upstream = Path::new(manifests[0]).parent().unwrap().join("migrations");
-    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
-    let mut checked = 0;
-    let mut problems = Vec::new();
-    for entry in std::fs::read_dir(upstream).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if path.extension().is_none_or(|extension| extension != "sql") {
-            continue;
-        }
-        // Arena owns its session schema and does not use cja's AppSession.
-        if matches!(
-            name,
-            "20250413182934_AddSessions.up.sql" | "20250413182934_AddSessions.down.sql"
-        ) {
-            continue;
-        }
-        checked += 1;
-        let mut copy = local.join(name);
-        if !copy.exists() && !name.ends_with(".up.sql") && !name.ends_with(".down.sql") {
-            copy = local.join(format!("{}.up.sql", name.strip_suffix(".sql").unwrap()));
-        }
-        match std::fs::read(&copy) {
-            Ok(bytes) if bytes == std::fs::read(&path).unwrap() => {}
-            Ok(_) => problems.push(format!("differs from cja: {name}")),
-            Err(error) => problems.push(format!("missing/unreadable {name}: {error}")),
-        }
-    }
-    assert!(
-        checked > 0,
-        "no cja migrations found; check dependency layout"
-    );
-    assert!(
-        problems.is_empty(),
-        "Copy cja migrations unmodified into migrations/ (a .up.sql suffix is supported). \
-         Never edit an applied migration.\n{}",
-        problems.join("\n")
-    );
-}
 async fn wait_for_notification_row_waiters(pool: &PgPool, expected: i64) -> cja::Result<()> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1483,7 +1423,7 @@ async fn wait_for_notification_row_waiters(pool: &PgPool, expected: i64) -> cja:
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn notification_email_is_sent_once_even_for_concurrent_runs(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -1608,7 +1548,7 @@ async fn notification_email_is_sent_once_even_for_concurrent_runs(pool: PgPool) 
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn achievement_email_uses_confirmed_player_address_and_one_layout(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -1719,7 +1659,7 @@ async fn achievement_email_uses_confirmed_player_address_and_one_layout(
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn legacy_text_row_gets_escaped_html(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -1762,7 +1702,7 @@ async fn legacy_text_row_gets_escaped_html(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn send_time_opt_out_keeps_in_app_event(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{
@@ -1909,7 +1849,7 @@ async fn send_time_opt_out_keeps_in_app_event(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn in_app_opt_out_at_raise_does_not_suppress_email(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{
@@ -1979,7 +1919,7 @@ async fn in_app_opt_out_at_raise_does_not_suppress_email(pool: PgPool) -> cja::R
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn verification_ignores_preferences_and_retries_transport_failure(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -2170,7 +2110,7 @@ async fn verification_ignores_preferences_and_retries_transport_failure(
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn terminal_delivery_conditions_do_not_retry(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -2270,7 +2210,7 @@ async fn terminal_delivery_conditions_do_not_retry(pool: PgPool) -> cja::Result<
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn waiting_email_jobs_do_not_hold_pool_connections(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -2397,7 +2337,7 @@ async fn waiting_email_jobs_do_not_hold_pool_connections(pool: PgPool) -> cja::R
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn permanent_mailgun_failure_writes_failed_outcome(pool: PgPool) -> cja::Result<()> {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -2435,7 +2375,7 @@ async fn permanent_mailgun_failure_writes_failed_outcome(pool: PgPool) -> cja::R
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn transient_mailgun_failure_leaves_null_outcome_and_logs(pool: PgPool) -> cja::Result<()> {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -2488,7 +2428,7 @@ async fn transient_mailgun_failure_leaves_null_outcome_and_logs(pool: PgPool) ->
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn sustained_transient_failure_ends_rate_limited_after_the_cap(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -2586,7 +2526,7 @@ fn mailer_pointing_at(server: &wiremock::MockServer) -> crate::email::Mailer {
     )
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_address(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -2799,7 +2739,7 @@ async fn confirmation_uses_hashed_single_use_link_and_user_mail_uses_confirmed_a
 /// confirmed email) uses the activation copy — the address gates snake
 /// creation and ladders — while the same request flow for a GitHub-linked
 /// user keeps the old "optional emails" copy.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::models::notification_email::{self, ConfirmationRequestResult};
@@ -2931,7 +2871,7 @@ async fn signup_verification_email_uses_activation_copy(pool: PgPool) -> cja::Re
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn confirmation_actual_send_budget_blocks_sixth_delayed_request(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -3002,7 +2942,7 @@ async fn confirmation_actual_send_budget_blocks_sixth_delayed_request(
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn confirmation_transport_error_rolls_back_secret_and_retry_mints_another(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -3100,7 +3040,7 @@ async fn confirmation_transport_error_rolls_back_secret_and_retry_mints_another(
 /// DEV-2853: the recovery link mints its hashed, single-use token at
 /// DELIVERY — the 15-minute window starts when the email is sent, and a
 /// second job run sends nothing.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn passkey_recovery_link_mints_hashed_single_use_token_at_delivery(
     pool: PgPool,
 ) -> cja::Result<()> {
@@ -3224,7 +3164,7 @@ async fn passkey_recovery_link_mints_hashed_single_use_token_at_delivery(
 /// DEV-2853: the delivery arm re-validates eligibility under the locks —
 /// an email changed after the request, or a last-passkey revoke, ends in
 /// `no_recipient` with zero wiremock requests and zero minted tokens.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn passkey_recovery_delivery_rechecks_recipient_and_passkey(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -3404,7 +3344,7 @@ async fn passkey_recovery_delivery_rechecks_recipient_and_passkey(pool: PgPool) 
 /// DEV-2853: a transport failure rolls the mint back with the job tx, and
 /// the retry re-runs the re-check and mints a FRESH token (the claim arm's
 /// tested semantics).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn passkey_recovery_transport_failure_rolls_back_the_mint(pool: PgPool) -> cja::Result<()> {
     use crate::email::{Mailer, MailgunConfig};
     use crate::notifications::{EmailRecipient, NewEmail, NewNotification, NotificationKind};
@@ -3594,7 +3534,7 @@ fn critical_game_jobs_remain_registered() {
 /// and its unique context-keyed job UUID (recovered from this test's
 /// private database before the worker spawns), so sibling tests' worker
 /// traffic cannot collide.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn worker_outcome_logs_carry_job_identity(pool: PgPool) -> cja::Result<()> {
     let capture = crate::test_capture::Capture::shared();
     let state = AppState::test_from_pool(pool.clone()); // keep `&pool` usable below

@@ -428,7 +428,7 @@ mod follow_up {
         })
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn singleton_consumes_ordinal_without_completing_checkpoint(
         pool: PgPool,
     ) -> cja::Result<()> {

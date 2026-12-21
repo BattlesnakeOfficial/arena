@@ -103,7 +103,7 @@ impl Fixture {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn snake_pages_show_owner_public_name(pool: PgPool) {
     let fx = Fixture::new(pool).await;
 
@@ -132,7 +132,7 @@ async fn snake_pages_show_owner_public_name(pool: PgPool) {
     assert!(body.contains(NAMED_LINK), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn game_page_and_frames_show_owner_public_name(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let game_id = sqlx::query_scalar!(
@@ -178,7 +178,7 @@ async fn game_page_and_frames_show_owner_public_name(pool: PgPool) {
     assert_eq!(json["Frames"][0]["Snakes"][0]["Author"], "Display Person");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn tournament_pages_show_owner_public_name(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let tournament_id = sqlx::query_scalar!(
@@ -203,7 +203,7 @@ async fn tournament_pages_show_owner_public_name(pool: PgPool) {
     assert_eq!(body.matches("by Display Person").count(), 2, "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_pages_greet_viewer_by_public_name(pool: PgPool) {
     let fx = Fixture::new(pool).await;
 

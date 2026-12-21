@@ -1,39 +1,39 @@
 # Background-job schema
 
-Arena runs cja's job workers but applies only the SQL files in this repository's
-`migrations/` directory. Updating the cja dependency does not apply its migrations.
-The worker uses runtime SQL, so a missing framework table can compile successfully
-and fail only when the relevant job path executes.
+Arena boot and Play imports pass the application migrations to
+`cja::db::migrate_all`. SQLx tests use `arena::MIGRATOR`. Both merge Arena
+SQL with the locked framework's `crates/cja/migrations/` in version order.
+Keep framework files upstream. Never copy them into Arena.
 
-Keep cja's migrations byte-identical to the pinned dependency. Arena supports
-renaming an upstream `.sql` file to `.up.sql` and adding a corresponding
-`.down.sql`. The `cja_migrations_are_present_and_unchanged` test locates the pinned
-dependency through `cargo metadata` and checks the copies. The two upstream
-`AddSessions` migrations are intentionally excluded: Arena has its own session
-schema and does not use cja's AppSession. Current cja-owned copies include
-`cron_pauses` (with its down migration) and the `jobs_lock_pair_check` pair
-(`AddJobsLockPairCheck` NOT VALID + `ValidateJobsLockPairCheck`), all kept
-byte-identical to the upstream versions.
+From the repository root, set DATABASE_URL and run these before compiling
+online or preparing the SQLx cache. The source flag selects Arena's root
+directory because there is no server/migrations directory.
+
+```sh
+cargo install --locked --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+cja migrate run --manifest-path server/Cargo.toml --source migrations
+cja migrate status --manifest-path server/Cargo.toml --source migrations
+```
 
 ## cja pin
 
-Arena holds cja at `ed0a58ed386c7eff2afd42b39ac9b4c8643c0772` (the PostHog
-telemetry, product events, and declaration sync adopted by DEV-2485 and DEV-2627). Bumping cja must always be a
-precise pin, never a bare `cargo update` or `cargo update -p cja`:
+Update all six rev entries in server and engine-proxy, the installation
+commands here and in both READMEs, and all four CLI installs in rust-tests,
+e2e and clip-evidence. Use `cargo update -p PACKAGE --precise FULL_SHA` for
+cja, cja-passkey, cja-secret and cja-build. Check for a single sqlx-core.
+Review new framework SQL and run status and the merged schema tests.
+Stop on conflicts, dirty rows, checksum drift or an unverifiable contract.
+Status never repairs the ledger.
 
-```
-cargo update -p cja --precise <full-sha>
-```
+## Arena exception to cja migrations §4
 
-After any bump, check whether cja main gained new migrations, run
-`cja sync-migrations` (or copy by hand, following the byte-identical
-`.up.sql`/`.down.sql` convention above), and commit any new migration
-files in the same PR — the `cja_migrations_are_present_and_unchanged`
-test validates the copies against the new rev automatically. Arena has
-no dependabot/renovate, so this note is the only guard. Standing rule:
-reverting code past a cja bump that added migrations fails boot with
-`VersionMissing` — to roll back, revert the code and keep the migration
-files.
+Arena created a richer sessions table first and historically omitted
+cja AddSessions. Its unconditional CREATE TRIGGER collides with Arena's.
+20250413180000 renames the verified active trigger. Framework 20250413182934
+keeps the table and recreates the primary trigger. Both call the same
+function and assign NOW(). 20250414000000 verifies both before removing
+the legacy name. Three successful rows are added below newer versions.
+Existing rows remain unchanged. Keep all three steps together.
 
 The job migrations include `dead_letter_jobs`, which retains the payload and
 failure details after a job exhausts its retries, and `idx_jobs_fetch_next`, which
@@ -106,17 +106,25 @@ INSERT INTO cron_pauses (name, paused_until) SELECT name, now() + interval '4 ho
 
 ## Deployment and rollback
 
-Normal startup applies pending migrations before starting workers. The original
-upstream versions are preserved, so previously omitted migrations can apply even
-when newer Arena migrations are already installed.
+Never undo AddSessions or run SQLx revert across this bridge. Its down SQL
+drops sessions and the shared update_updated_at_column() used by users,
+battlesnakes, games and other tables. Neither guard down is a recovery step.
 
-Once these migrations have been recorded in `_sqlx_migrations`, an older image
-that omits them will fail SQLx's missing-migration validation. Roll application
-code forward or build a rollback image that retains the migration files.
-The dead-letter down migration deletes retained failure history; export any
-needed records before deliberately rolling that schema back. Do not use a broad
-`sqlx migrate revert --target` to remove an older framework migration: that also
-reverts newer Arena migrations.
+After even one new row, restarting the old image fails with VersionMissing.
+Keep healthy capacity serving and halt rollout on readiness failures. Notify
+Arena owners. A normal merged boot resumes from either boundary with timestamp
+maintenance intact. Investigate guard failures before retrying.
+
+Before merge, rehearse a compatible recovery image twice in isolated CI at
+each of the three boundaries. Start with the immutable serving source and
+original locked runner, retaining every old migration plus both guard pairs
+and the exact locked AddSessions pair. Verify old-runner rejection separately,
+then candidate completion, restart and two merged boots with unchanged data,
+ledger and no replay. Record source SHA, digest and results. Block release
+without evidence and owner approval. Ship recovery only via normal automatic
+CI with owner instruction, outside the Dec 28 through Jan 2 hold. Never edit
+the production ledger. Any reconciliation needs a separate reviewed inverse
+and idempotence rehearsal under cja §4.
 
 After deployment, verify `/health` identifies the deployed commit and use a
 read-only database transaction to check both objects and their migration records:
@@ -127,8 +135,12 @@ SELECT to_regclass('public.dead_letter_jobs'),
        to_regclass('public.idx_jobs_fetch_next'),
        to_regclass('public.cron_pauses');
 SELECT version, success FROM _sqlx_migrations
-WHERE version IN (20260206200552, 20260703120000,
+WHERE version IN (20250413180000, 20250413182934, 20250414000000,
+                  20260206200552, 20260703120000,
                   20261107120000, 20261107120001, 20261110120000);
+SELECT tgname, tgenabled FROM pg_trigger
+WHERE tgrelid = 'sessions'::regclass AND NOT tgisinternal;
+-- Exactly update_sessions_updated_at, enabled (O).
 ROLLBACK;
 ```
 

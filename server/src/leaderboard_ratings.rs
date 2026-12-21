@@ -333,7 +333,7 @@ pub(crate) mod tests {
     /// Replays the 2026-10-02 prod deadlock: two games with the same snakes
     /// finished in opposite orders, rated at the same moment. Locking in
     /// placement order made one job take A then B and the other B then A.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_games_with_opposite_placements_do_not_deadlock(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -412,7 +412,7 @@ pub(crate) mod tests {
     /// its COUNT, sees the committed rows after the first commits, and skips.
     /// This is the interleaving that double-scored prod game
     /// 3c7eb192-5e4d-4a97-a62b-4ca69594ce81.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_update_ratings_for_one_game_applies_once(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 21740).await?;
         let snake_a = create_snake(&pool, user_id, "snake-a").await?;
@@ -513,7 +513,7 @@ pub(crate) mod tests {
 
     /// Two snakes that die on the same final turn share first place. That is a
     /// draw: neither gets a win, and equally rated snakes keep their mu.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn shared_first_place_rates_as_a_draw(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 16400).await?;
         let snake_a = create_snake(&pool, user_id, "snake-a").await?;
@@ -598,7 +598,7 @@ pub(crate) mod tests {
         Ok(sqlx::query_scalar("SELECT ROW(e.*,r.*)::text FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING(leaderboard_entry_id) ORDER BY e.leaderboard_entry_id,r.leaderboard_game_result_id").fetch_all(pool).await?)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pipeline_dual_writes_once_per_game(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 30200).await?;
         let snake_a = create_snake(&pool, user_id, "smoothed-a").await?;
@@ -692,7 +692,7 @@ pub(crate) mod tests {
     /// partial recompute), and a second game with the opposite outcome moves
     /// the smoothed score exactly half as far as the raw score — the lag
     /// property, by construction, with no Weng-Lin sequence tuning.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pipeline_writes_smoothed_score_idempotently_and_lags(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 30200).await?;
         let snake_a = create_snake(&pool, user_id, "smoothed-a").await?;
@@ -809,7 +809,7 @@ pub(crate) mod tests {
 
     /// Food scoring credits exactly the count the game runner recorded on
     /// `game_battlesnakes`, and nothing for a snake with no recorded count.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn food_score_comes_from_recorded_food_eaten(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 233).await?;
         let eater = create_snake(&pool, user_id, "eater").await?;
@@ -862,7 +862,7 @@ pub(crate) mod tests {
     /// DEV-2174, fix item 2: re-processing an already-rated game must
     /// report `false` so the caller rolls back, and must leave every
     /// counter untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn weng_lin_second_application_reports_false_and_writes_nothing(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1388,7 +1388,7 @@ pub(crate) mod tests {
     /// game so their scores are 50% (not the degenerate 100%/0% of a
     /// single-game entry) and the score assertions can actually fail.
     /// (DEV-2174's game; the body lives in the shared helper.)
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn repair_migration_backs_out_second_application_exactly(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1428,7 +1428,7 @@ pub(crate) mod tests {
     /// deployed). All four entries drifted this time — everyone ate
     /// (36/32/10/4) — so all four are corrupted; e and f remain the
     /// healthy-game controls.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_repair_migration_backs_out_d02f3e8a_exactly(pool: PgPool) -> cja::Result<()> {
         assert_migration_backs_out_second_application(
             &pool,

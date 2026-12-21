@@ -334,7 +334,7 @@ mod tests {
     use super::*;
     use sqlx::{PgPool, postgres::PgPoolOptions};
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn empty_database_collects_activity_and_zero_fills_other_calendars(db: PgPool) {
         sqlx::query!("UPDATE stats_tracking_start SET tracking_started_at = '2026-09-28 00:00+00' WHERE singleton = TRUE")
             .execute(&db).await.unwrap();
@@ -367,7 +367,7 @@ mod tests {
         assert!(json["headlines"]["dau_available_on"].is_string());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_headlines_become_available_after_complete_windows(db: PgPool) {
         sqlx::query!("UPDATE stats_tracking_start SET tracking_started_at = '2026-09-01 12:00+00' WHERE singleton = TRUE")
             .execute(&db).await.unwrap();
@@ -398,7 +398,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn seeded_activity_uses_only_complete_tracked_days_and_weeks(db: PgPool) {
         let start_day = NaiveDate::from_ymd_opt(2026, 9, 27).unwrap();
         let started_at = start_day.and_hms_opt(15, 0, 0).unwrap().and_utc();
@@ -537,7 +537,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn accounts_games_and_snakes_respect_utc_and_iso_boundaries(db: PgPool) {
         sqlx::query!("UPDATE stats_tracking_start SET tracking_started_at = '2026-08-01 00:00+00' WHERE singleton = TRUE")
             .execute(&db).await.unwrap();
@@ -655,7 +655,7 @@ mod tests {
     /// must therefore never contain a date earlier than
     /// `live_tracking_started_on`, regardless of how far back the fixed
     /// 90-day/52-week window would otherwise reach.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_user_series_excludes_periods_before_tracking_start(db: PgPool) {
         let today = NaiveDate::from_ymd_opt(2026, 9, 28).unwrap();
         // Tracking began 10 days before "today", so most of the fixed 90-day
@@ -699,7 +699,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn utc_buckets_do_not_depend_on_database_session_timezone(db: PgPool) {
         sqlx::query!(
             "INSERT INTO games(board_size, game_type, status, created_at) VALUES ('11x11', 'Standard', 'finished', '2026-09-20 23:59:59+00'), ('11x11', 'Standard', 'finished', '2026-09-21 00:00:00+00')"

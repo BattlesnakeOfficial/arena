@@ -67,7 +67,7 @@ async fn entry(pool: &PgPool, leaderboard_id: Uuid, user_id: Uuid, name: &str) -
 
 /// Every leaderboard page (list, detail, entry) and the global rankings
 /// carry the guide link.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn scoring_guide_is_one_click_from_leaderboards_and_rankings(pool: PgPool) {
     const GUIDE_LINK: &str = r#"href="/leaderboards/scoring""#;
 
@@ -102,7 +102,7 @@ async fn scoring_guide_is_one_click_from_leaderboards_and_rankings(pool: PgPool)
 
 /// The static route resolves as the guide, and a non-UUID `{id}` still
 /// 404s — the static segment must not shadow the param route's behavior.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn scoring_guide_route_resolves_as_itself(pool: PgPool) {
     let (status, body) = get(&pool, "/leaderboards/scoring").await;
     assert_eq!(status, StatusCode::OK);
@@ -113,7 +113,7 @@ async fn scoring_guide_route_resolves_as_itself(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn guide_curves_and_leader(pool: PgPool) {
     let path = "/leaderboards/scoring";
     let (_, empty) = get(&pool, path).await;
@@ -240,7 +240,7 @@ async fn guide_curves_and_leader(pool: PgPool) {
     assert!((end - width).abs() < 1e-9);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn chart_failure_keeps_guide(pool: PgPool) {
     sqlx::query("ALTER FUNCTION global_board_field(integer) RENAME TO unavailable_field")
         .execute(&pool)
@@ -314,7 +314,7 @@ async fn schedule_successor(
 /// makes the successor's name appear (the boards share name and `ends_at`;
 /// their backfilled `starts_at` may differ); renaming the successors swaps
 /// the name without ever tripping the "Season schedules vary" line.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn scoring_guide_renders_seasons_from_the_database(pool: PgPool) {
     let boards = crate::models::leaderboard::get_active_public_leaderboards(&pool)
         .await

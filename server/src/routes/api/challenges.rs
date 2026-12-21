@@ -265,7 +265,7 @@ mod tests {
         )
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn scoped_token_starts_challenge_and_reads_back(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9922001, false).await;
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(details["game_type"], GameType::Solo.as_str());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_start_requires_games_create_before_anything(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9922002, false).await;
@@ -382,7 +382,7 @@ mod tests {
         assert!(body.contains("missing permission"), "body: {body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_start_unreleased_indistinguishable(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9922003, false).await;
@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CREATED);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_start_invalid_tier_and_unavailable_snake(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9922004, false).await;
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(body, "Snake not found or not accessible");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_start_rate_limited_mirrors_games_contract(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9922006, false).await;

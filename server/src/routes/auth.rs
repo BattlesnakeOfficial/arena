@@ -554,7 +554,7 @@ mod tests {
         parts.extensions.insert(cookies);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn session_and_bearer_extractors_record_authenticated_activity_only(db: sqlx::PgPool) {
         let user_id = sqlx::query_scalar!(
             "INSERT INTO users(username) VALUES ('extractor') RETURNING user_id"
@@ -637,7 +637,7 @@ mod tests {
         assert!(!state.activity_recorder.record(&db, user_id).await);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn token_lookup_failure_is_500_not_401(db: sqlx::PgPool) {
         let user_id =
             sqlx::query_scalar!("INSERT INTO users(username) VALUES ('lookup') RETURNING user_id")
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(rejection.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn activity_write_failure_does_not_fail_auth_or_retry_today(db: sqlx::PgPool) {
         let user_id =
             sqlx::query_scalar!("INSERT INTO users(username) VALUES ('failure') RETURNING user_id")
@@ -721,7 +721,7 @@ mod tests {
     /// `auth_type = session`. The probe URI is unique to this test run —
     /// no other request in this process shares it — so the counts are
     /// exact, not filtered against sibling tests' traffic.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_request_event_carries_session_user(db: sqlx::PgPool) {
         use crate::routes::test_support::{
             api_app, create_user_session, session_user_id, signed_session_cookie,
@@ -785,7 +785,7 @@ mod tests {
     /// `auth_type = token`. Own test (own DB, own probe URI) so its
     /// failing-first run is independent of the session probe — a panic
     /// in one test function never exercises another.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_request_event_carries_token_user(db: sqlx::PgPool) {
         use crate::routes::test_support::{api_app, create_user_session, session_user_id};
         use tower::ServiceExt as _;
@@ -897,7 +897,7 @@ mod tests {
     /// against unmigrated code, since nothing is recorded anywhere there;
     /// its failure-capability is proven by the plan's mutation control,
     /// recorded in the PR.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_request_event_is_anonymous_without_cookie(db: sqlx::PgPool) {
         use crate::routes::test_support::api_app;
 
@@ -919,7 +919,7 @@ mod tests {
     /// anonymous on its close event. Same mutation-control note as the
     /// cookieless test. A separate function because a panic in the first
     /// probe would otherwise leave this shape unexercised.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_request_event_is_anonymous_with_userless_session(db: sqlx::PgPool) {
         use crate::routes::test_support::{api_app, signed_session_cookie};
 

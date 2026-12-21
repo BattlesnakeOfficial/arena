@@ -223,7 +223,7 @@ mod tests {
         Ok(row.battlesnake_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn catalog_is_seeded_and_grouped(pool: PgPool) -> cja::Result<()> {
         let catalog = get_tag_catalog(&pool).await?;
 
@@ -246,7 +246,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn batch_fetch_groups_by_snake_and_matches_single(pool: PgPool) -> cja::Result<()> {
         let snake_a = create_snake(&pool).await?;
         let snake_b = create_snake_as(&pool, "tag-test-user-b").await?;
@@ -275,7 +275,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_tags_enforces_max(pool: PgPool) -> cja::Result<()> {
         let snake_id = create_snake(&pool).await?;
         let catalog = get_tag_catalog(&pool).await?;
@@ -303,7 +303,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_tags_replaces_existing(pool: PgPool) -> cja::Result<()> {
         let snake_id = create_snake(&pool).await?;
         let catalog = get_tag_catalog(&pool).await?;
@@ -332,7 +332,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_tags_deduplicates_input(pool: PgPool) -> cja::Result<()> {
         let snake_id = create_snake(&pool).await?;
         let catalog = get_tag_catalog(&pool).await?;

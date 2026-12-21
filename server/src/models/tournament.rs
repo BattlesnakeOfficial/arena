@@ -2079,7 +2079,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn counts_only_registrations_in_active_tournaments(pool: PgPool) -> cja::Result<()> {
         let (user_id, battlesnake_id) = fixture_user_and_snake(&pool).await?;
 
@@ -2127,7 +2127,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_tournament_status_is_a_compare_and_swap(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2172,7 +2172,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn seed_moves_and_renumbering_defer_the_seed_constraint(pool: PgPool) -> cja::Result<()> {
         let (user_id, snake_1) = fixture_user_and_snake(&pool).await?;
         let snake_2: Uuid = sqlx::query_scalar(
@@ -2288,7 +2288,7 @@ mod tests {
     /// to battlesnakes, so an arbitrary UUID would fail the FK and make the
     /// guard look like it works when it doesn't. A tie write (NULL) on a
     /// fresh row still succeeds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn match_game_winner_is_write_once(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let snake_a: Uuid = sqlx::query_scalar(
@@ -2348,7 +2348,7 @@ mod tests {
     /// DEV-2180: `set_match_status` is a compare-and-swap — a lost race (the
     /// match was canceled between read and write) errors instead of
     /// clobbering the new state.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_match_status_is_a_compare_and_swap(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2414,7 +2414,7 @@ mod tests {
 
     /// DEV-2180: the current_round write is guarded — a stale progression
     /// job must not move the counter, and a status change freezes it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn current_round_write_is_guarded(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2470,7 +2470,7 @@ mod tests {
 
     /// DEV-2180: the bulk cancel touches only scheduled/in_progress
     /// matches — completed matches (including byes) are never re-canceled.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cancel_unfinished_matches_only_touches_live_matches(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2516,7 +2516,7 @@ mod tests {
 
     /// DEV-2180: the CHECK constraints from migration 20261108140000 pin
     /// the free-TEXT status columns to their enum value sets.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tournament_status_check_constraint_rejects_unknown_values(
         pool: PgPool,
     ) -> cja::Result<()> {

@@ -429,7 +429,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn distinct_game_shouts_collapses_repeats_and_name_changes(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -459,7 +459,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn distinct_game_shouts_excludes_empty_and_tolerates_odd_frames(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -496,7 +496,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn distinct_game_shouts_orders_deterministically(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let a = "11111111-1111-1111-1111-111111111111";
@@ -516,7 +516,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn insert_suppressed_shout_is_idempotent_and_reports_freshness(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -561,7 +561,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn over_cap_bulk_insert_lands_all_rows_idempotently(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let entries = vec![
@@ -591,7 +591,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn screening_marker_round_trips_and_first_row_wins(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
 
@@ -630,7 +630,7 @@ mod tests {
     /// the SQL extraction over the same persisted frames — including the
     /// `->>` stringify semantics (a JSON-number Shout and a JSON-number
     /// ID both behave like Postgres `->>`).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archived_shout_extraction_matches_sql(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "finished").await?;
         let a = "11111111-1111-1111-1111-111111111111";

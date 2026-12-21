@@ -381,7 +381,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn user_lock_allows_foreign_key_inserts(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674008).await?;
         let mut holder = pool.begin().await?;
@@ -399,7 +399,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pending_never_resolves_and_confirmation_preserves_old_until_consumed(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -438,7 +438,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn fallbacks_skip_blank_claimed_accounts(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674002).await?;
         crate::routes::test_support::set_github_email(&pool, id, Some("public@example.com")).await;
@@ -475,7 +475,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rolling_request_budget_and_resend(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674003).await?;
         let mut tx = pool.begin().await?;
@@ -512,7 +512,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_and_stale_links_change_nothing(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674004).await?;
         save(&pool, id, "old@example.com").await?;
@@ -537,7 +537,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_guard_refuses_passkey_only_and_allows_linked_or_pending_only(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -584,7 +584,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_requests_share_the_five_per_day_budget(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674006).await?;
         for n in 0..4 {
@@ -631,7 +631,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_consumption_succeeds_once(pool: PgPool) -> cja::Result<()> {
         let id = user(&pool, 1674007).await?;
         save(&pool, id, "winner@example.com").await?;
@@ -662,7 +662,7 @@ mod tests {
 
     /// DEV-2853: confirming a NEW address notifies the old one (same tx);
     /// first-time verification and a same-address re-confirmation do not.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn consume_notifies_the_old_address(pool: PgPool) -> cja::Result<()> {
         // First-time verification: no old address, no notice.
         let first_time = user(&pool, 1674110).await?;
@@ -737,7 +737,7 @@ mod tests {
     /// DEV-2853: clearing a confirmed address notifies it (removal copy);
     /// a clear with no confirmed address notifies nothing; the passkey-only
     /// refusal notifies nothing.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_notifies_the_old_address(pool: PgPool) -> cja::Result<()> {
         // GitHub-linked user with a confirmed email: ClearedNotified.
         let linked = user(&pool, 1674111).await?;

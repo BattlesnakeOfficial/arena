@@ -608,7 +608,7 @@ fn attr_values<'a>(html: &'a str, attr: &str) -> Vec<&'a str> {
         .collect()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn the_page_renders_every_board_with_placeholders(db: sqlx::PgPool) {
     let state = AppState::test_from_pool(db);
     let app = crate::routes::routes(state)
@@ -818,7 +818,7 @@ fn page_app(db: sqlx::PgPool) -> Router {
         .into_router()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn the_guide_renders_every_section_the_checks_link_to(db: sqlx::PgPool) {
     use super::guide::{GUIDE_PATH, RULE_ANCHORS};
     let (status, _, html) = get_html(page_app(db), GUIDE_PATH).await;
@@ -935,7 +935,7 @@ fn every_lint() -> Vec<arena::design_kit::Lint> {
     all
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn the_studio_hands_its_script_a_topic_for_every_guide_section(db: sqlx::PgPool) {
     use super::guide::{RULE_ANCHORS, RULE_TOPICS};
     // studio.js reads "Learn more about …" from data-guide-topics, so every section a
@@ -956,7 +956,7 @@ async fn the_studio_hands_its_script_a_topic_for_every_guide_section(db: sqlx::P
     assert!(script.contains("data-guide-topics"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn every_design_kit_link_downloads_the_committed_file(db: sqlx::PgPool) {
     let app = page_app(db);
     let static_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
@@ -1043,7 +1043,7 @@ async fn studio_redirects_to_the_studio() {
 /// The studio isn't advertised yet (DEV-1539): it's reachable by URL (and `/studio`), but
 /// neither `/customizations` nor the site footer links to it. Linking it publicly is a
 /// launch decision, so adding those links back has to change this test on purpose.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn the_studio_is_not_linked_from_customizations_or_the_footer_yet(db: sqlx::PgPool) {
     use maud::Render as _;
 
@@ -1231,7 +1231,7 @@ async fn an_upload_in_steady_chunks_gets_through() {
     assert_eq!(reply.json["input"], "png");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn old_static_urls_return_404(db: sqlx::PgPool) {
     let app = page_app(db);
     for path in [
