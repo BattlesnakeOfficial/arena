@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status AS \"status: TestRunStatus\", tested_url, tested_region\n           FROM snake_test_runs WHERE run_id = $1 AND battlesnake_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status: TestRunStatus",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tested_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_runs",
+            "name": "tested_url"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "tested_region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_runs",
+            "name": "tested_region"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c416ff4c298c8ee4b74e80920e5beae5164699c9927ecd0d94e079c38dc27d4b"
+}

@@ -680,6 +680,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             axum::routing::post(battlesnake::test_battlesnake),
         )
         .route(
+            "/battlesnakes/{id}/test/{run_id}",
+            get(battlesnake::view_test_run),
+        )
+        .route(
             "/battlesnakes/{id}/reactivate",
             axum::routing::post(battlesnake::reactivate_battlesnake),
         )

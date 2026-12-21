@@ -866,6 +866,17 @@ pub async fn delete_battlesnake(
     .await
     .wrap_err("Failed to mark battlesnake deleted")?;
 
+    // Soft-delete doesn't fire ON DELETE CASCADE; drop the Test Snake run
+    // (and, by cascade, its games and calls) explicitly. The job treats a
+    // missing run as cancellation.
+    sqlx::query!(
+        "DELETE FROM snake_test_runs WHERE battlesnake_id = $1",
+        battlesnake_id
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to delete snake test run")?;
+
     crate::models::leaderboard_registration::mark_registrations_deleted_for_snake(
         &mut tx,
         battlesnake_id,

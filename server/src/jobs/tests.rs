@@ -3520,6 +3520,17 @@ fn critical_game_jobs_remain_registered() {
     );
 }
 
+/// DEV-3304: the Test Snake run job must stay registered, or enqueued runs
+/// would sit unclaimable and the page would spin on a zombie.
+#[test]
+fn run_snake_test_job_is_registered() {
+    let names = <Jobs as cja::jobs::registry::JobRegistry<AppState>>::job_names();
+    assert!(
+        names.contains(&"RunSnakeTestJob"),
+        "RunSnakeTestJob must be in the production job registry"
+    );
+}
+
 /// DEV-3255 (cja #116): the worker's outcome log events carry the claimed
 /// job's identity (`job.name`, `job.context`), so Blink can classify job
 /// outcomes from log records without a per-run job_id lookup. One

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE snake_test_runs SET status = 'finished', finished_at = now()\n         WHERE run_id = $1 AND status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "54b665a01cf96ae72a4faf8a7ccda6542ecebcf006a5d5bfcb1219294832b916"
+}

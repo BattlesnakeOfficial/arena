@@ -10,7 +10,10 @@ use uuid::Uuid;
 
 use crate::{
     components::{
-        avatar::user_avatar, latency_chart::latency_chart, page_factory::PageFactory,
+        avatar::user_avatar,
+        latency_chart::latency_chart,
+        live_refresh::{LiveRefreshConfig, live_page_refresh},
+        page_factory::PageFactory,
         snake_tags::snake_tag_chips,
     },
     customizations::chip_color,
@@ -24,10 +27,10 @@ use crate::{
     models::snake_latency,
     models::tag,
     models::user::get_user_by_id,
-    routes::UuidPath,
     routes::auth::{CurrentUser, CurrentUserWithSession, OptionalUser},
     routes::pagination::resolve_page,
-    snake_health,
+    routes::{UuidPath, UuidPath2},
+    snake_health, snake_test_run,
     state::AppState,
 };
 
@@ -1959,19 +1962,21 @@ pub async fn view_battlesnake_profile(
         .into_response())
 }
 
-// Run an on-demand health check against a battlesnake's URL (BS-015).
+// Start an on-demand health check against a battlesnake's URL (BS-015).
 //
 // Owner-only: the snake URL may be publicly visible, but the test makes the
 // server poke the user's infrastructure on demand, so only the owner can
 // trigger it. Plays one test game per active public leaderboard (enrolled or
 // not) plus each private one the snake is on, shaped like that leaderboard's
-// matches, so owners see exactly where their snake would break. Renders the results page directly from the POST (a
-// flash + redirect would lose the per-call details).
+// matches, so owners see exactly where their snake would break. Starts a
+// background run (or attaches to the one already in flight — one active run
+// per snake) and redirects to its results page, which fills in as each unit
+// finishes; calls run one at a time so a shared host never sees overlap
+// (DEV-3304).
 pub async fn test_battlesnake(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path(battlesnake_id): Path<Uuid>,
-    page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     // Fetch the battlesnake
     let snake = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
@@ -1986,54 +1991,163 @@ pub async fn test_battlesnake(
             .with_status(StatusCode::FORBIDDEN);
     }
 
-    let mut specs = leaderboard::get_active_leaderboards_for_battlesnake(&state.db, battlesnake_id)
+    let run_id = crate::snake_test_run::start_or_attach(&state, battlesnake_id, user.user_id)
         .await
-        .wrap_err("Failed to get active leaderboards")?
-        .iter()
-        .map(|lb| {
-            snake_health::TestGameSpec::for_leaderboard(
-                &lb.name,
-                &lb.game_type,
-                &lb.board_size,
-                lb.match_size,
-            )
-        })
-        .collect::<cja::Result<Vec<_>>>()?;
-    if specs.is_empty() {
-        specs.push(snake_health::TestGameSpec::fallback());
+        .wrap_err("Failed to start snake test run")?;
+    Ok(Redirect::to(&format!("/battlesnakes/{battlesnake_id}/test/{run_id}")).into_response())
+}
+
+/// Live-refresh cadence for an in-progress test run page.
+const TEST_RUN_REFRESH_INTERVAL_MS: u64 = 2_000;
+const TEST_RUN_REFRESH_MAX_TICKS: u32 = 90;
+
+// GET /battlesnakes/{id}/test/{run_id}: the run's results page. Owner-only on
+// every read — the unguessable run id is never the only guard.
+pub async fn view_test_run(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    UuidPath2(battlesnake_id, run_id): UuidPath2,
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let snake = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
+        .await
+        .wrap_err("Failed to get battlesnake")?
+        .ok_or_else(|| "Battlesnake not found".to_string())
+        .with_status(StatusCode::NOT_FOUND)?;
+
+    if snake.user_id != user.user_id {
+        return Err("You don't have permission to test this battlesnake".to_string())
+            .with_status(StatusCode::FORBIDDEN);
     }
 
-    // Dedicated client: the shared snake client enforces the real in-game
-    // budget (600ms hard timeout); the test is deliberately more forgiving
-    // so a slow snake's answer is still visible, and flags moves over the
-    // game budget. Redirect handling matches the game client (reqwest
-    // defaults).
-    let client = crate::snake_client::client_builder()
-        .timeout(snake_health::HEALTH_CHECK_TIMEOUT)
-        .build()
-        .wrap_err("Failed to build HTTP client for snake test")?;
-    let clients = crate::snake_client::ProxyClients {
-        direct: &client,
-        east: &state.proxy_east_health_client,
-        europe: &state.proxy_europe_health_client,
-        config: &state.config.engine_proxy,
-    };
-    let report =
-        snake_health::run_health_check(&clients, &snake, specs, snake_health::FailureMode::RunAll)
-            .await
-            .wrap_err("Failed to run snake health check")?;
+    let view = crate::snake_test_run::load_run(&state.db, battlesnake_id, run_id)
+        .await
+        .wrap_err("Failed to load test run")?
+        .ok_or_else(|| "Test run not found".to_string())
+        .with_status(StatusCode::NOT_FOUND)?;
 
     Ok(page_factory.create_page(
         format!("Test Results: {}", snake.name),
-        Box::new(render_test_results(&snake, &report)),
+        Box::new(render_test_run(&snake, view)),
     ))
 }
 
-fn render_test_results(
-    snake: &battlesnake::Battlesnake,
-    report: &snake_health::HealthCheckReport,
-) -> Markup {
+fn render_test_run(snake: &battlesnake::Battlesnake, view: snake_test_run::TestRunView) -> Markup {
+    use snake_test_run::TestRunStatus;
+
     let battlesnake_id = snake.battlesnake_id;
+    let game_timeout_ms = crate::engine::MOVE_TIMEOUT_MS;
+    let status = view.status;
+    let complete = view.is_complete();
+    let refresh_key = format!("snake-test:{}:{}", status.as_str(), view.call_count());
+    let tested_url = view.tested_url;
+    let tested_region = view.tested_region;
+    let stale = snake.url != tested_url || snake.engine_region != tested_region;
+
+    let body = match (status, view.identity) {
+        (TestRunStatus::Finished, Some(identity)) if complete => {
+            let report = snake_health::HealthCheckReport {
+                identity,
+                games: view
+                    .games
+                    .into_iter()
+                    .map(|g| snake_health::GameCheck {
+                        spec: g.spec,
+                        calls: g.calls,
+                    })
+                    .collect(),
+                game_timeout_ms,
+            };
+            html! {
+                (test_summary_banner(&report))
+                (test_results_table(std::slice::from_ref(&report.identity), game_timeout_ms))
+                @for game in &report.games {
+                    h2 { (game.spec.label) }
+                    p class="text-muted" { (game.spec.describe()) }
+                    (test_results_table(&game.calls, game_timeout_ms))
+                }
+                p class="text-muted" {
+                    "Each test call was allowed "
+                    (snake_health::HEALTH_CHECK_TIMEOUT.as_secs())
+                    " seconds so you can see slow answers, but real games only allow "
+                    (game_timeout_ms)
+                    " ms per move — a slower move counts as a failure."
+                }
+            }
+        }
+        (status, identity) => {
+            let running = status == TestRunStatus::Running;
+            html! {
+                @if running {
+                    div class="alert alert-info" {
+                        p { "Test in progress — results appear below as each unit finishes. This page refreshes automatically." }
+                    }
+                    (live_page_refresh(&LiveRefreshConfig {
+                        interval_ms: TEST_RUN_REFRESH_INTERVAL_MS,
+                        max_ticks: TEST_RUN_REFRESH_MAX_TICKS,
+                        state_key: &refresh_key,
+                    }))
+                } @else if status == TestRunStatus::Error {
+                    div class="alert alert-danger" {
+                        p { "The test didn't finish (an arena-side error). Run the test again." }
+                    }
+                } @else {
+                    div class="alert alert-danger" {
+                        p { "The test didn't finish — results are incomplete. Run the test again." }
+                    }
+                }
+                @if let Some(identity) = &identity {
+                    (test_results_table(std::slice::from_ref(identity), game_timeout_ms))
+                } @else if running {
+                    p class="text-muted" { "Checking…" }
+                }
+                @for game in &view.games {
+                    @if !game.calls.is_empty() || running {
+                        h2 { (game.spec.label) }
+                        p class="text-muted" { (game.spec.describe()) }
+                        @if game.calls.is_empty() {
+                            p class="text-muted" { "Waiting for results…" }
+                        } @else {
+                            (test_results_table(&game.calls, game_timeout_ms))
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    html! {
+        div class="container" {
+            h1 { "Test Results: " (snake.name) }
+            p {
+                "Played a short game against "
+                a href=(tested_url) target="_blank" { (tested_url) }
+                " for each leaderboard, one call at a time, shaped like its matches (same mode, board size and number of snakes). "
+                "The other snakes turn into their own necks on turn 1, so your snake wins and gets a real "
+                code { "/end" } "."
+            }
+            @if stale {
+                div class="alert alert-warning" {
+                    p { "Recorded target: " (tested_url) " (" (tested_region.label()) ")" }
+                    p { "Current target: " (snake.url) " (" (snake.engine_region.label()) ")" }
+                    p { "The target has changed. Run the test again." }
+                }
+            }
+
+            (body)
+
+            div class="mt-4" {
+                form action={"/battlesnakes/"(battlesnake_id)"/test"} method="post" class="inline" style="display: inline;" {
+                    button type="submit" class="btn btn-primary" { "Run Test Again" }
+                }
+                a href={"/battlesnakes/"(battlesnake_id)"/profile"} class="btn btn-secondary ms-2" { "Back to Profile" }
+            }
+        }
+    }
+}
+
+/// The pass / warn / fail / proxy-fault banner for a complete report.
+fn test_summary_banner(report: &snake_health::HealthCheckReport) -> Markup {
     let failures = report.failure_count();
     let warnings = report.warning_count();
     let proxy_faults = report.proxy_fault_count();
@@ -2050,66 +2164,32 @@ fn render_test_results(
         .collect();
 
     html! {
-        div class="container" {
-            h1 { "Test Results: " (snake.name) }
-            p {
-                "Played a short game against "
-                a href=(snake.url) target="_blank" { (snake.url) }
-                " for each leaderboard, shaped like its matches (same mode, board size and number of snakes). "
-                "The other snakes turn into their own necks on turn 1, so your snake wins and gets a real "
-                code { "/end" } "."
+        @if proxy_faults > 0 {
+            div class="alert alert-warning" {
+                p { (proxy_faults) " engine proxy calls failed. Snake health is unknown; try again shortly." }
             }
-
-            @if proxy_faults > 0 {
-                div class="alert alert-warning" {
-                    p { (proxy_faults) " engine proxy calls failed. Snake health is unknown; try again shortly." }
-                }
-            } @else if failures > 0 {
-                div class="alert alert-danger" {
-                    p {
-                        (failures) " of " (total) " checks failed — real games would break on: "
-                        @if failing_games.is_empty() {
-                            "every leaderboard"
-                        } @else {
-                            (failing_games.join(", "))
-                        }
-                        ". See details below."
+        } @else if failures > 0 {
+            div class="alert alert-danger" {
+                p {
+                    (failures) " of " (total) " checks failed — real games would break on: "
+                    @if failing_games.is_empty() {
+                        "every leaderboard"
+                    } @else {
+                        (failing_games.join(", "))
                     }
-                }
-            } @else if warnings > 0 {
-                div class="alert alert-warning" {
-                    p {
-                        "Games will run, but " (warnings) " of " (total)
-                        " responses don't follow the Battlesnake API spec. See details below."
-                    }
-                }
-            } @else {
-                div class="alert alert-success" {
-                    p { "All " (total) " checks passed. This snake looks ready to play on every leaderboard!" }
+                    ". See details below."
                 }
             }
-
-            (test_results_table(std::slice::from_ref(&report.identity), report.game_timeout_ms))
-
-            @for game in &report.games {
-                h2 { (game.spec.label) }
-                p class="text-muted" { (game.spec.describe()) }
-                (test_results_table(&game.calls, report.game_timeout_ms))
-            }
-
-            p class="text-muted" {
-                "Each test call was allowed "
-                (snake_health::HEALTH_CHECK_TIMEOUT.as_secs())
-                " seconds so you can see slow answers, but real games only allow "
-                (report.game_timeout_ms)
-                " ms per move — a slower move counts as a failure."
-            }
-
-            div class="mt-4" {
-                form action={"/battlesnakes/"(battlesnake_id)"/test"} method="post" class="inline" style="display: inline;" {
-                    button type="submit" class="btn btn-primary" { "Run Test Again" }
+        } @else if warnings > 0 {
+            div class="alert alert-warning" {
+                p {
+                    "Games will run, but " (warnings) " of " (total)
+                    " responses don't follow the Battlesnake API spec. See details below."
                 }
-                a href={"/battlesnakes/"(battlesnake_id)"/profile"} class="btn btn-secondary ms-2" { "Back to Profile" }
+            }
+        } @else {
+            div class="alert alert-success" {
+                p { "All " (total) " checks passed. This snake looks ready to play on every leaderboard!" }
             }
         }
     }
@@ -2789,6 +2869,26 @@ mod profile_page_tests {
             (status, String::from_utf8(body.to_vec()).unwrap())
         }
 
+        /// GET the run-scoped Test Snake results page (DEV-3304).
+        async fn get_test_run(&self, session: Uuid, run_id: Uuid) -> (StatusCode, String) {
+            let request = Request::builder()
+                .uri(format!("/battlesnakes/{}/test/{run_id}", self.snake_id))
+                .header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        session::SESSION_COOKIE_NAME,
+                        signed_session_cookie(&self.state, session)
+                    ),
+                )
+                .body(Body::empty())
+                .unwrap();
+            let response = self.app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+
         async fn deactivate(&self) {
             sqlx::query(
                 "INSERT INTO leaderboard_entries
@@ -3120,7 +3220,31 @@ mod profile_page_tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(server.received_requests().await.unwrap().is_empty());
 
-        let (status, html) = fx.post(fx.owner_session, "test").await;
+        // The POST starts a background run and redirects to its results
+        // page (DEV-3304). Route tests run no job worker, so the run is
+        // driven to completion here against the wiremock snake.
+        let response = fx.post_response(fx.owner_session, "test").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .expect("test run redirect")
+            .to_string();
+        let run_id: Uuid = location
+            .rsplit('/')
+            .next()
+            .and_then(|id| id.parse().ok())
+            .expect("run id in Location");
+        assert_eq!(
+            location,
+            format!("/battlesnakes/{}/test/{run_id}", fx.snake_id)
+        );
+        crate::snake_test_run::execute_run(&fx.state, run_id, std::time::Duration::from_secs(3600))
+            .await
+            .unwrap();
+
+        let (status, html) = fx.get_test_run(fx.owner_session, run_id).await;
 
         assert_eq!(status, StatusCode::OK);
         for name in &active {
@@ -4423,5 +4547,510 @@ mod release_display_tests {
             display_slug(&fixture, crate::customizations::Head::KIND, "", now),
             "default"
         );
+    }
+}
+
+#[cfg(test)]
+mod test_run_route_tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Method, Request, header},
+    };
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::fake_snake::FakeSnake;
+    use crate::routes::test_support::{
+        create_user_session, session_user_id, signed_session_cookie,
+    };
+    use crate::snake_test_run::test_util::*;
+
+    const BIG_BUDGET: Duration = Duration::from_secs(3600);
+    const REFRESH_MARKER: &str = "data-live-page-refresh";
+
+    struct Fixture {
+        app: axum::Router,
+        state: AppState,
+        db: PgPool,
+        owner_session: Uuid,
+        visitor_session: Uuid,
+        owner_id: Uuid,
+        snake_id: Uuid,
+        fake: FakeSnake,
+    }
+
+    struct Reply {
+        status: StatusCode,
+        location: Option<String>,
+        body: String,
+    }
+
+    impl Fixture {
+        async fn new(db: PgPool) -> Self {
+            let state = AppState::test_from_pool(db.clone());
+            let app = crate::routes::routes(state.clone())
+                .expect("asset router")
+                .into_router();
+            let owner_session = create_user_session(&db, 72001, false).await;
+            let visitor_session = create_user_session(&db, 72002, false).await;
+            let owner_id = session_user_id(&db, owner_session).await;
+            let fake = FakeSnake::start(Duration::from_millis(0)).await;
+            let snake_id = seed_snake(&db, owner_id, fake.origin()).await;
+            Self {
+                app,
+                state,
+                db,
+                owner_session,
+                visitor_session,
+                owner_id,
+                snake_id,
+                fake,
+            }
+        }
+
+        async fn send(&self, method: Method, uri: &str, session: Option<Uuid>) -> Reply {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(session_id) = session {
+                builder = builder.header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        session::SESSION_COOKIE_NAME,
+                        signed_session_cookie(&self.state, session_id)
+                    ),
+                );
+            }
+            let response = self
+                .app
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .map(|v| v.to_str().unwrap().to_string());
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            Reply {
+                status,
+                location,
+                body: String::from_utf8(body.to_vec()).unwrap(),
+            }
+        }
+
+        fn test_uri(&self) -> String {
+            format!("/battlesnakes/{}/test", self.snake_id)
+        }
+
+        async fn post_test(&self, session: Option<Uuid>) -> Reply {
+            self.send(Method::POST, &self.test_uri(), session).await
+        }
+
+        /// POST as the owner; returns the run id from the redirect.
+        async fn start(&self) -> Uuid {
+            let reply = self.post_test(Some(self.owner_session)).await;
+            assert_eq!(reply.status, StatusCode::SEE_OTHER);
+            let location = reply.location.unwrap();
+            location
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .parse()
+                .expect("run id in Location")
+        }
+
+        async fn get_run(&self, run_id: Uuid, session: Option<Uuid>) -> Reply {
+            self.send(
+                Method::GET,
+                &format!("{}/{run_id}", self.test_uri()),
+                session,
+            )
+            .await
+        }
+
+        async fn run_to_end(&self, run_id: Uuid) {
+            crate::snake_test_run::execute_run(&self.state, run_id, BIG_BUDGET)
+                .await
+                .unwrap();
+        }
+
+        async fn owner_page(&self, run_id: Uuid) -> String {
+            let reply = self.get_run(run_id, Some(self.owner_session)).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            reply.body
+        }
+    }
+
+    fn assert_shared_controls(body: &str, snake_id: Uuid) {
+        assert!(body.contains("Run Test Again"), "{body}");
+        assert!(body.contains(&format!("action=\"/battlesnakes/{snake_id}/test\"")));
+        assert!(body.contains("method=\"post\""));
+        assert!(body.contains(&format!("href=\"/battlesnakes/{snake_id}/profile\"")));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn post_starts_a_run_and_redirects(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let reply = f.post_test(Some(f.owner_session)).await;
+
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        let (run_id, status, url, region): (Uuid, String, String, String) =
+            sqlx::query_as("SELECT run_id, status, tested_url, tested_region FROM snake_test_runs")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            reply.location.as_deref(),
+            Some(format!("/battlesnakes/{}/test/{run_id}", f.snake_id).as_str())
+        );
+        assert_eq!(status, "running");
+        assert_eq!(url, f.fake.origin());
+        let snake_region: String =
+            sqlx::query_scalar("SELECT engine_region FROM battlesnakes WHERE battlesnake_id = $1")
+                .bind(f.snake_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(region, snake_region);
+        let job_run: String = sqlx::query_scalar(
+            "SELECT payload->>'run_id' FROM jobs WHERE name = 'RunSnakeTestJob'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(job_run, run_id.to_string());
+        assert!(f.fake.entries().is_empty(), "the POST itself calls nothing");
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn double_post_attaches_to_the_single_run(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let first = f.post_test(Some(f.owner_session)).await;
+        let second = f.post_test(Some(f.owner_session)).await;
+
+        assert_eq!(first.status, StatusCode::SEE_OTHER);
+        assert_eq!(second.status, StatusCode::SEE_OTHER);
+        assert!(first.location.is_some());
+        assert_eq!(first.location, second.location);
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM snake_test_runs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(job_count(&db).await, 1);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn non_owner_and_logged_out_are_rejected_on_both_endpoints(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+
+        assert_eq!(
+            f.post_test(Some(f.visitor_session)).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(f.post_test(None).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            f.get_run(run_id, Some(f.visitor_session)).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            f.get_run(run_id, None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        // The rejected attempts started nothing and revealed nothing.
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM snake_test_runs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(job_count(&db).await, 1);
+        let denied = f.get_run(run_id, Some(f.visitor_session)).await;
+        assert!(!denied.body.contains(f.fake.origin()));
+        // The owner still gets in.
+        assert_eq!(
+            f.get_run(run_id, Some(f.owner_session)).await.status,
+            StatusCode::OK
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn run_page_renders_progressive_and_final_states(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+
+        let running = f.owner_page(run_id).await;
+        assert!(running.contains(REFRESH_MARKER));
+        assert!(running.contains("Test in progress"));
+        assert!(running.contains("Waiting for results…"));
+        for label in ["Sequencing Duel", "Sequencing Royale", "Sequencing Wide"] {
+            assert!(running.contains(label), "{label}");
+        }
+        assert!(!running.contains("checks passed"));
+        assert_shared_controls(&running, f.snake_id);
+
+        f.run_to_end(run_id).await;
+        let done = f.owner_page(run_id).await;
+        assert!(done.contains("All 13 checks passed."), "{done}");
+        assert!(done.contains("alert-success"));
+        assert!(!done.contains(REFRESH_MARKER));
+        assert!(!done.contains("Test in progress"));
+        assert!(!done.contains("Waiting for results"));
+        assert_shared_controls(&done, f.snake_id);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn run_page_renders_partial_progress_when_a_game_is_gated(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let (arrived, release) = f.fake.set_gate(2);
+        let run_id = f.start().await;
+
+        let state = f.state.clone();
+        let task = tokio::spawn(async move {
+            crate::snake_test_run::execute_run(&state, run_id, BIG_BUDGET).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), arrived)
+            .await
+            .expect("game 2 never started")
+            .unwrap();
+
+        let partial = f.owner_page(run_id).await;
+        assert!(partial.contains(REFRESH_MARKER));
+        assert!(partial.contains("GET /"));
+        assert!(partial.contains("Sequencing Duel"));
+        assert!(partial.contains("POST /start"));
+        assert_eq!(partial.matches("Waiting for results…").count(), 2);
+        assert!(!partial.contains("checks passed"));
+
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("run did not finish")
+            .unwrap()
+            .unwrap();
+        assert!(!f.fake.gate_expired());
+        let done = f.owner_page(run_id).await;
+        assert!(done.contains("All 13 checks passed."));
+        assert!(!done.contains(REFRESH_MARKER));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn run_page_scopes_run_ids_to_the_snake(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+
+        assert_eq!(
+            f.get_run(Uuid::new_v4(), Some(f.owner_session))
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+
+        // The owner's second snake cannot read the first snake's run.
+        let other_snake = seed_snake(&db, f.owner_id, f.fake.origin()).await;
+        let reply = f
+            .send(
+                Method::GET,
+                &format!("/battlesnakes/{other_snake}/test/{run_id}"),
+                Some(f.owner_session),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+        // Deleting the snake removes the run and its page.
+        let outcome = battlesnake::delete_battlesnake(&db, f.snake_id, f.owner_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            battlesnake::DeleteBattlesnakeOutcome::Deleted
+        ));
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM snake_test_runs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 0);
+        assert_eq!(
+            f.get_run(run_id, Some(f.owner_session)).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn error_state_renders_banner_without_refresh(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+        sqlx::query("UPDATE snake_test_runs SET status = 'error', finished_at = now()")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let body = f.owner_page(run_id).await;
+        assert!(
+            body.contains("The test didn&#39;t finish (an arena-side error)")
+                || body.contains("The test didn't finish (an arena-side error)"),
+            "{body}"
+        );
+        assert!(!body.contains(REFRESH_MARKER));
+        assert!(!body.contains("Test in progress"));
+        assert!(!body.contains("Waiting for results"));
+        assert_shared_controls(&body, f.snake_id);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn failure_banner_and_per_game_table(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        f.fake.script("/move", 1, 500, None);
+        let run_id = f.start().await;
+        f.run_to_end(run_id).await;
+
+        let body = f.owner_page(run_id).await;
+        assert!(body.contains("alert-danger"));
+        assert!(
+            body.contains(
+                "1 of 13 checks failed — real games would break on: Sequencing Duel. See details below."
+            ),
+            "{body}"
+        );
+        assert!(body.contains("Failed"));
+        assert!(!body.contains("checks passed"));
+
+        // A wrong apiversion and a failing /start are warnings, not failures.
+        let warn = FakeSnake::start(Duration::from_millis(0)).await;
+        warn.set_info_response("2", "someone");
+        warn.script("/start", 1, 500, None);
+        sqlx::query("UPDATE battlesnakes SET url = $1 WHERE battlesnake_id = $2")
+            .bind(warn.origin())
+            .bind(f.snake_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE snake_test_runs SET status = 'finished'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let run_id = f.start().await;
+        f.run_to_end(run_id).await;
+        let body = f.owner_page(run_id).await;
+        assert!(
+            body.contains(
+                "Games will run, but 2 of 13 responses don&#39;t follow the Battlesnake API spec."
+            ) || body.contains(
+                "Games will run, but 2 of 13 responses don't follow the Battlesnake API spec."
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("checks failed"));
+        assert!(!body.contains("checks passed"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn proxy_fault_precedence(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+        f.run_to_end(run_id).await;
+        for (game_index, seq, status) in [(1, 0, "proxy_fault"), (2, 1, "snake_failure")] {
+            let affected = sqlx::query(
+                "UPDATE snake_test_run_calls SET status = $4
+                 WHERE run_id = $1 AND game_index = $2 AND seq = $3",
+            )
+            .bind(run_id)
+            .bind(game_index)
+            .bind(seq)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(affected, 1);
+        }
+
+        let body = f.owner_page(run_id).await;
+        assert!(
+            body.contains("1 engine proxy calls failed. Snake health is unknown"),
+            "{body}"
+        );
+        assert!(!body.contains("checks failed — real games would break on"));
+        assert!(!body.contains("checks passed"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn orphaned_page_recovers_by_post(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let old_run = f.start().await;
+        sqlx::query("DELETE FROM jobs WHERE name = 'RunSnakeTestJob'")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let body = f.owner_page(old_run).await;
+        assert_shared_controls(&body, f.snake_id);
+
+        let reply = f.post_test(Some(f.owner_session)).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        let new_location = reply.location.unwrap();
+        assert!(!new_location.ends_with(&old_run.to_string()));
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM snake_test_runs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(job_count(&db).await, 1);
+        assert_eq!(
+            f.get_run(old_run, Some(f.owner_session)).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn incomplete_finished_run_never_reports_success(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+        f.run_to_end(run_id).await;
+        sqlx::query("DELETE FROM snake_test_run_calls WHERE run_id = $1 AND game_index = 2")
+            .bind(run_id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let body = f.owner_page(run_id).await;
+        assert!(body.contains("results are incomplete"), "{body}");
+        assert!(!body.contains("checks passed"));
+        assert!(!body.contains("alert-success"));
+        assert!(!body.contains(REFRESH_MARKER));
+        assert_shared_controls(&body, f.snake_id);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn stale_target_notice_after_edit(db: PgPool) {
+        three_ladders(&db).await;
+        let f = Fixture::new(db.clone()).await;
+        let run_id = f.start().await;
+        f.run_to_end(run_id).await;
+        sqlx::query(
+            "UPDATE battlesnakes SET url = 'http://127.0.0.1:1/changed' WHERE battlesnake_id = $1",
+        )
+        .bind(f.snake_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let body = f.owner_page(run_id).await;
+        assert!(body.contains("Recorded target"));
+        assert!(body.contains("Current target"));
+        assert!(body.contains("The target has changed. Run the test again."));
+        assert!(body.contains(f.fake.origin()));
+        assert!(body.contains("http://127.0.0.1:1/changed"));
+        assert!(!body.contains(REFRESH_MARKER));
     }
 }
