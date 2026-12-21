@@ -939,7 +939,7 @@ mod pending_form_data_tests {
     use uuid::Uuid;
 
     /// Logout must destroy the state that binds a link to its starting user.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn logout_clears_github_ceremony_state(pool: PgPool) -> cja::Result<()> {
         let uid = seed_user(&pool, "logout-link").await?;
         let anonymous = create_session(&pool).await?;
@@ -981,7 +981,7 @@ mod pending_form_data_tests {
     /// draft written by the user who just logged out must therefore not survive
     /// into the next user's session, or a shared browser hands one person's
     /// unsaved snake name/URL to the next person who signs in.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn logout_clears_the_previous_users_form_draft(pool: PgPool) -> cja::Result<()> {
         let alice = seed_user(&pool, "alice").await?;
         let bob = seed_user(&pool, "bob").await?;
@@ -1027,7 +1027,7 @@ mod pending_form_data_tests {
     /// DEV-2185: the prune deletes in bounded batches and stops after a
     /// short batch, so a run never locks the whole expired backlog and the
     /// per-run cap bounds total work.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_respects_batch_and_run_caps(pool: PgPool) -> cja::Result<()> {
         // Non-macro on purpose: the macro can't infer the generate_series
         // overload. Ten expired rows in one statement.
@@ -1071,7 +1071,7 @@ mod pending_form_data_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn passkey_rotation_rechecks_source_after_wait(pool: PgPool) -> cja::Result<()> {
         use super::{RotationSource, rotate_session_in_tx};
         let owner = seed_user(&pool, "rotation-owner").await?;

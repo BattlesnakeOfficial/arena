@@ -675,7 +675,7 @@ mod scoped_token_tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn standings_full_population_and_cutoff(db: PgPool) {
         use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
         let mut state = AppState::test_from_pool(db.clone());
@@ -786,7 +786,7 @@ mod scoped_token_tests {
         assert_eq!(ties[0]["rank"], 100);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn standings_pauses_and_missing_measurements(db: PgPool) {
         let app = api_app(&AppState::test_from_pool(db.clone()));
         let owner = create_user(&db, 30205, false).await;
@@ -892,7 +892,7 @@ mod scoped_token_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn compete_permission_gates_join_and_leave(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -979,7 +979,7 @@ mod scoped_token_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_snake_join_returns_conflict_and_unretired_join_succeeds(db: PgPool) {
         use crate::models::battlesnake;
         let state = AppState::test_from_pool(db.clone());
@@ -1035,7 +1035,7 @@ mod scoped_token_tests {
     /// The rankings API ranks by the smoothed score (DEV-3020): order, rank
     /// fields, and the per-algorithm `scores` map follow `smoothed_score`,
     /// while `display_score` keeps carrying the raw live value.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rankings_rank_by_smoothed_score(db: PgPool) {
         use crate::models::leaderboard;
         use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
@@ -1190,7 +1190,7 @@ mod entry_ratings_tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_returns_trajectory_oldest_first(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1259,7 +1259,7 @@ mod entry_ratings_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_selects_past_season_via_query_param(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1347,7 +1347,7 @@ mod entry_ratings_tests {
         assert_eq!(body, "Entry not found");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_404s_for_unknown_leaderboard_season_and_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1460,7 +1460,7 @@ mod entry_ratings_tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_empty_points_for_zero_game_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1497,7 +1497,7 @@ mod entry_ratings_tests {
         assert_eq!(json["battlesnake_id"].as_str().unwrap(), snake.to_string());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_410s_for_deleted_snakes_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);

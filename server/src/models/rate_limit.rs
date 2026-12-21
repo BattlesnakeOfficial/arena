@@ -307,7 +307,7 @@ mod tests {
         Ok(row.user_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn count_includes_just_recorded_attempt_and_climbs(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 9001).await?;
 
@@ -325,7 +325,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn attempts_are_isolated_per_user(pool: PgPool) -> cja::Result<()> {
         let user_a = create_user(&pool, 9002).await?;
         let user_b = create_user(&pool, 9003).await?;
@@ -340,7 +340,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn attempts_outside_window_do_not_count(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 9004).await?;
 
@@ -370,7 +370,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_creation_retry_seconds_returns_binding_attempt_expiry(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -440,7 +440,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn signup_attempts_count_both_windows_and_slide(pool: PgPool) -> cja::Result<()> {
         // A fresh insert counts itself in both buckets.
         let counts =
@@ -494,7 +494,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn signup_global_count_includes_every_caller_and_slides(pool: PgPool) -> cja::Result<()> {
         let first =
             record_and_count_signup_attempts(&pool, Some("203.0.113.1"), "one@example.com").await?;
@@ -510,7 +510,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn global_cap_alert_claim_is_per_kind_and_clock_hour(pool: PgPool) -> cja::Result<()> {
         sqlx::query("INSERT INTO global_cap_alerts (kind, window_start) VALUES ('signup', '2000-01-01T00:00:00Z')")
             .execute(&pool).await?;
@@ -536,7 +536,7 @@ mod tests {
         assert_ne!(hash_ip("a"), hash_ip("b"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_deletes_only_rows_past_retention(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 9005).await?;
 

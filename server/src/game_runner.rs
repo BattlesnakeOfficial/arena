@@ -1089,7 +1089,7 @@ mod tests {
         Ok((game_id, user_id, battlesnake_id, snake_server))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn version_write_failure_does_not_fail_game(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, _, _, server) = version_fixture(&pool).await?;
@@ -1112,7 +1112,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn completed_game_emits_final_turn_once(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, user_id, battlesnake_id, snake_server) = version_fixture(&pool).await?;
@@ -1200,7 +1200,7 @@ mod tests {
     /// (idempotent) post-completion hooks instead of re-running the game.
     /// The fixture game has no battlesnakes, so reaching the normal run path
     /// would fail loudly — returning Ok proves the short-circuit.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_game_short_circuits_to_post_completion_hooks(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1222,7 +1222,7 @@ mod tests {
     /// single-game backup job in the post-completion phase, so archive
     /// serving starts minutes after finish instead of at the next hourly
     /// discovery run.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_game_enqueues_native_backup_job(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1246,7 +1246,7 @@ mod tests {
     /// "GCS bucket not configured" inside `archive_native_game` and
     /// retry to dead-letter. The skip must not short-circuit the phase:
     /// the other post-completion jobs still enqueue.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_game_skips_backup_enqueue_without_object_store(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1272,7 +1272,7 @@ mod tests {
     /// post-completion hooks, status stays failed. The fixture game has no
     /// battlesnakes, so reaching the normal run path would fail loudly —
     /// returning Ok proves the short-circuit.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_game_is_terminal_and_skips_rerun(pool: PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "failed").await?;
@@ -1290,7 +1290,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn running_retry_does_not_emit_start_metrics(pool: PgPool) -> cja::Result<()> {
         let app = AppState::test_from_pool(pool.clone());
         // An empty roster makes the retry fail after its Running branch, so
@@ -1315,7 +1315,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn busy_ladder_runner_makes_no_turns(pool: PgPool) -> cja::Result<()> {
         let owner = sqlx::query_scalar!(
             "INSERT INTO users (username)
@@ -1441,7 +1441,7 @@ mod tests {
     /// ladder game, whose `game_battlesnakes` rows hold only
     /// `leaderboard_entry_id`. One snake finishes the game at turn 0
     /// (`is_game_over` is `alive <= 1`) with both lifecycle calls made.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ladder_game_lifecycle_spans_resolve_snakes_and_owners(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1511,7 +1511,7 @@ mod tests {
     /// a refused port keeps serving nothing, so both the open and close
     /// paths must run without pinning exact counts (a start-only snake may
     /// or may not also get an /end).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn lifecycle_spans_close_when_snake_does_not_answer(pool: PgPool) -> cja::Result<()> {
         let _ = crate::test_capture::Capture::shared();
         let app_state = AppState::test_from_pool(pool.clone());
@@ -1532,7 +1532,7 @@ mod tests {
 
     /// A custom game (direct `game_battlesnakes` rows, no ladder/tournament
     /// link) reports `source == "custom"` plus the new descriptive fields.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn custom_game_completed_carries_source_fields(pool: PgPool) -> cja::Result<()> {
         let _ = crate::test_capture::Capture::shared();
         let app_state = AppState::test_from_pool(pool.clone());
@@ -1585,7 +1585,7 @@ mod tests {
     /// The finished-game short-circuit re-enqueues match evaluation for
     /// tournament games, covering a crash between the finish transaction and
     /// the original enqueue.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_tournament_game_reenqueues_match_evaluation(pool: PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1626,7 +1626,7 @@ mod tests {
     /// Every finished game enqueues shout screening (DEV-1297); the job
     /// itself no-ops when the judge is disabled or the game was already
     /// screened.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_game_enqueues_shout_screening(pool: PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "finished").await?;
@@ -1750,7 +1750,7 @@ mod tests {
     ///   the timeout ("500"), matching the frame (Latency "500" plus the
     ///   engine's timeout Error, DEV-1502);
     /// - `game.map` / `game.source` are filled in.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn snake_requests_match_official_engine(pool: PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let game_id = fixture_game(&pool, "waiting").await?;
@@ -1914,7 +1914,7 @@ mod tests {
     /// Resetting a crashed run must clear everything the next attempt would
     /// trip over: turns (and their snake_turns), partial placements, and the
     /// live resume state.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reset_clears_turns_placements_and_resume_state(pool: PgPool) -> cja::Result<()> {
         let game_id = fixture_game(&pool, "running").await?;
 
@@ -2013,7 +2013,7 @@ mod tests {
     /// food is exactly +1 length, so the count must equal every snake's
     /// growth. Constrictor grows every snake every turn with no food on the
     /// board, so the count must stay 0 while the snakes still grow.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_game_records_food_eaten(pool: PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let user_id: Uuid = sqlx::query_scalar(
@@ -2377,7 +2377,7 @@ mod tests {
     /// and live resume state continues from turn 5 — no deleted turns, no
     /// second /start, one game_resumed event, and the first resumed /move
     /// carries turn 5 with the persisted turn-5 frame's alive geometry.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn running_game_resumes_from_last_persisted_turn(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, servers) = resume_fixture(
@@ -2503,7 +2503,7 @@ mod tests {
     /// snake_turns missing) — the production write path can no longer
     /// produce it, so the fixture hand-inserts the exact shape. The resume
     /// must discard turn 6 and resume from turn 5.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn resume_discards_partially_persisted_tail(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, servers) = resume_fixture(
@@ -2597,7 +2597,7 @@ mod tests {
     /// /move (turn 5), and its turn-6 snake_turns row must record the
     /// direction it last moved BEFORE the interruption — CYCLE[(4+1)%4] =
     /// Right — not the "up" default an empty last_moves would produce.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn resume_times_out_into_pre_resume_direction(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, _servers) = resume_fixture(
@@ -2684,7 +2684,7 @@ mod tests {
     /// pre-DEV-1569 binary leaves). The fallback fires with
     /// reason=no_resume_state and today's reset behavior: all pre-existing
     /// turn_ids gone, /start once per snake, complete from turn 0.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn resume_fallback_when_no_resume_state(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, servers) = resume_fixture(
@@ -2781,7 +2781,7 @@ mod tests {
     /// makes zero /move calls, /end is sent (a duplicate accepted),
     /// placements and post-completion jobs run exactly once, and the resume
     /// state is deleted at finish.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn resumed_game_finishes_from_terminal_turn(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, servers) = resume_fixture(
@@ -2870,7 +2870,7 @@ mod tests {
     /// job error — it must NEVER degrade into the reset fallback — and a
     /// second attempt errs identically (deterministic failures keep
     /// dead-lettering through cja's error_count).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn resume_step_db_error_propagates_without_reset(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, _servers) = resume_fixture(
@@ -2938,7 +2938,7 @@ mod tests {
 
     /// Finishing deletes the resume state: after game_completed,
     /// game_resume_states and game_resume_snakes are empty.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finishing_game_deletes_resume_state(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (game_id, _servers) = resume_fixture(
@@ -2985,7 +2985,7 @@ mod tests {
 
     /// cja's attempt counter, read off the locked jobs row: None before a
     /// worker claim, the row's error_count after.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn current_job_attempt_reads_the_locked_row(pool: PgPool) -> cja::Result<()> {
         use cja::jobs::Job as _;
         let app_state = AppState::test_from_pool(pool.clone());

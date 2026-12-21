@@ -2450,7 +2450,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_clear_page_renders_for_owner_visitor_and_guest(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -2624,7 +2624,7 @@ mod tests {
         assert_eq!(events("share_page_view", owner).len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn moment_clear_page_renders_without_cta(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -2718,7 +2718,7 @@ mod tests {
         assert_eq!(views[0].get("source").map(String::as_str), Some("moment"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_completion_page_renders_for_owner_visitor_and_guest(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -2827,7 +2827,7 @@ mod tests {
         assert_eq!(events("share_page_view", owner).len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rewardless_and_hard_reward_lines(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -2923,7 +2923,7 @@ mod tests {
         assert!(body.contains("/media/customizations/tails/survive-box.svg"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_clear_clip_serves_rendered_and_404s_otherwise(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -3226,7 +3226,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn share_action_channels_junk_and_targets(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -3456,7 +3456,7 @@ mod tests {
         assert_eq!(moment_clicks_before, 0, "no moment cta clicks recorded");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn moment_clear_page_game_context_only_when_public(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -3730,7 +3730,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_serves_rendered_and_404s_otherwise(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -4103,7 +4103,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_route_answers_range_requests(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -4210,7 +4210,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn page_shows_video_and_download_buttons(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());

@@ -46,11 +46,15 @@ jobs:
             ${{ runner.os }}-cargo-e2e-
             ${{ runner.os }}-cargo-
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arena_test
 

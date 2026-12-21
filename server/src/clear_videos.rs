@@ -1290,7 +1290,7 @@ mod tests {
 
     // ---- sweep ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_creates_rows_for_live_clears_both_variants(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -1411,7 +1411,7 @@ mod tests {
         clear
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_sweep_admits_at_most_two_subjects_per_tick(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -1501,7 +1501,7 @@ mod tests {
         assert_eq!(jobs, 6);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_sweep_respects_pending_cap(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -1613,7 +1613,7 @@ mod tests {
         assert_eq!(jobs, 1, "no new jobs at the cap");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_sweep_skips_unlive_unknown_null_and_missing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -1923,7 +1923,7 @@ mod tests {
         games
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_sweep_predicate_matches_game_is_hidden(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = video_state(&pool).await;
@@ -1998,7 +1998,7 @@ mod tests {
 
     // ---- render ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_challenge_clear_video_both_variants(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2093,7 +2093,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_moment_clear_video_both_variants(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2155,7 +2155,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rewardless_and_snakeless_clear_renders(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2245,7 +2245,7 @@ mod tests {
         assert_eq!(content.head_slug, "default");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn video_attempt_cap_fails_terminally_with_failing_renderer(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2340,7 +2340,7 @@ mod tests {
         assert_eq!(after.len(), CLEAR_VIDEO_MAX_ATTEMPTS as usize);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_pending_is_re_enqueued_once(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = video_state(&pool).await;
@@ -2384,7 +2384,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stranded_pending_at_cap_marked_failed_by_sweep(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = video_state(&pool).await;
@@ -2451,7 +2451,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_game_between_sweep_and_render_fails_terminally(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2512,7 +2512,7 @@ mod tests {
         assert_eq!(rows, 1, "no new square row for a gameless clear");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hidden_game_render_deletes_both_variant_rows(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;
@@ -2594,7 +2594,7 @@ mod tests {
         assert!(video_events(subject).is_empty());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_def_fails_the_row_terminally(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = video_state(&pool).await;

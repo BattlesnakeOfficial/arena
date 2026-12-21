@@ -62,7 +62,7 @@ async fn read(pool: &PgPool, size: i64) -> cja::Result<Report> {
     tx.rollback().await?;
     Ok(r)
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     let [a, _, c, _, _] = fixture(&pool, 351).await?;
     // Keep 200 warm-up games in the priors but out of the recent cut.
@@ -167,7 +167,7 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     assert!(after[2].loss.sum > before[2].loss.sum);
     Ok(())
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn snapshot_and_no_versions(pool: PgPool) -> cja::Result<()> {
     fixture(&pool, 4).await?;
     check_states(&pool, None).await?;
@@ -197,7 +197,7 @@ async fn snapshot_and_no_versions(pool: PgPool) -> cja::Result<()> {
     assert_eq!(run(&pool).await?, before);
     Ok(())
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn stored_order_and_singleton(pool: PgPool) -> cja::Result<()> {
     let [a, _, _, _, _] = fixture(&pool, 5).await?;
     sqlx::query("UPDATE leaderboard_games SET created_at=$1,public_apply_order=CASE WHEN leaderboard_game_id=$2 THEN 2 WHEN leaderboard_game_id=$3 THEN 1 END").bind(t0()).bind(Uuid::from_u128(4)).bind(Uuid::from_u128(5)).execute(&pool).await?;
@@ -226,7 +226,7 @@ async fn stored_order_and_singleton(pool: PgPool) -> cja::Result<()> {
     assert_ne!(cut.predictions[1].loss.sum, cut.predictions[2].loss.sum);
     Ok(())
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn linked_and_fallback_timing(pool: PgPool) -> cja::Result<()> {
     let [a, _, _, _, _] = fixture(&pool, 5).await?;
     version(&pool, a, 1, 10, true).await?;
@@ -375,7 +375,7 @@ fn daily_cut_and_idle_days() {
         assert_eq!(s.cuts[1].churn[2][1].rho.value(), Some(1.));
     }
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn shared_change_on_two_boards(pool: PgPool) -> cja::Result<()> {
     let (state, first, [a, b, ..]) = replay::tests::setup(&pool).await?;
     let second: Uuid = sqlx::query_scalar(
@@ -465,7 +465,7 @@ async fn shared_change_on_two_boards(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn season_without_entries(pool: PgPool) -> cja::Result<()> {
     fixture(&pool, 1).await?;
     let board: Uuid = sqlx::query_scalar(
@@ -497,7 +497,7 @@ async fn season_without_entries(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn missing_registration_and_trailing_change(pool: PgPool) -> cja::Result<()> {
     let [a, _, _, _, _] = fixture(&pool, 3).await?;
     version(&pool, a, 1, 10, true).await?;

@@ -414,7 +414,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_pages_guarded(pool: PgPool) {
         let f = Fixture::new(pool).await;
         let (status, _, _) = f
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn detail_page_shows_links_and_cards(pool: PgPool) {
         let f = Fixture::new(pool).await;
         let week = Week::latest_completed(chrono::Utc::now());
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn preview_computes_without_storing(pool: PgPool) {
         let f = Fixture::new(pool).await;
         let week = Week::latest_completed(chrono::Utc::now());
@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_stores_once_and_rejects_non_saturdays(pool: PgPool) {
         let f = Fixture::new(pool).await;
         let week = Week::latest_completed(chrono::Utc::now());

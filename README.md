@@ -60,6 +60,8 @@ and pushed to the [`screenshots` branch](https://github.com/BattlesnakeOfficial/
 - Rust (stable, via [rustup](https://rustup.rs))
 - PostgreSQL 14 or later
 - `cargo install sqlx-cli` for database commands
+- Install the pinned CLI with `cargo install --locked --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli`. Run migrations from the repository root before online compilation or `cargo sqlx prepare`.
+- Verify the same database with `cja migrate status --manifest-path server/Cargo.toml --source migrations`. See [migration recovery](docs/job-migrations.md) before rolling back.
 
 ### Environment Variables
 
@@ -167,7 +169,8 @@ Sign-in is GitHub OAuth only, so local development needs an app:
 
 ```bash
 cargo sqlx db create
-cargo sqlx migrate run
+cja migrate run --manifest-path server/Cargo.toml --source migrations
+cja migrate status --manifest-path server/Cargo.toml --source migrations
 ```
 
 ### Running the Application
@@ -194,13 +197,11 @@ The application will be available at http://localhost:3000
 
 - Create database: `cargo sqlx db create`
 - Drop database: `cargo sqlx db drop`
-- Run all migrations: `cargo sqlx migrate run`
-- Revert latest migration: `cargo sqlx mig revert`
+- Run all migrations: `cja migrate run --manifest-path server/Cargo.toml --source migrations`
 - Create new migration: `cargo sqlx migrate add --source migrations <migration_name>`
-- Recreate DB from scratch: `cargo sqlx db drop -y && cargo sqlx db create && cargo sqlx migrate run`
+- Recreate DB from scratch: `cargo sqlx db drop -y && cargo sqlx db create && cja migrate run --manifest-path server/Cargo.toml --source migrations`
 - Update query cache: `DATABASE_URL="postgresql://localhost:5432/arena" cargo sqlx prepare --workspace -- --all-targets`
 
-Note: Always ensure the DATABASE_URL environment variable is set when working with SQLx commands, especially for migration reversion: `DATABASE_URL="postgresql://localhost:5432/arena" cargo sqlx mig revert`
 
 ### E2E Testing
 
@@ -223,7 +224,8 @@ E2E tests use a separate database (`arena_test`). Create it before running tests
 
 ```bash
 DATABASE_URL="postgresql://localhost:5432/arena_test" cargo sqlx db create
-DATABASE_URL="postgresql://localhost:5432/arena_test" cargo sqlx migrate run
+DATABASE_URL="postgresql://localhost:5432/arena_test" cja migrate run --manifest-path server/Cargo.toml --source migrations
+DATABASE_URL="postgresql://localhost:5432/arena_test" cja migrate status --manifest-path server/Cargo.toml --source migrations
 ```
 
 #### Running Tests

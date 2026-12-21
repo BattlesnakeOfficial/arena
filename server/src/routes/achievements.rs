@@ -882,7 +882,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_slug_user_or_earn_404s(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -923,7 +923,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfilled_earn_page_looks_finished(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -968,7 +968,7 @@ mod tests {
         assert!(!views[0].contains_key("user_id"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn public_game_earn_links_replay(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1019,7 +1019,7 @@ mod tests {
         assert!(reply.body.contains("background:#888888"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hidden_game_earn_leaks_nothing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1116,7 +1116,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn participants_only_tournament_earn_leaks_nothing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1177,7 +1177,7 @@ mod tests {
         assert!(reply.body.contains(&format!("href=\"/games/{game_id}\"")));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_snake_and_game_look_like_backfill(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1246,7 +1246,7 @@ mod tests {
         assert!(!reply.body.contains("/games/"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owner_sees_share_actions_visitor_sees_cta(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1314,7 +1314,7 @@ mod tests {
         assert_eq!(page_views(owner).len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn social_post_links_are_server_rendered_per_viewer(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1402,7 +1402,7 @@ mod tests {
         assert!(!reply.body.contains("Arena"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn crawler_fetches_do_not_record_views(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1508,7 +1508,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn share_action_and_cta_click_are_posts(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1640,7 +1640,7 @@ mod tests {
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn share_action_records_the_clicker_as_owner_or_visitor(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());

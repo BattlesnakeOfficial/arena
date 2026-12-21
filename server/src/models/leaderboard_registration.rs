@@ -639,7 +639,7 @@ mod tests {
         t + Duration::minutes(30)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failure_streak_is_spacing_gated_and_reset_by_success(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9001).await?;
         let snake_id = create_snake(&pool, user_id, "streaky").await?;
@@ -674,7 +674,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn probes_of_a_paused_entry_never_count(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9002).await?;
         let snake_id = create_snake(&pool, user_id, "paused").await?;
@@ -697,7 +697,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deactivate_pulls_only_that_entry_and_notifies_once(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9003).await?;
         let snake_id = create_snake(&pool, user_id, "royale-crasher").await?;
@@ -717,7 +717,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn recovery_streak_counts_only_while_paused(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9004).await?;
         let snake_id = create_snake(&pool, user_id, "recovering").await?;
@@ -768,7 +768,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reactivate_never_touches_manual_pauses(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9005).await?;
         let snake_id = create_snake(&pool, user_id, "mixed").await?;
@@ -792,7 +792,7 @@ mod tests {
     /// Joining is "put me in rotation": re-enabling a paused entry starts its
     /// health over, but re-joining an entry that's already in rotation (an
     /// idempotent API retry) must not wipe a real failing streak.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn joining_resets_health_only_when_it_re_enables(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9006).await?;
         let snake_id = create_snake(&pool, user_id, "joiner").await?;
@@ -825,7 +825,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn paused_entries_skip_retired_leaderboards(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9007).await?;
         let snake_id = create_snake(&pool, user_id, "retired").await?;
@@ -857,7 +857,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owner_email_prefers_github_and_falls_back_to_claimed_play_account(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -957,7 +957,7 @@ mod tests {
     /// the registration and leaves the entry's inert columns untouched, and
     /// an entry-side write no longer reaches the registration (DEV-2642 PR 2
     /// dropped the mirror and the sync trigger).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn registration_and_entry_membership_columns_are_decoupled(
         pool: PgPool,
     ) -> cja::Result<()> {

@@ -2084,7 +2084,7 @@ mod tests {
 
     // ---- B2: request creates a row and enqueues a job ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn request_creates_row_and_enqueues_job(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2142,7 +2142,7 @@ mod tests {
     /// job, no second render). The overwide explicit from/to clamp is
     /// `resolve_window_width_clamp_anchors_at_the_end`; the plan
     /// arithmetic is `game_frame_plan_counts`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn request_window_turns_limit_is_150_at_the_boundary(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2209,7 +2209,7 @@ mod tests {
 
     // ---- B3: a repeat request is a cache hit ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn repeat_request_is_a_cache_hit_no_second_job_no_second_render(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2260,7 +2260,7 @@ mod tests {
 
     // ---- B4: a repeat while pending does not enqueue ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn repeat_request_while_pending_does_not_enqueue(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2309,7 +2309,7 @@ mod tests {
 
     // ---- B5: a pending row re-enqueues only when no live job ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pending_row_re_enqueues_only_when_no_live_job(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2387,7 +2387,7 @@ mod tests {
 
     // ---- B6: render failures are terminal; --retry re-renders ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn render_failure_is_terminal_and_retry_renders_immediately(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2499,7 +2499,7 @@ mod tests {
 
     // ---- B7: refusals and canonical-id resolution ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn request_refusals_and_canonical_id_resolution(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2647,7 +2647,7 @@ mod tests {
 
     // ---- B8: end-to-end render, both variants ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn renders_game_clip_end_to_end(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2743,7 +2743,7 @@ mod tests {
 
     // ---- B9: hidden at render deletes pending rows ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hidden_at_render_deletes_pending_rows(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2815,7 +2815,7 @@ mod tests {
     /// terminal-failed at render with one `game_clip_rendered`
     /// result=failed event (the plan's "game row gone → terminal fail"
     /// arm, defense-in-depth).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_game_cascades_the_row_or_fails_it_at_render(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -2885,7 +2885,7 @@ mod tests {
 
     // ---- B11: hand-seeded unfinished rows terminal-fail at render ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn render_refuses_unfinished_row(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2918,7 +2918,7 @@ mod tests {
 
     // ---- B12: a window whose DB frames are partially pruned ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn window_shorter_than_requested_renders_what_exists(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, store) = clip_state(&pool).await;
@@ -2965,7 +2965,7 @@ mod tests {
 
     // ---- B14: the dropped-attempt cap at request time ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pending_row_beyond_dropped_attempt_cap_fails_at_request(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3090,7 +3090,7 @@ mod tests {
     /// retry flag only acts on failed rows). The re-run must return Err
     /// so the job row survives cja's backoff and retries until the
     /// claim lease elapses.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn lease_held_pending_row_keeps_its_driver_and_reclaims_after_the_lease(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (state, _store) = clip_state(&pool).await;
@@ -3163,7 +3163,7 @@ mod tests {
 
     // ---- B15: archive-served native games render from the archive ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_served_native_game_renders_from_the_archive(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let store = std::sync::Arc::new(crate::object_store::InMemoryObjectStore::default());

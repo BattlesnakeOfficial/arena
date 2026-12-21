@@ -330,7 +330,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn total_is_monotone_in_each_best_score(pool: PgPool) -> cja::Result<()> {
         let owner = user(&pool, "leader").await?;
         let mut boards = [
@@ -374,7 +374,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn weaker_second_snake_does_not_change_score(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "best").await?;
         let board_id = board(&pool).await?;
@@ -388,7 +388,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn weaker_second_snake_property_through_production_query(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -424,7 +424,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nine_games_do_not_qualify_ten_do(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "threshold").await?;
         let (_, entry_id) = entry(&pool, user_id, board(&pool).await?, 16.0, 9).await?;
@@ -446,7 +446,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_entry_is_excluded(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "entry-disabled").await?;
         let (_, entry_id) = entry(&pool, user_id, board(&pool).await?, 16.0, 10).await?;
@@ -460,7 +460,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_board_is_excluded(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "board-disabled").await?;
         let board_id = board(&pool).await?;
@@ -473,7 +473,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_snake_is_excluded(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "deleted").await?;
         let (snake_id, _) = entry(&pool, user_id, board(&pool).await?, 16.0, 10).await?;
@@ -485,7 +485,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn private_snake_counts_and_empty_boards_are_in_denominator(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -506,7 +506,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn count_page_and_profile_agree(pool: PgPool) -> cja::Result<()> {
         let ranked = user(&pool, "ranked").await?;
         let unranked = user(&pool, "unranked").await?;
@@ -519,7 +519,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ties_sort_by_public_name_then_username(pool: PgPool) -> cja::Result<()> {
         let board_id = board(&pool).await?;
         let a = user(&pool, "zed").await?;
@@ -548,7 +548,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn committed_rating_changes_are_visible_to_both_players(pool: PgPool) -> cja::Result<()> {
         let board_id = board(&pool).await?;
         let first = user(&pool, "first").await?;
@@ -610,7 +610,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_season_entries_count_like_today(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "active").await?;
         let board_id = board(&pool).await?;
@@ -627,7 +627,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn gap_and_future_leagues_contribute_nothing(pool: PgPool) -> cja::Result<()> {
         let baseline = active_public_count(&pool).await?;
         assert_eq!(baseline, 4);
@@ -685,7 +685,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn past_season_entries_do_not_count(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "past").await?;
         let lb = league(&pool, "Seasoned").await?;
@@ -716,7 +716,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn private_and_disabled_leagues_do_not_count(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "private-disabled").await?;
         let public = league(&pool, "Public").await?;
@@ -760,7 +760,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn left_registration_entries_do_not_count(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "left").await?;
         let lb = board(&pool).await?;
@@ -787,7 +787,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rollover_switches_scores_without_a_job(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "rollover").await?;
         let lb = league(&pool, "Rolling").await?;
@@ -836,7 +836,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn min_games_filters_within_active_season(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "min-games").await?;
         let lb = board(&pool).await?;
@@ -887,7 +887,7 @@ mod tests {
         Ok(rows)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn worked_fields(pool: PgPool) -> cja::Result<()> {
         let mut count = 0;
         for (case, (raw, med, p90)) in [
@@ -957,7 +957,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_grades_in_different_board_orders_tie(pool: PgPool) -> cja::Result<()> {
         let a = user(&pool, "alice").await?;
         let b = user(&pool, "bob").await?;
@@ -975,7 +975,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn board_parity(pool: PgPool) -> cja::Result<()> {
         use crate::models::leaderboard::{LeaderboardSort, get_ranked_entries_paginated};
         let lb = league(&pool, "Spread").await?;

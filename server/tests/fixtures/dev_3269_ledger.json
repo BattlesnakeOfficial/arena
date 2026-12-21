@@ -1,0 +1,989 @@
+{
+  "serving_sha": "54860d9593278a9cdad0eeb729ab4a476461c481",
+  "ledger": [
+    [
+      20231210151519,
+      "AddJobsTable",
+      true,
+      "6359557bad2a06716701f3617050655d52dff817583b74c8ef2904595cde095834d4b1c6973b72635481caede53b2fce"
+    ],
+    [
+      20240228040146,
+      "AddCrons",
+      true,
+      "ab7357fc2501e88317fd58472503dd3ee17997c1baf5f900101931ef79057365457896869a044bc4c88f21c4253e8745"
+    ],
+    [
+      20250411184529,
+      "create users",
+      true,
+      "0080cfa920fc5c2614f3de71f3db2e95625d51410dbe2e7c92b0b9f9667ef492262786781e8db79bd98ba8d77f97f5cb"
+    ],
+    [
+      20250411214803,
+      "create sessions",
+      true,
+      "681f0e76fa56a266b323d4946d187a88ca884b3f064e70a6cffae041c80a4b631331f9d53fc9517a8500dc8444bd241b"
+    ],
+    [
+      20250412013613,
+      "create battlesnakes",
+      true,
+      "d5f770f469aa467d050023cdc712be6522482fd981ea153ff70b58def9dc640d1e83ecc89bd111e94ae7c4e0ffde095f"
+    ],
+    [
+      20250412015154,
+      "add flash to sessions",
+      true,
+      "22250360138dd0eba1bab68a5e6a22c25e43016a9e1fa91e9d4fd27e2547320724f8ed37ed77fd12c5c08fca324cd87d"
+    ],
+    [
+      20250413161622,
+      "unique battlesnake names per user",
+      true,
+      "9370f78a9346e8231a66fdd92e849560b227dc1439b5d5bad67d23e53f482051c18bc055758c2ec6555388456360e9c5"
+    ],
+    [
+      20250413170913,
+      "create games",
+      true,
+      "b69db9dc24ce02217f76805bb741f3d830e8f7267c9ddf7a9e3f12bacd4596ec5ad2a90f025540f3e7ccf95233a6fe4e"
+    ],
+    [
+      20250415155810,
+      "add visibility to battlesnakes",
+      true,
+      "6793b79d0d7c211ed6656b2e1a53e640d1e1a086a5862fb91dfd2ad69cf1f1457f0f2a5197af321b0cb189f13c9ea315"
+    ],
+    [
+      20250415161655,
+      "create game flows",
+      true,
+      "bf4097ddf4cd5b1d29787717dd76c6952dd971337c4f0e746c6523d2f193a1f9cc3c71bb28a0de30bcf136ad2d9b98e3"
+    ],
+    [
+      20250415180349,
+      "add status to games",
+      true,
+      "0501be693d1e49d1c287bf5d83d9cea9b36cc45353cb9f71dfdcbc0e609f63402a21e299ab0a059c44fcc5265aa70d0d"
+    ],
+    [
+      20251109000000,
+      "AddJobErrorTracking",
+      true,
+      "a9fdb092b3e23e156c4d669eb3ad00f545f6580e62223e4727c857819d18a4f227ce10e3b8c85f2fa6f7b26fe5fc0a33"
+    ],
+    [
+      20260103032002,
+      "add archive fields to games",
+      true,
+      "851eebca054ee4698905e0c9fe70f74415bceb648f3c9d68ca0e095f1b086e9453fd52e694ffddeaae452e8472b3a3f5"
+    ],
+    [
+      20260103033107,
+      "add archive version to games",
+      true,
+      "871ed28f4d65a8204e1746d818b971d9f42fc697bde2f831eb6225b2af8b3d5ab4e33525808411e802af345e9468d73e"
+    ],
+    [
+      20260104211500,
+      "add backup batches",
+      true,
+      "dbe24df8f118108c505cb9d4e476027110e0c83b285177e583152df6e20953b04d2bb615e4426c24050f4683396db21c"
+    ],
+    [
+      20260122041525,
+      "create turns",
+      true,
+      "27ea51ce81afe0762174281395c473e325748db586711d5c9f6c0d3b51a19efed91ead4119ff969a9882054e612b2337"
+    ],
+    [
+      20260125082237,
+      "add latency to snake turns",
+      true,
+      "c1ece13be3d77365c6f6a92c92bef3f57a33d75cacc4ccf5824e832756926b61c3dba7d45ad0e89b0575fe02f18eb0f0"
+    ],
+    [
+      20260125101344,
+      "create api tokens",
+      true,
+      "32c76bb2895b044c22bd068239da1e42ae676d52a4bef2cd24520d7423c22c7ee347fd3fc77d5e637d3975749a203289"
+    ],
+    [
+      20260127021030,
+      "add is cli auth to sessions",
+      true,
+      "f9c518d68598f22821809f64416ffdc5f9b0507ee334b2c63e46b205c683f9a3830c56629cfd183b05c3409854b24246"
+    ],
+    [
+      20260127191329,
+      "add enqueued at to games",
+      true,
+      "4a84719291cc8fb953a5cb2eba3d213e601840dab7a14d5a6105ee89fcb0acf4149743464973f20dd34b8cf20de723b2"
+    ],
+    [
+      20260128001241,
+      "allow duplicate snakes in games",
+      true,
+      "c8e94cc49a915d755ec90a402efa04478cb0332b4f9f023b4b4de6f060279f82232dfd722da82a7a3bece8d0668def18"
+    ],
+    [
+      20260206200552,
+      "AddDeadLetterJobs",
+      true,
+      "13ec2c2164c3c6066f4756091ee1b2f163c13fbad2c1cb9ab94cb8e5dc0b156975653403ae96588a37fca4470bb2a258"
+    ],
+    [
+      20260208160000,
+      "add is admin to users",
+      true,
+      "4bb19f7d00e04b9484fc2647553d33bee872c733a117011603f4988ba3b5bf0687ffa53235b1db8380202411d1286948"
+    ],
+    [
+      20260221122251,
+      "create leaderboards",
+      true,
+      "1c403af95c9eaf87f86c771a11f6a10c5406e95117239966f31cfaea3a5b0d79307e77d3056def00fb31284d98fde3a0"
+    ],
+    [
+      20260221220000,
+      "leaderboard review fixes",
+      true,
+      "af94c112e73173b9d2551f6bc7af859ce91fd4422e6c4801a1598f9d56b1e11ff45e9edd248d1d7039540f944416050c"
+    ],
+    [
+      20260226145318,
+      "drop leaderboard unique constraint",
+      true,
+      "45e72b244c9260fd64f83024b2559cda251cdf0815ce0c2fad4e19bbded9190951c27bda9d7da2fbcf94f23dbe6aeb8b"
+    ],
+    [
+      20260226145345,
+      "add leaderboard entry to game battlesnakes",
+      true,
+      "8939e922bb6d0406df3b1a2067344e869f6e885e46f5eebb645890beba24e749d844ffa3f24b3ea4c308cc9b3a897f7d"
+    ],
+    [
+      20260304020927,
+      "normalize game type values",
+      true,
+      "cc0fe7bce6549348871a8b1921fea3f369f0d9696e3e6133c109b57874fb163b81818f01379c8c8624211aa45849001b"
+    ],
+    [
+      20260305130000,
+      "create weng lin ratings",
+      true,
+      "0836fdf07dbd8ab7c1a40ee52a039fe567033e140b4cd1d6b2dcf62858a27c8b3cb90ba9a7b2ec07be2c62c4f76fe041"
+    ],
+    [
+      20260305130001,
+      "create win rate stats",
+      true,
+      "0b33a8e76ea6e08b2e1518acb90a8c505f5c13c0a2dbb0bfe38eedda2a0124a2b47539a98dff4e85a7596a3700d41678"
+    ],
+    [
+      20260307000001,
+      "add customizations to battlesnakes",
+      true,
+      "f4f8fc59a41a95c7d6c73e2df266864a6dac5b5fd957f046619ee955452b6c8cc0b63c8145cd367974b4f12f06a8e24d"
+    ],
+    [
+      20260411000000,
+      "restore leaderboard entry unique constraint",
+      true,
+      "d8700db9a80bc01aadba1866c63eab735fcc525a0091555814e59b635a6fe45208389b4a3a7cdb4733101400b08ce5d4"
+    ],
+    [
+      20260425090335,
+      "add food eaten scoring",
+      true,
+      "a055611d0ec35e3517c4898f8810ca01c1f7209c6b4a8be57e2ff5018af6676d3d291da3152b0e76e9b3278cccd4df80"
+    ],
+    [
+      20260702000000,
+      "create tournament tables",
+      true,
+      "b4f6c018fa29b11681e8eddd15b35016bbf3e5bfb270c90c52a256a365dd06a0a5caa30412e94493230febfec3005f24"
+    ],
+    [
+      20260703120000,
+      "AddJobsPollIndex",
+      true,
+      "659816697f672b49252ef178ab489f4dfc97cba9a02151a5008b431c85da44295201eca56213f7d86513d69d6c97f21e"
+    ],
+    [
+      20260704000000,
+      "create customization catalog",
+      true,
+      "149d56e5a87922eaa4780f8385e460c0f19f77bef22223cf51e78c18a8caa363a3d768e77dd7186c0d264046a2a0564a"
+    ],
+    [
+      20260704200000,
+      "create play migration tables",
+      true,
+      "f7432d5c45441e2a44b6b241ff21cabc4206c5a2457bb6c210d49c8fe24306cfebbfc50354f19aa27a0d99ca3e66aa75"
+    ],
+    [
+      20260705000000,
+      "create game creation attempts",
+      true,
+      "7c7cdc7839a2264d6af9f9df3c5a3d1a7d4d648d311673c7f4fe2f89bba047356a6164ca257b5e8c377bbab9ca97be76"
+    ],
+    [
+      20260705010000,
+      "snake health deactivation",
+      true,
+      "3f5a7cabb7e35ed333e8be45ef8417493b2888799c923fee10eaf937ab9abadd2868070a1877702897b9d003b7319d15"
+    ],
+    [
+      20260705020000,
+      "email log and claim tokens",
+      true,
+      "31df842cda23c5fe2970b923a94bc97afd12e37fd4b73956b16e40048961c1ae71e34a0d7a5396c4950daecba7186d4c"
+    ],
+    [
+      20260705030000,
+      "add profile fields to users",
+      true,
+      "3897758921750b3196ab0e3043e5efb1d32dc757d2849433ae571dbd0c8c0d42382c1051d43db83add7115c52b0a9238"
+    ],
+    [
+      20260712000000,
+      "add theme preferences to users",
+      true,
+      "51fc4779118dd2715c7772d17bfd0baee72a84957cf4a31613ac94d78e923f6ddbdd554379f7f056d13950f4f6f51447"
+    ],
+    [
+      20260712170000,
+      "normalize battlesnake colors",
+      true,
+      "22ede8eaedc68411c4cd2d84769e606382227cb0942e05f2ebb20e07a68da821ee847d085932f1b668e827d045b3adb6"
+    ],
+    [
+      20260712190000,
+      "saved games",
+      true,
+      "45fb02e2284b224228b9d37c80b4c9b04acc1e7b239e414fdb34d92c547648b7fed5f466bab83bc7895b2b118907758d"
+    ],
+    [
+      20260712200000,
+      "create battlesnake tags",
+      true,
+      "6b5639af7726955ba43dbe8afe37c2cc8a60d8789efef6a4cd97b13560a972452b14842ca431e26c0c17028dce0a8ee0"
+    ],
+    [
+      20260715140000,
+      "snake health consecutive successes",
+      true,
+      "ea3bcc0641de2452b94cab28318c58bc15d68000274285747ab89310ce7c451c19558eedd98c3ed65acdacce1366ea7b"
+    ],
+    [
+      20260904120000,
+      "add pending form data to sessions",
+      true,
+      "4c73d8322320f0c162ea2023dbaf0802c8d62253a1217eec8713e158b1284793c052948b93b8e09ab8c8097bdfc8103f"
+    ],
+    [
+      20260917220000,
+      "add game creator and rematch lineup",
+      true,
+      "367f5c4508069da1cf6446cb6e1043a37334420edc6c47e7da00fa4e927e904b01c5645eba258d16a06466c6ee4c32a9"
+    ],
+    [
+      20260918130000,
+      "create moderation flags",
+      true,
+      "ca50603dfc1e3d7bda8a078ab9378fd34d9ebf54d2bba6631b628cc60dfac1c13b0320a4b5dca9b4d198cda6d8dee023"
+    ],
+    [
+      20260918150000,
+      "create shout moderation",
+      true,
+      "ed8ac994d22d3b832e180134e9f9c0878e910776e23efea96e63679c56ed7cc21b8a4c1d41fc8ef467983664b6317942"
+    ],
+    [
+      20260922020000,
+      "add mode leaderboards",
+      true,
+      "0ac5d61d938b9663309cc1ed9fe1b4e1506b19826c3c6c949608db94d54b7d6faeaf1f0c4e07f5edc4e66d923a942d65"
+    ],
+    [
+      20260928000000,
+      "public stats activity",
+      true,
+      "cf1f5e71941cdb3dda9d383accb1d553ce70f7f2a8fb067879effd822aa86889eef5adb6109997bad7f57c9d3bf427a5"
+    ],
+    [
+      20260928000001,
+      "public stats games index",
+      true,
+      "0756231e631397ac5937d309a9402a71f940e9bc6680063a94a3466d790e163d30bba476000c56a4e03869a1e076836b"
+    ],
+    [
+      20260929000000,
+      "claim prompt dismissed",
+      true,
+      "103483801ea088a61f07140a05a3af83504ae7a5a97e62472c8b0e34162b5617584a8922d34f928cc2aec409baeeea6d"
+    ],
+    [
+      20260929124854,
+      "cascade leaderboard entry game battlesnakes",
+      true,
+      "df2a5923926366a74917589774ae939b485b4e6472adcd3f01d1359f6843258b1b0b49889c75e5674c6914b68f19ce21"
+    ],
+    [
+      20260929124855,
+      "validate game battlesnakes leaderboard entry fk",
+      true,
+      "cc8613360ac08cf50b8b430cc799e155d98c3c3c05c61db3ca9a62fbea3070ef0933980dbca14140fea2feb6637ae133"
+    ],
+    [
+      20260929133656,
+      "soft delete battlesnakes",
+      true,
+      "fd0a51744ea09e074a4bf19fc207b2c9ed946a1b7f80f3fd87e5ba03905668bd576a4d217a4fd68c7b6ee062f163ff34"
+    ],
+    [
+      20260930000000,
+      "add constrictor leaderboard",
+      true,
+      "cd99d733e83c65efbd27368802d127c5e5dc664809d988124542d6979f1fdef73de28f7f7095fb7138395686e288e4ba"
+    ],
+    [
+      20260930120000,
+      "game battlesnakes battlesnake created idx",
+      true,
+      "128bee3297d142a32135f31cc40df80bd3af273721036d30599e4d3fe6ecd4a514716cfca8537a22504c8b8450e53bb3"
+    ],
+    [
+      20260930120001,
+      "game battlesnakes leaderboard entry created idx",
+      true,
+      "a2cfde695300df29322d5e84d8ce2f5731720fe7bbb34ad02d38b02a746c3695c7a1ac89b7fe159bdbf546e0129678bc"
+    ],
+    [
+      20260930143000,
+      "add engine region",
+      true,
+      "4e195aa29d3cd7293e57749f4fd00e660e905e10658ec0d4593e2f202f558341b1feb5a69629f72dc15480421d8ccebd"
+    ],
+    [
+      20260930143001,
+      "backfill engine region",
+      true,
+      "4d411791cf91a5bf322cb1cd728b9d3d3f12ebb695961e2c1218b904e76622f97ef1a6f5c87a5e659e864f20ae579638"
+    ],
+    [
+      20261001000000,
+      "global player scores",
+      true,
+      "9aa48130853e5e7db85c5c479edcd3513bd22b89cec39e9048e86e69e34bdfd224fc87e3e95d312b2ef6f86ed4ec524c"
+    ],
+    [
+      20261002015349,
+      "add errored to snake turns",
+      true,
+      "27977add0f59a2cb377ec3c39eaff0b3598a6fc71d713d891c4970943b523462d25a1fed05783d6927d8599e8e0d026c"
+    ],
+    [
+      20261002021012,
+      "leaderboard entry health",
+      true,
+      "e6601f21f23300931b081204cb4ecb7739b0b616cc8ef7ddafdb244ea3c9d7ac5c28bd1d7f581dc6326751dfad76741f"
+    ],
+    [
+      20261002113315,
+      "drop snake health status",
+      true,
+      "9ff7361fefdf0ca28114f2a1b2910a0acefd6d4f930da385940fa387fa89ded6de478d88f2d49dcd71a3207be726b311"
+    ],
+    [
+      20261003140000,
+      "watched game notify",
+      true,
+      "1531b99af6a2899a57221bce0f7c6bf28fd3af29682f9e3f4e3a35ccd8a2263018a3d9fbec8625f0a3dc310bd3a1a9e7"
+    ],
+    [
+      20261007230100,
+      "ladder dispatch",
+      true,
+      "520a78fb9c829dde43bf635b288cbca572fa7952283c284ed07eabe2e3a0e9e6eb9cf100d25d65308054f6fadc4321cf"
+    ],
+    [
+      20261010170000,
+      "customization activity tokens",
+      true,
+      "3d8b2d9b1a358c758476eb0e4d09fdfc0d40861ab478b96762bce00d34479620013fe26f6dd091266e907a2bff2720e5"
+    ],
+    [
+      20261010170100,
+      "achievement grants",
+      true,
+      "e26c42c7575f728df2f307f4c0ae64c384b71b5283f938815a88bab1b9ad93d83650b4e7c69bba794b8f84b21a44c895"
+    ],
+    [
+      20261010170101,
+      "achievement finished at idx",
+      true,
+      "2403756d0b8f5e159c813a1a52518e0650a39c08a285b72ab35223dae6e676e409c03fcdfd0121c1c0db32430efe586d"
+    ],
+    [
+      20261010190000,
+      "add food eaten to game battlesnakes",
+      true,
+      "a29a02bb003ae5c79095ff2bea7c149558c604375533febc2df9fc077e58e95c09a8e45c82cbc60fbc9c2baa0513b43c"
+    ],
+    [
+      20261010190001,
+      "zero constrictor food scores",
+      true,
+      "d0fe0363f57d82288c61a068deb522afd567fe0bacf6600b98a5e6aff18246869244257e7f9d692ee96dcc8afcc06a9a"
+    ],
+    [
+      20261010190002,
+      "customization unlock codes",
+      true,
+      "1bcd6ddde554bab93d74c4004150b23336a3f04d44675833ed2abe29da6150c60e56af798c7d019cfd6b3bacdac9f837"
+    ],
+    [
+      20261011120000,
+      "customization legacy tokens",
+      true,
+      "cdb4ac6bed92018a9a80fdf1adf60c58befe48a24fe63a66f7911e94230baaf19f73faf462e95f45244ea76c861d610b"
+    ],
+    [
+      20261011130000,
+      "notifications",
+      true,
+      "bd20fe3fd3b697770125090974ab1ab7ef45a184318724d9d8e8a33fe5c546dc99187fd39197e61ecb8e1642834b7f37"
+    ],
+    [
+      20261011140000,
+      "notification email",
+      true,
+      "485fc5c3a2c1d27c59b819ab98f4e49e0c2c70341db6d4abebfb20a6c0e0a06d94aaefb1bcc523f738d7723b24373865"
+    ],
+    [
+      20261011150000,
+      "notification email html",
+      true,
+      "7d7185d15b455b476ec1a572b70e89ada4e76c739f33e9eb633d0aaaddcd07612773b4494337dc9330b068bb9aebed13"
+    ],
+    [
+      20261011160000,
+      "notification read state",
+      true,
+      "72420f13d3964f2c10211c78ac8940595e97397830c5c3e25f825e97a3c70e10c2b3141628f10845ca7fc5c9faf1fca9"
+    ],
+    [
+      20261012210000,
+      "private leaderboards",
+      true,
+      "faeebff86fffbb1ace4226d3b6ea5474757fde9d297209d63592e979c71219fe0147640749dcfe57f3fd4a085893e02d"
+    ],
+    [
+      20261014130000,
+      "scoped api tokens expand",
+      true,
+      "8c960ce4f5fbdaaac859f2f4bb33b70158f112d4fc38b100ef03e29cac1f620edd003abbb6cd53dc5e0b216824700196"
+    ],
+    [
+      20261014130100,
+      "scoped api tokens enforce",
+      true,
+      "ed5945589b21777b595f89d9e37da9689f339ff220320c30f2ebe557aea1a02efeebb8f99b76e967ac4db2f67744a217"
+    ],
+    [
+      20261014130200,
+      "scoped api tokens contract",
+      true,
+      "73acfa5f887812fe07358ca3c7cc68ada27ac854eef6a4597a9fbab4869b34d63ce1d9b40800bc407ddd603c2da2e472"
+    ],
+    [
+      20261022090000,
+      "oauth provider",
+      true,
+      "8c19152e9eeeaffb91999ff1a4f10c894f0a90e3e60c141c13d1530c9360b7d82fd094e32f810c594d3bc792c4cb4247"
+    ],
+    [
+      20261022121514,
+      "hosting providers",
+      true,
+      "57eb5c1cbf9435f396773a6fa29966fd9e89709d05143f8b3c204e736f64e2d8772ba37045188462a991726ce49cfc2d"
+    ],
+    [
+      20261023130000,
+      "users country iso3166 alpha2",
+      true,
+      "4ac1cff6b40ec55d18a1901e0f87affb8be13d62235846ddbfce0df6b85b3bd1b0f94ce7f63745ecdf1a4e3b9d20dd43"
+    ],
+    [
+      20261031040141,
+      "native games unarchived idx",
+      true,
+      "0540982f8cd0d9de7f47a02f091151d2a7334937f682595a14ddc1dc88e7896a0add2a1dd0df0e692f5092e731b1fa35"
+    ],
+    [
+      20261031120000,
+      "play shutdown notices",
+      true,
+      "cf1713e814350c33c3b824cd19bf1663c8b3969c1d3f0e89aedbc8707660c8a11f5b4efeac08cdcffcf7508ca4fd941a"
+    ],
+    [
+      20261031132119,
+      "create highlight digests",
+      true,
+      "9f1d88d8def55f5fcc8b780720dd637b05429b72f05282b6db5246f4e110bd0cbb7059f79e9706fde53c1eb6238472ea"
+    ],
+    [
+      20261102040000,
+      "games add turns pruned at",
+      true,
+      "70172df5284f6cb50c06307712f120c812c4f4d61aa2283fc255884bf35d808350e760203b3a8f3eb3c5f2c5fc253870"
+    ],
+    [
+      20261102040001,
+      "games turns prunable idx",
+      true,
+      "66d9e214340e1bfd985644d38f3950f979470d17c129df415a339d2cb897044ca6f18b6dc70690b04e91a5b235ff6587"
+    ],
+    [
+      20261103210000,
+      "seed turn retention cron",
+      true,
+      "515d1a7aa30a112bf9156b1d6cf70d3bbfc17314b248ae130a505cdcd63b3e56b0bb6159c4095be55800c776c57f8fb7"
+    ],
+    [
+      20261104153220,
+      "achievement earns",
+      true,
+      "9b57b358c7ad2a24028dd1551d7aefc2ceda0544be3298e7d366003b59769d9be5083f39f7e83a3ac37b33e2ae84e9fb"
+    ],
+    [
+      20261105000000,
+      "play history walk",
+      true,
+      "ab3d297021c9d782631cc6b8d88937c7ec0be3423f20d0612d26cb588a9abef5ab185b7a188b700e87aa0e991c372613"
+    ],
+    [
+      20261105043805,
+      "achievement clips",
+      true,
+      "aa6dfefbaf5ccbb9afa2728b89684aed63e4976e8b8561e9c5e577a6287ae49d1c6706180c92c72457234132d0eb80f4"
+    ],
+    [
+      20261106120000,
+      "game resume state",
+      true,
+      "a59f1852e4a75046cb4e640724837cf37a8629c271140f17c4ebc45bb26ccf6a8839bfc29a42f8ef42934bc8b3cb1ddb"
+    ],
+    [
+      20261107120000,
+      "AddJobsLockPairCheck",
+      true,
+      "81602ffd97dba52c3b2d336c4226b477b1c16b027cf7b114a1070d3c871c63d51879540d513d7932e90c0be5eb26c96a"
+    ],
+    [
+      20261107120001,
+      "ValidateJobsLockPairCheck",
+      true,
+      "c4e3eea5108c0e5a82b17f474f819a3eb033bcefe605e350e89edd9ea0e0ddcc703c2bb6c6493c9a7d1e2681ea3e7839"
+    ],
+    [
+      20261107170600,
+      "repair double applied ratings",
+      true,
+      "a28d5e137e335b12a9dbac88d928b76c3410a17bedb2b015eaecb880d6de7dffd044ced077c30660c55df261f7683779"
+    ],
+    [
+      20261108120000,
+      "games status domain not valid",
+      true,
+      "7597632de32455e4901d9837bf5ea97c0c3b21f561f321ad9ced59c0a6089f3d6fcfb8085838d63daea5ca33d44f7902"
+    ],
+    [
+      20261108120001,
+      "games status domain validate",
+      true,
+      "d69b807cbb2ba64de4101cd02522ec21208b69b4b18ec9af58836e66c8f0d0df71cf73600a4b7c3301dac9feb9b14479"
+    ],
+    [
+      20261108120500,
+      "repair second double applied ratings",
+      true,
+      "2c67f9038f89cef832835049864774d89f3eed682e01e97b390824cb89c906bd26c12a3197a088f34f68ba7ab5da06c3"
+    ],
+    [
+      20261108130000,
+      "games pruned requires archive check",
+      true,
+      "6e6852a17a2e01ada779e4a254d2339cb9e461c11201d508a97430a52b2c0502f9d3d1a20f89d43b2ad2688697d6c434"
+    ],
+    [
+      20261108130001,
+      "validate games pruned requires archive check",
+      true,
+      "c75d9f8057d9335d833bce4739ce042e61da7aa3377023e06e6f31fb0de451a194e9c473d5c4b45e10300d218261c01b"
+    ],
+    [
+      20261108140000,
+      "add tournament status check constraints",
+      true,
+      "ad68210a014dc00586e9879e7a9800fb50f507cfd0292098cf308c3f3480d4b8859737d1c092bfb477203fcd28a4f94c"
+    ],
+    [
+      20261108150000,
+      "notification email failed outcome",
+      true,
+      "6acd1ee650b73e27238a6efc69308bb1b70104108df41513f271364527beae63389494db9755ed7f0ac1601f61207957"
+    ],
+    [
+      20261108160000,
+      "seed session prune cron",
+      true,
+      "0a293667bd3532e90ef8f89cd96c4412a5f6dcc387c70c391ed276e949996c3789bffb824ebff933c13225aae818fb34"
+    ],
+    [
+      20261108160001,
+      "stop writing github tokens",
+      true,
+      "09f08f8792b00b5472510ae6bc9237c05a4c3e6820961aecb698e27f3e7cb3d3d103fcef91b38b24b9ba5bddc8cab09d"
+    ],
+    [
+      20261108183050,
+      "drop github token columns",
+      true,
+      "7446f7bb9e01766cac50e16a033c4cb11b575f679c743584534e88c30cd373456843b279f11b0b42f3de7f1bac167ebe"
+    ],
+    [
+      20261110120000,
+      "AddCronPauses",
+      true,
+      "9d42db8b07fc33f6d2df733c97dc562aa2d6f1e914eda9794e510708618ab38440d7b1e4d0722fd0684d56d461b38c2b"
+    ],
+    [
+      20261114230000,
+      "dropped fields repair queue",
+      true,
+      "e89dcf8727712e97da28b6f164f5a4958fa9dd50e9e8dfedb01985bda1b5f9c321f161a3db3167ed81feff9af430baf9"
+    ],
+    [
+      20261120140000,
+      "retire battlesnakes",
+      true,
+      "2dd8c8e4d659fcab298d0cbcd563027d4e79a97da828df562fe4de434e1eb0955dfc054d09a2c0357a71bd10916db513"
+    ],
+    [
+      20261121120000,
+      "leaderboard seasons",
+      true,
+      "44f9f752e5dfdb32e2b7bed40048adfcb03fe2d28560ddf957c28003b5e43c0002ed864e5ffadefb6cfa20ea074dd91c"
+    ],
+    [
+      20261121120100,
+      "leaderboard season links",
+      true,
+      "f872832fc7bf24539da803b3817811c30e67fea06b79db78e0bd27b47901469bb5a11c4968be269e47ae58e89e7a8983"
+    ],
+    [
+      20261121120200,
+      "leaderboard season entry index",
+      true,
+      "e9850b3bdc3adbeb354a325fe0806c17a28e0a71d4729f09ab7748c3dc2b081db18f5d4f8b636a064ed17d969b901a37"
+    ],
+    [
+      20261121120300,
+      "leaderboard season game index",
+      true,
+      "c9feafd7c92a192a2a208c12f18c3d89e6ea937aeac1fbc003a2e620df924ff53874cc473ae21558986740553116cf51"
+    ],
+    [
+      20261121120400,
+      "backfill leaderboard seasons",
+      true,
+      "943d2d5b975754f4623a5613d263cf47cd518a62e8050bc60c52d97d3d9baf4d3eebca6b7e2d6ae92f09a01be4821c75"
+    ],
+    [
+      20261121120500,
+      "run leaderboard season backfill",
+      true,
+      "c091d092db80afa54faa77629f58b9d7c35ba28acd374a3f6d7131d1d76613b91d83ec220e877c1483a479ffa6249cba"
+    ],
+    [
+      20261121120600,
+      "add leaderboard season required checks",
+      true,
+      "86088fd0f2e3f3b9f7a34a6fc87ccb78f309ecc49b78996895c2ef08e8ddc4e0d8478e0b753959ec67e8e04b7f548883"
+    ],
+    [
+      20261121120700,
+      "validate leaderboard season links",
+      true,
+      "5eb30017ae6279629828753fdd46d178f447dfbe92c35a11b5b45ff79158ae80526f1f5d9de2d66bdfe5d745b14d75b1"
+    ],
+    [
+      20261121120800,
+      "drop leaderboard season backfill procedure",
+      true,
+      "c289a345db38a230d0d75a5e4f33f75f55450cfe26264d58717a2ae48fced43b4852cf742f536d9fbac7f1033d13235c"
+    ],
+    [
+      20261121130000,
+      "leaderboard registrations",
+      true,
+      "28a4e62a6aa41d371d14d49a35627b889a90820ce0d3d93fa054e71ae4ff04e19d2ef4b52c4919567b9b4fd340d03c5a"
+    ],
+    [
+      20261121130100,
+      "leaderboard registrations backfill sync",
+      true,
+      "914971ae2b5574ae3e0563267b9ce7d9c90dbcccfaf8b79dd6c01a5c108a33934b828cda59d1ef4ddd77e3b769e0e829"
+    ],
+    [
+      20261121130200,
+      "membership functions registrations",
+      true,
+      "03705544dfa1a996601ed264fcab33208a8529ed363e7b836148ed654dc5b34398a676e836d051d317a1a6348b0382b6"
+    ],
+    [
+      20261122120000,
+      "drop entry league snake unique",
+      true,
+      "5dce3b4db8546d7b61214e2af175cadba0cde7e26cf5f3baa71d66760a05fd5c6dc3925f7d73db14b394d574bba7eaae"
+    ],
+    [
+      20261122120100,
+      "drop entry fill and sync triggers",
+      true,
+      "93c990db246410de9b63c82a004ca134e4aa7f03987ba8555ca4425439cefa78047e64950470f1c6c6cfeded077cc7fd"
+    ],
+    [
+      20261122120200,
+      "drop game fill trigger",
+      true,
+      "76ef54cdb360d394a60475a638200a3be89d52c84d760ae30f5c8ed78e870f4d35bd86ba40e0ba3e9269b2359071d5c5"
+    ],
+    [
+      20261122121347,
+      "global scores current season",
+      true,
+      "d1f7d5a5db1694b498438017b235de5613a669b57199694924f3db956990d9a05834c6ca75a965ac204fbdf1918d2b38"
+    ],
+    [
+      20261122230559,
+      "battlesnake allow tournament import",
+      true,
+      "d9930256e1cc390213ba02c99a4572d0f1376b2c4e092a680ebb76a30d7a08e75ca7f615974451bbe3dc9dcdffe2f27a"
+    ],
+    [
+      20261130212824,
+      "challenge framework",
+      true,
+      "d5a7fb3836b792ac0bf6072517023411e7cddf93725ed51f764f1670a5b3236c4b27e519f35ce3b8321a014f41b04f50"
+    ],
+    [
+      20261202102133,
+      "remove engine db job queue state",
+      true,
+      "96a50eb918f90bf7896c1cc12b3705eeed73ecbbe9107fe72109a5d516a1ed52fb9359c225327ef9d0fa880400a7c405"
+    ],
+    [
+      20261203053241,
+      "drop battlesnake allow tournament import",
+      true,
+      "c08da87f0b0132acfdf21021d2bb7fa19985d3cd62ea07d7934c668af68afcb01b18eb8e161d8cd7d23078a5ed42b664"
+    ],
+    [
+      20261203141314,
+      "moment framework",
+      true,
+      "01eeaebe957ca2db32afbdc7c65037292ad425402575e0310154b8222e9ea9bf503fcb219bcb1a7addda741208d9ff42"
+    ],
+    [
+      20261204013553,
+      "set rewards",
+      true,
+      "4bda31ca54afc07c8bbbb3f8574bbf75568d8c9e96d54bc494477303b1f2839fd240b5933cd103049ee62633d4942cd9"
+    ],
+    [
+      20261204133133,
+      "split github identity expand",
+      true,
+      "77f2941e4c184b7f4e622e6838248cf060e3ac960ba83f4cd6c60054bc92ad6c3f7cabbcc61459c3691e3c85ae0acb05"
+    ],
+    [
+      20261204153255,
+      "split github identity relax",
+      true,
+      "c7f2e6574ab431e19edfeab02151eba13f531c3aba02c2aeee0c457a368be0d56866422aaeeeebcddd76f72d4b3c93d8"
+    ],
+    [
+      20261204171242,
+      "split github identity drop",
+      true,
+      "a6d50fc184a9adb40976156e00536ac303918662e8cf0b77b4641adc757cab837586ccf1ba424405da0de1173c0c733a"
+    ],
+    [
+      20261204172634,
+      "add passkey auth",
+      true,
+      "84c4f7f01aade826e9307321112de487d998a0d74cb5f1611d2d5a8922032cc2444527359f354ef696f40d04d2e8fcaf"
+    ],
+    [
+      20261205140000,
+      "native signup",
+      true,
+      "7c6a1887b5a0245b89ff61ea5de1dd08043b5249729a430c0067c34e2faccc5ddff60812f91ca39dd54caf88b5dc8a29"
+    ],
+    [
+      20261206015710,
+      "clips",
+      true,
+      "86265f6c467caef8773a9528c946b8987426c090cbab4a3a83343bc04f0fd78d125510b6ddaffc5b930a09199c03af4b"
+    ],
+    [
+      20261206120000,
+      "passkey recovery",
+      true,
+      "eba75d6074bd0785ba475a782fabba982fdaf27a260e0e2302b85958aed0e63f7d6a7094856722909a5f5047cab8a91f"
+    ],
+    [
+      20261206140000,
+      "github link intent",
+      true,
+      "ff885e34b8b1652ec38bd6936d7e51403d7b5221113612d6122cc5886655f06d4f9096785e09ea99e502bbfe83d4208b"
+    ],
+    [
+      20261206225134,
+      "signup global cap",
+      true,
+      "2bd94d844441f33ad8601360cef5a5b566dc9588e32cd05036407a34600f35f8dd03de3c5c2219bf7e7c12d7fb200dcd"
+    ],
+    [
+      20261207183000,
+      "clear videos",
+      true,
+      "90aa994a91637d6871e13803fe27a65aa221e7ab01f6c6c9c7630542c7fcb8771f46183e7925d1c71aa05751812580fe"
+    ],
+    [
+      20261209042707,
+      "leaderboard game results entry idx",
+      true,
+      "b026c722dd6e306290823ebda5dc60ab6f64877c625df600a600fde5327fe5a6b0d29a738d12c24f3386d40b0d79a751"
+    ],
+    [
+      20261209055254,
+      "game clips",
+      true,
+      "1e042b8bd4905ec187f386f3530e81814e9ab14d3678ee8831092490821b2de006b66eb447cfb3de3af430813443d919"
+    ],
+    [
+      20261209133515,
+      "discord account linking",
+      true,
+      "93ed555b1e1c1d37ee794bd519044c42cf44448116a6abcc27dc6921555f5942fcc65fe55911092a2a63feaa5b219b77"
+    ],
+    [
+      20261210050000,
+      "smoothed score window idx",
+      true,
+      "9553fb8b778cfc77d11cd54646796d3a4088b483621742a87ba7372f466a9748d15c3ffe516bad6bcb7baa596a3f2010"
+    ],
+    [
+      20261210050001,
+      "smoothed leaderboard score column",
+      true,
+      "3b0eae17389d36878ffd264189e5b2089fc7ec8384c2f3fd1d435973454940acacad4cf376a74c4c7c85b95a2a861261"
+    ],
+    [
+      20261210050002,
+      "recompute smoothed scores proc",
+      true,
+      "8026b2dc11e15bb69fba4f388de97c708a1726fa7bf360398577e7b21bebc44343265415fb1c492763f559f69fd6d218"
+    ],
+    [
+      20261210050003,
+      "run recompute smoothed scores",
+      true,
+      "567bc153932e55feab85f5b8d06456983ae9244cf561bc8a65bae313816d2e697bb0c87a6bab5ba143c701eb6c72cab8"
+    ],
+    [
+      20261210050004,
+      "smoothed score ranking idx",
+      true,
+      "2f5c1b54fae763a8a3a12915902143b8b49fec20433bdd252cc5bf85e0ff425b2b18bb0efdf63352d4ddb680c5006bb4"
+    ],
+    [
+      20261210050600,
+      "smoothed score catchup",
+      true,
+      "aa6988ef2836a4a48f45b4277df78ea998f93ad49d6aabcdbd6301ac2cf0eadfb8c1496d92cc8fc1677d141465b75d60"
+    ],
+    [
+      20261210050601,
+      "drop recompute smoothed scores proc",
+      true,
+      "b91e797bc41496bca213c7a148c90ebc5fb25d8e26812aac59e9630939d1ab8e2b286a5895f6ed0abd65a02ef4f98716"
+    ],
+    [
+      20261210050602,
+      "global scores smoothed",
+      true,
+      "a0785fcbe00f562029c5ac8a87c6698f3af8ba33c8fdcf9d93bf321cb8d25ab39da60e6429af7c06b7ad1edbb92035f2"
+    ],
+    [
+      20261213000100,
+      "public weng lin",
+      true,
+      "bd2c4a1d245c0c325573142b80947a5d21c32ed8129ebf7143ca79bc8966375eb5ae8c111d99d3f79fe8bbf0ff01532e"
+    ],
+    [
+      20261213000101,
+      "public ranking idx",
+      true,
+      "b1ed1c62f53f639ea10e074ca92684be8d47803148c3314ad0e6c1e5f33ddb0f039affb047502d329039ece04c2e7ed9"
+    ],
+    [
+      20261213000102,
+      "public history idx",
+      true,
+      "52242270c310a567d9035ec2ce57e0ac3c9367580685f0ace1a99a2293f44de4bd0cc8111bc627a947e689093ab1bf3e"
+    ],
+    [
+      20261213220000,
+      "add cpp language tag",
+      true,
+      "f6c68c20b5285115053e797414abfc138065038c9ab084873422d2698e7e5b68112c8f896ab2511c3fe44c713d8744fd"
+    ],
+    [
+      20261213224500,
+      "battlesnake versions",
+      true,
+      "752fa432a2f968a122ecd99cc7dc825ec40e3140bb6f3d6c1358098f836a0ae0f0cd0bee48c43b61c906b2ffa66f37e8"
+    ],
+    [
+      20261214031320,
+      "rating boosts",
+      true,
+      "870c1d99939c7072437af1fcbb847d16147aa5faf295eaa8528aca11b05d3b468b160c11167c62581f88d572e9b54172"
+    ],
+    [
+      20261215041500,
+      "public oauth clients",
+      true,
+      "a8a8a374eaf091bdace2299ef427a59993489e3a8be55850d1db88236cd27b7ef86c41984c7195d21ee97b9318cbcdfd"
+    ],
+    [
+      20261215093000,
+      "global scores spread",
+      true,
+      "cce3546b98ae8dc4aeb44c1b611b5bd8751897a599512063464f0f4e111914a299f12bba4f900c5f0db5c2857b7dfab0"
+    ],
+    [
+      20261219220000,
+      "stagger matchmaker rounds",
+      true,
+      "3c380ed3374efe375db72a82b4b51e50a1f88067ad5821eec7458350f701898ed18283606be7cc2cf3172d825d0bf88c"
+    ]
+  ]
+}

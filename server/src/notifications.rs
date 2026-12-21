@@ -448,7 +448,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn records_snapshot_visibility_and_email_outbox(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "test").await?;
         let mut connection = pool.acquire().await?;
@@ -520,7 +520,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn invalid_payloads_do_not_record(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "test").await?;
         let bad = NewNotification {
@@ -659,7 +659,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn enqueue_failure_rolls_back_event_and_outbox(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "test").await?;
         sqlx::query!("ALTER TABLE jobs ADD CONSTRAINT reject_notification_job CHECK (name <> 'SendNotificationEmailJob')")
@@ -695,7 +695,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn outbox_checks_rendered_and_deferred_content(pool: PgPool) -> cja::Result<()> {
         let user_id = user(&pool, "test").await?;
         let first = sqlx::query_scalar!("INSERT INTO notifications (user_id, kind, title, body, in_app_visible) VALUES ($1, 'snake_matchmaking_paused', 'Paused', 'body', true) RETURNING notification_id", user_id).fetch_one(&pool).await?;

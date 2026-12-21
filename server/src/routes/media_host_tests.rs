@@ -436,7 +436,7 @@ fn check_headers(c: &Case, h: &HeaderMap, proxied: bool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replay(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -505,7 +505,7 @@ async fn replay(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn direct_origin_misses(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -544,7 +544,7 @@ async fn direct_origin_misses(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn direct_origin_cache_control(pool: PgPool) {
     let mut data = cases();
     data.retain(|c| {
@@ -573,7 +573,7 @@ async fn direct_origin_cache_control(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn release_gate(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -628,7 +628,7 @@ async fn release_gate(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn validators_and_ranges(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -702,7 +702,7 @@ async fn validators_and_ranges(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn forwarding(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA, "alias.invalid"]);
@@ -795,7 +795,7 @@ async fn forwarding(pool: PgPool) {
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn stream_capacity(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA, "alias.invalid"]);
@@ -864,7 +864,7 @@ fn same_route(a: &Response, b: &Response) {
         assert_eq!(a.headers().get(key), b.headers().get(key));
     }
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn isolation(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);

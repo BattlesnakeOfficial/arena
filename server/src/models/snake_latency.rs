@@ -320,7 +320,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn summarizes_each_game_and_the_whole_window(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool).await?;
 
@@ -349,7 +349,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn a_fully_timed_out_game_has_no_percentiles(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool).await?;
         let game = seed.game("finished", 5).await?;
@@ -370,7 +370,7 @@ mod tests {
     /// percentiles — the FILTER is the guard now, not NULL latency (the
     /// `moves` fixture's timed-out rows are NULL-latency, so this needs a
     /// `raw_move`).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn timed_out_moves_with_recorded_latency_stay_out_of_percentiles(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -392,7 +392,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn skips_unfinished_foreign_and_pre_tracking_moves(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool).await?;
 
@@ -428,7 +428,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn limit_keeps_the_most_recent_games(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool).await?;
         let mut games = Vec::new();
@@ -448,7 +448,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn window_merges_direct_games_and_every_leaderboard_entry(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -496,7 +496,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn no_games_means_an_empty_summary(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool).await?;
 
@@ -510,7 +510,7 @@ mod tests {
     /// SC (DEV-1981, accepted degradation): a snake whose only finished
     /// game is pruned gets the chart's existing empty state — default
     /// `RecentLatency`, no games, zero stats.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn latency_chart_empty_after_prune(pool: PgPool) -> cja::Result<()> {
         let seed = Seed::new(pool.clone()).await?;
         let state = crate::state::AppState::test_from_pool(pool.clone());

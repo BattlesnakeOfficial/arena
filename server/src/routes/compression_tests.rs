@@ -78,7 +78,7 @@ fn gzip_decode(bytes: &[u8]) -> String {
     decoded
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn home_page_gzip_round_trip(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let app = api_app(&state);
@@ -139,7 +139,7 @@ async fn home_page_gzip_round_trip(pool: PgPool) {
     assert!(decoded.contains("<html"), "q=0 home page is readable HTML");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn home_page_negotiates_brotli(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let app = api_app(&state);
@@ -156,7 +156,7 @@ async fn home_page_negotiates_brotli(pool: PgPool) {
     assert!(!bytes.is_empty(), "brotli body must not be empty");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn leaderboards_page_compresses_with_gzip(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let app = api_app(&state);
@@ -178,7 +178,7 @@ async fn leaderboards_page_compresses_with_gzip(pool: PgPool) {
     assert_eq!(content_encoding(&response).as_deref(), Some("gzip"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn health_json_stays_identity(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let app = api_app(&state);
@@ -220,7 +220,7 @@ async fn health_json_stays_identity(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn og_default_card_png_stays_identity(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let app = api_app(&state);
@@ -298,7 +298,7 @@ async fn post_token(
     app.clone().oneshot(request).await.expect("token response")
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn created_token_secret_stays_identity(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let app = api_app(&state);

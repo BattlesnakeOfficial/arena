@@ -107,7 +107,7 @@ async fn create_default(fx: &Fx, session_id: Uuid, name: &str) -> axum::response
     .await
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn page_requires_sign_in(pool: PgPool) {
     let fx = Fx::new(pool);
     let response = fx.get_anonymous(PAGE).await;
@@ -119,7 +119,7 @@ async fn page_requires_sign_in(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn page_defaults_to_read_only_and_refuses_framing(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "native-reader").await;
@@ -156,7 +156,7 @@ async fn page_defaults_to_read_only_and_refuses_framing(pool: PgPool) {
 
 /// Snake access only limits the per-snake permissions, so only those mark
 /// themselves for the picker toggle; account-wide ones (games.create) don't.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn snake_picker_is_tied_to_per_snake_permissions(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "snake-scoper").await;
@@ -196,7 +196,7 @@ async fn snake_picker_is_tied_to_per_snake_permissions(pool: PgPool) {
     assert!(body.contains("/snake-access-toggle."));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn settings_nav_links_to_the_page(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "nav-user").await;
@@ -206,7 +206,7 @@ async fn settings_nav_links_to_the_page(pool: PgPool) {
 
 /// Native (passkey/email) and GitHub accounts both get a working token,
 /// shown exactly once.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn create_shows_the_secret_once_for_native_and_github_accounts(pool: PgPool) {
     let fx = Fx::new(pool);
     let native = create_native_user_session(fx.db(), "native-maker").await;
@@ -262,7 +262,7 @@ async fn create_shows_the_secret_once_for_native_and_github_accounts(pool: PgPoo
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn create_rejects_invalid_requests_without_minting(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "invalid-maker").await;
@@ -305,7 +305,7 @@ async fn create_rejects_invalid_requests_without_minting(pool: PgPool) {
     assert_eq!(active_token_count(fx.db(), user_id).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn create_with_selected_snakes_scopes_the_token(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "picker").await;
@@ -337,7 +337,7 @@ async fn create_with_selected_snakes_scopes_the_token(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_removes_the_token(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "revoker").await;
@@ -368,7 +368,7 @@ async fn revoke_removes_the_token(pool: PgPool) {
     assert!(body.contains("You don't have any API tokens yet."));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn users_cannot_see_or_revoke_other_users_tokens(pool: PgPool) {
     let fx = Fx::new(pool);
     let alice = create_native_user_session(fx.db(), "alice").await;
@@ -407,7 +407,7 @@ async fn users_cannot_see_or_revoke_other_users_tokens(pool: PgPool) {
     assert!(body.contains("alice-secret-script"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn create_and_revoke_require_a_valid_csrf_token(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_native_user_session(fx.db(), "csrf-target").await;

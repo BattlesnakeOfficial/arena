@@ -103,7 +103,7 @@ async fn get_ok(state: &AppState, session: Option<Uuid>, path: &str) -> String {
     body_string(response).await
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn missing_challenge_routes_404_forever(db: PgPool) {
     let state = AppState::test_from_pool(db);
     // A missing slug 404s with the branded page at every wall clock
@@ -123,7 +123,7 @@ async fn missing_challenge_routes_404_forever(db: PgPool) {
     assert_no_challenge_content(&body, "/challenges/not-a-slug");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9970001, false).await;
@@ -222,7 +222,7 @@ async fn player_surfaces_carry_no_challenge_content(db: PgPool) {
 /// DEV-2118: the start endpoints behave exactly like any unknown route
 /// while nothing is released — status AND body. These assertions stay
 /// valid forever (a missing slug is a missing slug even after DEV-2742).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn challenge_start_routes_404_like_missing(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9970002, false).await;
@@ -258,7 +258,7 @@ async fn challenge_start_routes_404_like_missing(db: PgPool) {
 
 /// DEV-2118: the API start returns the plain 404 body for a missing slug
 /// — the same body an unreleased slug gets. Stays valid forever.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn api_challenge_start_404s_before_release(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9970003, false).await;
@@ -397,7 +397,7 @@ async fn clear_leak_rendered_clip(state: &AppState, clear_id: Uuid) {
 /// DEV-2868 hard rule: with clear rows seeded for scheduled defs, every
 /// share surface 404s before the def's release — byte-identical to a
 /// made-up slug — and serves at release.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn clear_share_routes_404_before_release_and_live_at_release(db: PgPool) {
     crate::test_capture::Capture::shared();
     let state = AppState::test_from_pool(db.clone());
@@ -591,7 +591,7 @@ async fn clear_share_routes_404_before_release_and_live_at_release(db: PgPool) {
 /// The registry needle sweep (from DEV-2864's tests, generalized): a
 /// page rendered just after its def's release names nothing that is
 /// still unreleased at that instant — across all three registries.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn clear_share_needle_sweep_after_release(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let registry = crate::customizations::challenges::production_registry();

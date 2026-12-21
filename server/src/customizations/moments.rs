@@ -3531,7 +3531,7 @@ mod tests {
 
     // --- DB integration tests ----------------------------------------------
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn qualifying_ladder_game_clears_base_awards_head_and_notifies(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // Gap 15: base (15+) hits, hard (20+) clean-fails.
@@ -3693,7 +3693,7 @@ mod tests {
         assert_eq!(events[0]["snake_name"], "moment snake 2122001-0");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hard_threshold_clears_same_game_single_notification(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // Gap 20: base and hard BOTH hit in the same game.
@@ -3755,7 +3755,7 @@ mod tests {
         assert_eq!(notifications, 1, "one notification, not one per item");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nth_game_tier_clears_on_the_nth_qualifying_game(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // DOUBLE_KILL: base DoubleKill{2}, hard NthGame{3}. One user
@@ -3914,7 +3914,7 @@ mod tests {
             "games 3 and 4 both record hard rows (count >= n)"
         );
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nth_game_tier_passes_with_pre_existing_base_row(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The registry-growth case (DEV-2742 deploy shape): game 1
@@ -4020,7 +4020,7 @@ mod tests {
         assert_eq!(hard_events[0]["battlesnake_id"], winner_snake.to_string());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nth_game_race_self_heals_via_sweep(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // Two of one user's qualifying games scored in SEPARATE
@@ -4187,7 +4187,7 @@ mod tests {
         assert_eq!(third, MomentScoreStats::default());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_qualifying_game_does_not_renotify(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // Base already cleared: a new qualifying game records a new
@@ -4258,7 +4258,7 @@ mod tests {
         assert_eq!(grants, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rewardless_moment_clears_and_notifies_with_bare_name(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (game_id, _seats, winner) =
@@ -4309,7 +4309,7 @@ mod tests {
         assert_eq!(events[0]["slug"], "bare_fixture");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn already_owned_reward_still_notifies(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The weekly-token shape: the user already owns the head — the
@@ -4361,7 +4361,7 @@ mod tests {
         assert_eq!(notifications, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn two_snakes_one_user_is_one_qualifying_game(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // A custom game with two of one user's snakes: BOTH seats hit
@@ -4490,7 +4490,7 @@ mod tests {
         .await;
         assert_eq!(hard_clears, 1);
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ineligible_games_write_no_rows(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let registry = [GIANT_SLAYER, DOUBLE_KILL, CLEAN_SWEEP];
@@ -4683,7 +4683,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_predicate_matches_score_game_eligibility(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The outcome-level agreement between the sweep SQL and
@@ -4787,7 +4787,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn house_snakes_never_earn(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The winning seat is a house snake (owner login 'byte-the-bot'
@@ -4865,7 +4865,7 @@ mod tests {
         assert_eq!(notifications, 0, "no house notification noise");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn house_seat_hit_never_earns_for_its_owner(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The shared-owner gap (PR review round 1): one user holds a
@@ -4947,7 +4947,7 @@ mod tests {
         assert_eq!(notifications, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reruns_and_sweep_do_not_double_award_or_notify(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // Gap 20: base AND hard both hit, so after the first run every
@@ -5016,7 +5016,7 @@ mod tests {
         assert_eq!(events.len(), 2, "base + hard fire exactly once each");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_covers_missed_game_within_window(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let registry = [GIANT_SLAYER];
@@ -5086,7 +5086,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_scoring_does_not_double_notify(pool: PgPool) {
         let (game_id, _seats, winner) =
             qualifying_ladder_game(&pool, 2122340, &[1], 5, 20, Some(0)).await;
@@ -5137,7 +5137,7 @@ mod tests {
         assert_eq!(notifications, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn errored_check_is_recorded_and_never_retried(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // A corrupt frame (a snake entry without Body): errored attempt
@@ -5282,7 +5282,7 @@ mod tests {
                 .unwrap();
         assert!(errors.iter().all(|error| error == "no frames"));
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn errored_moments_do_not_block_other_awards(pool: PgPool) {
         crate::test_capture::Capture::shared();
         // The award job runs achievements and moments in SEPARATE
@@ -5345,7 +5345,7 @@ mod tests {
         assert!(achievement_grants >= 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_retry_rescores_after_fix(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (game_id, seats, winner) =
@@ -5515,7 +5515,7 @@ mod tests {
     /// errored attempt stays recorded. For a 3h-old game nothing ever
     /// re-scores it, and /admin/moments no longer lists a retryable
     /// path once the row is gone.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_retry_keeps_errored_attempt_for_out_of_window_game(pool: PgPool) {
         let (game_id, seats, winner) =
             qualifying_ladder_game(&pool, 2122390, &[1, 2], 5, 8, Some(180)).await;
@@ -5611,7 +5611,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn moment_source_grants_never_create_achievement_earns(pool: PgPool) {
         let (game_id, _seats, owner) =
             qualifying_ladder_game(&pool, 2122400, &[1], 5, 20, Some(0)).await;
@@ -5693,7 +5693,7 @@ mod tests {
 
     // --- DEV-2119: scheduled release gates ----------------------------------
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pre_release_game_never_earns_even_after_finishing(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (game_id, _seats, winner) =
@@ -5762,7 +5762,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_release_game_earns_and_notifies(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let (game_id, _seats, winner) =
@@ -5814,7 +5814,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_and_retry_respect_the_gate(pool: PgPool) {
         crate::test_capture::Capture::shared();
         let registry = [GIANT_SLAYER];
@@ -5923,7 +5923,7 @@ mod tests {
     /// the count reaches (the regular player's third game). The sweep
     /// must complete inside a generous sanity bound (>2 games/s ≫ the
     /// 0.058 games/s of 5,000/day).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_load_check_at_ladder_volume(pool: PgPool) {
         let registry = [GIANT_SLAYER, DOUBLE_KILL, CLEAN_SWEEP];
         let regular = user(&pool, 2122700).await;
@@ -6045,7 +6045,7 @@ mod tests {
     /// design (reads and parsing hold no transaction), not the cap.
     /// The row-count assertion is primary; the probe bound is a
     /// generous order-of-magnitude margin.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn scoring_burst_keeps_pool_responsive(pool: PgPool) {
         let mut game_ids = Vec::new();
         // ~6 qualifying (double-kill) and ~18 clean-fail games —
@@ -6171,7 +6171,7 @@ mod tests {
 {"frame_data": {"Food": [{"X": 6, "Y": 10}, {"X": 9, "Y": 0}, {"X": 0, "Y": 4}], "Turn": 52, "Snakes": [{"ID": "4111abc8-4139-4757-9445-60bacdc6162a", "URL": "", "Body": [{"X": 4, "Y": 2}, {"X": 4, "Y": 3}, {"X": 4, "Y": 4}, {"X": 5, "Y": 4}, {"X": 6, "Y": 4}, {"X": 7, "Y": 4}, {"X": 8, "Y": 4}, {"X": 8, "Y": 3}], "Name": "lyk", "Color": "#7b2ff7", "Death": {"Turn": 52, "Cause": "snake-collision", "EliminatedBy": "99200c91-ed7b-4568-8c12-919d12c4a5d3"}, "Error": "A response was not received before the timeout", "IsBot": false, "Shout": "", "Squad": "", "Author": "helen521653", "Health": 90, "Latency": "500", "HeadType": "evil", "ProxyURL": "", "TailType": "bolt", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": "snake-collision"}, {"ID": "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4", "URL": "", "Body": [{"X": 7, "Y": 7}, {"X": 6, "Y": 7}, {"X": 5, "Y": 7}, {"X": 5, "Y": 8}], "Name": "Snakes on a Control Plane", "Color": "#fff200", "Death": null, "Error": "", "IsBot": false, "Shout": "Don't giv'em the stick", "Squad": "", "Author": "wiggels", "Health": 50, "Latency": "6", "HeadType": "sand-worm", "ProxyURL": "", "TailType": "replit-notmark", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "URL": "", "Body": [{"X": 6, "Y": 0}, {"X": 5, "Y": 0}, {"X": 4, "Y": 0}, {"X": 4, "Y": 1}, {"X": 4, "Y": 2}, {"X": 3, "Y": 2}], "Name": "Typhon", "Color": "#8a0303", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "n0nuser", "Health": 93, "Latency": "360", "HeadType": "lantern-fish", "ProxyURL": "", "TailType": "cosmic-horror", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "a19d486e-978e-4a21-97ac-5ef3d5f9fc63", "URL": "", "Body": [{"X": 7, "Y": 5}, {"X": 7, "Y": 6}, {"X": 6, "Y": 6}], "Name": "manhart", "Color": "#215c44", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "OverLordic", "Health": 48, "Latency": "57", "HeadType": "default", "ProxyURL": "", "TailType": "default", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}], "Hazards": [{"X": 0, "Y": 0}, {"X": 0, "Y": 1}, {"X": 0, "Y": 2}, {"X": 0, "Y": 3}, {"X": 0, "Y": 4}, {"X": 0, "Y": 5}, {"X": 0, "Y": 6}, {"X": 0, "Y": 7}, {"X": 0, "Y": 8}, {"X": 0, "Y": 9}, {"X": 0, "Y": 10}, {"X": 1, "Y": 10}, {"X": 2, "Y": 10}, {"X": 3, "Y": 10}, {"X": 4, "Y": 10}, {"X": 5, "Y": 10}, {"X": 6, "Y": 10}, {"X": 7, "Y": 10}, {"X": 8, "Y": 10}, {"X": 9, "Y": 10}, {"X": 10, "Y": 10}], "GameState": {}, "PointState": []}, "turn_number": 52}
 {"frame_data": {"Food": [{"X": 6, "Y": 10}, {"X": 9, "Y": 0}, {"X": 0, "Y": 4}, {"X": 1, "Y": 2}], "Turn": 53, "Snakes": [{"ID": "4111abc8-4139-4757-9445-60bacdc6162a", "URL": "", "Body": [{"X": 4, "Y": 2}, {"X": 4, "Y": 3}, {"X": 4, "Y": 4}, {"X": 5, "Y": 4}, {"X": 6, "Y": 4}, {"X": 7, "Y": 4}, {"X": 8, "Y": 4}, {"X": 8, "Y": 3}], "Name": "lyk", "Color": "#7b2ff7", "Death": {"Turn": 52, "Cause": "snake-collision", "EliminatedBy": "99200c91-ed7b-4568-8c12-919d12c4a5d3"}, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "helen521653", "Health": 90, "Latency": "0", "HeadType": "evil", "ProxyURL": "", "TailType": "bolt", "APIVersion": "1", "StatusCode": 0, "EliminatedBy": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": "snake-collision"}, {"ID": "62b09fb7-b7b8-4c38-9b95-03b35ed6d0e4", "URL": "", "Body": [{"X": 7, "Y": 8}, {"X": 7, "Y": 7}, {"X": 6, "Y": 7}, {"X": 5, "Y": 7}], "Name": "Snakes on a Control Plane", "Color": "#fff200", "Death": null, "Error": "", "IsBot": false, "Shout": "Look at all your different colored hats", "Squad": "", "Author": "wiggels", "Health": 49, "Latency": "5", "HeadType": "sand-worm", "ProxyURL": "", "TailType": "replit-notmark", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "99200c91-ed7b-4568-8c12-919d12c4a5d3", "URL": "", "Body": [{"X": 7, "Y": 0}, {"X": 6, "Y": 0}, {"X": 5, "Y": 0}, {"X": 4, "Y": 0}, {"X": 4, "Y": 1}, {"X": 4, "Y": 2}], "Name": "Typhon", "Color": "#8a0303", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "n0nuser", "Health": 92, "Latency": "327", "HeadType": "lantern-fish", "ProxyURL": "", "TailType": "cosmic-horror", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}, {"ID": "a19d486e-978e-4a21-97ac-5ef3d5f9fc63", "URL": "", "Body": [{"X": 6, "Y": 5}, {"X": 7, "Y": 5}, {"X": 7, "Y": 6}], "Name": "manhart", "Color": "#215c44", "Death": null, "Error": "", "IsBot": false, "Shout": "", "Squad": "", "Author": "OverLordic", "Health": 47, "Latency": "57", "HeadType": "default", "ProxyURL": "", "TailType": "default", "APIVersion": "1", "StatusCode": 200, "EliminatedBy": "", "TimingMicros": {}, "IsEnvironment": false, "EliminatedCause": ""}], "Hazards": [{"X": 0, "Y": 0}, {"X": 0, "Y": 1}, {"X": 0, "Y": 2}, {"X": 0, "Y": 3}, {"X": 0, "Y": 4}, {"X": 0, "Y": 5}, {"X": 0, "Y": 6}, {"X": 0, "Y": 7}, {"X": 0, "Y": 8}, {"X": 0, "Y": 9}, {"X": 0, "Y": 10}, {"X": 1, "Y": 10}, {"X": 2, "Y": 10}, {"X": 3, "Y": 10}, {"X": 4, "Y": 10}, {"X": 5, "Y": 10}, {"X": 6, "Y": 10}, {"X": 7, "Y": 10}, {"X": 8, "Y": 10}, {"X": 9, "Y": 10}, {"X": 10, "Y": 10}], "GameState": {}, "PointState": []}, "turn_number": 53}"##;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_capture_frames_parse_and_exclude_the_faulted_kill(pool: PgPool) {
         // The captured game's roster shape: seat IDs are the
         // game_battlesnake_ids the frames reference and placements come
@@ -6400,7 +6400,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_moment_retry_routes_guard_and_refuse(pool: PgPool) {
         use axum::http::StatusCode;
         let state = crate::state::AppState::test_from_pool(pool.clone());
@@ -6605,7 +6605,7 @@ mod tests {
     /// The real Giant Slayer def: a post-release 4-snake public ladder
     /// game with a 15+-longer victim dying into the winner earns; the
     /// same game started an hour BEFORE the Jan 8 release never does.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_moment_defs_earn_only_after_release(pool: PgPool) {
         let winner = user(&pool, 2122901).await;
 
@@ -6691,7 +6691,7 @@ mod tests {
     /// refusal side; the earning sides are pinned by
     /// `real_moment_defs_earn_only_after_release` and
     /// `real_nth_game_tiers_clear_on_the_nth_game`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_moment_defs_false_clears(pool: PgPool) {
         let post_jan_8 =
             crate::customizations::season1::RELEASE_JAN_08 + chrono::Duration::hours(1);
@@ -7055,7 +7055,7 @@ mod tests {
     /// The real NthGame tails: double_kill hard (3rd) — two qualifying
     /// games clear nothing hard; the third clears the hard tier, grants
     /// the tail, and notifies exactly once for it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_nth_game_tiers_clear_on_the_nth_game(pool: PgPool) {
         let winner = user(&pool, 2122870).await;
         let post_feb_5 =

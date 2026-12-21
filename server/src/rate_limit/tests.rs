@@ -413,7 +413,7 @@ async fn send_until_429(
     panic!("no 429 after 1000 requests to {path}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -459,7 +459,7 @@ async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_routes_share_the_same_limits(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let host = state.config.engine_api_hosts[0].clone();
@@ -528,7 +528,7 @@ async fn engine_host_routes_share_the_same_limits(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn health_and_static_assets_are_never_limited(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -562,7 +562,7 @@ async fn health_and_static_assets_are_never_limited(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn requests_without_forwarded_for_are_not_limited(db: PgPool) {
     // Local dev, tests, internal callers: nothing to key on.
     let state = AppState::test_from_pool(db);
@@ -576,7 +576,7 @@ async fn requests_without_forwarded_for_are_not_limited(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn kill_switch_disables_limits(db: PgPool) {
     let mut state = AppState::test_from_pool(db);
     let mut config = (*state.config).clone();
@@ -593,7 +593,7 @@ async fn kill_switch_disables_limits(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -623,7 +623,7 @@ async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -653,7 +653,7 @@ async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     .await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -689,7 +689,7 @@ async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
     .await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
     // A stand-in replay route behind the real middleware that keeps every
     // slot it is handed, the way the upgrade task holds one per socket.
@@ -739,7 +739,7 @@ async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn policy_page_is_public_and_linked_from_the_footer(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -773,7 +773,7 @@ async fn count_limited(app: &Router, path: &str, n: usize, auth: (&'static str, 
     limited
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_sessions_are_not_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -791,7 +791,7 @@ async fn admin_sessions_are_not_limited(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_personal_tokens_are_not_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -814,7 +814,7 @@ async fn admin_personal_tokens_are_not_limited(db: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);

@@ -1092,7 +1092,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tie_cap_forces_resolution_to_most_wins(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (_, tournament_match, snakes) =
@@ -1121,7 +1121,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tie_cap_falls_back_to_slot_one_when_wins_are_level(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (_, tournament_match, snakes) =
@@ -1151,7 +1151,7 @@ mod tests {
     /// A retry that lands on an already-completed match must still enqueue
     /// round progression, otherwise a failed post-commit enqueue would
     /// strand the round forever.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn completed_match_retry_reenqueues_progression(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (_, tournament_match, snakes) =
@@ -1177,7 +1177,7 @@ mod tests {
     /// Two evaluations racing to create the same game number collide on the
     /// (match_id, game_number) unique constraint; the loser must be able to
     /// recognize the collision so it can no-op instead of failing the job.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duplicate_match_game_is_a_recognizable_unique_violation(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1211,7 +1211,7 @@ mod tests {
     /// the machine: the bulk-cancel marks the match canceled, `run_match`
     /// refuses to evaluate it, no game 2 is created (no game-creation budget
     /// burn), and nothing advances.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cancel_during_best_of_three_creates_no_second_game(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, tournament_match, snakes) =
@@ -1257,7 +1257,7 @@ mod tests {
     /// stale job retry). `run_match` must refuse to evaluate anything for
     /// a tournament that is not `in_progress`: no next game, no winner, no
     /// progression job.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn canceled_tournament_evaluation_is_a_no_op(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, tournament_match, snakes) =
@@ -1296,7 +1296,7 @@ mod tests {
     /// `current_round` (the round advanced, or a reset-then-restart rebuilt
     /// the bracket) must no-op instead of firing matches the owner never
     /// clicked.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_round_payload_no_ops(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, _, _) = fixture_two_snake_match(&pool, MatchStyle::SingleGame).await?;
@@ -1315,7 +1315,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_finds_only_stale_in_progress_matches(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
 
@@ -1401,7 +1401,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn delayed_progression_leaves_restarted_final_scheduled(pool: PgPool) -> cja::Result<()> {
         use crate::models::tournament::{
             delete_matches_for_tournament, get_registrations_for_tournament,
@@ -1479,7 +1479,7 @@ mod tests {
     /// `UpdateTournamentStatusJob`. A fresh completion must not fire; once
     /// the completion ages past `ROUND_STALE_MINUTES` the sweeper recovers
     /// progression in one pass.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_recovers_completed_final_with_lost_progression(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1529,7 +1529,7 @@ mod tests {
     /// progression enqueue was lost. One sweep re-enqueues exactly one
     /// progression job (grouped per tournament) and never auto-starts the
     /// ready round-2 final.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_recovers_finished_round_that_never_advanced(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, _, _) = fixture_tournament(&pool, MatchStyle::SingleGame, 4).await?;
@@ -1591,7 +1591,7 @@ mod tests {
     /// in_progress and then died; the sibling's enqueue was lost. A sibling
     /// that started moments ago is not yet evidence; once it ages past the
     /// gate the stranded match is recovered in one sweep.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_recovers_scheduled_match_stranded_mid_round_start(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1638,7 +1638,7 @@ mod tests {
     /// sweep time the first match's job finished its match. The completed
     /// sibling (aged) is the evidence; the stranded match is recovered in
     /// one sweep.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_recovers_scheduled_match_after_sibling_completed(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1686,7 +1686,7 @@ mod tests {
     /// old and otherwise eligible, but no sibling has a started trace, so
     /// the sweeper must not fire anything (Run Round stays an owner
     /// action).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_leaves_an_unstarted_round_alone(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, _, _) = fixture_tournament(&pool, MatchStyle::SingleGame, 4).await?;
@@ -1709,7 +1709,7 @@ mod tests {
     /// bye must never count as "round started" evidence — both rows are
     /// backdated so only the participant-count exclusion can keep the real
     /// match from being auto-started.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_does_not_treat_byes_as_round_started_evidence(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1748,7 +1748,7 @@ mod tests {
     /// `t.status = 'in_progress'` guards the finished-round query: without
     /// it a finished round in an ended tournament would re-enqueue
     /// progression forever.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_ignores_ended_tournaments(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, tournament_match, snakes) =
@@ -1800,7 +1800,7 @@ mod tests {
     /// The scheduled-match query's own `t.status` guard: a stranded match
     /// with an aged, started sibling in an ended tournament meets every
     /// other condition, so only the status filter can exclude it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweeper_ignores_stranded_match_in_ended_tournament(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (tournament, _, _) = fixture_tournament(&pool, MatchStyle::SingleGame, 4).await?;
@@ -1842,7 +1842,7 @@ mod tests {
     /// A match whose game runner died must converge: run_match re-enqueues
     /// the runner for a stalled game (and only once per stall, thanks to the
     /// updated_at touch), while a healthy in-flight game just waits.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stalled_in_flight_game_gets_its_runner_reenqueued(pool: PgPool) -> cja::Result<()> {
         let app_state = AppState::test_from_pool(pool.clone());
         let (_, tournament_match, _) =
@@ -1920,7 +1920,7 @@ mod tests {
     /// `jobs`. Paired with `stalled_in_flight_game_gets_its_runner_reenqueued`
     /// (no job planted → enqueue happens), which proves this fixture reaches
     /// the stall path.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stalled_in_flight_game_with_live_runner_job_enqueues_nothing(
         pool: PgPool,
     ) -> cja::Result<()> {

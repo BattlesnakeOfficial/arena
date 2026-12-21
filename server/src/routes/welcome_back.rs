@@ -161,7 +161,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn signed_out_offers_sign_in_and_signup_that_return_here(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let session = session::create_session(&pool).await.unwrap();
@@ -187,7 +187,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn signed_in_without_a_claim_shows_every_claim_option(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let session_id = create_user_session(&pool, 41001, false).await;
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(post_login_redirect(&pool, session_id).await, None);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn signed_in_with_a_claim_confirms_the_linked_account(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let session_id = create_user_session(&pool, 41002, false).await;

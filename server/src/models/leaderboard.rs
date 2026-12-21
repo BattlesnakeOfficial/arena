@@ -1960,7 +1960,7 @@ mod tests {
     /// "In progress" means running. Terminal states (finished, failed) must
     /// never show as live, and a waiting ladder game may be held for minutes
     /// before its snakes are free (DEV-1613), so it isn't live yet either.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn games_in_progress_counts_only_live_states(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('status-test') RETURNING leaderboard_id",
@@ -1980,7 +1980,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn activity_feed_uses_snake_id_to_break_placement_ties(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('feed-order') RETURNING leaderboard_id"
@@ -2073,7 +2073,7 @@ mod tests {
     /// Every leaderboard query that carries the owner's login also carries
     /// their public name: `display_name` when set, the GitHub login when it
     /// is NULL or empty.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_queries_return_owner_public_name(pool: PgPool) -> cja::Result<()> {
         use std::collections::BTreeSet;
 
@@ -2290,7 +2290,7 @@ mod tests {
     /// Every display query sees only the season it's given. An ended
     /// season's standings are frozen (entrants who later left still show);
     /// a live season's hide them.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn display_queries_are_scoped_to_one_season(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('scoped') RETURNING leaderboard_id",
@@ -2488,7 +2488,7 @@ mod tests {
     /// (`deleted == true`). Live seasons are unchanged — except the
     /// activity feed, which has no registration predicate and tombstones in
     /// every season by design.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ended_season_standings_tombstone_deleted_snakes(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('tombstone') RETURNING leaderboard_id",
@@ -2722,7 +2722,7 @@ mod tests {
         ))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn joining_a_deleted_snake_is_refused(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('join-deleted') RETURNING leaderboard_id"
@@ -2776,7 +2776,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_still_resumes_manually_paused_and_health_entries(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2857,7 +2857,7 @@ mod tests {
     /// upsert never touches `battlesnakes`, so a join spawned before delete's
     /// entry write has nothing to block on, finishes first, and the test
     /// would pass on the old SQL.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_cannot_resurrect_an_entry_while_delete_holds_the_snake_row(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2951,7 +2951,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_waiting_behind_retirement_cannot_restore_entry(pool: PgPool) -> cja::Result<()> {
         use crate::models::battlesnake::{self, RetireBattlesnakeOutcome};
         let leaderboard_id: Uuid = sqlx::query_scalar(
@@ -3019,7 +3019,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn manual_resume_winning_snake_lock_is_recorded_by_retirement(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -3149,7 +3149,7 @@ mod tests {
     /// of the Weng-Lin display score over the entry's game results (DEV-3020):
     /// it lags a step change, excludes rows outside the window, and converges
     /// for a new joiner once the warm-up ramp leaves the window.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn smoothed_score_is_the_trailing_window_mean(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('smoothed-mean') RETURNING leaderboard_id",
@@ -3285,7 +3285,7 @@ mod tests {
     /// A single bad game moves rank far less than the raw score (DEV-3020
     /// acceptance): A's raw score flips below B's after one bad game, but
     /// the trailing-window mean keeps A above B in the ranked standings.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn one_bad_game_moves_rank_far_less_than_the_raw_score(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('bad-game-board') RETURNING leaderboard_id",

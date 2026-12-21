@@ -2456,7 +2456,7 @@ mod email_tests {
         ])
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn catalog_and_previews_are_admin_only_and_escaped(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668001, true).await;
@@ -2587,7 +2587,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn test_send_uses_only_admin_address_and_test_lane(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668003, true).await;
@@ -2658,7 +2658,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn test_send_uses_github_then_claimed_play_when_override_is_pending(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2734,7 +2734,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_send_does_not_log(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668004, true).await;
@@ -2763,7 +2763,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mailgun_error_is_shown_and_attempt_is_committed(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668005, true).await;
@@ -2803,7 +2803,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn commit_failure_cannot_claim_sent(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668006, true).await;
@@ -2912,7 +2912,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn code_admin_guard_creation_and_disable(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -3228,7 +3228,7 @@ mod tests {
     /// unreleased names — admin-gated, and (DEV-2742) listing the real
     /// Season 1 defs at every wall clock: the registry is code, not
     /// clock-dependent.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn release_preview_is_admin_gated(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())

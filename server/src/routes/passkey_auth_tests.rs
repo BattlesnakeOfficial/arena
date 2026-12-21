@@ -322,7 +322,7 @@ fn hex_runs(body: &str) -> Vec<&str> {
         .collect()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -373,7 +373,7 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     assert!(is_cli);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn options_clears_saved_redirect_unless_resume(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -415,7 +415,7 @@ async fn options_clears_saved_redirect_unless_resume(pool: PgPool) {
 
 /// The full flow through the production path: register via the Security
 /// routes, then sign in on a fresh anonymous session.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let fx = Fx::new(pool);
@@ -513,7 +513,7 @@ async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     assert!(body.contains("test-user-2851101"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -554,7 +554,7 @@ async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
     assert!(last_used.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_replay_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -587,7 +587,7 @@ async fn login_replay_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn finish_without_a_challenge_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -601,7 +601,7 @@ async fn finish_without_a_challenge_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unknown_passkey_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -636,7 +636,7 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
 /// Verification must refuse a credential revoked while waiting to lock it.
 /// Hold the row until the shared verifier blocks on SELECT FOR UPDATE,
 /// then delete it and commit before verification can read the credential.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPool) {
     let fx = Fx::new(pool.clone());
     let mut authenticator = authenticator();
@@ -740,7 +740,7 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     assert_eq!(remaining, 0, "the revoke deleted the credential");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn tampered_assertion_is_refused(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let fx = Fx::new(pool);
@@ -783,7 +783,7 @@ async fn tampered_assertion_is_refused(pool: PgPool) {
     assert!(capture.events("user_authenticated", user_id).is_empty());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_login_via_passkey_renders_token_page(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -821,7 +821,7 @@ async fn cli_login_via_passkey_renders_token_page(pool: PgPool) {
 
 /// A web (non-CLI) passkey login mints no token — the other side of the
 /// is_cli_auth guard.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -846,7 +846,7 @@ async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
     assert_eq!(tokens, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_consent_resume_via_passkey(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -909,7 +909,7 @@ async fn oauth_consent_resume_via_passkey(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn userhandle_mismatch_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -976,7 +976,7 @@ pub(super) fn assert_passkey_controller(body: &str) {
     assert!(controller.split_whitespace().any(|attr| attr == "defer"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn get_login_page_renders_both_methods(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -1007,7 +1007,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
 /// Button-only passkey login (DEV-2896): the passkey form carries no
 /// visible text input — the browser's discoverable picker needs no
 /// username.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_passkey_form_has_no_text_input(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -1061,7 +1061,7 @@ fn legacy_assertion(
         .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn legacy_key_upgrade_and_rollback(pool: PgPool) -> cja::Result<()> {
     use webauthn_rs::prelude::{DiscoverableKey, Passkey};
     let fx = Fx::new(pool);
@@ -1144,7 +1144,7 @@ async fn legacy_key_upgrade_and_rollback(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn legacy_registration_slots_restart_without_writes(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let account = create_user_session(fx.db(), 3211002, false).await;
@@ -1292,7 +1292,7 @@ pub(super) fn assert_lost(response: Response, path: &str) {
     assert!(!response.headers().contains_key(header::SET_COOKIE));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let mut auth = authenticator();
@@ -1348,7 +1348,7 @@ async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn malformed_cli_answer_consumes_slot_without_login(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let mut auth = authenticator();
@@ -1393,7 +1393,7 @@ pub(super) async fn expire_during_rotation(pool: &PgPool) -> cja::Result<()> {
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_expiring_at_delete_records_use_without_token(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let mut auth = authenticator();
@@ -1427,7 +1427,7 @@ async fn login_expiring_at_delete_records_use_without_token(pool: PgPool) -> cja
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn browser_module_served_by_site_router(pool: PgPool) {
     let response = Fx::new(pool).get_anonymous("/assets/passkeys.mjs").await;
     assert_eq!(response.status(), StatusCode::OK);

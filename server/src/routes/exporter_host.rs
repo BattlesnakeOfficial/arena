@@ -648,7 +648,7 @@ mod tests {
             .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn overload(db: sqlx::PgPool) {
         use tower::ServiceExt;
         let router = super::super::routes(AppState::test_from_pool(db))

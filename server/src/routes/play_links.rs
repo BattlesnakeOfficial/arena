@@ -133,7 +133,7 @@ mod tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claimed_play_username_redirects_to_the_claimants_profile(pool: PgPool) {
         let claimant = create_user(&pool, 52001, false).await;
         set_login(&pool, claimant, "NewGitHubLogin").await;
@@ -152,7 +152,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_wins_over_a_different_user_with_that_login(pool: PgPool) {
         let claimant = create_user(&pool, 52002, false).await;
         set_login(&pool, claimant, "claimant-login").await;
@@ -168,7 +168,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn falls_back_to_a_matching_username(pool: PgPool) {
         let user_id = create_user(&pool, 52004, false).await;
         set_login(&pool, user_id, "SameEverywhere").await;
@@ -183,7 +183,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unmoved_and_unknown_players_get_a_404_page(pool: PgPool) {
         play_account(&pool, "not-moved-yet", None).await;
         for path in ["/u/not-moved-yet", "/profile/nobody-at-all", "/u/%00"] {

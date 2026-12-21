@@ -11,9 +11,11 @@
 - Format: `cargo fmt`
 - Test: `cargo test`
 - Test single: `cargo test <test_name>`
-- Run database migrations: `sqlx migrate run`
+- Run database migrations: `cja migrate run --manifest-path server/Cargo.toml --source migrations`
+- Install the pinned CLI with `cargo install --locked --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli`. Run migrations from the repository root before online compilation or `cargo sqlx prepare`.
+- Verify the same database with `cja migrate status --manifest-path server/Cargo.toml --source migrations`. See [migration recovery](docs/job-migrations.md) before rolling back.
 - Create migration: `sqlx migrate add --source migrations <migration_name>`
-- Recreate DB from scratch: `cargo sqlx db drop -y && cargo sqlx db create && cargo sqlx migrate run`
+- Recreate DB from scratch: `cargo sqlx db drop -y && cargo sqlx db create && cja migrate run --manifest-path server/Cargo.toml --source migrations`
 
 ## Database Migration Naming Conventions
 

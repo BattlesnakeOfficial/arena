@@ -246,7 +246,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_tx_attaches_a_new_identity(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         let mut tx = pool.begin().await?;
@@ -269,7 +269,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_tx_refreshes_when_already_linked_to_the_same_user(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -287,7 +287,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_tx_refuses_when_the_github_id_belongs_to_another_user(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -308,7 +308,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn link_tx_pkey_conflict_when_the_user_already_holds_a_different_identity(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -327,7 +327,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_round_trip(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         link_row(&pool, uid, 101).await?;
@@ -344,7 +344,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_refuses_the_last_login_method(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         link_row(&pool, uid, 101).await?;
@@ -357,7 +357,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_refuses_without_a_verified_email(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         link_row(&pool, uid, 101).await?;
@@ -371,7 +371,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_not_found_without_an_identity(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         passkey_row(&pool, uid).await?;
@@ -380,7 +380,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlink_refusal_precedence_is_last_method_first(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "native").await?;
         link_row(&pool, uid, 101).await?;

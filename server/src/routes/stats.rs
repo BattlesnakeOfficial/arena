@@ -295,7 +295,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_day_is_not_served_inside_cache_ttl(db: sqlx::PgPool) {
         let mut state = AppState::test_from_pool(db.clone());
         state.stats_cache = Arc::new(crate::cache::TtlCell::new(std::time::Duration::from_secs(
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(fresh.as_of_utc_date, today - Duration::days(1));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_api_user_two_step_rejection(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(body, "missing permission: admin");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_router_serves_html_json_and_reports_query_failure(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
