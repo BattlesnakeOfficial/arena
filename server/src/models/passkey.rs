@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(normalize_passkey_name(&format!("  {max}  ")), Ok(max));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn insert_credential_rejects_duplicate_credential_id(pool: PgPool) -> cja::Result<()> {
         let alice = user(&pool, "dup-alice").await?;
         let bob = user(&pool, "dup-bob").await?;
@@ -391,7 +391,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoke_refuses_the_last_login_method(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "last-method").await?;
         let pk = passkey_row(&pool, uid, "cred-last").await?;
@@ -409,7 +409,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoke_with_two_passkeys_and_no_github_removes_one(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "two-keys").await?;
         let first = passkey_row(&pool, uid, "cred-two-a").await?;
@@ -423,7 +423,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoke_of_another_users_passkey_is_not_found(pool: PgPool) -> cja::Result<()> {
         let alice = user(&pool, "owner-alice").await?;
         let bob = user(&pool, "owner-bob").await?;
@@ -438,7 +438,7 @@ mod tests {
     /// The race the users-row lock exists for: two concurrent revokes of a
     /// GitHub-less user's two passkeys. Made deterministic by holding the
     /// users-row lock until BOTH revokes are observed blocked on it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_revokes_keep_one_method(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "race").await?;
         let first = passkey_row(&pool, uid, "cred-race-a").await?;
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// Both removal paths must wait on the same lock before counting methods.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_unlink_and_revoke_keep_one_method(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "unlink-race").await?;
         link_github(&pool, uid, 285400).await?;
@@ -532,7 +532,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoke_refuses_after_unlink_commits(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "unlink-first").await?;
         link_github(&pool, uid, 285401).await?;
@@ -553,7 +553,7 @@ mod tests {
 
     /// Pins the NO KEY UPDATE choice: a child INSERT's FK check takes only
     /// FOR KEY SHARE, so adding a passkey isn't blocked by a revoke's lock.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn users_row_lock_does_not_block_passkey_inserts(pool: PgPool) -> cja::Result<()> {
         let uid = user(&pool, "lock-insert").await?;
         let mut holder = pool.begin().await?;
@@ -573,7 +573,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rename_requires_ownership(pool: PgPool) -> cja::Result<()> {
         let alice = user(&pool, "rename-alice").await?;
         let bob = user(&pool, "rename-bob").await?;
@@ -589,7 +589,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_scope_replacement_expiry_and_logout(pool: PgPool) -> cja::Result<()> {
         use cja_passkey::Enrollment::{Add, Recovery};
         use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
@@ -641,7 +641,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn newest_twenty_exclusions_for_both_purposes(pool: PgPool) -> cja::Result<()> {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         let owner = user(&pool, "many-keys").await?;
@@ -713,7 +713,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn waiting_revoke_sees_committed_github_removal(pool: PgPool) -> cja::Result<()> {
         let owner = user(&pool, "waiting-revoke").await?;
         link_github(&pool, owner, 3211005).await?;

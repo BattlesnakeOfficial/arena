@@ -75,7 +75,7 @@ mod tests {
     use super::*;
     use sqlx::PgPool;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn counts_are_per_recipient_case_insensitive_and_windowed(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -110,7 +110,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_test_has_its_own_lane(pool: PgPool) -> cja::Result<()> {
         let mut tx = pool.begin().await?;
         assert_eq!(
@@ -156,7 +156,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn security_notices_have_their_own_lane(pool: PgPool) -> cja::Result<()> {
         let mut tx = pool.begin().await?;
         // Default-lane purposes (including anonymous-triggerable recovery

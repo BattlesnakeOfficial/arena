@@ -569,7 +569,7 @@ mod tests {
     /// end to end through the production fetch/build fns: a modern frame and
     /// a legacy sparse frame must both come through byte-for-value identical,
     /// with no normalization applied.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn native_export_round_trips_raw_frames_exactly(pool: sqlx::PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let created_at = Utc::now() - chrono::Duration::days(5);
@@ -654,7 +654,7 @@ mod tests {
 
     /// SC: discovery enqueues exactly the unarchived terminal native games —
     /// not running ones, not archived ones, not imported (engine) games.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn native_discovery_enqueues_unarchived_terminal_native_games(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -728,7 +728,7 @@ mod tests {
 
     /// SC: the backlog tier drains oldest-first, and the recent tier is never
     /// crowded out by the backlog cap.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn native_discovery_backlog_tier_enqueues_oldest_unarchived_games(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -791,7 +791,7 @@ mod tests {
     }
 
     /// SC: re-running discovery doesn't re-enqueue archived games.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn native_discovery_is_idempotent_for_archived_games(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -836,7 +836,7 @@ mod tests {
     /// SC: the per-game job's skip checks precede any store/GCS touch — all
     /// in the misconfigured env (no bucket), where reaching the upload would
     /// error.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_native_game_skips_already_archived_and_missing_games(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -891,7 +891,7 @@ mod tests {
     /// SC: a duplicate job queued behind a completed archive no-ops at the
     /// in-attempt archived_at re-check (in the misconfigured env, reaching
     /// the upload would have errored — Ok(()) proves the skip).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_native_game_is_idempotent_after_a_completed_archive(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -928,7 +928,7 @@ mod tests {
 
     /// SC: the archive mark records path + version, and its status guard
     /// refuses to record a stale archive on a row whose status changed.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_native_game_archived_sets_row_fields(pool: sqlx::PgPool) -> cja::Result<()> {
         let now = Utc::now();
         // (a) positive
@@ -982,7 +982,7 @@ mod tests {
 
     /// SC: finishing a sweeper-failed game invalidates its failed-era archive
     /// and makes it discoverable again.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finishing_a_failed_game_clears_stale_archive_and_rediscovers(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1036,7 +1036,7 @@ mod tests {
 
     /// SC: native archive jobs enqueue at the backup priority, below game
     /// runners.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn native_backup_jobs_enqueue_at_backup_priority(pool: sqlx::PgPool) -> cja::Result<()> {
         use cja::jobs::Job as _;
 
@@ -1085,7 +1085,7 @@ mod tests {
     /// object through AppState's store and marks the row; the same store then
     /// feeds the real read side — DEV-1979's `ArchiveReader` decodes the real
     /// writer's object (its own tests only ever read hand-built objects).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_native_game_end_to_end_via_in_memory_store(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1150,7 +1150,7 @@ mod tests {
     /// SC (DEV-2178): a terminal native game with NO persisted frames is
     /// never archived (zero-frame refusal — nothing written, no mark) and
     /// never enqueued by discovery (the framed-turns EXISTS probe).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_native_game_refuses_zero_frame_export(pool: sqlx::PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         configured_state(&mut state);
@@ -1263,7 +1263,7 @@ mod tests {
     /// marks the row. A's put then lands — at the `.failed` key, never the
     /// canonical one. The finished row's object stays B's complete export.
     /// (This is the DEV-3002 PR-review round-1 MINOR finding, made real.)
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn in_flight_failed_era_put_cannot_overwrite_finished_archive(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1371,7 +1371,7 @@ mod tests {
     /// re-archive OVERWRITES that same `.failed` key with the complete
     /// frames (the same-key self-heal that rules out put_if_absent), and
     /// the canonical key is never written for a failed game.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_game_archives_to_failed_key_and_rearchive_completes_it(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1442,7 +1442,7 @@ mod tests {
     /// backup, or the pre-migration window) — with the CHECK present, a
     /// pruned game must carry pointers, so the archived_at skip would
     /// mask the filter. Construct that CHECK-less world explicitly.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn archive_native_game_skips_pruned_game_even_without_the_check(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {

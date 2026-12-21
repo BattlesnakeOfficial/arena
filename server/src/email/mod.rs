@@ -297,7 +297,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn send_limited_caps_per_recipient_per_hour(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         // The cap is the contract: with a limit of 2, exactly 2 requests may
@@ -336,7 +336,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn send_limited_gives_security_notices_their_own_lane(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         // With a limit of 1: one default-lane send reaches Mailgun, the
@@ -390,7 +390,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn send_limited_disabled_is_a_noop_without_log_rows(pool: PgPool) -> cja::Result<()> {
         let mailer = Mailer::disabled();
         assert_eq!(
@@ -590,7 +590,7 @@ mod tests {
         assert!(matches!(err, SendError::NoResponse(_)), "got {err:?}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn permanent_failure_is_a_failed_outcome_and_is_logged(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -612,7 +612,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_logs_subject_recipient_and_mailgun_body(pool: PgPool) -> cja::Result<()> {
         let capture = crate::test_capture::Capture::shared();
         let marker = uuid::Uuid::new_v4();
@@ -699,7 +699,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn transient_failure_still_logs_the_attempt(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -724,7 +724,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn timeouts_after_acceptance_count_toward_the_cap(pool: PgPool) -> cja::Result<()> {
         let server = MockServer::start().await;
         // A 200 that always arrives slower than the client timeout: Mailgun

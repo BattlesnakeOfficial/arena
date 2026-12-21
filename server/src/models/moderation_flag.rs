@@ -164,7 +164,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn insert_and_list_round_trips_newest_first(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9301).await?;
 
@@ -192,7 +192,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reviewed_rows_are_excluded(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9302).await?;
         insert_flag(&pool, &sample_flag(user_id, "To review", "flagged")).await?;
@@ -210,7 +210,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_inserts_do_not_collide(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9303).await?;
         let a_flag = sample_flag(user_id, "Leg A", "flagged");
@@ -223,7 +223,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unchecked_row_tolerates_missing_probabilities(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9304).await?;
         insert_flag(

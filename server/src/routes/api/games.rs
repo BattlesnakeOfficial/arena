@@ -735,7 +735,7 @@ mod scoped_token_tests {
         .battlesnake_id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_token_creates_game_with_outside_snake(db: PgPool) {
         // games.create is account-wide: a `selected` token may use any of the
         // user's snakes, whatever the selection.

@@ -1336,7 +1336,7 @@ mod tests {
     // DB tests
     // ------------------------------------------------------------------
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cleared_tiers_and_cleared_map_read_clears(db: sqlx::PgPool) {
         let user = create_user(&db, 9921001, false).await;
         sqlx::query(
@@ -1369,7 +1369,7 @@ mod tests {
         assert!(!map.contains_key("corners"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_creates_solo_game_with_tier_setup(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921002, false).await;
@@ -1457,7 +1457,7 @@ mod tests {
         assert_eq!(attempts, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_uses_hard_tier_board_when_split(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921003, false).await;
@@ -1532,7 +1532,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_rate_limited_shared_budget_and_precise_hint(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921004, false).await;
@@ -1594,7 +1594,7 @@ mod tests {
     /// flipping the engine's guard from `attempts > limit` to
     /// `attempts >= limit` would silently cut the live 40-game
     /// allowance to 39 and leave both green. This test fails instead.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_succeeds_on_the_last_allowed_attempt(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921014, false).await;
@@ -1657,7 +1657,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_snake_unavailable_for_foreign_public_snake(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let owner = create_user(&db, 9921005, false).await;
@@ -1702,7 +1702,7 @@ mod tests {
         assert_eq!(attempts, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_snake_unavailable_for_retired_owned_snake(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921007, false).await;
@@ -1741,7 +1741,7 @@ mod tests {
         assert_eq!(games, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_not_found_before_release_and_after_no_resurrection(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921008, false).await;
@@ -1821,7 +1821,7 @@ mod tests {
     // Response-function tests (per-surface before/after)
     // ------------------------------------------------------------------
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn listing_response_before_and_after_release(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921009, false).await;
@@ -1928,7 +1928,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_page_response_before_and_after_release(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let session_id =
@@ -2086,7 +2086,7 @@ mod tests {
     /// DEV-2841 wiring proof through `listing_response`: the set line
     /// gates on the SET's release, not the member challenge's — both
     /// viewer states.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn listing_response_set_line_gates_on_set_release(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let user = create_user(&db, 9921021, false).await;
@@ -2184,7 +2184,7 @@ mod tests {
     /// DEV-2841 wiring proof through `challenge_page_response`: the run
     /// page's set line gates on the SET's release — both viewer states,
     /// and the guest post-login redirect is untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_page_response_set_line_gates_on_set_release(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let session_id =
@@ -2318,7 +2318,7 @@ mod tests {
         assert_eq!(redirect.as_deref(), Some("/challenges/starter_avoid_walls"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn challenge_start_surfaces_require_email_verification(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let session_id =
@@ -2467,7 +2467,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_response_redirects_to_the_live_game(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let session_id =
@@ -2542,7 +2542,7 @@ mod tests {
         assert_eq!(games, 1, "only the released-start game exists");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_response_flash_mappings(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let session_id =

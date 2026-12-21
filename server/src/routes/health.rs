@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     use axum::response::IntoResponse;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn health_returns_200_with_live_db(pool: sqlx::PgPool) {
         let state = crate::state::AppState::test_from_pool(pool);
         let response = health(State(state)).await.into_response();

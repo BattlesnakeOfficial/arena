@@ -18,7 +18,7 @@ async fn single_connection(database: &PgPool) -> PgPool {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn pool_wait_precedes_insert_and_keeps_creation_identity(database: PgPool) {
     let capture = Capture::shared();
     let game_id = game(&database).await;
@@ -63,7 +63,7 @@ async fn pool_wait_precedes_insert_and_keeps_creation_identity(database: PgPool)
     assert!(events[0]["duration_ms"].parse::<u64>().unwrap() >= 20);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn failed_frame_insert_never_notifies_and_returns_connection(database: PgPool) {
     let capture = Capture::shared();
     let pool = single_connection(&database).await;
@@ -85,7 +85,7 @@ async fn failed_frame_insert_never_notifies_and_returns_connection(database: PgP
         .unwrap();
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cancelling_pool_wait_emits_no_insert_or_completion(database: PgPool) {
     let capture = Capture::shared();
     let game_id = game(&database).await;
@@ -127,7 +127,7 @@ fn bare_resume(turn_number: i32) -> crate::engine::resume::ResumeStateData {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn snake_insert_failure_is_identified_inside_its_turn(database: PgPool) {
     let capture = Capture::shared();
     let game_id = game(&database).await;
@@ -192,7 +192,7 @@ async fn snake_insert_failure_is_identified_inside_its_turn(database: PgPool) {
         .unwrap();
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn successful_snake_insert_keeps_values_and_emits_completion(pool: PgPool) {
     let capture = Capture::shared();
     let game_id = game(&pool).await;
@@ -287,7 +287,7 @@ fn rich_resume(snake_a: Uuid, snake_b: Uuid, turn: i32) -> crate::engine::resume
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn persist_turn_writes_turn_moves_and_resume_state_atomically(pool: PgPool) {
     let game_id = game(&pool).await;
     let user_id: Uuid = sqlx::query_scalar(
@@ -453,7 +453,7 @@ async fn persist_turn_writes_turn_moves_and_resume_state_atomically(pool: PgPool
     assert!(duplicate.is_err(), "duplicate turn insert must fail loudly");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn game_has_turns_and_turn_row_exists_track_rows(pool: PgPool) {
     let game_id = game(&pool).await;
     assert!(!game_has_turns(&pool, game_id).await.unwrap());
@@ -468,7 +468,7 @@ async fn game_has_turns_and_turn_row_exists_track_rows(pool: PgPool) {
     assert!(!turn_row_exists(&pool, game_id, 1).await.unwrap());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn delete_turns_above_removes_exactly_the_tail(pool: PgPool) {
     let game_id = game(&pool).await;
     for turn in 0..=5 {

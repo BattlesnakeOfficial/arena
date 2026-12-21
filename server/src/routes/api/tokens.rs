@@ -400,7 +400,7 @@ mod tests {
         send_api(app, "POST", "/api/tokens", Some(bearer), Some(body)).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn zero_permission_token_cannot_manage_tokens(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(body, "missing permission: tokens.manage");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn missing_fields_return_400(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -511,7 +511,7 @@ mod tests {
         assert!(body.contains("not-a-uuid"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn escalation_matrix(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(body, "cannot grant admin permission");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ownership_and_dedup(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn admin_grant_rules(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -770,7 +770,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn list_tokens_shows_scope(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(listed["snake_ids"], serde_json::json!([snake.to_string()]));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoke_requires_permission_and_404s_for_others(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -845,7 +845,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn a_token_revoked_mid_mint_leaves_no_live_copy(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -902,7 +902,7 @@ mod tests {
         assert_eq!(live, 0, "neither the creator nor its copy is live");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn narrow_token_cannot_revoke_a_wider_one(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1009,7 +1009,7 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_and_get_serialize_snake_ids_identically(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);

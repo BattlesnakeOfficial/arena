@@ -1122,7 +1122,7 @@ mod tests {
         .imported_account_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn play_claim_refunds_overlapping_token_grant(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 1647).await?;
         let account_id = stage_full_account(&pool, 1647).await?;
@@ -1192,7 +1192,7 @@ mod tests {
     /// `battlesnake_created` event per materialized snake — with the
     /// created snake's id, the claiming owner, and `source = "play_claim"`
     /// — via the shared global capture.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn play_claim_emits_battlesnake_created_per_snake(pool: PgPool) -> cja::Result<()> {
         let capture = crate::test_capture::Capture::shared();
         let user_id = create_user(&pool, 1648).await?;
@@ -1251,7 +1251,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn legacy_tokens_follow_claim_once_and_credit_existing_owner(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1273,7 +1273,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn play_claim_and_unlock_serialize_on_user(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 1648).await?;
         let account_id = stage_full_account(&pool, 1648).await?;
@@ -1342,7 +1342,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_materializes_snakes_grants_and_display_name(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 1001).await?;
         let account_id = stage_full_account(&pool, 1).await?;
@@ -1430,7 +1430,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn backfill_engine_region_is_idempotent(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 1480).await?;
         let account_id = stage_play_account(
@@ -1487,7 +1487,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hostile_import_color_is_neutralized(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 3001).await?;
         let account_id = stage_play_account(
@@ -1526,7 +1526,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_is_single_shot(pool: PgPool) -> cja::Result<()> {
         let user_a = create_user(&pool, 2001).await?;
         let user_b = create_user(&pool, 2002).await?;
@@ -1546,7 +1546,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_prompt_shows_until_claimed(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 2101).await?;
         let other_user = create_user(&pool, 2102).await?;
@@ -1565,7 +1565,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_prompt_dismissal_sticks_and_is_per_user(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 2201).await?;
         let other_user = create_user(&pool, 2202).await?;
@@ -1593,13 +1593,13 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_prompt_hidden_for_unknown_user(pool: PgPool) -> cja::Result<()> {
         assert!(!should_show_claim_prompt(&pool, Uuid::new_v4()).await?);
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_suffixes_colliding_snake_names(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 3001).await?;
         sqlx::query!(
@@ -1630,7 +1630,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_does_not_clobber_existing_display_name(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 4001).await?;
         sqlx::query!(
@@ -1653,7 +1653,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_copies_pronouns_country_backstory(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 4101).await?;
         let account_id = stage_full_account(&pool, 10).await?;
@@ -1674,7 +1674,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_normalizes_free_text_country(pool: PgPool) -> cja::Result<()> {
         // Staged play countries are free text; claim normalizes them to
         // ISO alpha-2 codes (names map, junk clears to '').
@@ -1704,7 +1704,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_does_not_clobber_existing_profile_fields(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 4201).await?;
         // User already set their profile fields.
@@ -1731,7 +1731,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_clamps_over_limit_imported_fields(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 4401).await?;
 
@@ -1756,7 +1756,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_empty_imported_fields_leave_user_untouched(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 4301).await?;
 
@@ -1784,7 +1784,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn auto_claim_matches_by_github_uid(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 5001).await?;
 
@@ -1831,7 +1831,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_lookup_is_case_insensitive_and_skips_claimed(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 6001).await?;
         let account_id = stage_full_account(&pool, 6).await?;
@@ -1850,7 +1850,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn staging_is_idempotent_and_preserves_claims(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 7001).await?;
         let account_id = stage_full_account(&pool, 7).await?;
@@ -1875,7 +1875,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_attempts_count_by_user_and_email(pool: PgPool) -> cja::Result<()> {
         let attacker = create_user(&pool, 8001).await?;
         let other = create_user(&pool, 8002).await?;
@@ -1901,7 +1901,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reimport_survives_github_uid_move_between_users(pool: PgPool) -> cja::Result<()> {
         // Import 1: user A owns GitHub uid 100.
         let mut a = play_account(1);
@@ -1963,7 +1963,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stage_rolls_back_new_and_refreshed_payloads_on_foreign_snake(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2001,7 +2001,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stage_is_noop_and_claimed_identity_is_frozen(pool: PgPool) -> cja::Result<()> {
         let payload = complete_payload(104);
         let id = stage_play_account(&pool, &payload)
@@ -2111,7 +2111,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn new_account_is_invisible_until_children_commit(pool: PgPool) -> cja::Result<()> {
         let mut owner = complete_payload(201);
         owner.account.github_uid = Some(90201);
@@ -2144,7 +2144,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_waits_for_complete_refresh_even_when_parent_fields_match(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2189,7 +2189,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn staging_skips_identity_and_snakes_when_claim_wins(pool: PgPool) -> cja::Result<()> {
         let payload = complete_payload(205);
         let id = stage_play_account(&pool, &payload)
@@ -2265,7 +2265,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_github_lookup_cannot_claim_former_owner(pool: PgPool) -> cja::Result<()> {
         let mut a = complete_payload(206);
         a.account.github_uid = Some(90206);
@@ -2304,7 +2304,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claimed_github_owner_blocks_transfer_without_mutation(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2343,7 +2343,7 @@ mod tests {
     /// AlreadyClaimed and STILL spends the one-time token — a claimed
     /// account has nothing left to unlock, and the link must not be
     /// replayable later.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn already_claimed_email_link_still_spends_the_token(pool: PgPool) -> cja::Result<()> {
         let user = create_user(&pool, 90218).await?;
         let account_id = stage_play_account(&pool, &complete_payload(218))
@@ -2378,7 +2378,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn refresh_completes_historical_partial_row(pool: PgPool) -> cja::Result<()> {
         let historical = sqlx::query!("INSERT INTO imported_accounts (play_user_id, play_account_id, email, username) VALUES ('usr_208', 'act_208', 'player208@example.com', 'player208') RETURNING imported_account_id")
             .fetch_one(&pool).await?;
@@ -2405,7 +2405,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claim_candidates_by_email_branches_and_counts(pool: PgPool) -> cja::Result<()> {
         // 0 rows for an unknown email.
         assert!(

@@ -71,7 +71,7 @@ fn cors_headers(response: &axum::response::Response) -> Vec<(String, Vec<String>
     out
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_serves_engine_read_api(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let game_id = seed_game_with_turn(&pool).await;
@@ -146,7 +146,7 @@ async fn engine_host_serves_engine_read_api(pool: PgPool) {
     assert_eq!(engine_body, body_string(arena).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_cors_byte_identical(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let game_id = seed_game_with_turn(&pool).await;
@@ -223,7 +223,7 @@ async fn engine_host_cors_byte_identical(pool: PgPool) {
     assert_eq!(cors_headers(&engine), cors_headers(&arena));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_version_and_healthz(pool: PgPool) {
     let state = AppState::test_from_pool(pool);
     let router = app(&state);
@@ -252,7 +252,7 @@ async fn engine_host_version_and_healthz(pool: PgPool) {
 /// unreachable under the engine hostname. Status + empty body only:
 /// never assert the Content-Type header (prod's Google Front End injects
 /// `text/html` on empty 404s while local axum omits it).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_404s_everything_else(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let game_id = seed_game_with_turn(&pool).await;
@@ -296,7 +296,7 @@ async fn engine_host_404s_everything_else(pool: PgPool) {
 /// Arena's one host-matching test (cja unit-tests its own table): engine
 /// hosts (case-insensitive, port stripped) reach the engine router; arena,
 /// Cloud Run hosts, and no-Host requests reach the site router.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn host_dispatch_wiring(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let game_id = seed_game_with_turn(&pool).await;
@@ -376,7 +376,7 @@ async fn host_dispatch_wiring(pool: PgPool) {
 /// engine-router templates, arena-host requests the site templates, and
 /// the engine 404 fallback is the only `""` case. The span and its fields
 /// are created at request time, so capture happens at `on_new_span`.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn http_route_labels_survive_host_dispatch(pool: PgPool) {
     use tracing::field::Visit;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -554,7 +554,7 @@ async fn close(client: &mut Client) {
 /// The engine-host websocket answers 101 directly (no redirect — a 3xx
 /// fails browser handshakes), streams all 78 capture frames ascending,
 /// sends `game_end` with the game object, and closes with 1000.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_websocket_answers_101_directly(pool: PgPool) {
     let (state, _arena_id) = crate::routes::game::api::fixtures::capture_fixture(&pool)
         .await
@@ -607,7 +607,7 @@ async fn engine_host_websocket_answers_101_directly(pool: PgPool) {
 /// The engine-host websocket for a NATIVE game: frames ascending, exactly
 /// one game_end whose `Data` equals the engine-host `GET /games/{id}`
 /// `Game`'s 10-field projection, close 1000.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn engine_host_websocket_native_game_streams_to_game_end(pool: PgPool) {
     let game_id = seed_game_with_turn(&pool).await;
     sqlx::query("INSERT INTO turns (game_id, turn_number, frame_data) VALUES ($1, 1, $2)")

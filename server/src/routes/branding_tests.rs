@@ -89,7 +89,7 @@ async fn get_ok(state: &AppState, session: Option<Uuid>, path: &str) -> String {
     .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn anonymous_public_pages_carry_no_arena(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let paths = [
@@ -122,7 +122,7 @@ async fn anonymous_public_pages_carry_no_arena(db: PgPool) {
     assert!(home.contains("<title>Home — Battlesnake</title>"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn seeded_detail_pages_carry_no_arena(db: PgPool) {
     let state = AppState::test_from_pool(db);
 
@@ -175,7 +175,7 @@ async fn seeded_detail_pages_carry_no_arena(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_pages_carry_no_arena(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9960001, false).await;
@@ -249,7 +249,7 @@ async fn signed_in_pages_carry_no_arena(db: PgPool) {
     assert_no_arena(&html, &location);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn not_found_page_carries_no_arena(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let response = request(&state, None, "GET", "/definitely-not-a-page", "").await;

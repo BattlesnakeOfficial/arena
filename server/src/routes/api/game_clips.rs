@@ -357,7 +357,7 @@ mod tests {
 
     // ---- C1: the status JSON ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_returns_status_json(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -397,7 +397,7 @@ mod tests {
     // clamp. 150 resolves unchanged; 151 clamps to exactly 150 and hits
     // the same cache-key row. ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_turns_limit_is_150_at_the_boundary(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -433,7 +433,7 @@ mod tests {
 
     // ---- C2: refusals map to status codes ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_refusals_map_to_status_codes(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -535,7 +535,7 @@ mod tests {
 
     // ---- C3: auth gates ----
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn auth_gates(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -612,7 +612,7 @@ mod tests {
         serde_json::from_str(&body).unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn missing_turns_preserve_rendered_clip(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(bytes.len() as u64, before["byte_size"].as_u64().unwrap());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn show_status(db: PgPool) {
         let state = crate::state::AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -772,7 +772,7 @@ mod tests {
         app.clone().oneshot(request).await.unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn file_serves_bytes(db: PgPool) {
         let store = std::sync::Arc::new(crate::object_store::InMemoryObjectStore::default());
         let state = state_with_store(

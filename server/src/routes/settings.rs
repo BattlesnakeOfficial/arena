@@ -600,7 +600,7 @@ mod tests {
     use tower::ServiceExt as _;
     use uuid::Uuid;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn settings_and_unsubscribe_routes(pool: PgPool) -> cja::Result<()> {
         use crate::routes::test_support::{
             create_user_session, session_user_id, signed_session_cookie,
@@ -803,7 +803,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn confirm_page_stores_post_login_redirect_only_when_signed_out(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -872,7 +872,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn notification_email_routes_require_auth_and_expose_pending_state(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1201,7 +1201,7 @@ mod tests {
     /// DEV-2852: clearing a CONFIRMED email is refused for passkey-only
     /// accounts (it's their verification + recovery anchor); clearing a
     /// pending-only email still works.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clearing_a_confirmed_email_is_refused_for_passkey_only_users(
         pool: PgPool,
     ) -> cja::Result<()> {

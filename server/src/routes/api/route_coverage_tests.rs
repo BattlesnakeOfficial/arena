@@ -353,7 +353,7 @@ async fn mint(db: &PgPool, user_id: Uuid, permissions: &[Permission]) -> String 
         .secret
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn zero_permission_token_gets_403_on_every_authenticated_route(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -393,7 +393,7 @@ async fn zero_permission_token_gets_403_on_every_authenticated_route(db: PgPool)
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exactly_listed_permission_passes_auth(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -425,7 +425,7 @@ async fn exactly_listed_permission_passes_auth(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn public_api_routes_need_no_auth(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);

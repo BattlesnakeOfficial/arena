@@ -895,7 +895,7 @@ mod tests {
         )
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn lists_leaderboard_games_newest_first_with_snakes_and_winner(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-lister").await;
@@ -933,7 +933,7 @@ mod tests {
         assert_eq!(ids(&limited), vec![running]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_only_list_that_snakes_games_on_that_leaderboard(pool: PgPool) {
         let (lb, other_lb) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-visibility").await;
@@ -974,7 +974,7 @@ mod tests {
         assert!(!all.contains(&custom));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_snakes_are_anonymized(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-deleter").await;
@@ -995,7 +995,7 @@ mod tests {
         assert_eq!(seat["owner"], serde_json::Value::Null);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unknown_leaderboard_entry_and_status_are_rejected(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let missing = Uuid::new_v4();
@@ -1018,7 +1018,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_lists_return_current_customizations_and_frame_defaults(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-artist").await;
@@ -1086,7 +1086,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_lists_redact_deleted_customizations(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-redactor").await;
@@ -1176,7 +1176,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_plan_work_is_bounded_by_the_seat_window(pool: PgPool) {
         let (lb, _) = two_leaderboards(&pool).await;
         let user = owner(&pool, "gh-planner").await;
@@ -1347,7 +1347,7 @@ mod tests {
         ids
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_proven_window_serves_the_page_in_one_statement(pool: PgPool) {
         let f = fixture(&pool, "gh-window").await;
         // The entry arm reaches its 80-seat cap with an older seat left.
@@ -1366,7 +1366,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_extends_past_a_tie_at_the_window_floor(pool: PgPool) {
         let f = fixture(&pool, "gh-tied-floor").await;
         let mut ids = entry_games_with(&pool, &f, "finished", 81).await;
@@ -1387,7 +1387,7 @@ mod tests {
         assert_eq!(trace.extends, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_status_filter_extends_to_fill_short_page(pool: PgPool) {
         let f = fixture(&pool, "gh-filter").await;
         let mut newest = entry_games_with(&pool, &f, "failed", 45).await;
@@ -1403,7 +1403,7 @@ mod tests {
         assert_eq!(trace.extends, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_full_page_extends_when_a_capped_arm_hides_a_newer_game(pool: PgPool) {
         let f = fixture(&pool, "gh-hidden").await;
         let base = chrono::Utc::now();
@@ -1428,7 +1428,7 @@ mod tests {
         assert_eq!(trace.extends, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_orders_by_seat_time(pool: PgPool) {
         let f = fixture(&pool, "gh-seat-order").await;
         let ids = entry_games_with(&pool, &f, "finished", 4).await;
@@ -1463,7 +1463,7 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_empty_page_is_decided_not_retried(pool: PgPool) {
         let f = fixture(&pool, "gh-empty").await;
         let (got, trace) = collect(&pool, &f, None, 20).await;
@@ -1484,7 +1484,7 @@ mod tests {
         assert_eq!(trace.extends, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_live_statuses_skip_the_window(pool: PgPool) {
         let f = fixture(&pool, "gh-live-skip").await;
         let running = league_game(&pool, f.lb, "running", &[(f.entry, None)]).await;
@@ -1506,7 +1506,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_statuses_ties_and_membership_are_exact(pool: PgPool) {
         let f = fixture(&pool, "gh-exact").await;
         let (_, other_lb) = two_leaderboards(&pool).await;
@@ -1634,7 +1634,7 @@ mod tests {
         assert!(!ids(&json).contains(&foreign_waiting));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_live_statuses_find_games_buried_under_newer_finished_games(pool: PgPool) {
         let f = fixture(&pool, "gh-buried").await;
         let running = league_game(&pool, f.lb, "running", &[(f.entry, None)]).await;
@@ -1653,7 +1653,7 @@ mod tests {
         assert_eq!(ids(&json), vec![running]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn league_games_live_statuses_list_only_this_leagues_live_games(pool: PgPool) {
         let f = fixture(&pool, "gh-league-live").await;
         let (_, other_lb) = two_leaderboards(&pool).await;
@@ -1682,7 +1682,7 @@ mod tests {
         assert_eq!(ids(&json), vec![waiting]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_games_waiting_via_direct_seat_is_listed(pool: PgPool) {
         let f = fixture(&pool, "gh-direct-wait").await;
         let direct = league_game(&pool, f.lb, "waiting", &[]).await;

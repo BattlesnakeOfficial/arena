@@ -2375,7 +2375,7 @@ mod public_list_tests {
         Ok(user.user_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn loader_resolves_pages_against_public_snake_count(pool: PgPool) -> cja::Result<()> {
         let user_id = seed_public_snakes(&pool, 55).await?;
         sqlx::query!(
@@ -2411,7 +2411,7 @@ mod public_list_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn loader_handles_an_empty_directory(pool: PgPool) -> cja::Result<()> {
         let empty = load_public_battlesnake_page(&pool, Some(4), "").await?;
 
@@ -2486,7 +2486,7 @@ mod deleted_snake_route_tests {
         (user_id, snake_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_snake_pages_render_the_deleted_page(pool: PgPool) {
         let (owner, snake) = owner_with_snake(&pool, 9101, "Ghost Snake").await;
         let leaderboard_id: Uuid = sqlx::query_scalar(
@@ -2535,7 +2535,7 @@ mod deleted_snake_route_tests {
         assert!(!body.contains("deleted by its owner"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_delete_refuses_active_tournaments_then_soft_deletes(pool: PgPool) {
         let (owner, snake) = owner_with_snake(&pool, 9201, "Api Snake").await;
         let token = crate::models::api_token::create_api_token(
@@ -2807,7 +2807,7 @@ mod profile_page_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retire_routes_enforce_owner_and_preserve_profile(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let path = format!("/battlesnakes/{}/profile", fx.snake_id);
@@ -2890,7 +2890,7 @@ mod profile_page_tests {
         assert_eq!(flash, "Out of retirement and hungry 🐍");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retire_route_reports_tournament_block_and_withdrawal(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let owner = session_user_id(&fx.db, fx.owner_session).await;
@@ -2959,7 +2959,7 @@ mod profile_page_tests {
         assert_eq!(remaining, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_snake_web_join_and_registration_show_clear_flashes(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let owner = session_user_id(&fx.db, fx.owner_session).await;
@@ -3046,7 +3046,7 @@ mod profile_page_tests {
     /// Test Snake plays one game per active public leaderboard — enrolled or
     /// not — plus the private ones the snake is on, and names the leaderboards
     /// a real game would break on.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn test_snake_plays_every_active_leaderboard(db: PgPool) {
         use wiremock::matchers::{any, body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -3150,7 +3150,7 @@ mod profile_page_tests {
         format!(r#"action="/battlesnakes/{snake_id}/challenge""#)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_paginates_leaderboard_and_direct_games(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let (_, empty) = fx.get(None).await;
@@ -3270,7 +3270,7 @@ mod profile_page_tests {
     /// `?leaderboard=` on the profile's Game History (DEV-3074): the filter
     /// row, the filtered table and count, filter-preserving pager links, and
     /// the empty state for an unrelated leaderboard id.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_filters_by_leaderboard_and_keeps_pagination(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let (_entry_id, lb_id, lb_name) = fx.seed_league_games().await;
@@ -3346,7 +3346,7 @@ mod profile_page_tests {
     /// (Red-first: the test-only first commit failed on the status
     /// assertion, where `?leaderboard=none` 400s on `Option<Uuid>`
     /// deserialization.)
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_filters_non_ladder_games_and_keeps_pagination(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let (_entry_id, lb_id, _lb_name) = fx.seed_league_games().await;
@@ -3445,7 +3445,7 @@ mod profile_page_tests {
     /// DEV-3027: `?leaderboard=none` with only ladder games renders the
     /// non-ladder empty state, keeps the selected pill active, and never
     /// falls back to the zero-games profile.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_non_ladder_filter_empty_state(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         fx.seed_league_games().await;
@@ -3486,7 +3486,7 @@ mod profile_page_tests {
     /// DEV-3027: the `none` sentinel is not entry-gated — a snake with no
     /// leaderboard entries still gets the filtered listing, and no filter
     /// row renders (there is nothing to filter between).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_non_ladder_filter_without_entries(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         for _ in 0..3 {
@@ -3526,7 +3526,7 @@ mod profile_page_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn finished_unplaced_game_has_no_average_placement(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let game_id: Uuid = sqlx::query_scalar(
@@ -3555,7 +3555,7 @@ mod profile_page_tests {
         assert!(!html.contains("Avg. Placement</div><div class=\"value\">0.0</div>"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn owner_sees_management_actions_url_and_pause_notice(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         fx.deactivate().await;
@@ -3580,7 +3580,7 @@ mod profile_page_tests {
         assert!(!html.contains(&challenge_form(fx.snake_id)));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn visitors_can_challenge_but_never_see_owner_details(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         fx.deactivate().await;
@@ -3599,7 +3599,7 @@ mod profile_page_tests {
         assert!(!html.contains(&format!(r#"href="/battlesnakes/{}/edit""#, fx.snake_id)));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn anonymous_visitors_are_asked_to_sign_in_to_challenge(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
 
@@ -3612,7 +3612,7 @@ mod profile_page_tests {
         assert!(!html.contains("https://snake.example.com/api"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn private_snakes_offer_no_challenge(db: PgPool) {
         let fx = Fixture::new(db, "private").await;
 
@@ -3626,7 +3626,7 @@ mod profile_page_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn flash_message_renders_once(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         session::set_flash_message(
@@ -3643,7 +3643,7 @@ mod profile_page_tests {
         assert_eq!(html.matches("Battlesnake updated successfully!").count(), 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_games_feed_the_latency_chart(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let game_id: Uuid = sqlx::query_scalar(
@@ -3803,7 +3803,7 @@ mod profile_page_tests {
     /// first, Loss for second, Draw for a shared first — while solo,
     /// multiplayer, failed and live games keep their existing badges, and
     /// the ladder arm classifies duels by participant count too.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_history_marks_duels_as_win_loss_and_draw(db: PgPool) {
         let fx = Fixture::new(db, "public").await;
         let owner_id = session_user_id(&fx.db, fx.owner_session).await;
@@ -4010,7 +4010,7 @@ mod hosting_route_tests {
         created.client.id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn fork_hidden_with_zero_providers(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -4032,7 +4032,7 @@ mod hosting_route_tests {
         assert!(!body.contains("Host it yourself"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn fork_shown_with_one_provider(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         seed_hosting_provider(&pool).await;
@@ -4060,7 +4060,7 @@ mod hosting_route_tests {
         assert!(body.contains("Create Battlesnake"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn snake_lists_render_custom_avatar(pool: PgPool) {
         use crate::og::board::shape;
         use crate::routes::test_support::{
@@ -4129,7 +4129,7 @@ mod hosting_route_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn badge_on_profile_and_owner_list(pool: PgPool) {
         let client = seed_hosting_provider(&pool).await;
         let session = crate::routes::test_support::create_user_session(&pool, 9303, false).await;
@@ -4177,7 +4177,7 @@ mod hosting_route_tests {
         assert!(body.contains("Hosted on Softmax Host"), "{body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn web_update_clears_and_keeps_hosting_mark(pool: PgPool) {
         let client = seed_hosting_provider(&pool).await;
         let state = AppState::test_from_pool(pool.clone());
@@ -4252,7 +4252,7 @@ mod hosting_route_tests {
 
     /// The snake form no longer carries the tournament-import opt-out
     /// checkbox.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn snake_form_has_no_tournament_import_checkbox(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -4306,7 +4306,7 @@ mod creation_event_tests {
     /// `battlesnake_created` event carrying the snake, its owner, and
     /// `source = "web"`. Asserted through the shared global capture (events
     /// dispatch to the global subscriber; no scoped `with_subscriber`).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn web_create_emits_battlesnake_created_event(db: PgPool) {
         let capture = crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(db.clone());

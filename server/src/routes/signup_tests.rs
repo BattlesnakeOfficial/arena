@@ -89,7 +89,7 @@ async fn signup(
     (user_id, new_session, credential_id)
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_out_verification_link_returns_after_passkey_login(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -160,7 +160,7 @@ async fn signed_out_verification_link_returns_after_passkey_login(pool: PgPool) 
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn verification_link_rejects_a_different_signed_in_account(pool: PgPool) -> cja::Result<()> {
     let fx = Fx::new(pool);
     let mut authenticator_a = authenticator();
@@ -272,7 +272,7 @@ async fn post_api_bearer(
     (status, body)
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_page_renders_form_and_links_login(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -303,7 +303,7 @@ async fn signup_page_renders_form_and_links_login(pool: PgPool) {
     assert_eq!(response.headers()[header::LOCATION], "/");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let fx = Fx::new(pool);
@@ -417,7 +417,7 @@ async fn full_signup_with_a_software_authenticator(pool: PgPool) {
     assert_eq!(challenges, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_start_rejects_taken_reserved_and_invalid_names(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -478,7 +478,7 @@ async fn signup_start_rejects_taken_reserved_and_invalid_names(pool: PgPool) {
     assert!(fx.session_exists(session_id).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_start_is_rate_limited_per_ip_and_per_email(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -557,7 +557,7 @@ async fn signup_start_is_rate_limited_per_ip_and_per_email(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_finish_requires_a_live_challenge_and_matching_fields(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -640,7 +640,7 @@ async fn signup_finish_requires_a_live_challenge_and_matching_fields(pool: PgPoo
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_finish_username_race_flashes_taken(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -702,7 +702,7 @@ async fn signup_finish_username_race_flashes_taken(pool: PgPool) {
 /// or re-restored authenticator re-issuing the same credential) is
 /// refused with the sign-in hint, and the whole signup aborts — no
 /// second user row, no second credential, no email request.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_finish_duplicate_passkey_flashes_already_registered(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -957,7 +957,7 @@ async fn assert_game_and_tournament_creation(
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -1337,7 +1337,7 @@ async fn unverified_native_user_cannot_create_snakes_or_join_ladders(pool: PgPoo
         .await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_user_is_not_gated(pool: PgPool) {
     let fx = Fx::new(pool);
     // A GitHub-linked user with NO notification email: never gated.
@@ -1408,7 +1408,7 @@ async fn github_user_is_not_gated(pool: PgPool) {
 }
 
 /// A signed-in visitor is bounced from both the page and the JSON start.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signed_in_visitor_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_user_session(fx.db(), 2_852_103, false).await;
@@ -1463,7 +1463,7 @@ async fn assert_global_refusal(response: axum::response::Response) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_start_global_cap_ignores_xff_and_email(pool: PgPool) {
     let fx = Fx::with_state(global_cap_state(pool, 5));
     let session_id = fx.anonymous_session().await;
@@ -1486,7 +1486,7 @@ async fn signup_start_global_cap_ignores_xff_and_email(pool: PgPool) {
         .await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_global_cap_counts_rejected_attempts(pool: PgPool) {
     let fx = Fx::with_state(global_cap_state(pool, 5));
     let session_id = fx.anonymous_session().await;
@@ -1519,7 +1519,7 @@ async fn wait_for_webhooks(mock: &wiremock::MockServer, expected: usize) -> Vec<
     .expect("spawned Discord send completed")
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_global_cap_alerts_once_per_window_without_pii(pool: PgPool) {
     let mock = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -1562,7 +1562,7 @@ async fn signup_global_cap_alerts_once_per_window_without_pii(pool: PgPool) {
     assert_eq!(wait_for_webhooks(&mock, 2).await.len(), 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_global_cap_response_unchanged_when_webhook_fails(pool: PgPool) {
     let mock = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -1585,7 +1585,7 @@ async fn signup_global_cap_response_unchanged_when_webhook_fails(pool: PgPool) {
     assert_eq!(wait_for_webhooks(&mock, 1).await.len(), 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_losing_rotation_rolls_back_every_write(pool: PgPool) -> cja::Result<()> {
     use super::passkey_auth_tests::{assert_lost, race};
     let fx = Fx::new(pool);
@@ -1654,7 +1654,7 @@ async fn signup_losing_rotation_rolls_back_every_write(pool: PgPool) -> cja::Res
     Ok(())
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn signup_expiry_and_confirmation_failure_leave_no_account(pool: PgPool) -> cja::Result<()> {
     use super::passkey_auth_tests::{assert_lost, expire_during_rotation};
     let fx = Fx::new(pool);

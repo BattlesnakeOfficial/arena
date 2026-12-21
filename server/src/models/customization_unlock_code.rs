@@ -319,7 +319,7 @@ mod tests {
         .await?)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn creation_validation_and_secret_storage(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164501).await?;
         for bad in [
@@ -342,7 +342,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn creates_hash_only_and_redeems_case_insensitively(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164502).await?;
         let player = user(&pool, 164503).await?;
@@ -388,7 +388,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failures_count_once_and_never_spend_slot(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164504).await?;
         let a = user(&pool, 164505).await?;
@@ -443,7 +443,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rate_limit_slides_and_success_does_not_count(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164530).await?;
         let player = user(&pool, 164531).await?;
@@ -465,7 +465,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unreleased_code_items_are_not_redeemable_until_release(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -557,7 +557,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn last_slot_race_serializes_on_code_row(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164540).await?;
         let a = user(&pool, 164541).await?;
@@ -601,7 +601,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn double_submit_serializes_on_user_row(pool: PgPool) -> cja::Result<()> {
         let admin = user(&pool, 164550).await?;
         let player = user(&pool, 164551).await?;
