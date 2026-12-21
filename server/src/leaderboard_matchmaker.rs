@@ -1180,7 +1180,7 @@ mod tests {
 
     const SETTLED: Duration = Duration::from_secs(120);
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn scheduled_round_allows_waiting_entry_update(pool: sqlx::PgPool) -> cja::Result<()> {
         let (app, id) = setup(&pool, 4).await?;
         let barrier = LinkBarrier::default();
@@ -1212,7 +1212,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn suppressed_link_rolls_back_entire_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (app, id) = setup(&pool, 8).await?;
         sqlx::raw_sql("CREATE FUNCTION suppress_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
@@ -1232,7 +1232,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn soft_delete_skips_only_affected_group(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, _) = seeded_mode(&pool, "Standard 11x11", 8).await?;
         let app = AppState::test_from_pool(pool.clone());
@@ -1323,7 +1323,7 @@ mod tests {
 
     /// On main Linked fires after group one, leaving 55 groups of rechecks and
     /// writes behind the barrier. Batched linking fires once after all writes.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn large_round_releases_shared_snakes_promptly(pool: sqlx::PgPool) -> cja::Result<()> {
         const GREEN_BOUND: Duration = Duration::from_millis(880); // 0.4 × 55 × 40 ms
         let (duels, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
@@ -1499,7 +1499,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn benchmark_duels_60_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
         let app = scoring_state(&pool);
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
@@ -1509,7 +1509,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn benchmark_duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
         let app = scoring_state(&pool);
         let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
@@ -3642,7 +3642,7 @@ mod tests {
         ))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_selected_game_rejects_swapped_snakes(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
         // Both sets of IDs remain valid. Only the entry-to-snake pairs change.
@@ -3659,7 +3659,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_selected_game_rejects_another_ladders_entry(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {

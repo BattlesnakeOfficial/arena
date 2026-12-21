@@ -401,7 +401,7 @@ pub(crate) mod batch_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn initializes_full_slice(pool: PgPool) -> cja::Result<()> {
         let (_, ids) = fixture(&pool).await?;
         for algo in default_registry().algorithms() {

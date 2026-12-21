@@ -1927,7 +1927,7 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
         use crate::scoring::{batch_tests, default_registry};
         let (lb, ids) = batch_tests::fixture(&pool).await?;
