@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::{
     jobs::GameRunnerJob,
     models::{
-        game::{self, CreateGame, GameBoardSize, GameType},
+        game::{self, GameBoardSize, GameType},
         leaderboard::{self, Leaderboard, MIN_MATCH_SIZE, MatchmakingEntry},
         leaderboard_season,
     },
@@ -384,7 +384,7 @@ async fn run_with<F: std::future::Future<Output = cja::Result<()>>>(
             tx.commit().await?;
             tracing::info!(leaderboard_id=%id,generation,reason,"Leaderboard round skipped");
         }
-        Ok(Outcome::Completed(games)) => {
+        Ok(Outcome::Completed(completed)) => {
             let update = sqlx::query(
                 "UPDATE leaderboards SET matchmaker_last_round_at=$1 WHERE leaderboard_id=$2",
             )
@@ -393,8 +393,10 @@ async fn run_with<F: std::future::Future<Output = cja::Result<()>>>(
             .execute(&mut *tx)
             .await?;
             ensure!(update.rows_affected() == 1, "Lost leaderboard");
+            let lock_phase = completed.lock_started.elapsed();
             tx.commit().await?;
-            tracing::info!(leaderboard_id=%id,generation,round_started_at=%start.to_rfc3339_opts(chrono::SecondsFormat::Micros,true),active_count=active.len(),game_count=games.len(),"Leaderboard round committed");
+            let games = completed.games;
+            tracing::info!(leaderboard_id=%id,generation,lock_phase_ms=lock_phase.as_millis() as u64,round_started_at=%start.to_rfc3339_opts(chrono::SecondsFormat::Micros,true),active_count=active.len(),game_count=games.len(),"Leaderboard round committed");
             for game_id in games {
                 tracing::info!(leaderboard_id=%id,%game_id,"Created leaderboard match game");
             }
@@ -430,9 +432,14 @@ async fn run_matchmaker_for_leaderboard(app_state: &AppState, lb: &Leaderboard) 
     run_leaderboard_round(app_state, lb, |round| async { Ok(round) }).await
 }
 
+struct CompletedRound {
+    games: Vec<Uuid>,
+    lock_started: std::time::Instant,
+}
+
 enum Outcome {
     Skipped(&'static str),
-    Completed(Vec<Uuid>),
+    Completed(CompletedRound),
 }
 
 #[cfg(test)]
@@ -575,33 +582,16 @@ where
     if round.is_empty() {
         return Ok(Outcome::Skipped("insufficient owners"));
     }
-    // Acquire the entire round in the same order as a single group. Missing
-    // participants are handled by the fresh per-group checks below.
-    let (mut snakes, mut entries): (Vec<_>, Vec<_>) = round
-        .iter()
-        .flatten()
-        .map(|p| (p.entry.battlesnake_id, p.entry.leaderboard_entry_id))
-        .unzip();
-    for ids in [&mut snakes, &mut entries] {
-        ids.sort_unstable();
-        ids.dedup();
-    }
-    sqlx::query("SELECT battlesnake_id FROM battlesnakes WHERE battlesnake_id=ANY($1) AND deleted_at IS NULL AND retired_at IS NULL ORDER BY battlesnake_id FOR SHARE").bind(snakes.as_slice()).execute(&mut *tx).await?;
-    leaderboard_season::lock_active_season(&mut *tx, leaderboard_id).await?;
-    sqlx::query("SELECT battlesnake_id FROM leaderboard_registrations WHERE leaderboard_id=$1 AND battlesnake_id=ANY($2) ORDER BY battlesnake_id FOR UPDATE").bind(leaderboard_id).bind(snakes).execute(&mut *tx).await?;
-    sqlx::query("SELECT leaderboard_entry_id FROM leaderboard_entries WHERE leaderboard_entry_id=ANY($1) ORDER BY leaderboard_entry_id FOR SHARE").bind(entries).execute(&mut *tx).await?;
-    let mut games = Vec::new();
-    for selected in round {
-        if let Some(id) = link_group(tx, leaderboard_id, &selected, &board_size, &game_type).await?
-        {
-            games.push(id);
-            hook(Point::Linked).await?;
-        }
-    }
+    let lock_started = std::time::Instant::now();
+    let games = link_round(tx, leaderboard_id, &round, &board_size, &game_type).await?;
     if games.is_empty() {
         return Ok(Outcome::Skipped("all selected groups became stale"));
     }
-    Ok(Outcome::Completed(games))
+    hook(Point::Linked).await?;
+    Ok(Outcome::Completed(CompletedRound {
+        games,
+        lock_started,
+    }))
 }
 
 #[cfg(test)]
@@ -613,21 +603,36 @@ async fn create_selected_game(
     game_type: &GameType,
 ) -> cja::Result<Option<Uuid>> {
     let mut tx = pool.begin().await?;
-    let game = link_group(&mut tx, leaderboard_id, selected, board_size, game_type).await?;
+    let games = link_round(
+        &mut tx,
+        leaderboard_id,
+        &[selected.to_vec()],
+        board_size,
+        game_type,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(game)
+    Ok(games.into_iter().next())
 }
 
-async fn link_group(
+async fn link_round(
     tx: &mut sqlx::PgConnection,
     leaderboard_id: Uuid,
-    selected: &[MatchmakingEntry],
+    round: &[Vec<MatchmakingEntry>],
     board_size: &GameBoardSize,
     game_type: &GameType,
-) -> cja::Result<Option<Uuid>> {
-    let mut snake_ids: Vec<Uuid> = selected.iter().map(|p| p.entry.battlesnake_id).collect();
-    snake_ids.sort_unstable();
-    snake_ids.dedup();
+) -> cja::Result<Vec<Uuid>> {
+    use std::collections::HashSet;
+    // Lock each row once in global order, even when fillers play several games.
+    let (mut snake_ids, mut entry_ids): (Vec<_>, Vec<_>) = round
+        .iter()
+        .flatten()
+        .map(|p| (p.entry.battlesnake_id, p.entry.leaderboard_entry_id))
+        .unzip();
+    for ids in [&mut snake_ids, &mut entry_ids] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     let locked = sqlx::query_scalar!(
             "SELECT battlesnake_id FROM battlesnakes WHERE battlesnake_id = ANY($1) AND deleted_at IS NULL AND retired_at IS NULL ORDER BY battlesnake_id FOR SHARE",
             &snake_ids
@@ -635,17 +640,13 @@ async fn link_group(
         .fetch_all(&mut *tx)
         .await
         .wrap_err("Failed to lock matchmaker snakes")?;
-    if locked.len() != snake_ids.len() {
-        return Ok(None);
-    }
+    let live: HashSet<_> = locked.into_iter().collect();
 
-    // The season must still be active, and stays so until commit (FOR SHARE
-    // blocks an admin ending it). Each re-check below is its own statement so
-    // that, after any lock wait, it reads a fresh READ COMMITTED snapshot:
-    // a row lock only re-evaluates the locked row, never joined tables.
+    // Separate statements give each check a fresh snapshot after lock waits.
+    // Recheck natural season expiry again during the final insert.
     let Some(season) = leaderboard_season::lock_active_season(&mut *tx, leaderboard_id).await?
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let registrations = sqlx::query!(
         "SELECT battlesnake_id, disabled_at FROM leaderboard_registrations WHERE leaderboard_id = $1 AND battlesnake_id = ANY($2) ORDER BY battlesnake_id FOR UPDATE",
@@ -655,58 +656,101 @@ async fn link_group(
     .fetch_all(&mut *tx)
     .await
     .wrap_err("Failed to lock matchmaker registrations")?;
-    if registrations.len() != snake_ids.len()
-        || registrations.iter().any(|r| r.disabled_at.is_some())
-    {
-        return Ok(None);
-    }
-    let entry_ids: Vec<Uuid> = selected
-        .iter()
-        .map(|p| p.entry.leaderboard_entry_id)
+    let active: HashSet<_> = registrations
+        .into_iter()
+        .filter(|r| r.disabled_at.is_none())
+        .map(|r| r.battlesnake_id)
         .collect();
     let entry_seasons = sqlx::query!(
-        "SELECT leaderboard_entry_id, season_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) ORDER BY leaderboard_entry_id FOR SHARE",
+        "SELECT leaderboard_entry_id, battlesnake_id, leaderboard_id, season_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) ORDER BY leaderboard_entry_id FOR SHARE",
         &entry_ids
     )
     .fetch_all(&mut *tx)
     .await
     .wrap_err("Failed to lock matchmaker entries")?;
-    if entry_seasons.len() != selected.len()
-        || entry_seasons
-            .iter()
-            .any(|e| e.season_id != Some(season.season_id))
-    {
-        return Ok(None);
+    let eligible: HashSet<_> = entry_seasons
+        .into_iter()
+        .filter(|e| e.leaderboard_id == leaderboard_id && e.season_id == Some(season.season_id))
+        .map(|e| (e.leaderboard_entry_id, e.battlesnake_id))
+        .collect();
+    let mut games = Vec::with_capacity(round.len());
+    let mut roster_games = Vec::new();
+    let mut roster_entries = Vec::new();
+    for group in round {
+        let mut seen = HashSet::new();
+        if !group.iter().all(|p| {
+            let snake = p.entry.battlesnake_id;
+            let entry = p.entry.leaderboard_entry_id;
+            live.contains(&snake)
+                && active.contains(&snake)
+                && eligible.contains(&(entry, snake))
+                && seen.insert(entry)
+        }) {
+            continue;
+        }
+        let game_id = Uuid::new_v4();
+        games.push(game_id);
+        for p in group {
+            roster_games.push(game_id);
+            roster_entries.push(p.entry.leaderboard_entry_id);
+        }
     }
-
-    let game = game::create_game(
-        &mut *tx,
-        CreateGame {
-            board_size: board_size.clone(),
-            game_type: game_type.clone(),
-        },
+    if games.is_empty() {
+        return Ok(games);
+    }
+    ensure!(
+        roster_games.len() == roster_entries.len(),
+        "Mismatched roster arrays"
+    );
+    let inserted = sqlx::query!(
+        "INSERT INTO games (game_id, board_size, game_type, status)
+         SELECT id, $2, $3, $4 FROM unnest($1::uuid[]) AS g(id)",
+        &games,
+        board_size.as_str(),
+        game_type.as_str(),
+        game::GameStatus::Waiting.as_str()
     )
+    .execute(&mut *tx)
     .await
-    .wrap_err("Failed to create game")?;
+    .wrap_err("Failed to create games")?;
+    ensure!(
+        inserted.rows_affected() == games.len() as u64,
+        "Incomplete round game insert"
+    );
 
-    // Add each selected entry by leaderboard_entry_id only — no redundant battlesnake_id copy.
-    // The effective battlesnake is resolved via JOIN in get_battlesnakes_by_game_id when needed.
-    for p in selected {
-        game::add_leaderboard_entry_to_game(&mut *tx, game.game_id, p.entry.leaderboard_entry_id)
-            .await
-            .wrap_err_with(|| {
-                format!(
-                    "Failed to add entry {} to game {}",
-                    p.entry.leaderboard_entry_id, game.game_id
-                )
-            })?;
-    }
+    let inserted = sqlx::query!(
+        "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id)
+         SELECT gid, eid FROM unnest($1::uuid[], $2::uuid[]) AS p(gid, eid)",
+        &roster_games,
+        &roster_entries
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to insert game rosters")?;
+    ensure!(
+        inserted.rows_affected() == roster_entries.len() as u64,
+        "Incomplete round roster insert"
+    );
 
-    leaderboard::create_leaderboard_game(&mut *tx, leaderboard_id, game.game_id)
-        .await
-        .wrap_err("Failed to create leaderboard game record")?;
-
-    Ok(Some(game.game_id))
+    let inserted = sqlx::query!(
+        "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+         SELECT $1, g.id, s.season_id
+         FROM unnest($2::uuid[]) AS g(id)
+         JOIN leaderboard_seasons s ON s.season_id = $3 AND s.leaderboard_id = $1
+         WHERE s.starts_at <= clock_timestamp()
+           AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)",
+        leaderboard_id,
+        &games,
+        season.season_id
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to link leaderboard games")?;
+    ensure!(
+        inserted.rows_affected() == games.len() as u64,
+        "Incomplete round link insert"
+    );
+    Ok(games)
 }
 
 /// Discover and enqueue eligible waiting ladder games. The runner repeats the
@@ -1131,9 +1175,349 @@ mod tests {
     use crate::models::leaderboard::LeaderboardEntry;
     use proptest::prelude::*;
     use rand::SeedableRng;
+    use std::io::Write as _;
     use uuid::Uuid;
 
     const SETTLED: Duration = Duration::from_secs(120);
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn scheduled_round_allows_waiting_entry_update(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 4).await?;
+        let barrier = LinkBarrier::default();
+        let mut observer = pool.acquire().await?;
+        let hook = |p| barrier.hook(p);
+        let update = async {
+            barrier.reached.notified().await;
+            tokio::join!(
+                sqlx::query("UPDATE leaderboard_entries SET mu=mu WHERE leaderboard_id=$1")
+                    .bind(id)
+                    .execute(&pool),
+                barrier.observe(
+                    &mut observer,
+                    "%UPDATE leaderboard_entries%",
+                    1,
+                    Duration::from_secs(1)
+                )
+            )
+        };
+        let (round, (write, waiters)) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(run_with(&app, 0, &hook), update)
+        })
+        .await?;
+        round?;
+        assert_eq!(waiters?, 1);
+        assert_eq!(write?.rows_affected(), 4);
+        assert!(stamp(&pool, id).await?.is_some());
+        assert_eq!(totals(&pool).await?, (1, 4, 1));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn suppressed_link_rolls_back_entire_round(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 8).await?;
+        sqlx::raw_sql("CREATE FUNCTION suppress_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+            CREATE TRIGGER suppress_link BEFORE INSERT ON leaderboard_games FOR EACH ROW EXECUTE FUNCTION suppress_link()").execute(&pool).await?;
+        let lb = leaderboard::get_leaderboard_by_id(&pool, id)
+            .await?
+            .unwrap();
+        let error = run_matchmaker_for_leaderboard(&app, &lb).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Incomplete round link insert"),
+            "{error:?}"
+        );
+        run_with(&app, 0, &noop).await?;
+        assert_eq!(snapshot(&app).await?.generation, 1);
+        assert!(stamp(&pool, id).await?.is_none());
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn soft_delete_skips_only_affected_group(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (lb, _) = seeded_mode(&pool, "Standard 11x11", 8).await?;
+        let app = AppState::test_from_pool(pool.clone());
+        let mut expected = Vec::<Uuid>::new();
+        run_leaderboard_round(&app, &lb, |groups| {
+            assert_eq!(groups.len(), 2);
+            expected.extend(groups[1].iter().map(|p| p.entry.leaderboard_entry_id));
+            let db = &pool;
+            async move {
+                let snake = groups[0][0].entry.battlesnake_id;
+                sqlx::query("UPDATE battlesnakes SET deleted_at=now() WHERE battlesnake_id=$1")
+                    .bind(snake)
+                    .execute(db)
+                    .await?;
+                Ok(groups)
+            }
+        })
+        .await?;
+        expected.sort_unstable();
+        let actual: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT leaderboard_entry_id FROM game_battlesnakes ORDER BY leaderboard_entry_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(actual, expected);
+        assert_eq!(totals(&pool).await?, (1, 4, 1));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct LinkBarrier {
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        entered: std::sync::atomic::AtomicBool,
+    }
+
+    impl LinkBarrier {
+        async fn hook(&self, point: Point) -> cja::Result<()> {
+            if point == Point::Linked
+                && !self.entered.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            Ok(())
+        }
+
+        async fn observe(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            pattern: &str,
+            expected: i64,
+            hold: Duration,
+        ) -> cja::Result<i64> {
+            let result = wait_for_lock_waiters(conn, pattern, expected).await;
+            if result.is_ok() {
+                tokio::time::sleep(hold).await;
+            }
+            self.release.notify_one();
+            result
+        }
+    }
+
+    async fn wait_for_lock_waiters(
+        conn: &mut sqlx::PgConnection,
+        pattern: &str,
+        expected: i64,
+    ) -> cja::Result<i64> {
+        let start = std::time::Instant::now();
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(pattern)
+            .fetch_one(&mut *conn)
+            .await?;
+            if count == expected {
+                return Ok(count);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_millis(750),
+                "Expected {expected} lock waiters for {pattern}, observed {count}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// On main Linked fires after group one, leaving 55 groups of rechecks and
+    /// writes behind the barrier. Batched linking fires once after all writes.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn large_round_releases_shared_snakes_promptly(pool: sqlx::PgPool) -> cja::Result<()> {
+        const GREEN_BOUND: Duration = Duration::from_millis(880); // 0.4 × 55 × 40 ms
+        let (duels, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        let (standard, _) = seeded_mode(&pool, "Standard 11x11", 0).await?;
+        let app = AppState::test_from_pool(pool.clone());
+        let mut shared: Vec<_> =
+            leaderboard::get_active_entries_with_owners(&pool, duels.leaderboard_id)
+                .await?
+                .into_iter()
+                .take(4)
+                .map(|p| p.entry.battlesnake_id)
+                .collect();
+        // claim_game_start locks participants in ascending UUID order.
+        shared.sort_unstable();
+        for &id in &shared {
+            assert!(
+                leaderboard::get_or_create_entry(&pool, standard.leaderboard_id, id)
+                    .await?
+                    .is_some()
+            );
+        }
+        for (lb, n) in [(&duels, 112), (&standard, 4)] {
+            let season = leaderboard_season::get_active_season(&pool, lb.leaderboard_id)
+                .await?
+                .unwrap();
+            let entries =
+                leaderboard::get_active_entries_with_owners(&pool, lb.leaderboard_id).await?;
+            assert_eq!(entries.len(), n);
+            assert!(
+                entries
+                    .iter()
+                    .all(|p| p.entry.season_id == season.season_id)
+            );
+        }
+        run_matchmaker_for_leaderboard(&app, &standard).await?;
+        let game_id: Uuid = sqlx::query_scalar("SELECT game_id FROM games WHERE status='waiting'")
+            .fetch_one(&pool)
+            .await?;
+        dispatch_pending_ladder_games(&app).await?;
+        let seats: i64=sqlx::query_scalar("SELECT count(DISTINCT e.battlesnake_id) FROM game_battlesnakes g JOIN leaderboard_entries e USING(leaderboard_entry_id) WHERE g.game_id=$1 AND e.battlesnake_id=ANY($2)").bind(game_id).bind(&shared).fetch_one(&pool).await?;
+        assert_eq!(seats, 4);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM games WHERE status='running'")
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+        let mut observer = pool.acquire().await?;
+        drop((
+            pool.acquire().await?,
+            pool.acquire().await?,
+            pool.acquire().await?,
+        ));
+        sqlx::raw_sql("CREATE FUNCTION delay_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.04); RETURN NULL; END $$;
+        CREATE TRIGGER delay_games AFTER INSERT ON games FOR EACH STATEMENT EXECUTE FUNCTION delay_insert()").execute(&pool).await?;
+        let barrier = LinkBarrier::default();
+        let round = async {
+            let mut tx = pool.begin().await?;
+            round_core(&app, &duels, &mut tx, |r| async { Ok(r) }, &|p| {
+                barrier.hook(p)
+            })
+            .await?;
+            tx.commit().await?;
+            Ok::<_, color_eyre::Report>(())
+        };
+        let clients = async {
+            barrier.reached.notified().await;
+            let claim_waiting = tokio::sync::Notify::new();
+            let start = std::time::Instant::now();
+            tokio::join!(
+                async {
+                    let result = game::claim_game_start(&pool, game_id, 480).await;
+                    (result, start.elapsed())
+                },
+                async {
+                    // The claim holds the game FOR UPDATE. If the writer gets the
+                    // snake first its first_seen_game_id FK waits on that game,
+                    // creating a cycle that cannot occur on a real fresh start.
+                    claim_waiting.notified().await;
+                    let result = crate::models::battlesnake_version::record_battlesnake_version(
+                        &pool,
+                        shared[0],
+                        game_id,
+                        Some("round-lock-test"),
+                    )
+                    .await;
+                    (result, start.elapsed())
+                },
+                async {
+                    let pattern = "%FOR NO KEY UPDATE%";
+                    let first = wait_for_lock_waiters(&mut observer, pattern, 1).await;
+                    claim_waiting.notify_one();
+                    if let Err(error) = first {
+                        barrier.release.notify_one();
+                        return Err(error);
+                    }
+                    barrier
+                        .observe(&mut observer, pattern, 2, Duration::ZERO)
+                        .await
+                }
+            )
+        };
+        let (result, ((claim, ct), (version, vt), waiters)) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(round, clients)
+            })
+            .await?;
+        result?;
+        let waiters = waiters?;
+        assert!(
+            waiters == 2
+                && matches!(claim, Ok(game::StartClaim::Started { .. }))
+                && version.is_ok()
+                && ct < GREEN_BOUND
+                && vt < GREEN_BOUND,
+            "waiters={waiters} claim={claim:?} after {ct:?}, version={version:?} after {vt:?}"
+        );
+        let seen:Uuid=sqlx::query_scalar("SELECT first_seen_game_id FROM battlesnake_versions WHERE battlesnake_id=$1 AND version='round-lock-test'").bind(shared[0]).fetch_one(&pool).await?;
+        assert_eq!(seen, game_id);
+        assert_eq!(totals(&pool).await?, (57, 116, 57));
+        writeln!(
+            std::io::stderr().lock(),
+            "cross-ladder waiters={waiters} claim=Started after {ct:?}, version=persisted after {vt:?}"
+        )?;
+        Ok(())
+    }
+
+    async fn sample_round(
+        pool: &sqlx::PgPool,
+        lb: &Leaderboard,
+        app: &AppState,
+        n: usize,
+    ) -> cja::Result<()> {
+        let start = std::time::Instant::now();
+        let mut tx = pool.begin().await?;
+        let selected = std::cell::Cell::new(start);
+        let result = round_core(
+            app,
+            lb,
+            &mut tx,
+            |groups| {
+                assert_eq!(groups.len(), n);
+                selected.set(std::time::Instant::now());
+                async { Ok(groups) }
+            },
+            &noop,
+        )
+        .await?;
+        let Outcome::Completed(completed) = result else {
+            panic!("sample round skipped")
+        };
+        assert_eq!(completed.games.len(), n);
+        let stamp = std::time::Instant::now();
+        sqlx::query(
+            "UPDATE leaderboards SET matchmaker_last_round_at=now() WHERE leaderboard_id=$1",
+        )
+        .bind(lb.leaderboard_id)
+        .execute(&mut *tx)
+        .await?;
+        let commit = std::time::Instant::now();
+        tx.commit().await?;
+        let end = std::time::Instant::now();
+        // Keep the samples visible in CI even when libtest captures passing tests.
+        writeln!(
+            std::io::stderr().lock(),
+            "games={n} full={:?} selection={:?} lock_phase={:?} stamp={:?} commit={:?}",
+            end - start,
+            selected.get() - start,
+            commit - completed.lock_started,
+            commit - stamp,
+            end - commit
+        )?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn benchmark_duels_60_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = scoring_state(&pool);
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 60).await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn benchmark_duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = scoring_state(&pool);
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 56).await?;
+        }
+        Ok(())
+    }
 
     fn released() -> Rotation {
         let now = Time::from_timestamp(1_700_000_000, 0).unwrap();
@@ -3256,6 +3640,41 @@ mod tests {
         Err(cja::color_eyre::eyre::eyre!(
             "timed out waiting for a lock waiter"
         ))
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn create_selected_game_rejects_swapped_snakes(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        // Both sets of IDs remain valid. Only the entry-to-snake pairs change.
+        let (first, second) = selected.split_at_mut(1);
+        std::mem::swap(
+            &mut first[0].entry.battlesnake_id,
+            &mut second[0].entry.battlesnake_id,
+        );
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn create_selected_game_rejects_another_ladders_entry(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        let (other, _) = seeded_mode(&pool, "Duels 11x11", 0).await?;
+        let snake = selected[0].entry.battlesnake_id;
+        selected[0].entry = leaderboard::get_or_create_entry(&pool, other.leaderboard_id, snake)
+            .await?
+            .expect("same snake joins both ladders");
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
     }
 
     /// A season that ended (ends_at is exclusive) creates no game, while the
