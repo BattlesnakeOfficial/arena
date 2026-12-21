@@ -704,7 +704,7 @@ mod tests {
         fake.entries().iter().map(|e| e.label()).collect()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn run_test_sequence_never_overlaps_and_preserves_wire_order(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 40).await;
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(run_status(&db, run_id).await, "finished");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_times_out_a_stalled_call_and_the_next_starts_only_after_the_deadline(
         db: PgPool,
     ) {
@@ -797,7 +797,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_or_attach_freezes_eligible_ladders_or_fallback(db: PgPool) {
         disable_seeded_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -898,7 +898,7 @@ mod tests {
         assert_eq!(source, "custom");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_persists_each_unit_and_never_overlaps(db: PgPool) {
         let s = setup(db.clone(), 5).await;
         let ladders: i64 = sqlx::query_scalar(
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(view.games[0].calls[0].name, "POST /start");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_is_idempotent_and_terminal_replay_is_silent(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(count_calls(&db, run_id).await, 13);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_resumes_at_first_incomplete_unit(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -993,7 +993,7 @@ mod tests {
         assert_eq!(run_status(&db, run_id).await, "finished");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_checkpoints_and_leaves_a_live_job(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1048,7 +1048,7 @@ mod tests {
         assert_eq!(run_status(&db, run_id).await, "finished");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_on_missing_run_is_a_noop(db: PgPool) {
         let s = setup(db.clone(), 0).await;
         execute_run(&s.state, Uuid::new_v4(), BIG_BUDGET)
@@ -1062,7 +1062,7 @@ mod tests {
         assert!(s.fake.entries().is_empty());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_marks_changed_target_error_without_traffic(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(count_calls(&db, run_id).await, 0);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn execute_run_persists_progressively(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(count_calls(&db, run_id).await, 13);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_or_attach_attaches_while_job_in_flight(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(job_count(&db).await, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_or_attach_replaces_finished_runs(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1192,7 +1192,7 @@ mod tests {
         assert_eq!(rows, vec![second]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_or_attach_rejects_a_non_owner(db: PgPool) {
         let s = setup(db.clone(), 0).await;
         let stranger = seed_user(&db, 71009).await;
@@ -1205,7 +1205,7 @@ mod tests {
         assert_eq!(job_count(&db).await, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_or_attach_serializes_concurrent_posts_and_attaches(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(job_count(&db).await, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn soft_delete_removes_the_run(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1298,7 +1298,7 @@ mod tests {
         assert!(s.fake.entries().is_empty());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn nul_bytes_from_a_hostile_snake_are_escaped(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;
@@ -1336,7 +1336,7 @@ mod tests {
         assert!(excerpt.contains("\\u{0000}"), "{excerpt}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_move_still_completes_the_game_and_next_game_plays(db: PgPool) {
         three_ladders(&db).await;
         let s = setup(db.clone(), 0).await;

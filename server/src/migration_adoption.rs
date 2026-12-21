@@ -16,6 +16,7 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
+const POST: [i64; 1] = [20_261_220_190_000];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
 
@@ -99,6 +100,13 @@ fn expected(prefix: usize) -> Vec<Identity> {
         assert_eq!(&identity(row.0), row);
     }
     rows.extend(BRIDGE[..prefix].iter().copied().map(identity));
+    rows.sort_by_key(|r| r.0);
+    rows
+}
+
+fn expected_final() -> Vec<Identity> {
+    let mut rows = expected(3);
+    rows.extend(POST.into_iter().map(identity));
     rows.sort_by_key(|r| r.0);
     rows
 }
@@ -199,7 +207,7 @@ async fn timestamps(pool: &PgPool) {
 }
 
 async fn complete(pool: &PgPool) {
-    assert_eq!(ledger(pool).await, expected(3));
+    assert_eq!(ledger(pool).await, expected_final());
     cja::db::check_schema(pool).await.unwrap();
     trigger_set(pool, &[PRIMARY]).await;
     if let Ok(url) = std::env::var("ARENA_REFERENCE_DATABASE_URL") {
@@ -242,7 +250,7 @@ async fn fresh_boot_matches_expected_ledger_and_schema(pool: PgPool) {
         .map(|(v, _)| identity(*v))
         .collect::<Vec<_>>();
     disk.sort_by_key(|r| r.0);
-    assert_eq!(disk, expected(3));
+    assert_eq!(disk, expected_final());
     for (set, app_only) in [
         (&sqlx::migrate!("../migrations"), true),
         (&*arena::MIGRATOR, false),
@@ -458,6 +466,30 @@ async fn effects(pool: &PgPool, prefix: usize) {
             events
                 .iter()
                 .map(|e| ((*e).to_owned(), sql.trim().to_owned())),
+        );
+    }
+    // Upgrades also apply Test Snake. A full bridge prefix denotes a no-op replay.
+    if prefix < BRIDGE.len() {
+        let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
+        let events = [
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.snake_test_runs",
+            "ddl_command_end CREATE INDEX public.snake_test_runs_pkey",
+            "ddl_command_end CREATE INDEX public.snake_test_runs_battlesnake_id_key",
+            "ddl_command_end ALTER TABLE public.snake_test_runs",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.snake_test_run_games",
+            "ddl_command_end CREATE INDEX public.snake_test_run_games_pkey",
+            "ddl_command_end ALTER TABLE public.snake_test_run_games",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.snake_test_run_calls",
+            "ddl_command_end CREATE INDEX public.snake_test_run_calls_pkey",
+            "ddl_command_end ALTER TABLE public.snake_test_run_calls",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
         );
     }
     assert_eq!(actual, wanted);

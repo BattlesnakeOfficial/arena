@@ -4690,7 +4690,7 @@ mod test_run_route_tests {
         assert!(body.contains(&format!("href=\"/battlesnakes/{snake_id}/profile\"")));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_starts_a_run_and_redirects(db: PgPool) {
         let f = Fixture::new(db.clone()).await;
         let reply = f.post_test(Some(f.owner_session)).await;
@@ -4724,7 +4724,7 @@ mod test_run_route_tests {
         assert!(f.fake.entries().is_empty(), "the POST itself calls nothing");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn double_post_attaches_to_the_single_run(db: PgPool) {
         let f = Fixture::new(db.clone()).await;
         let first = f.post_test(Some(f.owner_session)).await;
@@ -4742,7 +4742,7 @@ mod test_run_route_tests {
         assert_eq!(job_count(&db).await, 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn non_owner_and_logged_out_are_rejected_on_both_endpoints(db: PgPool) {
         let f = Fixture::new(db.clone()).await;
         let run_id = f.start().await;
@@ -4776,7 +4776,7 @@ mod test_run_route_tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn run_page_renders_progressive_and_final_states(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4802,7 +4802,7 @@ mod test_run_route_tests {
         assert_shared_controls(&done, f.snake_id);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn run_page_renders_partial_progress_when_a_game_is_gated(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4838,7 +4838,7 @@ mod test_run_route_tests {
         assert!(!done.contains(REFRESH_MARKER));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn run_page_scopes_run_ids_to_the_snake(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4881,7 +4881,7 @@ mod test_run_route_tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn error_state_renders_banner_without_refresh(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4903,7 +4903,7 @@ mod test_run_route_tests {
         assert_shared_controls(&body, f.snake_id);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failure_banner_and_per_game_table(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4951,7 +4951,7 @@ mod test_run_route_tests {
         assert!(!body.contains("checks passed"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn proxy_fault_precedence(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -4982,7 +4982,7 @@ mod test_run_route_tests {
         assert!(!body.contains("checks passed"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn orphaned_page_recovers_by_post(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -5011,7 +5011,7 @@ mod test_run_route_tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn incomplete_finished_run_never_reports_success(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
@@ -5031,7 +5031,7 @@ mod test_run_route_tests {
         assert_shared_controls(&body, f.snake_id);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_target_notice_after_edit(db: PgPool) {
         three_ladders(&db).await;
         let f = Fixture::new(db.clone()).await;
