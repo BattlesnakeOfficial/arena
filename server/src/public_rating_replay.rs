@@ -704,7 +704,7 @@ pub(crate) mod tests {
             .filter(|m| !m.migration_type.is_down_migration())
             .map(|m| m.version)
             .collect();
-        assert!(PUBLIC_AUDIT_MIGRATION > MAIN_NEWEST);
+        const { assert!(PUBLIC_AUDIT_MIGRATION > MAIN_NEWEST) };
         assert!(ups.contains(&PUBLIC_AUDIT_MIGRATION));
         assert_eq!(
             ups.iter()
@@ -863,35 +863,52 @@ pub(crate) mod tests {
         }
         replay(&pool).await?;
         verify(&mut *pool.acquire().await?).await?;
-        let tampers = [
-            (2_i64, "public_score_after = public_score_after + 0.5"),
-            (2, "public_mu_before = public_mu_before + 0.5"),
-            (2, "public_sigma_before = 'NaN'"),
-            (1, "public_mu_after = 'Infinity'"),
-            (1, "public_sigma_after = NULL"),
-            (
+        // Each case violates exactly one new pair check; every statement
+        // targets one of `a`'s rows by public_sequence.
+        let tampers: [&[(i64, &str)]; 8] = [
+            &[(2, "public_score_after = public_score_after + 0.5")],
+            &[(2, "public_mu_before = public_mu_before + 0.5")],
+            &[(2, "public_sigma_before = 'NaN'")],
+            &[(1, "public_mu_after = 'Infinity'")],
+            &[(1, "public_sigma_after = NULL")],
+            &[(
                 3,
                 "public_mu_after = public_mu_after + 3, public_sigma_after = public_sigma_after + 1",
-            ),
+            )],
+            // Initial prior only: sequence one has no predecessor to compare.
+            &[(1, "public_mu_before = public_mu_before + 0.5")],
+            // Positive sigma only: finite zero keeps continuity and score.
+            &[
+                (
+                    1,
+                    "public_sigma_after = 0, public_score_after = public_mu_after",
+                ),
+                (2, "public_sigma_before = 0"),
+            ],
         ];
-        for (sequence, set) in tampers {
+        for statements in tampers {
             let mut tx = pool.begin().await?;
-            let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE leaderboard_game_results SET {set}
-                 WHERE leaderboard_entry_id = $1 AND public_sequence = $2"
-            )))
-            .bind(a)
-            .bind(sequence)
-            .execute(&mut *tx)
-            .await?;
-            assert_eq!(changed.rows_affected(), 1, "{set}");
+            for &(sequence, set) in statements {
+                let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE leaderboard_game_results SET {set}
+                     WHERE leaderboard_entry_id = $1 AND public_sequence = $2"
+                )))
+                .bind(a)
+                .bind(sequence)
+                .execute(&mut *tx)
+                .await?;
+                assert_eq!(changed.rows_affected(), 1, "{set}");
+            }
             let err = verify(&mut tx).await.unwrap_err();
             let message = format!("{err:#}");
             assert!(
                 message.contains("public audit verification failed"),
-                "{set}: {message}"
+                "{statements:?}: {message}"
             );
-            assert!(message.contains(&a.to_string()), "{set}: {message}");
+            assert!(
+                message.contains(&a.to_string()),
+                "{statements:?}: {message}"
+            );
             tx.rollback().await?;
             verify(&mut *pool.acquire().await?).await?;
         }
