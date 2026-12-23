@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use uuid::Uuid;
 
-use crate::scoring::weng_lin::{pre_game_sigma, rating_config};
+use arena::rating_math::inflate;
+
+use crate::scoring::weng_lin::rating_config;
 
 /// Canonical display order for the public ladders (prototype `LADDER_ORDER`).
 /// Display ordering only — the Duels ladder is identified by
@@ -140,7 +142,9 @@ pub struct FinalFrame {
     pub fault_turns: BTreeSet<i32>,
 }
 
-/// One participant in one window game.
+/// One participant in one window game. The μ/σ pairs are the public track's
+/// (`public_mu_before` … `public_sigma_after`), and `public_tau` is the τ the
+/// rating update applied to this seat.
 #[derive(Debug, Clone)]
 pub struct WindowSnake {
     pub entry_id: Uuid,
@@ -149,9 +153,11 @@ pub struct WindowSnake {
     pub house: bool,
     pub placement: i32,
     pub mu_before: f64,
+    /// Stored (uninflated) public σ before the game.
     pub sigma_before: f64,
     pub mu_after: f64,
     pub sigma_after: f64,
+    pub public_tau: f64,
     pub frame: Option<FinalFrame>,
 }
 
@@ -177,6 +183,7 @@ pub struct WindowGame {
     pub game_id: Uuid,
     /// Index into [`WindowData::ladders`].
     pub ladder_index: usize,
+    pub season_id: Uuid,
     pub created_at: DateTime<Utc>,
     pub snakes: Vec<WindowSnake>,
     pub final_turn: Option<i32>,
@@ -196,14 +203,15 @@ impl WindowGame {
     /// Pre-game P(first place) per snake: Plackett-Luce over `mu_before`
     /// with `c = sqrt(Σ(σ² + β²)) / k`, softmax max-shifted. Aligned with
     /// `self.snakes`. σ is the effective pre-game uncertainty the rating
-    /// update feeds the model ([`pre_game_sigma`]: stored `sigma_before`
-    /// inflated by the dynamics factor τ), and β is the rating config's.
+    /// update fed the model: stored `sigma_before` inflated once by that
+    /// seat's own recorded `public_tau` (√(σ² + τ²)), so seats with
+    /// different τ in one game each use their own. β is the rating config's.
     pub fn win_probs(&self, k: f64) -> Vec<f64> {
         let beta = rating_config().beta;
         let c = (self
             .snakes
             .iter()
-            .map(|s| pre_game_sigma(s.sigma_before).powi(2) + beta.powi(2))
+            .map(|s| inflate(s.sigma_before, s.public_tau).powi(2) + beta.powi(2))
             .sum::<f64>())
         .sqrt()
             / k;
@@ -230,10 +238,34 @@ impl WindowGame {
 #[derive(Debug, Clone)]
 pub struct EntryInfo {
     pub leaderboard_id: Uuid,
+    pub season_id: Uuid,
     pub snake_name: String,
     pub owner_login: Option<String>,
     pub disabled_at: Option<DateTime<Utc>>,
     pub house: bool,
+}
+
+/// One entry's public rating state right after one rated game, on the
+/// ladder walk's rating clock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    pub entry_id: Uuid,
+    /// The `games.game_id` of the rated game (what sections link to).
+    pub game_id: Uuid,
+    /// Monotonic per-(board, season) rating time: the running maximum, in
+    /// replay order, of each game's earliest result time.
+    pub clock: DateTime<Utc>,
+    /// The entry's result count within its season, this game included.
+    pub ordinal: i64,
+    pub mu_after: f64,
+    pub sigma_after: f64,
+}
+
+/// A season's bounds (`ends_at` `None` = open-ended).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeasonBounds {
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: Option<DateTime<Utc>>,
 }
 
 /// Everything the detectors need for one window.
@@ -241,12 +273,18 @@ pub struct EntryInfo {
 pub struct WindowData {
     /// Ordered: `LADDER_ORDER` position first, then name.
     pub ladders: Vec<Ladder>,
-    /// Sorted by `(created_at, game_id)`.
+    /// Sorted by `(created_at, game_id)`. Game stories use creation-time
+    /// membership; the ladder walk uses `transitions` instead.
     pub games: Vec<WindowGame>,
     /// Key: leaderboard_entry_id.
     pub entries: BTreeMap<Uuid, EntryInfo>,
-    /// entry -> (mu_after, sigma_after) of its last result before the window.
-    pub start_ratings: BTreeMap<Uuid, (f64, f64)>,
+    /// entry -> its last transition with `clock < w0` (the walk's seed).
+    pub start_ratings: BTreeMap<Uuid, Transition>,
+    /// Every transition with `w0 <= clock < w1` on public boards, in replay
+    /// order within each (board, season).
+    pub transitions: Vec<Transition>,
+    /// Key: season_id.
+    pub seasons: BTreeMap<Uuid, SeasonBounds>,
 }
 
 impl WindowData {

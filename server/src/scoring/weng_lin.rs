@@ -1,5 +1,5 @@
 pub use arena::rating_math::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, rate_game, rating_config};
-use arena::rating_math::{inflate, tau_for};
+use arena::rating_math::tau_for;
 use async_trait::async_trait;
 use color_eyre::eyre::Context as _;
 use sqlx::PgPool;
@@ -13,14 +13,6 @@ use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 /// `ScoringAlgorithm::key` of [`WengLinScoring`]: the `scores` map key whose
 /// value is the public score.
 pub const WENG_LIN_KEY: &str = "weng_lin";
-
-/// The uncertainty a rating update actually feeds the model for a snake whose
-/// stored (pre-game) σ is `sigma`: σ inflated by [`DYNAMICS_FACTOR`]. Stored
-/// `sigma_before` values are the un-inflated σ, so anything that models a
-/// pre-game prediction must go through this.
-pub fn pre_game_sigma(sigma: f64) -> f64 {
-    inflate(sigma, DYNAMICS_FACTOR)
-}
 
 /// Computed rating update for a single snake in a game.
 /// Separated from DB logic for testability.
@@ -344,6 +336,7 @@ pub fn public_entry_score(leaderboard_entry_id: Uuid, score: f64, mu: f64, sigma
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arena::rating_math::inflate;
     use crate::scoring::ScoringAlgorithm;
     use skillratings::{
         MultiTeamOutcome,
@@ -946,7 +939,10 @@ mod tests {
                     (team[0].rating, team[0].uncertainty)
                 );
                 assert_eq!(u.old_sigma, 2.);
-                assert_eq!(pre_game_sigma(u.old_sigma), (4. + 0.05_f64.powi(2)).sqrt());
+                assert_eq!(
+                    inflate(u.old_sigma, arena::rating_math::DYNAMICS_FACTOR),
+                    (4. + 0.05_f64.powi(2)).sqrt()
+                );
             }
         }
     }

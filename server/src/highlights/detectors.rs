@@ -11,11 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::scoring::weng_lin::{DYNAMICS_FACTOR, rating_config};
+use arena::rating_math::{PEAK_TAU, PUBLIC_DYNAMICS_FACTOR};
+
+use crate::models::leaderboard::MIN_GAMES_FOR_RANKING;
+use crate::scoring::weng_lin::rating_config;
 
 use super::types::{
     ComputedDigest, DiscordPicks, Ladder, Pick, SECTION_DISPLAY_ORDER, Section, SectionItem,
-    SectionKind, SectionScope, ThroneChange, WindowData, WindowGame, WindowSnake,
+    SectionKind, SectionScope, ThroneChange, Transition, WindowData, WindowGame, WindowSnake,
 };
 
 // ---------------------------------------------------------------- fit_k
@@ -302,11 +305,20 @@ pub struct ThroneOutcome {
     pub house: BTreeMap<Uuid, bool>,
 }
 
-/// Per-ladder replay: display-score (#1) reigns and rank maps at window
-/// start and end. Port of `replay`. Scores are `mu - 3*sigma`; the map's
-/// insertion order (start_ratings uuid order, then game order) provides
-/// deterministic first-seen tie-breaks, matching the prototype's
-/// entry_id-sorted CSV seeding.
+/// Per-ladder walk of public-score (#1) reigns and rank maps at window start
+/// and end. Port of `replay`, over the transition stream rather than the
+/// window's games: transitions apply in replay order on each (board,
+/// season)'s monotonic rating clock, so overlapping games that finish out of
+/// start order never replay a rating change backwards, and a game that
+/// starts before `w0` but applies inside the window still counts.
+///
+/// Each season is its own competition: its entries are seeded from their
+/// last pre-window transition, its reigns close at `min(w1, ends_at)`, and
+/// the next season starts empty. Per-board `held` sums elapsed reign time
+/// across the window's seasons; ranks are never compared across seasons.
+/// The #1 needs `MIN_GAMES_FOR_RANKING` results in the season (seed prefix
+/// included); scores are `mu - 3*sigma` on the public track and ties go to
+/// the ascending entry UUID, as on the ladder itself.
 pub fn replay_ladder(
     data: &WindowData,
     ladder_index: usize,
@@ -314,23 +326,12 @@ pub fn replay_ladder(
     w1: DateTime<Utc>,
 ) -> ThroneOutcome {
     let ladder = &data.ladders[ladder_index];
-    let games = data.games_on_ladder(ladder_index);
-
-    let mut order: Vec<Uuid> = Vec::new();
-    let mut score: BTreeMap<Uuid, f64> = BTreeMap::new();
-    let mut names: BTreeMap<Uuid, String> = BTreeMap::new();
-    let mut house: BTreeMap<Uuid, bool> = BTreeMap::new();
-    for (entry, (mu, sigma)) in &data.start_ratings {
-        if let Some(info) = data.entries.get(entry)
-            && info.leaderboard_id == ladder.leaderboard_id
-        {
-            order.push(*entry);
-            score.insert(*entry, mu - 3.0 * sigma);
-            names.insert(*entry, info.snake_name.clone());
-            house.insert(*entry, info.house);
-        }
-    }
-
+    let season_of = |entry: &Uuid| -> Option<Uuid> {
+        data.entries
+            .get(entry)
+            .filter(|info| info.leaderboard_id == ladder.leaderboard_id)
+            .map(|info| info.season_id)
+    };
     let active = |entry: Uuid, at: DateTime<Utc>| -> bool {
         data.entries
             .get(&entry)
@@ -338,68 +339,120 @@ pub fn replay_ladder(
             .is_none_or(|disabled_at| disabled_at > at)
     };
 
-    let rank_at =
-        |order: &[Uuid], score: &BTreeMap<Uuid, f64>, at: DateTime<Utc>| -> BTreeMap<Uuid, i32> {
-            let mut alive: Vec<Uuid> = order
-                .iter()
-                .copied()
-                .filter(|entry| score.contains_key(entry) && active(*entry, at))
-                .collect();
-            alive.sort_by(|a, b| score[b].total_cmp(&score[a]));
-            alive
-                .into_iter()
-                .enumerate()
-                .map(|(i, entry)| (entry, (i + 1) as i32))
-                .collect()
-        };
-    let rank0 = rank_at(&order, &score, w0);
+    // The ladder's seasons with any seed or transition, earliest first.
+    let mut seasons: Vec<(DateTime<Utc>, Uuid)> = data
+        .start_ratings
+        .keys()
+        .chain(data.transitions.iter().map(|t| &t.entry_id))
+        .filter_map(season_of)
+        .collect::<BTreeSet<Uuid>>()
+        .into_iter()
+        .map(|season| {
+            let starts_at = data.seasons.get(&season).map_or(w0, |b| b.starts_at);
+            (starts_at, season)
+        })
+        .collect();
+    seasons.sort();
 
-    let argmax_leader =
-        |order: &[Uuid], score: &BTreeMap<Uuid, f64>, at: DateTime<Utc>| -> Option<Uuid> {
-            let mut best: Option<Uuid> = None;
-            for entry in order {
-                let Some(s) = score.get(entry) else { continue };
-                if !active(*entry, at) {
-                    continue;
-                }
-                if best.is_none_or(|b| *s > score[&b]) {
-                    best = Some(*entry);
-                }
+    let mut names: BTreeMap<Uuid, String> = BTreeMap::new();
+    let mut house: BTreeMap<Uuid, bool> = BTreeMap::new();
+    for entry in data
+        .start_ratings
+        .keys()
+        .chain(data.transitions.iter().map(|t| &t.entry_id))
+    {
+        if season_of(entry).is_some()
+            && let Some(info) = data.entries.get(entry)
+        {
+            names.insert(*entry, info.snake_name.clone());
+            house.insert(*entry, info.house);
+        }
+    }
+
+    // entry -> (public score, results this season).
+    type State = BTreeMap<Uuid, (f64, i64)>;
+    let rank_at = |state: &State, at: DateTime<Utc>| -> Vec<(Uuid, i32)> {
+        let mut alive: Vec<(Uuid, f64)> = state
+            .iter()
+            .filter(|(entry, _)| active(**entry, at))
+            .map(|(entry, (score, _))| (*entry, *score))
+            .collect();
+        alive.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        alive
+            .into_iter()
+            .enumerate()
+            .map(|(i, (entry, _))| (entry, (i + 1) as i32))
+            .collect()
+    };
+    let leader_at = |state: &State, at: DateTime<Utc>| -> Option<Uuid> {
+        let mut best: Option<(Uuid, f64)> = None;
+        // BTreeMap order is ascending UUID, so a strict `>` keeps the lowest
+        // UUID among equal scores.
+        for (entry, (score, results)) in state {
+            if *results < i64::from(MIN_GAMES_FOR_RANKING) || !active(*entry, at) {
+                continue;
             }
-            best
-        };
+            if best.is_none_or(|(_, b)| *score > b) {
+                best = Some((*entry, *score));
+            }
+        }
+        best.map(|(entry, _)| entry)
+    };
 
-    let mut leader = argmax_leader(&order, &score, w0);
-    let mut since = w0;
+    let mut rank0: BTreeMap<Uuid, i32> = BTreeMap::new();
+    let mut rank1: BTreeMap<Uuid, i32> = BTreeMap::new();
     let mut held: BTreeMap<Uuid, f64> = BTreeMap::new();
-    // (at, old, new, game); old None = the ladder's first-ever leader.
+    // (at, old, new, game); old None = the season's first leader.
     let mut changes: Vec<(DateTime<Utc>, Option<Uuid>, Uuid, Uuid)> = Vec::new();
+    let mut final_leader: Option<Uuid> = None;
 
-    for game in &games {
-        for snake in &game.snakes {
-            if !score.contains_key(&snake.entry_id) {
-                order.push(snake.entry_id);
+    for (starts_at, season) in seasons {
+        let start = starts_at.clamp(w0, w1);
+        let end = data
+            .seasons
+            .get(&season)
+            .and_then(|b| b.ends_at)
+            .map_or(w1, |ends_at| ends_at.min(w1))
+            .max(start);
+        let mut state: State = data
+            .start_ratings
+            .iter()
+            .filter(|(entry, _)| season_of(entry) == Some(season))
+            .map(|(entry, t)| (*entry, (t.mu_after - 3.0 * t.sigma_after, t.ordinal)))
+            .collect();
+        rank0.extend(rank_at(&state, w0));
+
+        let mut leader = leader_at(&state, start);
+        let mut since = start;
+        let stream: Vec<&Transition> = data
+            .transitions
+            .iter()
+            .filter(|t| season_of(&t.entry_id) == Some(season))
+            .collect();
+        // One step per game: consecutive transitions sharing a game id.
+        for step in stream.chunk_by(|a, b| a.game_id == b.game_id) {
+            let at = step[0].clock.clamp(since, end);
+            for t in step {
+                state.insert(t.entry_id, (t.mu_after - 3.0 * t.sigma_after, t.ordinal));
             }
-            names.insert(snake.entry_id, snake.snake_name.clone());
-            house.insert(snake.entry_id, snake.house);
-            score.insert(snake.entry_id, snake.mu_after - 3.0 * snake.sigma_after);
+            let new = leader_at(&state, at);
+            if new != leader {
+                if let Some(old) = leader {
+                    *held.entry(old).or_insert(0.0) += (at - since).num_seconds() as f64;
+                }
+                if let Some(new_leader) = new {
+                    changes.push((at, leader, new_leader, step[0].game_id));
+                }
+                leader = new;
+                since = at;
+            }
         }
-        let new = argmax_leader(&order, &score, game.created_at);
-        if new != leader {
-            if let Some(old) = leader {
-                *held.entry(old).or_insert(0.0) += (game.created_at - since).num_seconds() as f64;
-            }
-            if let Some(new_leader) = new {
-                changes.push((game.created_at, leader, new_leader, game.game_id));
-            }
-            leader = new;
-            since = game.created_at;
+        if let Some(season_leader) = leader {
+            *held.entry(season_leader).or_insert(0.0) += (end - since).num_seconds() as f64;
         }
+        rank1.extend(rank_at(&state, end));
+        final_leader = leader;
     }
-    if let Some(final_leader) = leader {
-        *held.entry(final_leader).or_insert(0.0) += (w1 - since).num_seconds() as f64;
-    }
-    let rank1 = rank_at(&order, &score, w1);
 
     let held: Vec<(Uuid, String, f64)> = {
         let mut v: Vec<(Uuid, String, f64)> = held
@@ -416,7 +469,7 @@ pub fn replay_ladder(
         v
     };
     let name_of = |entry: Uuid| names.get(&entry).cloned().unwrap_or_else(|| "?".into());
-    let crowning = leader.and_then(|final_leader| {
+    let crowning = final_leader.and_then(|final_leader| {
         changes
             .iter()
             .rev()
@@ -1261,9 +1314,10 @@ fn calibration_section(duel_k: f64, four_snake_k: f64) -> Section {
     let beta = rating_config().beta;
     let mut section = Section::empty(SectionKind::Calibration, None);
     section.summary = format!(
-        "Upset odds are P(first place) from each snake's pre-game rating \
-         (Weng-Lin mu/sigma, sigma widened by the per-game tau \
-         {DYNAMICS_FACTOR:.2}, beta {beta:.3}, Plackett-Luce), sharpened by a \
+        "Upset odds are P(first place) from each snake's pre-game public rating \
+         (Weng-Lin mu/sigma, sigma widened by the tau that game's rating used for \
+         that snake: {PUBLIC_DYNAMICS_FACTOR:.2}, or up to {PEAK_TAU:.2} after a \
+         version change; beta {beta:.3}, Plackett-Luce), sharpened by a \
          factor k fit to this week's results: k = {duel_k:.2} for duels, \
          {four_snake_k:.2} for 4-snake games."
     );

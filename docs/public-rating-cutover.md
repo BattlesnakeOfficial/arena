@@ -70,13 +70,14 @@ so the `ALTER TABLE` is metadata-only (it runs under `lock_timeout = '5s'`). The
 live writer fills them on every new result and `arena replay-public-ratings`
 fills them for history. `public_sigma_before` is the un-inflated stored σ, like
 `sigma_before`. A pre-game prediction must inflate it with the row's
-`public_tau` (√(σ²+τ²), as `scoring::weng_lin::pre_game_sigma` does for the
-legacy track); never use it directly. Invariants: `public_score_after =
+`public_tau` (√(σ²+τ²) via `rating_math::inflate`, as the highlights win
+probabilities do); never use it directly. Invariants: `public_score_after =
 public_mu_after − 3·public_sigma_after`, an entry's first row starts at
 (25, 8.333), each later row's before pair equals the previous row's after pair,
 and the highest-sequence row's after pair equals the entry's
-`public_mu`/`public_sigma`. Nothing reads these columns yet: matchmaking and
-displayed scores stay on τ=0.05.
+`public_mu`/`public_sigma`. Since DEV-3111 the entry game history, the
+activity feed and the highlights digest read these columns and fail rather than
+fall back when a value is missing; matchmaking stays on τ=0.05 until DEV-3135.
 
 Deploy order:
 
