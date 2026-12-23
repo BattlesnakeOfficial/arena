@@ -1080,9 +1080,14 @@ fn streaks_section(ladder: &Ladder, games: &[&WindowGame], throne: &ThroneOutcom
     // entry -> (length, through, best scalp label); first run of a given
     // max length wins (strict >, like the prototype).
     let mut best: BTreeMap<Uuid, (i32, DateTime<Utc>, String)> = BTreeMap::new();
+    // The game's own snake names, for entries the ladder walk never saw.
+    let mut game_names: BTreeMap<Uuid, String> = BTreeMap::new();
     for game in games {
         let winner = game.unique_winner();
         for snake in &game.snakes {
+            game_names
+                .entry(snake.entry_id)
+                .or_insert_with(|| snake.snake_name.clone());
             match winner.filter(|w| w.entry_id == snake.entry_id) {
                 Some(_) => {
                     *streak.entry(snake.entry_id).or_insert(0) += 1;
@@ -1130,6 +1135,7 @@ fn streaks_section(ladder: &Ladder, games: &[&WindowGame], throne: &ThroneOutcom
         let name = throne
             .names
             .get(&entry)
+            .or_else(|| game_names.get(&entry))
             .cloned()
             .unwrap_or_else(|| "?".into());
         section.items.push(SectionItem {
@@ -1883,10 +1889,17 @@ mod tests {
         let model = reference_win_probs(&four, PUBLIC_DYNAMICS_FACTOR, 1.0);
         let library = skillratings_probs(&four);
         assert_eq!(actual.len(), 4);
-        for ((a, m), l) in actual.iter().zip(&model).zip(&library) {
+        for (a, m) in actual.iter().zip(&model) {
             assert!((a - m).abs() < 1e-12, "{a} != model {m}");
-            assert!((a - l).abs() > 1e-3, "{a} matches skillratings {l}");
         }
+        // The two curves cross near one seat, so compare the largest gap:
+        // the favourite's chance moves by about five points.
+        let gap = actual
+            .iter()
+            .zip(&library)
+            .map(|(a, l)| (a - l).abs())
+            .fold(0.0, f64::max);
+        assert!(gap > 0.03, "{actual:?} ~ skillratings {library:?}");
 
         let duel = [(31.0, 2.0), (24.0, 0.5)];
         let actual = game_of(&duel).win_probs(1.0);

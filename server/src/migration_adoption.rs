@@ -16,7 +16,7 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 2] = [20_261_220_190_000, 20_261_222_000_100];
+const POST: [i64; 3] = [20_261_220_190_000, 20_261_222_000_100, 20_261_222_000_101];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
 
@@ -468,8 +468,8 @@ async fn effects(pool: &PgPool, prefix: usize) {
                 .map(|e| ((*e).to_owned(), sql.trim().to_owned())),
         );
     }
-    // Upgrades also apply Test Snake and the public result audit expansion. A
-    // full bridge prefix denotes a no-op replay.
+    // Upgrades also apply Test Snake, the public result audit expansion and
+    // the public board points. A full bridge prefix denotes a no-op replay.
     if prefix < BRIDGE.len() {
         let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
         let events = [
@@ -496,6 +496,17 @@ async fn effects(pool: &PgPool, prefix: usize) {
         let events = [
             "ddl_command_start ALTER TABLE",
             "ddl_command_end ALTER TABLE public.leaderboard_game_results",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3111: board points read the public score.
+        let sql = std::fs::read_to_string(&FILES[&(POST[2], false)]).unwrap();
+        let events = [
+            "ddl_command_start CREATE FUNCTION",
+            "ddl_command_end CREATE FUNCTION public.global_board_field(integer)",
         ];
         wanted.extend(
             events

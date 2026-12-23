@@ -414,7 +414,12 @@ test.describe('Leaderboard API', () => {
     expect(response.status()).toBe(201);
     const entry = await response.json();
     expect(entry.battlesnake_id).toBe(snakeId);
-    expect(entry.display_score).toBe(0.0);
+    // display_score repeats the fresh entry's public score (prior μ − 3σ).
+    const [stored] = await query<{ public_score: number }>(
+      'SELECT public_score FROM leaderboard_entries WHERE leaderboard_entry_id = $1',
+      [entry.leaderboard_entry_id]
+    );
+    expect(entry.display_score).toBe(stored.public_score);
     expect(entry.games_played).toBe(0);
     expect(entry.active).toBe(true);
   });
@@ -822,7 +827,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       const seed = await seedTrajectoryEntry();
       try {
         await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
-        await expect(page.locator('svg.rating-chart polyline.line')).toHaveCount(2);
+        await expect(page.locator('svg.rating-chart polyline.line')).toHaveCount(1);
         await expect(page.locator('.trajectory-tip')).toHaveCount(0);
         await expect(page.locator('.rating-chart .crosshair')).toHaveCount(0);
       } finally {
