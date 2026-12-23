@@ -569,15 +569,12 @@ async fn load_snake_card(
         .wrap_err("Failed to get snake leaderboard entries for social card")?;
     // A registration without an active-season entry (a gap) has no rank.
     for entry in entries.into_iter().filter(|e| e.disabled_at.is_none()) {
-        let (Some(season_id), Some(public_score), Some(games_played)) =
-            (entry.season_id, entry.public_score, entry.games_played)
-        else {
+        let Some(entry_id) = entry.leaderboard_entry_id else {
             continue;
         };
-        let rank =
-            leaderboard::get_rank_for_entry(&state.db, season_id, public_score, games_played)
-                .await
-                .wrap_err("Failed to rank snake for social card")?;
+        let rank = leaderboard::get_rank_for_entry(&state.db, entry_id)
+            .await
+            .wrap_err("Failed to rank snake for social card")?;
         if let Some(rank) = rank
             && best.as_ref().is_none_or(|(b, _)| rank < *b)
         {
@@ -670,14 +667,9 @@ async fn load_entry_card(
     let owner = get_user_by_id(&state.db, snake.user_id)
         .await
         .wrap_err("Failed to get entry owner for social card")?;
-    let rank = leaderboard::get_rank_for_entry(
-        &state.db,
-        entry.season_id,
-        entry.public_score,
-        entry.games_played,
-    )
-    .await
-    .wrap_err("Failed to rank entry for social card")?;
+    let rank = leaderboard::get_rank_for_entry(&state.db, entry.leaderboard_entry_id)
+        .await
+        .wrap_err("Failed to rank entry for social card")?;
 
     // DEV-2119: stored slugs bypass the wearing gate — normalize them so
     // unreleased items render default art on public cards.

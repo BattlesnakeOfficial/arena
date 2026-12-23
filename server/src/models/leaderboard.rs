@@ -91,13 +91,12 @@ pub struct RankedEntry {
     /// flow to enforce per-user caps) — not exposed in API responses.
     #[serde(skip)]
     pub user_id: Uuid,
-    /// Live Weng-Lin display score (μ−3σ) — the matchmaking input.
-    pub display_score: f64,
-    /// Public rating used for rank order.
+    /// Public rating (μ−3σ on the τ=0.01 public track) used for rank order.
     pub public_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
     pub non_first_finishes: i32,
+    /// Public-track μ and σ behind `public_score`.
     pub mu: f64,
     pub sigma: f64,
     /// `None` when the snake is soft-deleted (tombstoned on an ended
@@ -541,8 +540,8 @@ macro_rules! rating_query {
             "), measurements AS (
               SELECT le.leaderboard_entry_id, le.leaderboard_id, le.season_id,
                      le.battlesnake_id, le.public_score AS score, le.games_played,
-                     le.public_score AS display_score, le.first_place_finishes,
-                     le.non_first_finishes, le.public_mu AS mu, le.public_sigma AS sigma
+                     le.first_place_finishes, le.non_first_finishes,
+                     le.public_mu AS mu, le.public_sigma AS sigma
               FROM selected p
               JOIN leaderboard_entries le USING (leaderboard_id, season_id)
             ) ",
@@ -703,7 +702,6 @@ pub async fn get_ranked_entries(
                     le.leaderboard_entry_id AS "leaderboard_entry_id!",
                     le.battlesnake_id AS "battlesnake_id!",
                     b.user_id,
-                    le.display_score AS "display_score!",
                     le.score AS "public_score!",
                     le.games_played AS "games_played!",
                     le.first_place_finishes AS "first_place_finishes!",
@@ -732,13 +730,12 @@ pub async fn get_ranked_entries(
                     le.leaderboard_entry_id,
                     le.battlesnake_id,
                     b.user_id,
-                    le.display_score,
                     le.public_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
-                    le.mu,
-                    le.sigma,
+                    le.public_mu AS mu,
+                    le.public_sigma AS sigma,
                     (b.deleted_at IS NOT NULL) AS "deleted!",
                     CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -784,13 +781,12 @@ pub async fn get_placement_entries(
             le.leaderboard_entry_id,
             le.battlesnake_id,
             b.user_id,
-            le.display_score,
             le.public_score,
             le.games_played,
             le.first_place_finishes,
             le.non_first_finishes,
-            le.mu,
-            le.sigma,
+            le.public_mu AS mu,
+            le.public_sigma AS sigma,
             (b.deleted_at IS NOT NULL) AS "deleted!",
             CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
             CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -1201,13 +1197,12 @@ pub async fn get_ranked_entries_paginated(
                     le.leaderboard_entry_id,
                     le.battlesnake_id,
                     b.user_id,
-                    le.display_score,
                     le.public_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
-                    le.mu,
-                    le.sigma,
+                    le.public_mu AS mu,
+                    le.public_sigma AS sigma,
                     (b.deleted_at IS NOT NULL) AS "deleted!",
                     CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -1225,7 +1220,7 @@ pub async fn get_ranked_entries_paginated(
                    AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
                         OR lr.disabled_at IS NULL)
                    AND le.games_played >= $3
-                 ORDER BY le.public_score DESC
+                 ORDER BY le.public_score DESC, le.leaderboard_entry_id
                  LIMIT $4 OFFSET $5"#,
                 leaderboard_id,
                 season_id,
@@ -1243,13 +1238,12 @@ pub async fn get_ranked_entries_paginated(
                     le.leaderboard_entry_id,
                     le.battlesnake_id,
                     b.user_id,
-                    le.display_score,
                     le.public_score,
                     le.games_played,
                     le.first_place_finishes,
                     le.non_first_finishes,
-                    le.mu,
-                    le.sigma,
+                    le.public_mu AS mu,
+                    le.public_sigma AS sigma,
                     (b.deleted_at IS NOT NULL) AS "deleted!",
                     CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -1322,6 +1316,8 @@ pub struct LeaderboardGameHistoryEntry {
     /// A finished game with exactly two actual participants — a duel, where
     /// second place is a loss rather than silver.
     pub is_duel: bool,
+    /// Public-track change: `public_score_after − (public_mu_before −
+    /// 3·public_sigma_before)`. The μ/σ fields below are the public pair.
     pub display_score_change: f64,
     pub mu_before: f64,
     pub mu_after: f64,
@@ -1357,17 +1353,19 @@ pub async fn get_game_history_for_entry(
             (COALESCE((SELECT g.status = 'finished' FROM games g WHERE g.game_id = p.game_id), false)
              AND (SELECT COUNT(*) FROM game_battlesnakes gb
                   WHERE gb.game_id = p.game_id) = 2) AS "is_duel!",
-            p.display_score_change,
-            p.mu_before,
-            p.mu_after,
-            p.sigma_before,
-            p.sigma_after,
+            p.public_score_after - (p.public_mu_before - 3.0 * p.public_sigma_before)
+                AS "display_score_change!",
+            p.public_mu_before AS "mu_before!",
+            p.public_mu_after AS "mu_after!",
+            p.public_sigma_before AS "sigma_before!",
+            p.public_sigma_after AS "sigma_after!",
             p.food_eaten,
             p.game_created_at
          FROM (
              SELECT lgr.leaderboard_game_id, lg.game_id, lgr.placement,
-                    lgr.display_score_change, lgr.mu_before, lgr.mu_after,
-                    lgr.sigma_before, lgr.sigma_after, lgr.food_eaten,
+                    lgr.public_mu_before, lgr.public_sigma_before,
+                    lgr.public_mu_after, lgr.public_sigma_after,
+                    lgr.public_score_after, lgr.food_eaten,
                     lg.created_at AS game_created_at
              FROM leaderboard_game_results lgr
              JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
@@ -1408,9 +1406,7 @@ pub async fn count_game_results_for_entry(
 /// Rating point for chart visualization
 #[derive(Debug, FromRow)]
 pub struct RatingPoint {
-    /// Raw Weng-Lin display score (μ−3σ) right after this game.
-    pub display_score_after: f64,
-    /// Stored public rating immediately after this game.
+    /// Stored public rating (μ−3σ, τ=0.01 track) immediately after this game.
     pub public_score_after: f64,
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -1452,31 +1448,32 @@ pub async fn get_rating_history_for_entry(
     pool: &PgPool,
     leaderboard_entry_id: Uuid,
 ) -> cja::Result<Vec<RatingPoint>> {
-    // Overlapping games may finish in a different order from their start times.
+    // Newest 500 by application order (`public_sequence`), returned oldest
+    // first. Overlapping games may finish in a different order from their
+    // start times, so creation time cannot order the chart. Rows missing
+    // public audit (an incomplete replay) sort first under DESC and fail to
+    // decode through the `!` overrides: the chart errors instead of silently
+    // shortening.
     let points = sqlx::query_as!(
         RatingPoint,
         r#"SELECT
-             display_score_after as "display_score_after!",
              public_score_after as "public_score_after!",
              game_created_at as "game_created_at!"
          FROM (
-            SELECT
-                (lgr.mu_after - 3.0 * lgr.sigma_after) as display_score_after,
-                lgr.public_score_after, lgr.public_sequence,
-                lg.created_at as game_created_at
+            SELECT lgr.public_score_after, lgr.public_sequence,
+                   lg.created_at as game_created_at
             FROM leaderboard_game_results lgr
             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
             WHERE lgr.leaderboard_entry_id = $1
-              AND lgr.public_sequence IS NOT NULL AND lgr.public_score_after IS NOT NULL
-            ORDER BY lgr.public_sequence DESC
+            ORDER BY lgr.public_sequence DESC NULLS FIRST
             LIMIT 500
          ) recent
-         ORDER BY public_sequence ASC"#,
+         ORDER BY public_sequence ASC NULLS LAST"#,
         leaderboard_entry_id,
     )
     .fetch_all(pool)
     .await
-    .wrap_err("Failed to fetch rating history")?;
+    .wrap_err("Failed to fetch rating history (incomplete public audit?)")?;
 
     Ok(points)
 }
@@ -1621,7 +1618,8 @@ pub async fn get_activity_feed(
                   AND tied.placement = 1
                   AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id
             ) AS "is_draw!",
-            lgr.display_score_change,
+            lgr.public_score_after - (lgr.public_mu_before - 3.0 * lgr.public_sigma_before)
+                AS "display_score_change!",
             lgr.created_at
          FROM leaderboard_game_results lgr
          JOIN leaderboard_entries le ON lgr.leaderboard_entry_id = le.leaderboard_entry_id
@@ -1713,37 +1711,49 @@ pub async fn get_entries_for_battlesnake(
     Ok(entries)
 }
 
-/// Get competition rank for a specific entry (count of entries with higher
-/// score + 1)
+/// The public-ladder ordinal of one entry: `None` unless the entry itself is
+/// in its season's eligible population (registration live, or the season
+/// ended, and at least `MIN_GAMES_FOR_RANKING` games). Otherwise one plus the
+/// eligible entries ahead of it on `(public_score DESC, leaderboard_entry_id)`
+/// — the same order and population as the ranked list, the rankings API and
+/// owned standings, so equal scores get one reproducible ordinal everywhere.
 pub async fn get_rank_for_entry(
     pool: &PgPool,
-    season_id: Uuid,
-    public_score: f64,
-    games_played: i32,
+    leaderboard_entry_id: Uuid,
 ) -> cja::Result<Option<i64>> {
-    if games_played < MIN_GAMES_FOR_RANKING {
-        return Ok(None);
-    }
-
     let rank = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) + 1 as "rank!"
-         FROM leaderboard_entries le
-         JOIN leaderboard_seasons s ON s.season_id = le.season_id
-         JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id
-         WHERE s.season_id = $1
-           AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
-                OR lr.disabled_at IS NULL)
-           AND le.games_played >= $2
-           AND le.public_score > $3"#,
-        season_id,
+        r#"WITH target AS (
+             SELECT le.leaderboard_entry_id, le.season_id, le.public_score
+             FROM leaderboard_entries le
+             JOIN leaderboard_seasons s ON s.season_id = le.season_id
+             JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id
+             WHERE le.leaderboard_entry_id = $1
+               AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
+                    OR lr.disabled_at IS NULL)
+               AND le.games_played >= $2
+         )
+         SELECT (
+             SELECT COUNT(*) + 1
+             FROM leaderboard_entries le
+             JOIN leaderboard_seasons s ON s.season_id = le.season_id
+             JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id
+             WHERE le.season_id = t.season_id
+               AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
+                    OR lr.disabled_at IS NULL)
+               AND le.games_played >= $2
+               AND (le.public_score > t.public_score
+                    OR (le.public_score = t.public_score
+                        AND le.leaderboard_entry_id < t.leaderboard_entry_id))
+         ) AS "rank!"
+         FROM target t"#,
+        leaderboard_entry_id,
         MIN_GAMES_FOR_RANKING,
-        public_score
     )
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
     .wrap_err("Failed to get rank for entry")?;
 
-    Ok(Some(rank))
+    Ok(rank)
 }
 
 /// Top food-eater on a leaderboard (display row)

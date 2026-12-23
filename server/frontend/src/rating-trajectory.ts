@@ -2,13 +2,13 @@
 // Contract (routes/leaderboard.rs, trajectory_data_json): the page embeds
 // `<script type="application/json" id="rating-trajectory-data">` next to the
 // svg with `{xs, points}` — `xs[i]` is the viewBox x of plotted
-// game i (the same x the polylines draw), `points[i]` is
-// [unix_seconds, publicRating, live]. With JS disabled nothing here runs and the
+// game i (the same x the polyline draws), `points[i]` is
+// [unix_seconds, publicRating]. With JS disabled nothing here runs and the
 // SSR chart stands alone.
 
 type TrajectoryData = {
   xs: number[];
-  points: Array<[unixSeconds: number, publicRating: number, live: number]>;
+  points: Array<[unixSeconds: number, publicRating: number]>;
 };
 
 const isTrajectoryData = (v: unknown): v is TrajectoryData => {
@@ -22,7 +22,7 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
     d.points.every(
       (p) =>
         Array.isArray(p) &&
-        p.length === 3 &&
+        p.length === 2 &&
         p.every((n) => typeof n === 'number'),
     )
   );
@@ -72,8 +72,8 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   // its 1px stroke from ever being an event target.
   svg.appendChild(crosshair);
 
-  // Tooltip with the legend's own label terms; the swatches reuse the
-  // legend's recipe so each row maps onto its line. Text nodes are created
+  // Tooltip with the legend's own label term; the swatch reuses the
+  // legend's recipe so the row maps onto the line. Text nodes are created
   // once and updated in place — replacing row.textContent would drop the
   // swatch span.
   const tip = document.createElement('div');
@@ -87,16 +87,10 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   publicRatingSwatch.className = 'tip-swatch';
   const publicRatingText = document.createTextNode('');
   publicRatingRow.append(publicRatingSwatch, publicRatingText);
-  const liveRow = document.createElement('div');
-  liveRow.className = 'tip-row';
-  const liveSwatch = document.createElement('span');
-  liveSwatch.className = 'tip-swatch raw';
-  const liveText = document.createTextNode('');
-  liveRow.append(liveSwatch, liveText);
   const version = document.createElement('div');
   version.className = 'tip-version';
   version.hidden = true;
-  tip.append(tipTime, publicRatingRow, liveRow, version);
+  tip.append(tipTime, publicRatingRow, version);
   container.appendChild(tip);
 
   // One formatter, built once. Intl throws RangeError under a POSIX locale
@@ -123,10 +117,9 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
     // suggested (fill runs again after a hide, when tip.hidden is set).
     if (i !== shownIndex || tip.hidden) {
       shownIndex = i;
-      const [ts, publicRating, live] = points[i];
+      const [ts, publicRating] = points[i];
       tipTime.textContent = fmt(new Date(ts * 1000));
       publicRatingText.textContent = `Public rating ${publicRating.toFixed(2)}`;
-      liveText.textContent = `Live rating ${live.toFixed(2)}`;
       const marker = markers.get(i);
       version.textContent = marker?.title ?? '';
       version.hidden = !marker;

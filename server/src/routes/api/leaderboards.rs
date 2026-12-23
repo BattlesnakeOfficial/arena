@@ -9,6 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::scoring::weng_lin::WENG_LIN_KEY;
 use crate::{
     models::api_token::Permission,
     models::{
@@ -48,8 +49,7 @@ pub struct RankingEntry {
     /// The snake is soft-deleted: identity fields above are null, but the
     /// row and its rank stay (ended-season standings only).
     pub deleted: bool,
-    /// Live Weng-Lin display score (μ−3σ) — the matchmaking input. Kept by
-    /// API contract; the ranking score is `public_score`.
+    /// Kept by API contract: the same value as `public_score`.
     pub display_score: f64,
     /// Ranking score, μ−3σ on the τ=0.01 public track.
     pub public_score: f64,
@@ -99,6 +99,8 @@ pub struct EntryResponse {
     /// (the snake is registered and plays once the next season starts).
     pub leaderboard_entry_id: Option<Uuid>,
     pub battlesnake_id: Uuid,
+    /// The entry's public score (μ−3σ on the τ=0.01 public track); 0
+    /// without an entry.
     pub display_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
@@ -112,8 +114,7 @@ pub struct EntryRatingPoint {
     /// The linked leaderboard game's `created_at`, RFC 3339 UTC — the same
     /// serde format as `created_at` elsewhere in this API.
     pub game_created_at: chrono::DateTime<chrono::Utc>,
-    /// Raw live Weng-Lin display score (μ−3σ) right after this game —
-    /// `RatingPoint.display_score_after`, the matchmaking input.
+    /// Kept by API contract: the same value as `public_score`.
     pub display_score: f64,
     /// Public μ−3σ after this game. The latest matches rankings[].public_score.
     pub public_score: f64,
@@ -233,9 +234,17 @@ pub async fn get_rankings(
         .map(|e| e.leaderboard_entry_id)
         .collect();
 
-    // Fetch per-algorithm scores for only the relevant entries
+    // Fetch per-algorithm scores for only the relevant entries. Weng-Lin is
+    // the public score already on each ranked/placement row — the row that
+    // established the ordering — so it is never re-read: a rating commit
+    // between two reads could otherwise give one response two public scores.
     let mut algo_maps: Vec<(String, HashMap<Uuid, f64>)> = vec![];
+    let mut weng_lin = false;
     for algo in state.scoring.algorithms() {
+        if algo.key() == WENG_LIN_KEY {
+            weng_lin = true;
+            continue;
+        }
         let scores = algo.get_scores(&state.db, &entry_ids).await.map_err(|e| {
             tracing::error!("Failed to fetch {} scores: {}", algo.key(), e);
             (
@@ -254,6 +263,7 @@ pub async fn get_rankings(
         entries: Vec<leaderboard::RankedEntry>,
         start_rank: usize,
         algo_maps: &[(String, HashMap<Uuid, f64>)],
+        weng_lin: bool,
     ) -> Vec<RankingEntry> {
         entries
             .into_iter()
@@ -265,6 +275,9 @@ pub async fn get_rankings(
                     0.0
                 };
                 let mut scores = HashMap::new();
+                if weng_lin {
+                    scores.insert(WENG_LIN_KEY.to_string(), e.public_score);
+                }
                 for (key, map) in algo_maps {
                     if let Some(&score) = map.get(&e.leaderboard_entry_id) {
                         scores.insert(key.clone(), score);
@@ -277,7 +290,7 @@ pub async fn get_rankings(
                     owner: e.owner_login,
                     owner_name: e.owner_name,
                     deleted: e.deleted,
-                    display_score: e.display_score,
+                    display_score: e.public_score,
                     public_score: e.public_score,
                     games_played: e.games_played,
                     first_place_finishes: e.first_place_finishes,
@@ -289,8 +302,8 @@ pub async fn get_rankings(
             .collect()
     }
 
-    let ranked_entries = to_ranking_entries(ranked, 1, &algo_maps);
-    let placement_entries = to_ranking_entries(placement, 0, &algo_maps);
+    let ranked_entries = to_ranking_entries(ranked, 1, &algo_maps, weng_lin);
+    let placement_entries = to_ranking_entries(placement, 0, &algo_maps, weng_lin);
 
     Ok(Json(RankingsResponse {
         leaderboard_id: lb.leaderboard_id,
@@ -443,7 +456,7 @@ pub async fn create_entry(
         Json(EntryResponse {
             leaderboard_entry_id: entry.as_ref().map(|e| e.leaderboard_entry_id),
             battlesnake_id: registration.battlesnake_id,
-            display_score: entry.as_ref().map_or(0.0, |e| e.display_score),
+            display_score: entry.as_ref().map_or(0.0, |e| e.public_score),
             games_played: entry.as_ref().map_or(0, |e| e.games_played),
             first_place_finishes: entry.as_ref().map_or(0, |e| e.first_place_finishes),
             non_first_finishes: entry.as_ref().map_or(0, |e| e.non_first_finishes),
@@ -576,7 +589,7 @@ pub async fn get_entry_ratings(
         .into_iter()
         .map(|p| EntryRatingPoint {
             game_created_at: p.game_created_at,
-            display_score: p.display_score_after,
+            display_score: p.public_score_after,
             public_score: p.public_score_after,
         })
         .collect();

@@ -10,6 +10,10 @@ use crate::models::leaderboard::{self, LeaderboardEntry};
 
 use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 
+/// `ScoringAlgorithm::key` of [`WengLinScoring`]: the `scores` map key whose
+/// value is the public score.
+pub const WENG_LIN_KEY: &str = "weng_lin";
+
 /// The uncertainty a rating update actually feeds the model for a snake whose
 /// stored (pre-game) σ is `sigma`: σ inflated by [`DYNAMICS_FACTOR`]. Stored
 /// `sigma_before` values are the un-inflated σ, so anything that models a
@@ -109,7 +113,7 @@ pub struct WengLinScoring;
 #[async_trait]
 impl ScoringAlgorithm for WengLinScoring {
     fn key(&self) -> &'static str {
-        "weng_lin"
+        WENG_LIN_KEY
     }
 
     fn display_name(&self) -> &'static str {
@@ -284,15 +288,13 @@ impl ScoringAlgorithm for WengLinScoring {
     }
 
     async fn get_scores(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<Vec<EntryScore>> {
-        // Rank by the public track. The raw
-        // live rating rides along as a details entry. The INNER JOIN can't
-        // drop rows: weng_lin_ratings.leaderboard_entry_id is NOT NULL with
-        // ON DELETE CASCADE, so a rating row can't outlive its entry.
+        // The public track is the only displayed Weng-Lin score: rank by
+        // `public_score` and show its μ/σ pair. The live matchmaking rating
+        // stays internal until DEV-3135 retires it.
         let rows = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.public_score \
-             FROM weng_lin_ratings wlr \
-             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
-             WHERE wlr.leaderboard_entry_id = ANY($1)",
+            "SELECT leaderboard_entry_id, public_mu, public_sigma, public_score \
+             FROM leaderboard_entries \
+             WHERE leaderboard_entry_id = ANY($1)",
             entry_ids as &[Uuid],
         )
         .fetch_all(pool)
@@ -301,15 +303,7 @@ impl ScoringAlgorithm for WengLinScoring {
 
         Ok(rows
             .into_iter()
-            .map(|r| EntryScore {
-                leaderboard_entry_id: r.leaderboard_entry_id,
-                score: r.public_score,
-                details: vec![
-                    ("mu".to_string(), format!("{:.2}", r.mu)),
-                    ("sigma".to_string(), format!("{:.2}", r.sigma)),
-                    ("live rating".to_string(), format!("{:.1}", r.display_score)),
-                ],
-            })
+            .map(|r| public_entry_score(r.leaderboard_entry_id, r.public_score, r.public_mu, r.public_sigma))
             .collect())
     }
 
@@ -319,25 +313,31 @@ impl ScoringAlgorithm for WengLinScoring {
         leaderboard_entry_id: Uuid,
     ) -> cja::Result<Option<EntryScore>> {
         let row = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.public_score \
-             FROM weng_lin_ratings wlr \
-             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
-             WHERE wlr.leaderboard_entry_id = $1",
+            "SELECT leaderboard_entry_id, public_mu, public_sigma, public_score \
+             FROM leaderboard_entries \
+             WHERE leaderboard_entry_id = $1",
             leaderboard_entry_id,
         )
         .fetch_optional(pool)
         .await
         .wrap_err("Failed to fetch weng-lin entry score")?;
 
-        Ok(row.map(|r| EntryScore {
-            leaderboard_entry_id: r.leaderboard_entry_id,
-            score: r.public_score,
-            details: vec![
-                ("mu".to_string(), format!("{:.2}", r.mu)),
-                ("sigma".to_string(), format!("{:.2}", r.sigma)),
-                ("live rating".to_string(), format!("{:.1}", r.display_score)),
-            ],
-        }))
+        Ok(row.map(|r| public_entry_score(r.leaderboard_entry_id, r.public_score, r.public_mu, r.public_sigma)))
+    }
+}
+
+/// The Weng-Lin `EntryScore` for one entry's public track: the score that
+/// orders the ladder plus its μ/σ pair as details. Ranked responses build
+/// this from the ordering row itself so one response never carries two
+/// different public scores.
+pub fn public_entry_score(leaderboard_entry_id: Uuid, score: f64, mu: f64, sigma: f64) -> EntryScore {
+    EntryScore {
+        leaderboard_entry_id,
+        score,
+        details: vec![
+            ("mu".to_string(), format!("{mu:.2}")),
+            ("sigma".to_string(), format!("{sigma:.2}")),
+        ],
     }
 }
 

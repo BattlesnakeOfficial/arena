@@ -716,7 +716,6 @@ pub(crate) mod tests {
                         update.display_score_change
                     )
                 );
->>>>>>> origin/main
                 *rank = 3 - *rank;
             }
             let before = rating_state(&pool).await?;

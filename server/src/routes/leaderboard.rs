@@ -38,7 +38,10 @@ use crate::{
     routes::oauth::{mint_consent_csrf, verify_consent_csrf},
     routes::scoring_guide::SCORING_GUIDE_PATH,
     routes::{UuidPath, UuidPath2},
-    scoring::EntryScore,
+    scoring::{
+        EntryScore,
+        weng_lin::{WENG_LIN_KEY, public_entry_score},
+    },
     state::AppState,
 };
 
@@ -329,7 +332,9 @@ pub async fn show_leaderboard(
         .await
         .wrap_err("Failed to fetch battlesnake tags")?;
 
-    // Fetch per-algorithm scores for only the visible entries
+    // Fetch per-algorithm scores for only the visible entries. The Weng-Lin
+    // column is the public score on the ranked/placement row that ordered the
+    // table, never a second read, so the cell always matches the ordering.
     let mut algo_scores: Vec<(&str, HashMap<Uuid, EntryScore>)> = vec![];
     for algo in state
         .scoring
@@ -337,6 +342,19 @@ pub async fn show_leaderboard(
         .iter()
         .filter(|algo| algo.applies_to(&game_type))
     {
+        if algo.key() == WENG_LIN_KEY {
+            let map = ranked
+                .iter()
+                .chain(placement.iter())
+                .map(|e| {
+                    let score =
+                        public_entry_score(e.leaderboard_entry_id, e.public_score, e.mu, e.sigma);
+                    (e.leaderboard_entry_id, score)
+                })
+                .collect();
+            algo_scores.push((algo.score_column_name(), map));
+            continue;
+        }
         let scores = algo
             .get_scores(&state.db, &entry_ids)
             .await
@@ -931,12 +949,7 @@ pub async fn show_leaderboard_entry(
 
     // Rank within the entry's own season, so an old entry link keeps its
     // standing after a rollover.
-    let rank = leaderboard::get_rank_for_entry(
-        &state.db,
-        entry.season_id,
-        entry.public_score,
-        entry.games_played,
-    )
+    let rank = leaderboard::get_rank_for_entry(&state.db, entry.leaderboard_entry_id)
     .await
     .wrap_err("Failed to get rank")?;
 
@@ -955,12 +968,11 @@ pub async fn show_leaderboard_entry(
 
     // Compute SVG chart data
 
-    // Two series share one y axis: the public ranking score (what the
-    // "Rating" stat and rank use) and the raw live rating.
+    // One series: the public ranking score after each game, the same score
+    // the "Rating" stat and rank use.
     let versions;
     let (
         public_points_str,
-        raw_points_str,
         grid_y_positions,
         y_labels,
         x_labels,
@@ -983,11 +995,7 @@ pub async fn show_leaderboard_entry(
         )
         .await
         .wrap_err("Failed to fetch chart versions")?;
-        let scores = || {
-            rating_points
-                .iter()
-                .flat_map(|p| [p.display_score_after, p.public_score_after])
-        };
+        let scores = || rating_points.iter().map(|p| p.public_score_after);
         let min_score = scores().fold(f64::INFINITY, f64::min);
         let max_score = scores().fold(f64::NEG_INFINITY, f64::max);
         let score_range = max_score - min_score;
@@ -1018,19 +1026,15 @@ pub async fn show_leaderboard_entry(
                 40.0 + fraction * 560.0
             })
             .collect();
-        let polyline = |score: fn(&leaderboard::RatingPoint) -> f64| {
-            rating_points
-                .iter()
-                .zip(&xs)
-                .map(|(p, x)| {
-                    let y = 210.0 - (score(p) - y_min) / (y_max - y_min) * 200.0;
-                    format!("{x:.0},{y:.0}")
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let public_points_str = polyline(|p| p.public_score_after);
-        let raw_points_str = polyline(|p| p.display_score_after);
+        let public_points_str = rating_points
+            .iter()
+            .zip(&xs)
+            .map(|(p, x)| {
+                let y = 210.0 - (p.public_score_after - y_min) / (y_max - y_min) * 200.0;
+                format!("{x:.0},{y:.0}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
 
         let grid_count = 4;
         let grid_y: Vec<String> = (0..=grid_count)
@@ -1078,7 +1082,6 @@ pub async fn show_leaderboard_entry(
 
         (
             public_points_str,
-            raw_points_str,
             grid_y,
             labels,
             Some(x_labels),
@@ -1087,7 +1090,6 @@ pub async fn show_leaderboard_entry(
         )
     } else {
         (
-            String::new(),
             String::new(),
             vec![],
             vec![],
@@ -1236,7 +1238,6 @@ pub async fn show_leaderboard_entry(
                                     line x1=(marker.x) x2=(marker.x) y1="10" y2="210" {}
                                 }
                             }
-                            polyline class="line raw" points=(raw_points_str) fill="none" stroke-width="1" {}
                             polyline class="line" points=(public_points_str) fill="none" stroke-width="2" {}
                             @for (label, y_pos) in &y_labels {
                                 text class="lbl" x="35" y=(y_pos) text-anchor="end" { (label) }
@@ -1248,8 +1249,8 @@ pub async fn show_leaderboard_entry(
                             }
                         }
                         // Hover payload for rating-trajectory.js: the plotted
-                        // points (timestamps, both scores) and the x positions
-                        // the polylines draw, embedded once so the crosshair
+                        // points (timestamps, public scores) and the x positions
+                        // the polyline draws, embedded once so the crosshair
                         // can snap to the nearest game without recomputing
                         // the server's x mapping. Numbers only, so the block
                         // can't break out of its element.
@@ -1258,8 +1259,7 @@ pub async fn show_leaderboard_entry(
                             script src=(asset_url("rating-trajectory.js")) {}
                         }
                         div class="rating-chart-legend" {
-                            span class="key" { span class="swatch" {} "Public rating (ranks by this)" }
-                            span class="key" { span class="swatch raw" {} "Live rating after each game" }
+                            span class="key" { span class="swatch" {} "Public rating after each game (ranks by this)" }
                             @if !layout.markers.is_empty() {
                                 span class="key" { span class="version-tick" {} "Version change" }
                             }
@@ -1763,9 +1763,9 @@ fn version_layout<'a>(
 
 /// Compact hover payload for the entry-page trajectory chart; parsed by
 /// server/frontend/src/rating-trajectory.ts. `xs[i]` is the viewBox x of
-/// plotted game i (the same x the polylines draw); `points[i]` is
-/// [unix_seconds, public_score_after, display_score_after], scores
-/// rounded to 2 decimals, xs to 1. Numbers only: the payload cannot break
+/// plotted game i (the same x the polyline draws); `points[i]` is
+/// [unix_seconds, public_score_after], the score rounded to 2 decimals,
+/// xs to 1. Numbers only: the payload cannot break
 /// out of its <script type="application/json"> element.
 fn trajectory_data_json(points: &[leaderboard::RatingPoint], xs: &[f64]) -> String {
     let round2 = |v: f64| (v * 100.0).round() / 100.0;
@@ -1777,7 +1777,6 @@ fn trajectory_data_json(points: &[leaderboard::RatingPoint], xs: &[f64]) -> Stri
                 serde_json::json!([
                     p.game_created_at.timestamp(),
                     round2(p.public_score_after),
-                    round2(p.display_score_after),
                 ])
             })
             .collect::<Vec<_>>(),

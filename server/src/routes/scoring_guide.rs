@@ -10,6 +10,7 @@
 //! /rankings grades, the Rating Trajectory chart) follows the public
 //! τ=0.01 score; the matchmaker follows the live τ=0.05 score.
 
+use arena::rating_math::{PEAK_TAU, WINDOW_GAMES};
 use axum::response::IntoResponse;
 use maud::{Markup, html};
 use skillratings::weng_lin::WengLinRating;
@@ -66,6 +67,8 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
     let rank_band = format!("{:.0}", RANK_JITTER);
     let duel_rank_band = format!("{:.0}", DUEL_RANK_JITTER);
     let public_tau = format!("{PUBLIC_DYNAMICS_FACTOR:.2}");
+    let peak_tau = format!("{PEAK_TAU:.2}");
+    let boost_games = WINDOW_GAMES;
 
     html! {
         div .guide data-testid="scoring-guide" {
@@ -148,14 +151,21 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                     li {
                         "The public score is used for leaderboard rank order, the Rating "
                         "column on a leaderboard, the big rating number on a snake's page, "
-                        "the main line of the snake's chart, and the grades on the "
+                        "the snake's rating chart, and the grades on the "
                         a href="/rankings" { "global player rankings" }
                         "."
                     }
                     li {
-                        "The live score is used for matchmaking and the faint second line of "
-                        "the snake's chart."
+                        "The live score is used for matchmaking. It is not shown on the site."
                     }
+                }
+                p {
+                    "When a snake's version changes, its public τ rises to " (peak_tau)
+                    " for its next " (boost_games) " games so the public score can catch "
+                    "up with the new code, then returns to " (public_tau) ". For now the "
+                    "matchmaker still pairs on the live score, so a boosted public score "
+                    "can sit away from the snakes it is matched against until pairing "
+                    "switches to the public score too."
                 }
             }
 
@@ -185,22 +195,13 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                     "The big number labelled \"Rating\" shows the public score."
                 }
                 p {
-                    "The chart titled \"Rating Trajectory\" plots two lines with one point "
-                    "per game:"
-                }
-                ul {
-                    li {
-                        "The main line shows the public score after each game, labelled \"Public rating (ranks by this)\"."
-                    }
-                    li {
-                        "The faint line shows the live score after each game, labelled "
-                        "\"Live rating after each game\"."
-                    }
+                    "The chart titled \"Rating Trajectory\" plots one line with one point "
+                    "per game: the public score after each game, labelled \"Public rating "
+                    "after each game (ranks by this)\". Its newest point is the Rating."
                 }
                 p {
-                    "The main line trails the faint line, so for a climbing snake the main "
-                    "line sits below the faint line. The \"Scores by Algorithm\" section "
-                    "shows μ, σ, and the live rating (μ - 3σ)."
+                    "The \"Scores by Algorithm\" section shows the public score with its "
+                    "μ and σ."
                 }
             }
 
@@ -354,11 +355,10 @@ mod tests {
             "covers the current season only",
             "Rating Trajectory",
             "returns automatically once it passes health checks again",
-            "the live rating",
             "The live score is used for matchmaking",
-            "Public rating (ranks by this)",
+            "Public rating after each game (ranks by this)",
             "√(σ² + τ²)",
-            "Live rating after each game",
+            "plots one line",
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
