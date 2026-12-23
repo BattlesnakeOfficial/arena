@@ -33,6 +33,15 @@ jobs:
       - name: Build Docker image
         run: docker build -t arena:${{ github.sha }} .
 
+      - name: Check runtime linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          linkage=$(docker run --rm --entrypoint /usr/bin/ldd arena:${{ github.sha }} /app/arena 2>&1) || status=$?
+          printf '%s\n' "$linkage"
+          [[ $status -eq 0 && -n "$linkage" && "$linkage" != *"not found"* ]]
+
       - name: Save Docker image
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: docker save arena:${{ github.sha }} | zstd -o arena-image.tar.zst

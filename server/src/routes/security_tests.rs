@@ -68,7 +68,7 @@ fn assert_back_to_security(response: &axum::response::Response) {
     assert_eq!(response.headers()[header::LOCATION], "/settings/security");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn security_page_requires_sign_in(pool: PgPool) {
     let fx = Fx::new(pool);
     let response = fx.get_anonymous("/settings/security").await;
@@ -78,7 +78,7 @@ async fn security_page_requires_sign_in(pool: PgPool) {
     assert!(body.contains(r#"href="/login""#), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -119,12 +119,7 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     assert!(body.contains("last used never"), "{body}");
     assert!(body.contains("2 hours ago"), "{body}");
     assert!(body.contains(r#"id="passkey-add-btn""#), "{body}");
-    assert_eq!(
-        body.matches(r#"<script src="/assets/passkeys."#).count(),
-        1,
-        "{body}"
-    );
-    assert!(body.contains(r#" defer></script>"#), "{body}");
+    super::passkey_auth_tests::assert_passkey_controller(&body);
 
     // Identity-less user: the note, plus their passkey still renders.
     let (other, other_session) = identityless_user_session(fx.db(), "no-github-page").await;
@@ -142,7 +137,7 @@ async fn security_page_lists_github_and_passkeys(pool: PgPool) {
     assert!(!body.contains("Laptop"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverable_hint(
     pool: PgPool,
 ) {
@@ -202,7 +197,7 @@ async fn register_start_requires_sign_in_and_returns_exclude_list_and_discoverab
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn register_finish_without_challenge_flashes(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_user_session(fx.db(), 2_851_203, false).await;
@@ -225,7 +220,7 @@ async fn register_finish_without_challenge_flashes(pool: PgPool) {
 
 /// The registration finish names the passkey with the shared name rule and
 /// refuses a too-long name without storing anything.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn register_finish_applies_the_name_rule(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_user_session(fx.db(), 2_851_207, false).await;
@@ -277,7 +272,85 @@ async fn register_finish_applies_the_name_rule(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn register_finish_rechecks_expiry_after_session_lock_wait(pool: PgPool) -> cja::Result<()> {
+    use std::time::Duration;
+
+    let fx = Fx::new(pool);
+    let (owner, sid) = identityless_user_session(fx.db(), "expiring-session").await;
+    sqlx::query("UPDATE users SET notification_email=$2 WHERE user_id=$1")
+        .bind(owner)
+        .bind("expiring@example.com")
+        .execute(fx.db())
+        .await?;
+    let options = serde_json::from_value(start_json(&fx, sid).await)?;
+    let answer = authenticator()
+        .do_registration(super::passkey_auth_tests::origin(), options)
+        .unwrap();
+    let raw = serde_json::to_string(&answer)?;
+
+    // Commit the deadline before taking the lock. Updating the tuple in the
+    // holder would force Postgres to re-evaluate even a pre-lock predicate.
+    sqlx::query(
+        "UPDATE sessions SET expires_at=clock_timestamp()+interval '3 seconds' WHERE session_id=$1",
+    )
+    .bind(sid)
+    .execute(fx.db())
+    .await?;
+    let mut holder = fx.db().begin().await?;
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM sessions WHERE session_id=$1 FOR UPDATE")
+            .bind(sid)
+            .fetch_one(&mut *holder)
+            .await?;
+    let release_after_expiry = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+             AND query LIKE '%FROM sessions%FOR UPDATE%' AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(fx.db())
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let live = "SELECT expires_at > clock_timestamp() FROM sessions WHERE session_id=$1";
+        assert!(
+            sqlx::query_scalar::<_, bool>(live)
+                .bind(sid)
+                .fetch_one(&mut *holder)
+                .await?
+        );
+        while sqlx::query_scalar::<_, bool>(live)
+            .bind(sid)
+            .fetch_one(&mut *holder)
+            .await?
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        holder.commit().await
+    };
+    let fields = [("credential", raw.as_str())];
+    let finish = fx.post_form("/settings/security/passkeys/finish", sid, &fields);
+    let (response, released) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(finish, release_after_expiry)
+    })
+    .await?;
+    released?;
+    assert_back_to_security(&response);
+    assert_eq!(passkey_count(fx.db(), owner).await, 0);
+    let notices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notifications WHERE user_id=$1 AND kind='security_passkey_added'",
+    )
+    .bind(owner)
+    .fetch_one(fx.db())
+    .await?;
+    assert_eq!(notices, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn register_finish_survives_user_switch(pool: PgPool) {
     let fx = Fx::new(pool);
     let alice_session = create_user_session(fx.db(), 2_851_204, false).await;
@@ -287,19 +360,18 @@ async fn register_finish_survives_user_switch(pool: PgPool) {
 
     // A real registration state started by alice, sitting on bob's session
     // (a ceremony started before the session's user changed).
-    let (_ccr, reg_state) = fx
-        .state
+    fx.state
         .webauthn
-        .start_passkey_registration(alice, "alice", "alice", None)
+        .start_enrollment(
+            fx.db(),
+            bob_session,
+            alice,
+            cja_passkey::Enrollment::Add,
+            "alice",
+            "alice",
+        )
+        .await
         .unwrap();
-    passkey::store_registration_challenge(
-        fx.db(),
-        bob_session,
-        alice,
-        &serde_json::to_string(&reg_state).unwrap(),
-    )
-    .await
-    .unwrap();
 
     let response = fx
         .post_form(
@@ -326,7 +398,7 @@ async fn register_finish_survives_user_switch(pool: PgPool) {
     assert_eq!(remaining, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn duplicate_registration_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_user_session(fx.db(), 2_851_208, false).await;
@@ -370,7 +442,7 @@ async fn duplicate_registration_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn rename_and_revoke_route_round_trip(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = create_user_session(fx.db(), 2_851_205, false).await;
@@ -447,7 +519,7 @@ async fn rename_and_revoke_route_round_trip(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_last_method_is_refused_on_the_page(pool: PgPool) {
     let fx = Fx::new(pool);
     let (user_id, session_id) = identityless_user_session(fx.db(), "only-passkey").await;
@@ -471,7 +543,7 @@ async fn revoke_last_method_is_refused_on_the_page(pool: PgPool) {
 /// DEV-2853: a successful add enqueues the SecurityPasskeyAdded notice
 /// atomically with the insert; a user with no verified email gets the
 /// action but no notification (nothing to send to).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn register_finish_notifies_added_passkey(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -533,7 +605,7 @@ async fn register_finish_notifies_added_passkey(pool: PgPool) {
 /// DEV-2853: revoking one of several passkeys enqueues the
 /// SecurityPasskeyRemoved notice; a refused last-method revoke changes
 /// nothing and notifies nothing.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_notifies_removed_passkey(pool: PgPool) {
     let fx = Fx::new(pool);
     let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice").await;
@@ -604,7 +676,7 @@ async fn revoke_notifies_removed_passkey(pool: PgPool) {
 /// DEV-2853: the removed-passkey notice is best-effort — a failure to
 /// record it (here: the jobs table refuses the enqueue) must not turn the
 /// revoke into a 500; the row is gone and the success flash renders.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_notice_failure_does_not_block_the_revoke(pool: PgPool) {
     let fx = Fx::new(pool);
     let (user_id, session_id) = identityless_user_session(fx.db(), "revoke-notice-fail").await;
@@ -674,7 +746,7 @@ async fn unlink_notice_count(pool: &PgPool, user_id: Uuid) -> i64 {
         .fetch_one(pool).await.unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn security_page_shows_link_github_when_no_identity(pool: PgPool) {
     let fx = Fx::new(pool);
     let (_, sid) = identityless_user_session(fx.db(), "link-page").await;
@@ -690,7 +762,7 @@ async fn security_page_shows_link_github_when_no_identity(pool: PgPool) {
     assert!(body.contains(r#"<form method="post" style="margin-top: 12px;" action="/settings/security/github/link""#), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn security_page_shows_unlink_when_identity_linked(pool: PgPool) {
     let fx = Fx::new(pool);
     let sid = create_user_session(fx.db(), 285421, false).await;
@@ -709,7 +781,7 @@ async fn security_page_shows_unlink_when_identity_linked(pool: PgPool) {
     assert!(body.contains("separate account"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_unlink_route_round_trip(pool: PgPool) {
     let fx = Fx::new(pool);
     let (uid, sid) = identityless_user_session(fx.db(), "unlink").await;
@@ -752,7 +824,7 @@ async fn github_unlink_route_round_trip(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_unlink_route_refuses_the_last_method(pool: PgPool) {
     let fx = Fx::new(pool);
     let (uid, sid) = identityless_user_session(fx.db(), "unlink-last").await;
@@ -774,7 +846,7 @@ async fn github_unlink_route_refuses_the_last_method(pool: PgPool) {
     assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_unlink_route_refuses_without_a_verified_email(pool: PgPool) {
     let fx = Fx::new(pool);
     let (uid, sid) = identityless_user_session(fx.db(), "unlink-email").await;
@@ -797,7 +869,7 @@ async fn github_unlink_route_refuses_without_a_verified_email(pool: PgPool) {
     assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_unlink_route_not_found_when_not_linked(pool: PgPool) {
     let fx = Fx::new(pool);
     let (uid, sid) = identityless_user_session(fx.db(), "unlink-missing").await;
@@ -814,7 +886,7 @@ async fn github_unlink_route_not_found_when_not_linked(pool: PgPool) {
     assert_eq!(unlink_notice_count(fx.db(), uid).await, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn github_unlink_notice_failure_does_not_block_the_unlink(pool: PgPool) {
     let fx = Fx::new(pool);
     let (uid, sid) = identityless_user_session(fx.db(), "unlink-notice-failure").await;

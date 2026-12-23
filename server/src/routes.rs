@@ -9,6 +9,8 @@ use axum::{
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
 use serde::Deserialize;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
@@ -50,6 +52,8 @@ mod challenge_leak_tests;
 pub mod challenges;
 pub mod claim;
 pub mod clear_share;
+#[cfg(test)]
+mod compression_tests;
 pub mod customizations;
 pub mod discord_auth;
 #[cfg(test)]
@@ -125,6 +129,88 @@ pub mod tournament;
 pub mod users;
 pub mod welcome_back;
 
+/// Re-adds `Content-Length` from an exact body size hint when absent.
+async fn restore_content_length(
+    mut response: axum::response::Response,
+) -> axum::response::Response {
+    use axum::body::HttpBody as _;
+    if !response
+        .headers()
+        .contains_key(axum::http::header::CONTENT_LENGTH)
+        && let Some(len) = response.body().size_hint().exact()
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, len.into());
+    }
+    response
+}
+
+/// Response media types the site compresses: documents only. Binary
+/// downloads (PNG cards, archives, fonts), event streams and anything
+/// unparsable stay identity by exclusion — tower-http's built-in image and
+/// SSE exclusions don't cover arbitrary archive media types, so this is a
+/// positive list. Matches tower-http's callable-predicate shape.
+fn compressible_content_type(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    let Some(content_type) = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    // Media type only: parameters (`charset=...`) drop at the first semicolon.
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    [
+        "text/html",
+        "text/plain",
+        "text/css",
+        "text/javascript",
+        "application/javascript",
+        "application/json",
+        "application/xml",
+        "text/xml",
+        "image/svg+xml",
+    ]
+    .iter()
+    .any(|allowed| media_type.eq_ignore_ascii_case(allowed))
+}
+
+/// `false` when any `Cache-Control` value carries a `no-store` directive.
+/// Every secret-bearing site response already signals with that header (the
+/// one-time token pages, OAuth JSON, admin client-secret reveals, passkey
+/// challenges, and `POST /api/tokens` below), and compressing a response
+/// that mixes a secret with reflected input is the BREACH attack shape.
+/// Multiple `Cache-Control` header values are legal; values that aren't
+/// valid text can never be the ASCII directive `no-store` and are skipped.
+fn cache_control_allows_compression(
+    _: StatusCode,
+    _: axum::http::Version,
+    headers: &axum::http::HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    headers
+        .get_all(axum::http::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .all(|directive| !directive.trim().eq_ignore_ascii_case("no-store"))
+}
+
+/// The site's response-compression predicate, shared by [`routes`] and the
+/// compression tests: tower-http's defaults (the 32-byte floor and its
+/// image/SSE exclusions) plus the positive document media-type list and the
+/// `no-store` guard above.
+fn site_compression_predicate() -> impl Predicate {
+    DefaultPredicate::new()
+        .and(compressible_content_type)
+        .and(cache_control_allows_compression)
+}
+
 pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     // CORS layer for API routes - allows board.battlesnake.com to access our API
     let cors = CorsLayer::new()
@@ -151,6 +237,7 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/me", get(api::me::me))
         // Snake management endpoints
         .route("/snakes", get(api::snakes::list_snakes))
+        .route("/snakes/standings", get(api::snakes::list_standings))
         .route("/snakes", post(api::snakes::create_snake))
         .route("/snakes/{id}", get(api::snakes::get_snake))
         .route("/snakes/{id}", put(api::snakes::update_snake))
@@ -174,6 +261,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         // Discord account link lookup for the #social-feed follower (DEV-3011)
         .route("/admin/discord-links", get(api::discord_links::lookup))
         .route("/stats", get(stats::stats_json))
+        // Head/tail vector art for native board renderers (public)
+        .route("/customizations/art", get(api::customization_art::show))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
         .route(
@@ -210,6 +299,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         // Public pages
         .route("/", get(root_page))
         .route("/robots.txt", get(robots_txt))
+        .route(
+            "/.well-known/apple-app-site-association",
+            get(oauth::apple_app_site_association),
+        )
         .route("/health", get(health::health))
         // Social cards (og:image)
         .route(og::DEFAULT_CARD_PATH, get(og::default_card))
@@ -225,7 +318,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         .route(
             "/games/{id}/gif",
-            get(exporter_host::game::serve)
+            // GET serves cached renders only; the game page's POST form is
+            // the only thing that renders (crawlers follow links, not forms).
+            get(exporter_host::game::site_cached)
+                .post(exporter_host::game::site_render)
                 .layer(axum::middleware::from_fn(exporter_host::head_aware)),
         )
         .route(
@@ -449,6 +545,18 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         )
         // Sign-in page + passkey login and Security settings (DEV-2851)
         .route("/login", get(login::login_page))
+        .route(
+            "/assets/passkeys.mjs",
+            get(|| async {
+                (
+                    [
+                        ("content-type", "text/javascript"),
+                        ("cache-control", "no-store"),
+                    ],
+                    cja_passkey::CLIENT_JS,
+                )
+            }),
+        )
         .route("/auth/passkey/options", post(passkey_auth::options))
         .route("/auth/passkey/finish", post(passkey_auth::finish))
         // Battlesnake-native signup (DEV-2852)
@@ -572,6 +680,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             axum::routing::post(battlesnake::test_battlesnake),
         )
         .route(
+            "/battlesnakes/{id}/test/{run_id}",
+            get(battlesnake::view_test_run),
+        )
+        .route(
             "/battlesnakes/{id}/reactivate",
             axum::routing::post(battlesnake::reactivate_battlesnake),
         )
@@ -641,6 +753,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/leaderboards/{id}/entries/{entry_id}",
             get(leaderboard::show_leaderboard_entry),
+        )
+        .route(
+            "/leaderboards/{id}/entries/{entry_id}/boost",
+            post(leaderboard::rating_boost),
         )
         // Tournament routes
         .route("/tournaments", get(tournament::list_tournaments))
@@ -773,6 +889,17 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
     let site = redirects::register(router.merge(assets))
+        // tower-http 0.5's `CompressionBody` hides the inner size hint, which
+        // stops axum deriving `Content-Length` for identity responses. Restore
+        // it just inside the compression layer; compressed responses still
+        // lose it there.
+        .layer(axum::middleware::map_response(restore_content_length))
+        // Site-wide response compression (DEV-2384): gzip/br for compressible
+        // document responses, identity for everything else (PNG cards,
+        // archives, streams) and for every `Cache-Control: no-store`
+        // response. Inside rate limiting and trace injection so nothing
+        // rewrites headers after the handler answers.
+        .layer(CompressionLayer::new().compress_when(site_compression_predicate()))
         .layer(axum::middleware::from_fn_with_state(
             app_state.clone(),
             crate::rate_limit::enforce,
@@ -971,7 +1098,7 @@ fn render_brand_png(
 }
 
 /// Crawlers are welcome on the public pages; keep them out of auth flows,
-/// account management, and the JSON API.
+/// account management, the JSON API, and on-demand game GIF renders.
 async fn robots_txt() -> impl IntoResponse {
     (
         [(
@@ -990,6 +1117,7 @@ async fn robots_txt() -> impl IntoResponse {
             "Disallow: /battlesnakes\n",
             "Disallow: /games/flow/\n",
             "Disallow: /games/new\n",
+            "Disallow: /games/*/gif\n",
         ),
     )
 }
@@ -1404,6 +1532,8 @@ async fn profile_page(
         crate::models::discord_identity::get_by_user_id(&state.db, user.user_id).await?;
     let needs_verification =
         crate::models::user::needs_email_verification(&state.db, user.user_id).await?;
+    let has_authorized_apps =
+        crate::models::oauth::has_active_grants(&state.db, user.user_id).await?;
 
     Ok(page_factory.create_page_with_flash(
         "My Profile".to_string(),
@@ -1444,7 +1574,9 @@ async fn profile_page(
             div class="profile-actions" {
                 a href={"/users/"(user.username)} class="btn" { "View Public Profile" }
                 a href="/battlesnakes" class="btn" { "Manage Battlesnakes" }
-                a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                @if has_authorized_apps {
+                    a href="/settings/authorized-apps" class="btn" { "Authorized Apps" }
+                }
                 a href="/settings/api-tokens" class="btn" { "API Tokens" }
                 a href="/settings/security" class="btn" { "Security" }
                 a href="/games/new" class="btn" { "Create New Game" }
@@ -1914,7 +2046,7 @@ mod home_tombstone_tests {
     /// The home "Top of the ladder" preview tombstones deleted snakes once
     /// their season ended. The featured ladder is the oldest active public
     /// league, so the fixture backdates its league past the two seeded ones.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn home_ladder_tombstones_deleted_snakes(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('home-tombstone') RETURNING leaderboard_id",

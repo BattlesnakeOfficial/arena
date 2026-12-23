@@ -162,7 +162,7 @@ mod tests {
         user_id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn valid_bearer_token_returns_full_profile(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(json["email"], "octo@example.com");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn session_cookie_returns_profile(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(json.get("email"), Some(&serde_json::Value::Null));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn no_auth_returns_401(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn revoked_token_returns_401(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn empty_pronouns_and_country_serialize_as_null(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(json["display_name"], "gh-bare");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_absent_without_email_read(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -279,7 +279,7 @@ mod tests {
         assert!(json.get("email").is_none());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_present_with_email_read_and_null_when_unset(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -314,7 +314,7 @@ mod tests {
 
     /// The `/api/me` contract carries no GitHub fields: a GitHub-linked user
     /// gets exactly the arena-owned keys.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn response_has_no_github_fields(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(json["username"], "gh-me");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn zero_permission_token_gets_403(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);

@@ -321,6 +321,77 @@ fn snakes_section() -> Markup {
             ))
 
             (endpoint(
+                "GET",
+                "/api/snakes/standings",
+                Some("snakes.read"),
+                html! {
+                    p { "All your snakes, including retired snakes, regardless of token selection. An empty account returns []. Unregistered snakes have an empty standings array." }
+                    p { "Each registration uses the rankings default season, either the current season or the latest ended season. Without either, season_id is null. Missing entries have null score and zero games. An active board has a current season and no admin pause. is_public means publicly listed." }
+                    p { "Ranked entries have a one-based rank across the full ladder. Placement entries show min_games. A disabled registration during a current season is paused even during placement. Ended seasons retain their results." }
+                    (example(
+                        "curl -s -H \"Authorization: Bearer $TOKEN\" https://arena.battlesnake.com/api/snakes/standings",
+                        r#"[
+  {
+    "battlesnake_id": "4a3ad2fb-13f9-403e-b19b-b00b9ce657b4",
+    "standings": [
+      {
+        "leaderboard": {
+          "id": "5ace0e66-ace2-49d2-abad-eea5157e83db",
+          "name": "Spring",
+          "game_type": "Standard",
+          "board_size": "11x11",
+          "match_size": 4,
+          "active": true,
+          "is_public": true,
+          "created_at": "2026-01-01T00:00:00Z"
+        },
+        "season_id": "5786cc61-c9bb-4a25-af74-008fb3b979cc",
+        "status": "ranked",
+        "score": 32.5,
+        "games_played": 22,
+        "rank": 150
+      },
+      {
+        "leaderboard": {
+          "id": "fa48d16b-b840-4142-ab74-e6cb720d3b01",
+          "name": "Summer",
+          "game_type": "Standard",
+          "board_size": "11x11",
+          "match_size": 4,
+          "active": false,
+          "is_public": true,
+          "created_at": "2026-01-01T00:00:00Z"
+        },
+        "season_id": null,
+        "status": "placement",
+        "score": null,
+        "games_played": 0,
+        "min_games": 10
+      },
+      {
+        "leaderboard": {
+          "id": "c998ec42-42f1-46c6-8fba-14367a614baa",
+          "name": "Winter",
+          "game_type": "Standard",
+          "board_size": "11x11",
+          "match_size": 4,
+          "active": true,
+          "is_public": false,
+          "created_at": "2026-01-01T00:00:00Z"
+        },
+        "season_id": "bf07292f-67d6-42f9-ba16-83c6d614f2e3",
+        "status": "paused",
+        "score": 12.5,
+        "games_played": 6
+      }
+    ]
+  }
+]"#,
+                    ))
+                },
+            ))
+
+            (endpoint(
                 "POST",
                 "/api/snakes",
                 Some("snakes.create"),
@@ -922,6 +993,40 @@ fn leaderboards_section() -> Markup {
 ]"#,
                     ))
                     p class="guide-muted" { "Errors: " code { "400" } ", " code { "404" } " " code { "Entry not found" } " when the snake has no entry in the selected season; " code { "Leaderboard not found" } " / " code { "Season not found" } " as above." }
+                },
+            ))
+
+            (endpoint(
+                "GET",
+                "/api/customizations/art",
+                None,
+                html! {
+                    p {
+                        "Every released head and tail as vector art, keyed by the slug a
+                         game frame carries in " code { "HeadType" } " / " code { "TailType" } ".
+                         Each " code { "d" } " is absolute M/L/Q/C/Z path commands in a
+                         100×100 box: heads face right, tails join the body on their left
+                         edge and point right. Fill the base path with the snake's colour,
+                         then paint each layer in its fixed " code { "fill" } " on top.
+                         Unknown slugs should be drawn as " code { "default" } ". Responses
+                         carry an " code { "ETag" } " (the " code { "version" } ") and are
+                         cacheable for an hour."
+                    }
+                    (example(
+                        r#"curl -s https://arena.battlesnake.com/api/customizations/art"#,
+                        r##"{
+  "version": "3f9a1c2b7d4e5f60",
+  "heads": {
+    "beluga": { "d": "M…Z", "fill_rule": "nonzero", "layers": [] },
+    "beach-puffin-special": {
+      "d": "M…Z",
+      "fill_rule": "nonzero",
+      "layers": [ { "fill": "#e84600", "d": "M…Z", "fill_rule": "evenodd" } ]
+    }
+  },
+  "tails": { "swoop": { "d": "M…Z", "fill_rule": "nonzero", "layers": [] } }
+}"##,
+                    ))
                 },
             ))
 

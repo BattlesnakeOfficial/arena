@@ -401,6 +401,27 @@ where
     Ok(exists)
 }
 
+/// Whether a `RunSnakeTestJob` for this run is still in the queue (queued,
+/// locked, or backing off). cja moves jobs that exhaust their retries to
+/// `dead_letter_jobs`, so a `running` run with no row here is a zombie that
+/// a repeat POST may replace.
+pub async fn run_snake_test_job_exists<'e, E>(executor: E, run_id: Uuid) -> cja::Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+            SELECT 1 FROM jobs
+            WHERE name = 'RunSnakeTestJob' AND payload->>'run_id' = $1
+        ) AS "exists!""#,
+        run_id.to_string(),
+    )
+    .fetch_one(executor)
+    .await
+    .wrap_err("Failed to check for outstanding RunSnakeTestJob")?;
+    Ok(exists)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CustomizationActiveWeekBackfillJob;
 
@@ -766,8 +787,7 @@ impl Job<AppState> for PruneGameTurnsJob {
     }
 }
 
-/// Cron job to create leaderboard match games.
-/// Runs once per nominal matchmaker interval, creating one round for each active ladder.
+/// Consume queued legacy work during cutover. Remove after the retirement window.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LeaderboardMatchmakerJob;
 
@@ -775,10 +795,29 @@ pub struct LeaderboardMatchmakerJob;
 impl Job<AppState> for LeaderboardMatchmakerJob {
     const NAME: &'static str = "LeaderboardMatchmakerJob";
 
-    async fn run(&self, app_state: AppState) -> cja::Result<()> {
-        crate::leaderboard_matchmaker::run_matchmaker(&app_state).await?;
+    async fn run(&self, _app_state: AppState) -> cja::Result<()> {
+        tracing::info!(
+            "Retired LeaderboardMatchmakerJob consumed without running a round (DEV-3289 cutover)"
+        );
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaderboardRoundJob {
+    pub generation: i64,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for LeaderboardRoundJob {
+    const NAME: &'static str = "LeaderboardRoundJob";
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::leaderboard_matchmaker::run_scheduled_round(&app_state, self.generation).await
+    }
+}
+
+pub async fn round_job_exists(pool: &sqlx::PgPool, generation: i64) -> cja::Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM jobs WHERE name='LeaderboardRoundJob' AND payload->>'generation'=$1)").bind(generation.to_string()).fetch_one(pool).await?)
 }
 
 /// Job to update ratings after a leaderboard game completes.
@@ -933,6 +972,39 @@ impl Job<AppState> for SnakeHealthSweeperJob {
     }
 }
 
+/// DEV-3304: bounds concurrent on-demand test runs per process; each run
+/// holds one in-flight call against an owner's host, and prod is a single
+/// instance, so 4 caps the fleet.
+const SNAKE_TEST_JOB_CONCURRENCY: NonZeroUsize = match NonZeroUsize::new(4) {
+    Some(n) => n,
+    None => panic!("4 is nonzero by construction"),
+};
+
+/// Per-attempt runtime budget for a Test Snake run. Four direct games plus
+/// the identity call budget ~85s of HTTP time (170s with a proxy fallback on
+/// every call); 800s leaves 100s below cja's 900s `MAX_RUNTIME`, and the run
+/// checkpoints (yields) past it and resumes at the next incomplete unit.
+const RUN_ATTEMPT_BUDGET: Duration = Duration::from_secs(800);
+
+/// One Test Snake run (DEV-3304): calls the snake one call at a time and
+/// persists each unit as it finishes. Stores only the run id; everything else
+/// is looked up in the DB, and the body resumes at the first incomplete unit,
+/// so retries are safe. See [`crate::snake_test_run`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RunSnakeTestJob {
+    pub run_id: Uuid,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for RunSnakeTestJob {
+    const NAME: &'static str = "RunSnakeTestJob";
+    const CONCURRENCY: Concurrency = Concurrency::PerProcess(SNAKE_TEST_JOB_CONCURRENCY);
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::snake_test_run::execute_run(&app_state, self.run_id, RUN_ATTEMPT_BUDGET).await
+    }
+}
+
 /// Cron job that fails non-tournament games stuck in `waiting`/`running` past
 /// [`crate::config::AppConfig::stuck_game_max_age_hours`]. Idempotent and safe
 /// to retry; see [`crate::stuck_game_sweeper`].
@@ -987,6 +1059,7 @@ cja::impl_job_registry!(
     TurnRetentionJob,
     PruneGameTurnsJob,
     LeaderboardMatchmakerJob,
+    LeaderboardRoundJob,
     LeaderboardRatingUpdateJob,
     RunTournamentRoundJob,
     RunMatchJob,
@@ -995,6 +1068,7 @@ cja::impl_job_registry!(
     RateLimitPruneJob,
     SessionPruneJob,
     SnakeHealthSweeperJob,
+    RunSnakeTestJob,
     StuckGameSweeperJob,
     ScreenShoutsJob,
     PlayShutdownNoticeJob,

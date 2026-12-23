@@ -126,6 +126,112 @@ pub async fn list_snakes(
     Ok(Json(response))
 }
 
+#[derive(Serialize)]
+struct SnakeStandings {
+    battlesnake_id: Uuid,
+    standings: Vec<Standing>,
+}
+
+#[derive(Serialize)]
+struct Standing {
+    leaderboard: StandingBoard,
+    season_id: Option<Uuid>,
+    score: Option<f64>,
+    games_played: i32,
+    #[serde(flatten)]
+    status: StandingStatus,
+}
+
+#[derive(Serialize)]
+struct StandingBoard {
+    #[serde(flatten)]
+    board: super::leaderboards::LeaderboardResponse,
+    is_public: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum StandingStatus {
+    Ranked { rank: i64 },
+    Placement { min_games: i32 },
+    Paused,
+}
+
+fn group_standings(
+    rows: Vec<crate::models::leaderboard::OwnedStandingRow>,
+) -> cja::Result<Vec<SnakeStandings>> {
+    use crate::models::leaderboard::MIN_GAMES_FOR_RANKING;
+    use color_eyre::eyre::ContextCompat as _;
+    let mut groups: Vec<SnakeStandings> = Vec::new();
+    for row in rows {
+        if groups
+            .last()
+            .is_none_or(|g| g.battlesnake_id != row.battlesnake_id)
+        {
+            groups.push(SnakeStandings {
+                battlesnake_id: row.battlesnake_id,
+                standings: Vec::new(),
+            });
+        }
+        let Some(id) = row.leaderboard_id else {
+            continue;
+        };
+        let games_played = row.games_played.unwrap_or_default();
+        let status = if let Some(rank) = row.rank {
+            StandingStatus::Ranked { rank }
+        } else if row.registration_disabled && row.season_active {
+            StandingStatus::Paused
+        } else if games_played < MIN_GAMES_FOR_RANKING {
+            StandingStatus::Placement {
+                min_games: MIN_GAMES_FOR_RANKING,
+            }
+        } else {
+            color_eyre::eyre::bail!("Missing qualifying rank on board {id}");
+        };
+        groups
+            .last_mut()
+            .wrap_err("Missing snake group")?
+            .standings
+            .push(Standing {
+                leaderboard: StandingBoard {
+                    board: super::leaderboards::LeaderboardResponse {
+                        id,
+                        name: row.name.wrap_err("Missing board name")?,
+                        game_type: row.game_type.wrap_err("Missing game type")?,
+                        board_size: row.board_size.wrap_err("Missing board size")?,
+                        match_size: row.match_size.wrap_err("Missing match size")?,
+                        active: row.active,
+                        created_at: row.created_at.wrap_err("Missing creation date")?,
+                    },
+                    is_public: row.is_public.wrap_err("Missing visibility")?,
+                },
+                season_id: row.season_id,
+                score: row.score,
+                games_played,
+                status,
+            });
+    }
+    Ok(groups)
+}
+
+pub async fn list_standings(
+    State(state): State<AppState>,
+    ApiUser(auth): ApiUser,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    auth.require(Permission::SnakesRead)?;
+    crate::models::leaderboard::get_owned_standings(&state.db, auth.user_id)
+        .await
+        .and_then(group_standings)
+        .map(Json)
+        .map_err(|e| {
+            tracing::error!("Failed to list standings: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to list standings".to_string(),
+            )
+        })
+}
+
 /// POST /api/snakes - Create snake
 pub async fn create_snake(
     State(state): State<AppState>,
@@ -629,7 +735,7 @@ mod tests {
         (status, json)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_at_is_nullable_in_owner_api_without_exposing_url(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -657,7 +763,7 @@ mod tests {
         assert!(restored.get("url").is_none());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn url_redacted_in_list_and_get_without_url_read(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -744,7 +850,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn put_response_redacts_url_without_url_read(db: PgPool) {
         // The regression test for the update-response leak: a token with
         // snake.edit (no snake.url.read) PUTs is_public and must get a
@@ -788,7 +894,7 @@ mod tests {
         assert!(json.get("url").is_none(), "{json}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_token_created_snake_joins_its_list(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -839,7 +945,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn failed_join_rolls_back_the_created_snake(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -891,7 +997,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{json}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn snake_response_never_includes_another_users_url(db: PgPool) {
         let owner = create_user(&db, 9921904, false).await;
         let viewer = create_user(&db, 9921905, false).await;
@@ -928,7 +1034,7 @@ mod tests {
     /// such key, and stale clients that still send it in POST/PUT bodies are
     /// accepted with the field ignored (unknown JSON fields are dropped by
     /// design — the removal's documented behavior).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn allow_tournament_import_field_is_gone_and_ignored(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -981,7 +1087,7 @@ mod tests {
         assert!(json.get("allow_tournament_import").is_none(), "{json}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_create_with_url_read_echoes_url(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1013,7 +1119,7 @@ mod tests {
         assert_eq!(json["url"], "https://echo.example", "{json}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_create_without_url_read_omits_url(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1043,7 +1149,7 @@ mod tests {
         assert!(json.get("url").is_none(), "{json}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn selected_token_edit_outside_selection_403(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1098,7 +1204,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mixed_field_put_rejects_whole_request(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1179,7 +1285,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn delete_outside_selection_403_inside_204(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1224,7 +1330,7 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_requires_snakes_create_permission(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1267,7 +1373,7 @@ mod tests {
     // action. The task: "A per-snake action on a snake outside the token's
     // access returns 403 saying so", and a zero-permission token must not
     // get a 200 (with snake metadata) from an authenticated /api route.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn empty_put_outside_selection_or_without_permissions_is_403(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1398,7 +1504,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_accepted_on_domain_and_subdomain(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1445,7 +1551,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_rejected_on_non_matching_and_lookalike_hosts(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1496,7 +1602,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_rejected_for_standard_client(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1528,7 +1634,7 @@ mod tests {
         assert_eq!(hosted_mark(&db, snake.battlesnake_id).await, None);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_rejected_without_url_write(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1580,7 +1686,7 @@ mod tests {
         assert_eq!(hosted_mark(&db, snake.battlesnake_id).await, None);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_conflict_idempotency_and_not_found(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1703,7 +1809,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn url_update_clears_hosting_mark_through_api(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1782,7 +1888,7 @@ mod tests {
     /// DEV-2061: creating a snake through the API emits exactly one
     /// `battlesnake_created` event carrying the snake, its owner, and
     /// `source = "api"`, via the shared global capture.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn api_create_emits_battlesnake_created_event(db: PgPool) {
         let capture = crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(db.clone());

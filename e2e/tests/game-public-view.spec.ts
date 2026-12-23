@@ -144,28 +144,27 @@ test.describe('Public Game Viewing', () => {
     await expect(meta.getByText('Cause of Death', { exact: true })).not.toBeVisible();
   });
 
-  test('finished game page shows an Export GIF link relative to Arena', async ({ page }) => {
+  test('finished game page shows a Download GIF form, not a crawlable link', async ({ page }) => {
     const gameId = await createGameViaDb();
 
     await page.goto(`/games/${gameId}`);
 
-    const link = page.getByRole('link', { name: 'Export GIF' });
-    await expect(link).toHaveCount(1);
-    await expect(link).toHaveAttribute(
-      'href',
-      `/games/${gameId}/gif`
-    );
-    await expect(link).toHaveAttribute('target', '_blank');
-    await expect(link).toHaveAttribute('rel', 'noopener');
+    const button = page.getByRole('button', { name: 'Download GIF' });
+    await expect(button).toHaveCount(1);
+    const form = page.locator('form', { has: button });
+    await expect(form).toHaveAttribute('action', `/games/${gameId}/gif`);
+    await expect(form).toHaveAttribute('method', 'post');
+    // GET only serves cached renders; crawlers must not see an href to it.
+    await expect(page.locator(`a[href*="/games/${gameId}/gif"]`)).toHaveCount(0);
   });
 
-  test('unfinished game pages show no Export GIF link', async ({ page }) => {
+  test('unfinished game pages show no Download GIF button', async ({ page }) => {
     for (const status of ['waiting', 'running', 'failed'] as const) {
       const gameId = await createGameViaDb(status);
 
       await page.goto(`/games/${gameId}`);
 
-      await expect(page.getByRole('link', { name: 'Export GIF' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Download GIF' })).toHaveCount(0);
     }
   });
 

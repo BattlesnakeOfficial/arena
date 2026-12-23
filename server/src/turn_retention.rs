@@ -871,7 +871,7 @@ mod tests {
 
     /// SC: a prune deletes the game's turns, cascades its snake_turns,
     /// sets the marker, and never populates the replay cache.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_deletes_turns_and_cascades_snake_turns(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 3).await?;
@@ -899,7 +899,7 @@ mod tests {
 
     /// SC: every control dimension skips — young, unarchived, imported
     /// (engine), live, and pathless — and none are discovered.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_skips_young_unarchived_imported_live_and_pathless(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1011,7 +1011,7 @@ mod tests {
 
     /// SC: a missing object retains the turns (archive data loss is
     /// fail-closed) with no marker.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_turns_when_object_missing(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1046,7 +1046,7 @@ mod tests {
     /// written after) leaves a stale object holding a strict prefix — the
     /// prune auto-clears the archive pointers (discovery will re-archive
     /// the complete game) and retains ALL turns, including the new one.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_clears_stale_archive_pointers_when_db_has_more_frames(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1076,7 +1076,7 @@ mod tests {
     /// SC (DEV-2178): the full self-heal loop — stale archive auto-clears
     /// the pointers, the real archiver re-archives the complete game, and
     /// the next prune confirms and deletes.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_archive_rearchives_then_prunes(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1131,7 +1131,7 @@ mod tests {
 
     /// SC (DEV-2178): fail-closed direction — an archive holding MORE
     /// frames than the DB is NOT a stale prefix and never auto-clears.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_when_archive_has_more_frames_than_db(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 3).await?;
@@ -1168,7 +1168,7 @@ mod tests {
 
     /// SC (DEV-2178): a count mismatch whose prefix DIVERGES surfaces as
     /// FrameContentMismatch — the auto-clear never fires on it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_when_archive_prefix_diverges(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1209,7 +1209,7 @@ mod tests {
     /// `archived_at` this job read clears (a concurrent re-archive wins),
     /// and never a pruned game (the helper's own
     /// `turns_pruned_at IS NULL` WHERE guard).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_stale_archive_pointers_guards(pool: PgPool) -> cja::Result<()> {
         let old = chrono::Utc::now() - chrono::Duration::days(40);
         let game_id = fixture_game(&pool, "finished", old, None).await?;
@@ -1275,7 +1275,7 @@ mod tests {
     /// SC (DEV-2178): the `games` CHECK rejects clearing archive pointers
     /// on a pruned game — raw SQL and the gap-#1 writer
     /// (`mark_game_finished_tx` on a pruned failed-era game) both.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn check_constraint_rejects_clearing_pointers_on_pruned_game(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1326,7 +1326,7 @@ mod tests {
 
     /// SC: equal counts with altered content still retains (a presence
     /// probe would have deleted the only complete copy).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_turns_on_content_mismatch_with_equal_counts(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1358,7 +1358,7 @@ mod tests {
 
     /// SC: an object carrying a different game's id is not this game's
     /// archive — retain.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_turns_on_wrong_game_id_in_object(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1387,7 +1387,7 @@ mod tests {
     }
 
     /// SC: only archive_version 2 is confirmed — a v1 declaration retains.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_turns_on_wrong_archive_version(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1416,7 +1416,7 @@ mod tests {
 
     /// SC: an undecodable object is a decided Retained (an Ok outcome, not
     /// an Err — corruption never gets retried into a delete).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_retains_turns_on_corrupt_object(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1454,7 +1454,7 @@ mod tests {
     /// SC: retention is the configured days parameter — 31 days prunes at
     /// 30, 29 skips, and a 10-day-old game prunes once retention drops to
     /// 7.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_respects_retention_days(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (old_enough, _gb1) = archived_old_native_game(&state, 31, 1).await?;
@@ -1501,7 +1501,7 @@ mod tests {
     /// SC: the cursor guard blocks a prune whose link the backfill's
     /// 1-day rescan window would still reach, and unblocks once the
     /// cursor passes. Pins the 1-day margin, not just the cursor.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_blocked_while_backfill_cursor_rescan_would_reach_link(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1555,7 +1555,7 @@ mod tests {
     /// SC: discovery enqueues oldest-first within the cap, at the prune
     /// priority (below backup jobs, below game runners), and re-runs
     /// enqueue only what is still unpruned.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn discovery_enqueues_oldest_first_within_cap_and_is_idempotent(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1654,7 +1654,7 @@ mod tests {
     /// SC: a lock conflict errors (lock_timeout) instead of hanging, the
     /// transaction rolls back leaving turns intact, and a retry after the
     /// blocker releases succeeds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_lock_timeout_errors_instead_of_hanging(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1729,7 +1729,7 @@ mod tests {
     /// (the shared "archive" key makes the loser's row invisible at
     /// claim until the winner's attempt finishes); this pins the body's
     /// re-check semantics with sequential awaits.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_after_completed_prune_is_silent_skip(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _gb) = archived_old_native_game(&state, 40, 2).await?;
@@ -1768,7 +1768,7 @@ mod tests {
     /// interleaving needs two processes — this pins the re-read itself:
     /// marker set ⇒ true (skip), marker NULL ⇒ false (fail-closed ERROR
     /// path still runs).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn count_mismatch_recheck_distinguishes_cross_instance_prune(
         pool: PgPool,
     ) -> cja::Result<()> {

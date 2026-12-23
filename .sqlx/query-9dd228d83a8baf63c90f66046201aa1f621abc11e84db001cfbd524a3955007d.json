@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT game_index, label, game_type, board_size, snake_count, source\n         FROM snake_test_run_games WHERE run_id = $1 ORDER BY game_index",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "game_index"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "label"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "game_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "game_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "board_size",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "board_size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "snake_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "snake_count"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_games",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9dd228d83a8baf63c90f66046201aa1f621abc11e84db001cfbd524a3955007d"
+}

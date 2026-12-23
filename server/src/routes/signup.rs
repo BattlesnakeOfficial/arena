@@ -14,23 +14,9 @@
 //! ladders — web or API) until the email is verified through the existing
 //! `notification_email_requests` token flow.
 
-use axum::{
-    Form,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Redirect, Response},
-};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use color_eyre::eyre::{Context as _, eyre};
-use maud::html;
-use uuid::Uuid;
-use webauthn_rs::prelude::RegisterPublicKeyCredential;
-use webauthn_rs_proto::ResidentKeyRequirement;
-
 use crate::{
     components::page_factory::PageFactory,
-    errors::{ServerError, ServerResult},
+    errors::ServerResult,
     flasher::Flasher,
     models::{
         notification_email, passkey,
@@ -41,10 +27,19 @@ use crate::{
     },
     routes::{
         auth::{CurrentSession, OptionalUser},
-        login::{LoginCompletion, complete_login},
+        login::{LoginCompletion, complete_login_after_rotation},
     },
     state::AppState,
 };
+use axum::{
+    Form,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+};
+use color_eyre::eyre::{Context as _, eyre};
+use maud::html;
+use uuid::Uuid;
 
 const EXPIRED_MESSAGE: &str = "Your signup request expired — try again.";
 const FAILED_MESSAGE: &str = "Creating your passkey didn't work — try again.";
@@ -90,7 +85,7 @@ pub async fn signup_page(
                 }
                 p class="help" { "Already have an account? " a href="/login" { "Sign in" } }
             }
-            script src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
+            script data-passkeys-module="/assets/passkeys.mjs" src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
         }),
     );
     Ok(page.into_response())
@@ -223,31 +218,19 @@ pub async fn passkey_start(
     }
 
     let user_handle = Uuid::new_v4();
-    let (mut ccr, reg_state) = state
+    let ccr = state
         .webauthn
-        .start_passkey_registration(user_handle, &username, &username, None)
-        .wrap_err("Failed to start passkey registration")?;
-    // Ask for a discoverable credential (same as `security::register_start`):
-    // without `resident_key: "preferred"` an authenticator may create a
-    // non-discoverable credential that `/login`'s discoverable-only flow
-    // can't use.
-    if let Some(selection) = ccr.public_key.authenticator_selection.as_mut() {
-        selection.resident_key = Some(ResidentKeyRequirement::Preferred);
-    }
-
-    passkey::store_signup_challenge(
-        &state.db,
-        session.session_id,
-        &passkey::SignupChallenge {
+        .start_signup(
+            &state.db,
+            session.session_id,
             user_handle,
-            username,
-            email: email.to_string(),
-            registration: reg_state,
-        },
-    )
-    .await?;
-
-    Ok(axum::Json(ccr).into_response())
+            &username,
+            &username,
+            serde_json::json!({"username":username,"email":email}),
+        )
+        .await
+        .map_err(passkey::internal)?;
+    Ok(([("cache-control", "no-store")], axum::Json(ccr)).into_response())
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -279,40 +262,29 @@ pub async fn passkey_finish(
     }
     let session_id = session.session_id;
 
-    // Consume BEFORE verifying: single use, fail closed. A stale finish
-    // burns the ceremony; the user just retries.
-    let Some(envelope) = passkey::consume_signup_challenge(&state.db, session_id).await? else {
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("extracted").await;
+    let (proof, context) = match passkey::registration(
+        &state.db,
+        session_id,
+        None,
+        &form.credential,
+        FAILED_MESSAGE,
+        EXPIRED_MESSAGE,
+        |answer| state.webauthn.finish_signup(&state.db, session_id, answer),
+    )
+    .await?
+    {
+        Ok(pair) => pair,
+        Err(message) => return refuse(&state, session_id, message).await,
+    };
+    let (Some(username), Some(email)) = (context["username"].as_str(), context["email"].as_str())
+    else {
         return refuse(&state, session_id, EXPIRED_MESSAGE).await;
     };
-
-    // The form's username/email must match the envelope exactly: the
-    // client froze them (read-only) between start and submit, so a
-    // mismatch means tampering with an expired hand-off.
-    if form.username.trim() != envelope.username || form.email.trim() != envelope.email {
+    if username != form.username.trim() || email != form.email.trim() {
         return refuse(&state, session_id, EXPIRED_MESSAGE).await;
     }
-
-    let credential = match serde_json::from_str::<RegisterPublicKeyCredential>(&form.credential) {
-        Ok(credential) => credential,
-        Err(e) => {
-            tracing::warn!(error = %e, "Unparseable passkey signup attestation");
-            return refuse(&state, session_id, FAILED_MESSAGE).await;
-        }
-    };
-    let pk = match state
-        .webauthn
-        .finish_passkey_registration(&credential, &envelope.registration)
-    {
-        Ok(pk) => pk,
-        Err(e) => {
-            tracing::warn!(error = %e, "Passkey signup registration refused");
-            return refuse(&state, session_id, FAILED_MESSAGE).await;
-        }
-    };
-
-    // One transaction: user + passkey + verification request, or nothing.
-    let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
-    let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
     let mut tx = state
         .db
         .begin()
@@ -320,49 +292,44 @@ pub async fn passkey_finish(
         .wrap_err("Failed to begin signup tx")?;
     let user_id = sqlx::query_scalar!(
         "INSERT INTO users (user_id, username) VALUES ($1, $2) RETURNING user_id",
-        envelope.user_handle,
-        envelope.username,
+        proof.handle(),
+        username,
     )
     .fetch_one(&mut *tx)
     .await;
-    let inserted = match user_id {
-        Ok(user_id) => passkey::insert_credential_tx(
-            &mut tx,
-            user_id,
-            &credential_id,
-            &pk_json,
-            passkey::DEFAULT_PASSKEY_NAME,
-        )
-        .await
-        .map(|()| user_id),
-        Err(err) => Err(cja::color_eyre::eyre::Report::from(err)),
-    };
-    let requested = match inserted {
-        Ok(user_id) => {
-            // A fresh user can't hit RateLimited (or MatchesConfirmed /
-            // AlreadyPending); any error aborts the whole signup.
-            notification_email::request_confirmation(&mut tx, user_id, &envelope.email)
-                .await
-                .map(|_| user_id)
-        }
-        Err(err) => Err(err),
-    };
-    let user_id = match requested {
-        Ok(user_id) => user_id,
-        Err(err) => {
-            // Classify the aborting violation; the rolled-back tx left
-            // zero rows either way.
+    let user_id = match user_id {
+        Ok(id) => id,
+        Err(e) => {
+            tx.rollback().await?;
+            let err = color_eyre::Report::from(e);
             if crate::tournament_match::is_unique_violation(&err, "users_username_lower_unique") {
                 return refuse(&state, session_id, USERNAME_TAKEN_MESSAGE).await;
             }
-            if crate::tournament_match::is_unique_violation(
-                &err,
-                "passkey_credentials_credential_id_key",
-            ) {
-                return refuse(&state, session_id, PASSKEY_TAKEN_MESSAGE).await;
-            }
-            return Err(ServerError(err, StatusCode::INTERNAL_SERVER_ERROR));
+            return Err(err.into());
         }
+    };
+    if let Err(e) = proof.insert(&mut tx, passkey::DEFAULT_PASSKEY_NAME).await {
+        tx.rollback().await?;
+        if matches!(e, cja_passkey::Error::DuplicateCredential) {
+            return refuse(&state, session_id, PASSKEY_TAKEN_MESSAGE).await;
+        }
+        return Err(passkey::internal(e).into());
+    }
+    notification_email::request_confirmation(&mut tx, user_id, email).await?;
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("verified").await;
+    let Some(fresh) = crate::models::session::rotate_session_in_tx(
+        &mut tx,
+        session_id,
+        user_id,
+        crate::models::session::RotationSource::Passkey {
+            expected_user_id: None,
+        },
+    )
+    .await?
+    else {
+        tx.rollback().await?;
+        return Ok(Redirect::to("/signup").into_response());
     };
     tx.commit().await.wrap_err("Failed to commit signup tx")?;
 
@@ -371,10 +338,10 @@ pub async fn passkey_finish(
         .ok_or_else(|| eyre!("user {user_id} missing right after signup"))?;
     state.discord.notify_user_signup(&user.username);
 
-    complete_login(
+    complete_login_after_rotation(
         &state,
         cookie_jar,
-        session_id,
+        fresh,
         LoginCompletion {
             user,
             method: "passkey",
@@ -382,7 +349,7 @@ pub async fn passkey_finish(
             is_new_user: true,
             flash: format!(
                 "Welcome to Battlesnake! We sent a verification link to {} — verify your email to create snakes, start games, and join ladders and tournaments.",
-                envelope.email
+                email
             ),
         },
     )
@@ -397,7 +364,7 @@ async fn refuse(
     message: &str,
 ) -> ServerResult<Response, StatusCode> {
     Flasher::new(session_id, state.db.clone())
-        .error(message)
+        .passkey_error(message)
         .await?;
     Ok(Redirect::to("/signup").into_response())
 }

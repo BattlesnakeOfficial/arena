@@ -739,18 +739,51 @@ pub async fn rotate_session(
         .await
         .wrap_err("Failed to begin session rotation tx")?;
 
+    let session = rotate_session_in_tx(&mut tx, old_session_id, user_id, RotationSource::Provider)
+        .await?
+        .ok_or_else(|| eyre!("Session {old_session_id} not found for rotation"))?;
+    tx.commit().await?;
+    Ok(session)
+}
+
+pub enum RotationSource {
+    Provider,
+    Passkey { expected_user_id: Option<Uuid> },
+}
+
+/// Caller must roll back on None, including expiry after the insert.
+pub async fn rotate_session_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old_session_id: Uuid,
+    user_id: Uuid,
+    source: RotationSource,
+) -> cja::Result<Option<Session>> {
     let carried = sqlx::query!(
         "SELECT post_login_redirect FROM sessions WHERE session_id = $1 FOR UPDATE",
         old_session_id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .wrap_err("Failed to read old session for rotation")?;
 
     let Some(carried) = carried else {
-        return Err(eyre!("Session {old_session_id} not found for rotation"));
+        return Ok(None);
     };
 
+    if let RotationSource::Passkey { expected_user_id } = source
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT user_id IS NOT DISTINCT FROM $2
+            AND expires_at>clock_timestamp()
+            FROM sessions
+            WHERE session_id=$1",
+        )
+        .bind(old_session_id)
+        .bind(expected_user_id)
+        .fetch_one(&mut **tx)
+        .await?
+    {
+        return Ok(None);
+    }
     let session = sqlx::query_as!(
         Session,
         r#"
@@ -765,19 +798,45 @@ pub async fn rotate_session(
         carried.post_login_redirect,
         SESSION_EXPIRATION_SECONDS as f64,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .wrap_err("Failed to create rotated session")?;
 
-    sqlx::query!("DELETE FROM sessions WHERE session_id = $1", old_session_id)
-        .execute(&mut *tx)
-        .await
-        .wrap_err("Failed to delete pre-login session")?;
+    let deleted = match source {
+        RotationSource::Provider => {
+            sqlx::query!("DELETE FROM sessions WHERE session_id = $1", old_session_id)
+                .execute(&mut **tx)
+                .await?
+        }
+        RotationSource::Passkey { expected_user_id } => {
+            sqlx::query(
+                "DELETE FROM sessions
+            WHERE session_id=$1
+            AND user_id IS NOT DISTINCT FROM $2
+            AND expires_at>clock_timestamp()",
+            )
+            .bind(old_session_id)
+            .bind(expected_user_id)
+            .execute(&mut **tx)
+            .await?
+        }
+    };
+    Ok((deleted.rows_affected() == 1).then_some(session))
+}
 
-    tx.commit()
-        .await
-        .wrap_err("Failed to commit session rotation")?;
-    Ok(session)
+pub async fn passkey_flash(pool: &PgPool, id: Uuid, message: &str, kind: &str) -> cja::Result<()> {
+    sqlx::query(
+        "UPDATE sessions
+            SET flash_message=$2, flash_type=$3
+            WHERE session_id=$1
+            RETURNING session_id",
+    )
+    .bind(id)
+    .bind(message)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await?;
+    Ok(())
 }
 
 /// Disassociate a user from a session (logout)
@@ -785,6 +844,7 @@ pub async fn disassociate_user_from_session(
     pool: &PgPool,
     session_id: Uuid,
 ) -> cja::Result<Session> {
+    let mut tx = pool.begin().await?;
     let session = sqlx::query_as!(
         Session,
         r#"
@@ -816,10 +876,15 @@ pub async fn disassociate_user_from_session(
         "#,
         session_id
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .wrap_err("Failed to disassociate user from session")?;
 
+    sqlx::query("DELETE FROM webauthn_challenges WHERE session_id=$1")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(session)
 }
 
@@ -874,7 +939,7 @@ mod pending_form_data_tests {
     use uuid::Uuid;
 
     /// Logout must destroy the state that binds a link to its starting user.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn logout_clears_github_ceremony_state(pool: PgPool) -> cja::Result<()> {
         let uid = seed_user(&pool, "logout-link").await?;
         let anonymous = create_session(&pool).await?;
@@ -916,7 +981,7 @@ mod pending_form_data_tests {
     /// draft written by the user who just logged out must therefore not survive
     /// into the next user's session, or a shared browser hands one person's
     /// unsaved snake name/URL to the next person who signs in.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn logout_clears_the_previous_users_form_draft(pool: PgPool) -> cja::Result<()> {
         let alice = seed_user(&pool, "alice").await?;
         let bob = seed_user(&pool, "bob").await?;
@@ -962,7 +1027,7 @@ mod pending_form_data_tests {
     /// DEV-2185: the prune deletes in bounded batches and stops after a
     /// short batch, so a run never locks the whole expired backlog and the
     /// per-run cap bounds total work.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn prune_respects_batch_and_run_caps(pool: PgPool) -> cja::Result<()> {
         // Non-macro on purpose: the macro can't infer the generate_series
         // overload. Ten expired rows in one statement.
@@ -1003,6 +1068,57 @@ mod pending_form_data_tests {
         let deleted = clean_expired_sessions(&pool, 3, 2).await?;
         assert_eq!(deleted, 0);
 
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn passkey_rotation_rechecks_source_after_wait(pool: PgPool) -> cja::Result<()> {
+        use super::{RotationSource, rotate_session_in_tx};
+        let owner = seed_user(&pool, "rotation-owner").await?;
+        let sid = create_session(&pool).await?.session_id;
+        let mut holder = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM sessions WHERE session_id=$1 FOR UPDATE")
+            .bind(sid)
+            .execute(&mut *holder)
+            .await?;
+        let db = pool.clone();
+        let waiter = tokio::spawn(async move {
+            let mut tx = db.begin().await?;
+            let fresh = rotate_session_in_tx(
+                &mut tx,
+                sid,
+                owner,
+                RotationSource::Passkey {
+                    expected_user_id: None,
+                },
+            )
+            .await?;
+            tx.rollback().await?;
+            Ok::<_, color_eyre::Report>(fresh.is_none())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5),async{
+            while !sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                 AND wait_event_type='Lock' AND query LIKE '%SELECT post_login_redirect FROM sessions%')"
+            ).fetch_one(&pool).await?{tokio::task::yield_now().await;}
+            Ok::<_,sqlx::Error>(())
+        }).await??;
+        sqlx::query("UPDATE sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE session_id=$1").bind(sid).execute(&mut *holder).await?;
+        holder.commit().await?;
+        assert!(waiter.await??);
+        let missing = Uuid::new_v4();
+        assert!(rotate_session(&pool, missing, owner).await.is_err());
+        super::passkey_flash(&pool, missing, "retry", "error").await?;
+        sqlx::query(
+            "ALTER TABLE sessions ADD CONSTRAINT refuse_flash CHECK (flash_message IS NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(
+            super::passkey_flash(&pool, sid, "retry", "error")
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }

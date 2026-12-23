@@ -133,12 +133,63 @@ fn parse_turn(n: &str) -> Result<i32, String> {
     })
 }
 
+/// Who is asking for an export, which decides whether a request may render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The legacy exporter host: GET renders on demand (Go exporter parity).
+    Exporter,
+    /// The site's `GET /games/{id}/gif`: serves a cached render, never renders.
+    /// Shared and embedded links keep working once a GIF exists, and a link
+    /// crawler can't turn page views into renders.
+    SiteCached,
+    /// The site's `POST /games/{id}/gif` (the game page's Download GIF form):
+    /// renders through the pool and returns an attachment.
+    SiteRender,
+}
+impl Mode {
+    fn method(self) -> Method {
+        match self {
+            Self::Exporter | Self::SiteCached => Method::GET,
+            Self::SiteRender => Method::POST,
+        }
+    }
+}
+
+/// Legacy exporter host routes.
 pub(crate) async fn serve(State(state): State<AppState>, req: Request) -> Response {
+    handle(state, req, Mode::Exporter).await
+}
+/// Site `GET /games/{id}/gif`: cache only.
+pub(crate) async fn site_cached(State(state): State<AppState>, req: Request) -> Response {
+    handle(state, req, Mode::SiteCached).await
+}
+/// Site `POST /games/{id}/gif`: render and download.
+pub(crate) async fn site_render(State(state): State<AppState>, req: Request) -> Response {
+    handle(state, req, Mode::SiteRender).await
+}
+
+/// The site's response to a GET for a GIF nobody has rendered yet. 404 rather
+/// than a redirect to the game page: an `<img>` embed breaks either way, and
+/// a redirect would turn every crawled GIF URL into a full game-page render.
+fn not_rendered(game_id: Uuid) -> Response {
+    no_store(
+        (
+            Status::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            format!(
+                "This GIF hasn't been rendered yet. Open /games/{game_id} and use Download GIF.\n"
+            ),
+        )
+            .into_response(),
+    )
+}
+
+async fn handle(state: AppState, req: Request, mode: Mode) -> Response {
     let uri = req.uri();
     let Ok(path) = urlencoding::decode(uri.path()) else {
         return exporter_miss().await;
     };
-    if req.method() != Method::GET
+    if req.method() != mode.method()
         || path.matches('/').count() != uri.path().matches('/').count()
         || path.contains('\\')
     {
@@ -213,6 +264,15 @@ pub(crate) async fn serve(State(state): State<AppState>, req: Request) -> Respon
         .copied()
         .unwrap_or_else(Utc::now);
     let key = super::pool::key(&path, resolved, &format!("{dims:?}/{spec:?}"));
+    if mode == Mode::SiteCached {
+        return match super::pool::cached(state.object_store.as_ref(), &key, finished).await {
+            Some(bytes) => public(
+                ([(header::CONTENT_TYPE, "image/gif")], bytes).into_response(),
+                &path,
+            ),
+            None => not_rendered(resolved),
+        };
+    }
     let job = Job {
         state,
         record,
@@ -223,7 +283,28 @@ pub(crate) async fn serve(State(state): State<AppState>, req: Request) -> Respon
     };
     let pool = job.state.exports.clone();
     match pool.run(key, job, finished, gif).await {
+        Err(Failure::Busy) if mode == Mode::SiteRender => no_store(
+            (
+                Status::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "10")],
+                "The GIF exporter is busy. Try again in a few seconds.\n",
+            )
+                .into_response(),
+        ),
         Err(e) => e.response(&path, finished),
+        Ok(bytes) if mode == Mode::SiteRender => no_store(
+            (
+                [
+                    (header::CONTENT_TYPE, "image/gif".to_owned()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"battlesnake-{resolved}.gif\""),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response(),
+        ),
         Ok(bytes) => {
             let mime = if gif {
                 "image/gif"

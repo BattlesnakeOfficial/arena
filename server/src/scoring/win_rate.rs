@@ -36,6 +36,20 @@ impl ScoringAlgorithm for WinRateScoring {
         Ok(())
     }
 
+    async fn initialize_entries(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<()> {
+        sqlx::query!(
+            "INSERT INTO win_rate_stats (leaderboard_entry_id) \
+             SELECT id FROM unnest($1::uuid[]) AS u(id) \
+             ON CONFLICT (leaderboard_entry_id) DO NOTHING",
+            entry_ids,
+        )
+        .execute(pool)
+        .await
+        .wrap_err("Failed to initialize win_rate_stats entry")?;
+
+        Ok(())
+    }
+
     async fn process_game_result(
         &self,
         conn: &mut sqlx::PgConnection,

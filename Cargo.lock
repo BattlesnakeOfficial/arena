@@ -80,6 +80,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -181,7 +196,7 @@ dependencies = [
  "arena-api-scope",
  "async-trait",
  "axum",
- "axum-macros",
+ "axum-macros 0.4.2",
  "base64 0.21.7",
  "base64ct",
  "chrono",
@@ -189,6 +204,7 @@ dependencies = [
  "chrono-tz",
  "cja",
  "cja-build",
+ "cja-passkey",
  "cja-secret",
  "clap",
  "color-eyre",
@@ -196,6 +212,7 @@ dependencies = [
  "engine-core",
  "engine-proxy",
  "eyes-subscriber",
+ "flate2",
  "futures",
  "gif",
  "google-cloud-storage",
@@ -244,6 +261,7 @@ dependencies = [
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",
+ "tracing-tree",
  "url",
  "urlencoding",
  "usvg",
@@ -252,7 +270,6 @@ dependencies = [
  "visioncortex",
  "webauthn-authenticator-rs",
  "webauthn-rs",
- "webauthn-rs-proto",
  "wiremock",
  "zstd",
  "zune-jpeg",
@@ -327,6 +344,19 @@ checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "async-compression"
+version = "0.4.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93c1f86859c1af3d514fa19e8323147ff10ea98684e6c7b307912509f50e67b2"
+dependencies = [
+ "compression-codecs",
+ "compression-core",
+ "futures-core",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -473,10 +503,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "axum-extra"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9963ff19f40c6102c76756ef0a46004c0d58957d87259fc9208ff8441c12ab96"
+dependencies = [
+ "axum",
+ "axum-core",
+ "axum-macros 0.5.1",
+ "bytes",
+ "form_urlencoded",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "mime",
+ "percent-encoding",
+ "pin-project-lite",
+ "rustversion",
+ "serde_core",
+ "serde_html_form",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
 name = "axum-macros"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57d123550fa8d071b7255cb0cc04dc302baa6c8c4a79f55701552684d8399bce"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.100",
+]
+
+[[package]]
+name = "axum-macros"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7aa268c23bfbbd2c4363b9cd302a4f504fb2a9dfe7e3451d66f35dd392e20aca"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -695,6 +761,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "102dbef1187b1893e6dfe05a774e79fd52265f49f214f6879c8ff49f52c8188b"
 
 [[package]]
+name = "brotli"
+version = "8.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+]
+
+[[package]]
 name = "bstr"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -883,11 +970,13 @@ dependencies = [
 [[package]]
 name = "cja"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "async-trait",
  "axum",
+ "axum-extra",
  "base64 0.23.1",
+ "cja-macros",
  "color-eyre",
  "croner",
  "eyes-subscriber",
@@ -929,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "cja-build"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "anyhow",
  "flate2",
@@ -948,9 +1037,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cja-macros"
+version = "0.0.1"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.100",
+]
+
+[[package]]
+name = "cja-passkey"
+version = "0.0.1"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
+dependencies = [
+ "base64 0.23.1",
+ "color-eyre",
+ "jiff",
+ "jiff-sqlx",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "uuid",
+ "webauthn-rs",
+ "webauthn-rs-proto",
+]
+
+[[package]]
 name = "cja-secret"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "cja",
  "cja-secret-macros",
@@ -965,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "cja-secret-macros"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -975,7 +1094,7 @@ dependencies = [
 [[package]]
 name = "cja-tailnet"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "reqwest 0.13.5",
  "rustls",
@@ -1141,6 +1260,24 @@ dependencies = [
  "static_assertions",
  "zmij",
 ]
+
+[[package]]
+name = "compression-codecs"
+version = "0.4.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "680dc087785c5230f8e8843e2e57ac7c1c90488b6a91b88caa265410568f441b"
+dependencies = [
+ "brotli",
+ "compression-core",
+ "flate2",
+ "memchr",
+]
+
+[[package]]
+name = "compression-core"
+version = "0.4.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ebdda89edc534bf8d5dd2857562633b6495557e5846552ade994b99ed13c36a"
 
 [[package]]
 name = "concurrent-queue"
@@ -7005,6 +7142,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_html_form"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2f2d7ff8a2140333718bb329f5c40fc5f0865b84c426183ce14c97d2ab8154f"
+dependencies = [
+ "form_urlencoded",
+ "indexmap 2.14.2",
+ "itoa",
+ "ryu",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_json"
 version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7095,7 +7245,7 @@ dependencies = [
 [[package]]
 name = "setec"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=ed0a58ed386c7eff2afd42b39ac9b4c8643c0772#ed0a58ed386c7eff2afd42b39ac9b4c8643c0772"
+source = "git+https://github.com/coreyja/cja?rev=acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd#acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -8175,12 +8325,16 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e9cd434a998747dd2c4276bc96ee2e0c7a2eadf3cae88e52be55a05fa9053f5"
 dependencies = [
+ "async-compression",
  "bitflags 2.13.2",
  "bytes",
+ "futures-core",
  "http",
  "http-body",
  "http-body-util",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower-layer",
  "tower-service",
  "tracing",

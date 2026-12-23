@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO win_rate_stats (leaderboard_entry_id) SELECT id FROM unnest($1::uuid[]) AS u(id) ON CONFLICT (leaderboard_entry_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a31806cbd50400e19ae68a11ed165fc4f50c7eefbd68b7cd27f8b82635f5d4f3"
+}

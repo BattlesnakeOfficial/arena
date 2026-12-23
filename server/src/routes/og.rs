@@ -1486,7 +1486,7 @@ mod tests {
         .await;
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn customization_art_is_mounted_without_sessions(pool: PgPool) {
         let router = crate::routes::routes(AppState::test_from_pool(pool))
             .unwrap()
@@ -1502,7 +1502,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(body.is_empty());
     }
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn catalog_pngs_are_public_strict_and_cached(pool: PgPool) {
         let state = AppState::test_from_pool(pool);
         // DEV-2742: `Head::ALL.last()` is now the gated Season One head
@@ -1812,7 +1812,7 @@ mod tests {
             .collect()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn serves_entity_cards_and_404s_unknown_ones(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -1846,7 +1846,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_cards_carry_the_record(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -1899,7 +1899,7 @@ mod tests {
     /// DEV-2119: stored unreleased slugs render default art on the snake
     /// card (avatar and portrait) and the player card's lineup — grant
     /// holders included; past release, the real art returns.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stored_unreleased_slugs_render_default_card_art(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let now = chrono::Utc::now();
@@ -2105,7 +2105,7 @@ mod tests {
 
     /// Social cards are public, so a snake's best rank never names a private
     /// ladder — even when that's where it ranks highest.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn snake_card_skips_private_ladders(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -2140,7 +2140,7 @@ mod tests {
         assert_eq!(snake.highlight.as_deref(), Some("#1 on OG Ladder"));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_and_tournament_cards_list_their_snakes(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -2203,7 +2203,7 @@ mod tests {
     /// Ended-season ladder cards tombstone deleted snakes: neutral name, no
     /// owner, the gray fallback colour and the default head shape — and the
     /// skip-empty-owner layout still renders.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_card_tombstones_deleted_snakes(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -2243,7 +2243,7 @@ mod tests {
         cards::leaderboard_card(&card).unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entity_pages_point_at_their_cards(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
@@ -2275,7 +2275,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn private_tournament_pages_keep_the_default_card(pool: PgPool) {
         use crate::routes::test_support::{
             create_user_session, session_user_id, signed_session_cookie,
@@ -2320,13 +2320,13 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn serves_the_default_card(pool: PgPool) {
         let state = AppState::test_from_pool(pool);
         assert_card(&get(&state, "/og/default.png").await, DAY);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn serves_game_cards_and_404s_unknown_ones(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
@@ -2360,7 +2360,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn spoiler_free_game_cards_give_nothing_away(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
@@ -2398,7 +2398,7 @@ mod tests {
         assert!(running.roster.iter().all(|r| r.placement.is_none()));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_page_titles_list_snakes_in_join_order(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
@@ -2416,7 +2416,7 @@ mod tests {
         )));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn spoiler_game_cards_show_the_result(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let (game_id, _) = fixture_duel(&pool, "finished").await;
@@ -2508,7 +2508,7 @@ mod tests {
     /// must handle pruned games or touch only games inside retention; this
     /// endpoint takes any game id). The spoiler-free card loses its opening
     /// board and the spoiler card loses its final board and turn count.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_card_identical_before_and_after_prune(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let old = chrono::Utc::now() - chrono::Duration::days(40);
@@ -2654,7 +2654,7 @@ mod tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_card_serves_pngs_and_404s(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let owner = share_user(&pool, 2120901).await;
@@ -2681,7 +2681,7 @@ mod tests {
     /// The card carries the earn itself — achievement, owner, date, snake —
     /// and nothing about the game, so a hidden game is indistinguishable
     /// from a public one on the card.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_card_carries_the_earn_and_no_game(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
 
@@ -2947,7 +2947,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_cards_render_and_carry_the_core(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let now = CLEAR_ALL_LIVE_NOW;
@@ -3107,7 +3107,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_cards_404_on_every_gate(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let now = CLEAR_ALL_LIVE_NOW;
@@ -3191,7 +3191,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn clear_card_png_routes_404_with_no_clear_row(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         // A random user id at every wall clock: no clear row exists, so

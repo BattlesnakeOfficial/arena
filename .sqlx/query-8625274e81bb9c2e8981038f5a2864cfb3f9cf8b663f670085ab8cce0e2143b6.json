@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO snake_test_runs (run_id, battlesnake_id, status, tested_url, tested_region)\n         VALUES ($1, $2, 'running', $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8625274e81bb9c2e8981038f5a2864cfb3f9cf8b663f670085ab8cce0e2143b6"
+}

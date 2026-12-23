@@ -24,16 +24,21 @@ pub use arena_api_scope::{Permission, SnakeAccess};
 
 use crate::models::api_token::{ApiToken, NewApiToken, create_api_token_on, decode_permissions};
 
+pub const NATIVE_CALLBACK_PATH: &str = "/oauth/native/callback";
+pub const NATIVE_REDIRECT_URI: &str = "https://arena.battlesnake.com/oauth/native/callback";
+
 #[derive(Debug, sqlx::Type, Clone, Copy, PartialEq, Eq)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum OauthClientKind {
     Standard,
     HostingProvider,
+    Public,
 }
 
 impl OauthClientKind {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Public => "public",
             OauthClientKind::Standard => "standard",
             OauthClientKind::HostingProvider => "hosting_provider",
         }
@@ -45,6 +50,7 @@ impl std::str::FromStr for OauthClientKind {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
+            "public" => Ok(Self::Public),
             "standard" => Ok(OauthClientKind::Standard),
             "hosting_provider" => Ok(OauthClientKind::HostingProvider),
             other => Err(color_eyre::eyre::eyre!(
@@ -60,7 +66,7 @@ pub struct OauthClient {
     pub id: Uuid,
     /// Wire-format `client_id` (32 hex chars), shown to users and clients.
     pub public_client_id: String,
-    pub secret_hash: String,
+    pub secret_hash: Option<String>,
     pub name: String,
     pub logo_url: Option<String>,
     pub homepage_url: Option<String>,
@@ -80,10 +86,10 @@ pub struct OauthClientWithUris {
     pub hosting_domains: Vec<String>,
 }
 
-/// A freshly created client: `secret` is the raw secret, shown once.
+/// A freshly created client: `secret` is the optional confidential credential, shown once.
 pub struct NewOauthClient {
     pub client: OauthClient,
-    pub secret: String,
+    pub secret: Option<String>,
 }
 
 pub struct CreateOauthClientInput {
@@ -126,14 +132,28 @@ pub fn pkce_s256(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
-/// Create an OAuth client and its redirect URIs in one transaction. The raw
+/// Create an OAuth client and its redirect URIs in one transaction. The confidential
 /// secret is returned exactly once.
 pub async fn create_client(
     pool: &PgPool,
     input: CreateOauthClientInput,
 ) -> cja::Result<NewOauthClient> {
-    let secret = generate_secret();
-    let secret_hash = hash_secret(&secret);
+    let secret = match input.kind {
+        OauthClientKind::Public => {
+            if input.redirect_uris != [NATIVE_REDIRECT_URI]
+                || !input.hosting_domains.is_empty()
+                || input.onboarding_url.is_some()
+                || input.description.is_some()
+            {
+                color_eyre::eyre::bail!(
+                    "Public clients require the native callback and no hosting fields"
+                );
+            }
+            None
+        }
+        OauthClientKind::Standard | OauthClientKind::HostingProvider => Some(generate_secret()),
+    };
+    let secret_hash = secret.as_deref().map(hash_secret);
     let public_client_id = generate_public_client_id();
 
     let mut tx = pool
@@ -150,7 +170,7 @@ pub async fn create_client(
         RETURNING
             id,
             public_client_id,
-            secret_hash,
+            secret_hash AS "secret_hash?",
             name,
             logo_url,
             homepage_url,
@@ -217,7 +237,7 @@ pub async fn list_clients(pool: &PgPool) -> cja::Result<Vec<OauthClientWithUris>
         SELECT
             c.id,
             c.public_client_id,
-            c.secret_hash,
+            c.secret_hash AS "secret_hash?",
             c.name,
             c.logo_url,
             c.homepage_url,
@@ -277,7 +297,7 @@ pub async fn get_client_by_public_id(
         SELECT
             id,
             public_client_id,
-            secret_hash,
+            secret_hash AS "secret_hash?",
             name,
             logo_url,
             homepage_url,
@@ -306,7 +326,7 @@ pub async fn get_client_by_id(pool: &PgPool, id: Uuid) -> cja::Result<Option<Oau
         SELECT
             id,
             public_client_id,
-            secret_hash,
+            secret_hash AS "secret_hash?",
             name,
             logo_url,
             homepage_url,
@@ -337,7 +357,7 @@ pub async fn get_client_with_uris(
         SELECT
             c.id,
             c.public_client_id,
-            c.secret_hash,
+            c.secret_hash AS "secret_hash?",
             c.name,
             c.logo_url,
             c.homepage_url,
@@ -385,12 +405,12 @@ pub async fn get_client_with_uris(
 }
 
 /// Authenticate a client's credentials at the token endpoint. `Some(client)`
-/// iff found, not disabled, and the secret matches — `None` for
+/// iff found, not disabled, and credentials match the kind — `None` for
 /// unknown/disabled/wrong-secret alike (callers emit `invalid_client`).
 pub async fn authenticate_client(
     pool: &PgPool,
     public_client_id: &str,
-    secret: &str,
+    secret: Option<&str>,
 ) -> cja::Result<Option<OauthClient>> {
     let Some(client) = get_client_by_public_id(pool, public_client_id).await? else {
         return Ok(None);
@@ -398,22 +418,23 @@ pub async fn authenticate_client(
     if client.disabled_at.is_some() {
         return Ok(None);
     }
-    let candidate = hash_secret(secret);
-    let matches: bool = client
-        .secret_hash
-        .as_bytes()
-        .ct_eq(candidate.as_bytes())
-        .into();
+    let matches = match (client.kind, client.secret_hash.as_deref(), secret) {
+        (OauthClientKind::Public, None, None) => true,
+        (OauthClientKind::Standard | OauthClientKind::HostingProvider, Some(hash), Some(raw)) => {
+            bool::from(hash.as_bytes().ct_eq(hash_secret(raw).as_bytes()))
+        }
+        _ => false,
+    };
     Ok(matches.then_some(client))
 }
 
 /// Rotate a client's secret; returns the raw secret exactly once. `None`
-/// when the client id is unknown.
+/// when the client id is unknown or the client is public.
 pub async fn rotate_client_secret(pool: &PgPool, id: Uuid) -> cja::Result<Option<String>> {
     let secret = generate_secret();
     let secret_hash = hash_secret(&secret);
     let result = sqlx::query!(
-        "UPDATE oauth_clients SET secret_hash = $2 WHERE id = $1",
+        "UPDATE oauth_clients SET secret_hash = $2 WHERE id = $1 AND kind IN ('standard', 'hosting_provider')",
         id,
         secret_hash
     )
@@ -739,6 +760,30 @@ pub async fn list_active_grants(pool: &PgPool, user_id: Uuid) -> cja::Result<Vec
             snake_ids: row.snake_ids.into_iter().collect(),
         })
         .collect())
+}
+
+/// True when the user has at least one active OAuth grant — the /me
+/// profile's Authorized Apps button renders only then. Existence-only
+/// projection of [`list_active_grants`]: same joins (non-revoked grant
+/// → live non-revoked token → its client, INNER JOIN, no
+/// client-liveness filter — matching the page), no grant details loaded.
+pub async fn has_active_grants(pool: &PgPool, user_id: Uuid) -> cja::Result<bool> {
+    let exists = sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM oauth_grants g
+            JOIN api_tokens t ON t.oauth_grant_id = g.id AND t.revoked_at IS NULL
+            JOIN oauth_clients c ON c.id = g.oauth_client_id
+            WHERE g.user_id = $1 AND g.revoked_at IS NULL
+        ) AS "exists!"
+        "#,
+        user_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to check for active OAuth grants")?;
+    Ok(exists)
 }
 
 /// Delete every outstanding (unconsumed) authorization code for a (user,
@@ -1116,7 +1161,7 @@ pub struct ExchangedToken {
 /// Exchange an authorization code for an access token, in one transaction.
 ///
 /// Check order (matters — tests pin it): unknown code → client mismatch →
-/// already-consumed (replay) → redirect mismatch → expired → PKCE verify →
+/// confidential replay → redirect mismatch → unused expiry → PKCE → public replay →
 /// conditional consume. Only the code's own client can trigger replay
 /// revocation; another client presenting the code gets a plain
 /// `ClientMismatch` with no side effects.
@@ -1126,7 +1171,7 @@ pub struct ExchangedToken {
 /// client may retry the same code.
 pub async fn exchange_authorization_code(
     pool: &PgPool,
-    client_db_id: Uuid,
+    client: &OauthClient,
     code: &str,
     redirect_uri: &str,
     code_verifier: &str,
@@ -1166,16 +1211,16 @@ pub async fn exchange_authorization_code(
         return Ok(Err(ExchangeError::UnknownCode));
     };
 
-    if row.oauth_client_id != client_db_id {
+    if row.oauth_client_id != client.id {
         return Ok(Err(ExchangeError::ClientMismatch));
     }
-    if row.consumed_at.is_some() {
+    if row.consumed_at.is_some() && client.kind != OauthClientKind::Public {
         return Ok(Err(ExchangeError::Replayed));
     }
     if row.redirect_uri != redirect_uri {
         return Ok(Err(ExchangeError::RedirectMismatch));
     }
-    if row.expires_at < chrono::Utc::now() {
+    if row.consumed_at.is_none() && row.expires_at < chrono::Utc::now() {
         return Ok(Err(ExchangeError::Expired));
     }
     // PKCE verify (lengths were checked at authorize; verify here too).
@@ -1184,6 +1229,10 @@ pub async fn exchange_authorization_code(
         && pkce_s256(code_verifier) == row.code_challenge;
     if !verifier_ok {
         return Ok(Err(ExchangeError::VerifierMismatch));
+    }
+
+    if row.consumed_at.is_some() {
+        return Ok(Err(ExchangeError::Replayed));
     }
 
     // Serialize with every other grant-affecting writer for this (user,
@@ -1509,7 +1558,7 @@ mod tests {
         assert!(err.contains("xn--softmx-7nf.com"), "{err}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_client_domains_are_transactional(pool: sqlx::PgPool) {
         // Force the hosting-domain insert to fail: the client row must not
         // survive.

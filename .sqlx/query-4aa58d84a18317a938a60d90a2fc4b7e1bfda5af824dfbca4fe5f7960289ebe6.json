@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO games (game_id, board_size, game_type, status)\n         SELECT id, $2, $3, $4 FROM unnest($1::uuid[]) AS g(id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4aa58d84a18317a938a60d90a2fc4b7e1bfda5af824dfbca4fe5f7960289ebe6"
+}

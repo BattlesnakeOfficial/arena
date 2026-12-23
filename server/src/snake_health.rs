@@ -15,7 +15,6 @@
 //! engine-proxy trouble that isn't the snake's fault
 //! ([`HealthCallStatus::ProxyFault`]).
 
-use futures::future::join_all;
 use rules::Direction;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -52,7 +51,7 @@ const BODY_EXCERPT_MAX_CHARS: usize = 500;
 /// Result of a single test call against a snake endpoint.
 pub struct HealthCheckCall {
     /// Human-readable call name, e.g. `"GET /"` or `"POST /move (turn 0)"`.
-    pub name: &'static str,
+    pub name: String,
     pub status: HealthCallStatus,
     /// HTTP status code, when a response was received at all.
     pub http_status: Option<u16>,
@@ -65,7 +64,8 @@ pub struct HealthCheckCall {
     pub body_excerpt: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum HealthCallStatus {
     Healthy,
     /// Answered, but not the way the API spec asks, in a way real games
@@ -77,6 +77,18 @@ pub enum HealthCallStatus {
     SnakeFailure,
     /// The engine proxy failed; the snake's health is unknown.
     ProxyFault,
+}
+
+impl HealthCallStatus {
+    /// The persisted form (`snake_test_run_calls.status`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HealthCallStatus::Healthy => "healthy",
+            HealthCallStatus::Warning => "warning",
+            HealthCallStatus::SnakeFailure => "snake_failure",
+            HealthCallStatus::ProxyFault => "proxy_fault",
+        }
+    }
 }
 
 /// The results of one test game.
@@ -371,37 +383,6 @@ pub async fn check_identity(clients: &ProxyClients<'_>, snake: &Battlesnake) -> 
     evaluate_call("GET /", &Expectation::Info, outcome)
 }
 
-/// Run the on-demand test: `GET /` once, then one test game per spec,
-/// concurrently (real snakes serve concurrent games all the time).
-pub async fn run_health_check(
-    clients: &ProxyClients<'_>,
-    snake: &Battlesnake,
-    specs: Vec<TestGameSpec>,
-    failure_mode: FailureMode,
-) -> cja::Result<HealthCheckReport> {
-    let games = join_all(
-        specs
-            .iter()
-            .map(|spec| play_test_game(clients, snake, spec, failure_mode)),
-    );
-    let (identity, games) = futures::join!(check_identity(clients, snake), games);
-    let games = specs
-        .into_iter()
-        .zip(games)
-        .map(|(spec, calls)| {
-            Ok(GameCheck {
-                spec,
-                calls: calls?,
-            })
-        })
-        .collect::<cja::Result<_>>()?;
-    Ok(HealthCheckReport {
-        identity,
-        games,
-        game_timeout_ms: crate::engine::MOVE_TIMEOUT_MS,
-    })
-}
-
 const MOVE_CALLS: [&str; 2] = ["POST /move (turn 0)", "POST /move (turn 1)"];
 
 /// Play one test game against the snake: `/start`, two `/move`s, `/end`.
@@ -682,14 +663,11 @@ fn describe_request_error(e: reqwest::Error) -> String {
 }
 
 /// Judge a raw call outcome against what the endpoint is expected to return.
-fn evaluate_call(
-    name: &'static str,
-    expectation: &Expectation,
-    outcome: CallOutcome,
-) -> HealthCheckCall {
+fn evaluate_call(name: &str, expectation: &Expectation, outcome: CallOutcome) -> HealthCheckCall {
+    let name = name.to_string();
     match outcome {
         CallOutcome::ProxyFault { summary } => HealthCheckCall {
-            name,
+            name: name.clone(),
             status: HealthCallStatus::ProxyFault,
             http_status: None,
             latency_ms: None,
@@ -700,7 +678,7 @@ fn evaluate_call(
             latency_ms,
             summary,
         } => HealthCheckCall {
-            name,
+            name: name.clone(),
             status: HealthCallStatus::SnakeFailure,
             http_status: None,
             latency_ms,
@@ -721,7 +699,7 @@ fn evaluate_call(
 
             if !(200..300).contains(&status) {
                 return HealthCheckCall {
-                    name,
+                    name: name.clone(),
                     status: problem,
                     http_status: Some(status),
                     latency_ms: Some(latency_ms),
@@ -754,7 +732,7 @@ fn evaluate_call(
 
             let healthy = ok && over_budget.is_none();
             HealthCheckCall {
-                name,
+                name: name.clone(),
                 status: if healthy {
                     HealthCallStatus::Healthy
                 } else {
@@ -1136,7 +1114,7 @@ mod tests {
         .await
         .unwrap();
 
-        let names: Vec<_> = calls.iter().map(|c| c.name).collect();
+        let names: Vec<_> = calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
             [
@@ -1228,81 +1206,33 @@ mod tests {
         let client = Client::new();
         let config = no_proxy();
 
-        let report = run_health_check(
-            &proxy_clients(&client, &config),
+        let clients = proxy_clients(&client, &config);
+        let identity = check_identity(&clients, &snake).await;
+        let calls = play_test_game(
+            &clients,
             &snake,
-            vec![TestGameSpec::fallback()],
+            &TestGameSpec::fallback(),
             FailureMode::AbortOnFailure,
         )
         .await
         .unwrap();
 
-        assert_eq!(report.identity.status, HealthCallStatus::Warning);
-        assert_eq!(report.games[0].calls[0].status, HealthCallStatus::Warning);
+        assert_eq!(identity.status, HealthCallStatus::Warning);
+        assert_eq!(calls[0].status, HealthCallStatus::Warning);
         // A warning never aborts: the game still ran to /end.
-        assert_eq!(report.games[0].calls.len(), 4);
-        assert_eq!(report.warning_count(), 2);
-        assert_eq!(report.failure_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn plays_one_game_per_spec_with_one_identity_call() {
-        let server = MockServer::start().await;
-        Mock::given(wiremock::matchers::any())
-            .respond_with(CenterSeeker)
-            .mount(&server)
-            .await;
-        let mut snake = test_snake();
-        snake.url = server.uri();
-        let client = Client::new();
-        let config = no_proxy();
-        let specs = vec![
-            spec("Standard", "11x11", 4),
-            spec("Royale", "11x11", 4),
-            spec("Standard", "11x11", 2),
-        ];
-
-        let report = run_health_check(
-            &proxy_clients(&client, &config),
-            &snake,
-            specs.clone(),
-            FailureMode::RunAll,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(report.games.len(), 3);
-        for (game, spec) in report.games.iter().zip(&specs) {
-            assert_eq!(&game.spec, spec);
-            assert_eq!(game.calls.len(), 4);
-        }
-        assert_eq!(report.calls().count(), 13);
-        assert_eq!(report.failure_count(), 0);
-        let gets = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method.as_str() == "GET")
-            .count();
-        assert_eq!(gets, 1);
-        let rulesets: std::collections::BTreeSet<String> = request_bodies(&server, "/start")
-            .await
-            .iter()
-            .map(|b| {
-                format!(
-                    "{}/{}",
-                    b["game"]["map"],
-                    b["board"]["snakes"].as_array().unwrap().len()
-                )
-            })
-            .collect();
+        assert_eq!(calls.len(), 4);
+        let all = || std::iter::once(&identity).chain(calls.iter());
         assert_eq!(
-            rulesets,
-            ["\"royale\"/4", "\"standard\"/2", "\"standard\"/4"]
-                .into_iter()
-                .map(String::from)
-                .collect()
+            all()
+                .filter(|c| c.status == HealthCallStatus::Warning)
+                .count(),
+            2
+        );
+        assert_eq!(
+            all()
+                .filter(|c| c.status == HealthCallStatus::SnakeFailure)
+                .count(),
+            0
         );
     }
 
@@ -1337,19 +1267,23 @@ mod tests {
         let mut snake = snake;
         snake.engine_region = EngineRegion::EuropeWest4;
 
-        let report = run_health_check(
-            &proxy_clients(&client, &config),
-            &snake,
-            vec![TestGameSpec::fallback()],
-            FailureMode::RunAll,
-        )
-        .await
-        .unwrap();
+        let clients = proxy_clients(&client, &config);
+        let mut calls = vec![check_identity(&clients, &snake).await];
+        calls.extend(
+            play_test_game(
+                &clients,
+                &snake,
+                &TestGameSpec::fallback(),
+                FailureMode::RunAll,
+            )
+            .await
+            .unwrap(),
+        );
 
-        assert_eq!(report.calls().count(), 5);
+        assert_eq!(calls.len(), 5);
         assert!(
-            report
-                .calls()
+            calls
+                .iter()
                 .all(|call| call.status == HealthCallStatus::Healthy && call.latency_ms == Some(28))
         );
     }
@@ -1367,17 +1301,30 @@ mod tests {
         let mut snake = test_snake();
         snake.engine_region = EngineRegion::EuropeWest4;
 
-        let all = run_health_check(
-            &clients,
-            &snake,
-            vec![TestGameSpec::fallback()],
-            FailureMode::RunAll,
-        )
-        .await
-        .unwrap();
-        assert_eq!(all.calls().count(), 5);
-        assert_eq!(all.proxy_fault_count(), 5);
-        assert_eq!(all.failure_count(), 0);
+        let mut all = vec![check_identity(&clients, &snake).await];
+        all.extend(
+            play_test_game(
+                &clients,
+                &snake,
+                &TestGameSpec::fallback(),
+                FailureMode::RunAll,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(all.len(), 5);
+        assert_eq!(
+            all.iter()
+                .filter(|c| c.status == HealthCallStatus::ProxyFault)
+                .count(),
+            5
+        );
+        assert_eq!(
+            all.iter()
+                .filter(|c| c.status == HealthCallStatus::SnakeFailure)
+                .count(),
+            0
+        );
 
         let aborted = play_test_game(
             &clients,

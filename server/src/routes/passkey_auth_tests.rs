@@ -19,7 +19,7 @@ use webauthn_rs::prelude::{
 
 use crate::{
     models::session::{self, SESSION_COOKIE_NAME},
-    routes::test_support::{create_user_session, signed_session_cookie},
+    routes::test_support::{create_user_session, send_api_with_cookie, signed_session_cookie},
     state::AppState,
 };
 
@@ -63,6 +63,38 @@ impl Fx {
 
     pub async fn anonymous_session(&self) -> Uuid {
         session::create_session(self.db()).await.unwrap().session_id
+    }
+
+    /// Replay the winning response as a browser would after both finishes.
+    pub async fn assert_winner_cookie(&self, headers: &axum::http::HeaderMap, owner: Uuid) -> Uuid {
+        let mut session_cookies = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| tower_cookies::Cookie::parse(value.to_str().unwrap().to_owned()).unwrap())
+            .filter(|cookie| cookie.name() == SESSION_COOKIE_NAME);
+        let cookie = session_cookies.next().expect("missing session cookie");
+        assert!(session_cookies.next().is_none(), "multiple session cookies");
+        let (status, body) =
+            send_api_with_cookie(&self.app, "GET", "/api/me", cookie.value(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let profile: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(profile["id"], owner.to_string());
+
+        let (status, _) =
+            send_api_with_cookie(&self.app, "GET", "/settings/security", cookie.value(), None)
+                .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The wire value is already encrypted. Only decrypt on read.
+        let cookies = tower_cookies::Cookies::default();
+        cookies.add(cookie);
+        let decoded = cookies
+            .private(&self.state.cookie_key.0)
+            .get(SESSION_COOKIE_NAME)
+            .unwrap();
+        let fresh = self.newest_session_of(owner).await.unwrap();
+        assert_eq!(decoded.value().parse::<Uuid>().unwrap(), fresh);
+        fresh
     }
 
     pub async fn get(&self, path: &str, session_id: Uuid) -> Response {
@@ -196,6 +228,10 @@ impl Fx {
         serde_json::from_str::<DiscoverableAuthentication>(&state)
             .expect("stored state is a DiscoverableAuthentication");
 
+        assert!(
+            rcr["publicKey"]["allowCredentials"].is_null()
+                || rcr["publicKey"]["allowCredentials"] == serde_json::json!([])
+        );
         rcr["publicKey"]["allowCredentials"] =
             serde_json::json!([{ "type": "public-key", "id": credential_id_b64url }]);
         let rcr: RequestChallengeResponse = serde_json::from_value(rcr).unwrap();
@@ -286,7 +322,7 @@ fn hex_runs(body: &str) -> Vec<&str> {
         .collect()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -337,7 +373,7 @@ async fn options_returns_a_discoverable_conditional_challenge(pool: PgPool) {
     assert!(is_cli);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn options_clears_saved_redirect_unless_resume(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -379,7 +415,7 @@ async fn options_clears_saved_redirect_unless_resume(pool: PgPool) {
 
 /// The full flow through the production path: register via the Security
 /// routes, then sign in on a fresh anonymous session.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let fx = Fx::new(pool);
@@ -477,7 +513,7 @@ async fn registration_then_login_with_a_software_authenticator(pool: PgPool) {
     assert!(body.contains("test-user-2851101"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -518,7 +554,7 @@ async fn login_counter_updates_and_last_used_stamps(pool: PgPool) {
     assert!(last_used.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_replay_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -551,7 +587,7 @@ async fn login_replay_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn finish_without_a_challenge_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let session_id = fx.anonymous_session().await;
@@ -565,7 +601,7 @@ async fn finish_without_a_challenge_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unknown_passkey_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -597,16 +633,10 @@ async fn unknown_passkey_is_refused(pool: PgPool) {
     );
 }
 
-/// A revoke that commits between the login's credential lookup and its
-/// post-verification update must win: `record_use` reports the deleted row
-/// and the login is refused instead of rotating the session (or minting a
-/// CLI token) on a revoked credential.
-///
-/// Deterministic interleave: hold the credential row so the finish's
-/// UPDATE blocks, delete the row from the same transaction, then commit —
-/// the blocked UPDATE re-checks its WHERE against the deleted row and
-/// affects zero rows.
-#[sqlx::test(migrations = "../migrations")]
+/// Verification must refuse a credential revoked while waiting to lock it.
+/// Hold the row until the shared verifier blocks on SELECT FOR UPDATE,
+/// then delete it and commit before verification can read the credential.
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPool) {
     let fx = Fx::new(pool.clone());
     let mut authenticator = authenticator();
@@ -659,15 +689,15 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     // flakes under parallel siblings).
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let waiting: i64 = sqlx::query_scalar!(
-                r#"SELECT COUNT(*) AS "count!" FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = 'Lock'
-                     AND query LIKE '%UPDATE passkey_credentials SET passkey = $3%'"#,
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                 AND query LIKE '%FROM passkey_credentials%FOR UPDATE%')",
             )
             .fetch_one(&pool)
             .await
             .unwrap();
-            if waiting >= 1 {
+            if waiting {
                 break;
             }
             tokio::task::yield_now().await;
@@ -676,8 +706,7 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     .await
     .expect("finish blocked on the credential row lock");
 
-    // The concurrent revoke: delete the row while the finish's update is
-    // blocked, then release the lock.
+    // Commit the revoke while the verifier is blocked.
     sqlx::query!(
         "DELETE FROM passkey_credentials WHERE passkey_id = $1",
         passkey_id
@@ -711,7 +740,7 @@ async fn login_is_refused_when_the_credential_is_revoked_mid_ceremony(pool: PgPo
     assert_eq!(remaining, 0, "the revoke deleted the credential");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn tampered_assertion_is_refused(pool: PgPool) {
     let capture = crate::test_capture::Capture::shared();
     let fx = Fx::new(pool);
@@ -736,6 +765,9 @@ async fn tampered_assertion_is_refused(pool: PgPool) {
     let i = chars.len() - 2;
     chars[i] = if chars[i] == 'A' { 'B' } else { 'A' };
     value["response"]["signature"] = serde_json::Value::String(chars.into_iter().collect());
+    URL_SAFE_NO_PAD
+        .decode(value["response"]["signature"].as_str().unwrap())
+        .unwrap();
 
     let response = fx.finish_login(session_id, &value.to_string()).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -751,7 +783,7 @@ async fn tampered_assertion_is_refused(pool: PgPool) {
     assert!(capture.events("user_authenticated", user_id).is_empty());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cli_login_via_passkey_renders_token_page(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -789,7 +821,7 @@ async fn cli_login_via_passkey_renders_token_page(pool: PgPool) {
 
 /// A web (non-CLI) passkey login mints no token — the other side of the
 /// is_cli_auth guard.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -814,7 +846,7 @@ async fn web_login_via_passkey_mints_no_token(pool: PgPool) {
     assert_eq!(tokens, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_consent_resume_via_passkey(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -877,7 +909,7 @@ async fn oauth_consent_resume_via_passkey(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn userhandle_mismatch_is_refused(pool: PgPool) {
     let fx = Fx::new(pool);
     let mut authenticator = authenticator();
@@ -929,7 +961,22 @@ async fn userhandle_mismatch_is_refused(pool: PgPool) {
     assert!(!fx.session_exists(session_id).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+pub(super) fn assert_passkey_controller(body: &str) {
+    let mut scripts = body
+        .split("<script ")
+        .skip(1)
+        .filter_map(|part| part.split_once('>'))
+        .map(|(attributes, _)| attributes)
+        .filter(|attributes| attributes.contains(r#"src="/assets/passkeys."#));
+    let controller = scripts.next().expect("missing passkey controller");
+    assert!(scripts.next().is_none(), "duplicate passkey controller");
+    let src = format!(r#"src="{}""#, crate::arena_assets::asset_url("passkeys.js"));
+    assert!(controller.contains(&src));
+    assert!(controller.contains(r#"data-passkeys-module="/assets/passkeys.mjs""#));
+    assert!(controller.split_whitespace().any(|attr| attr == "defer"));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn get_login_page_renders_both_methods(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -941,12 +988,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
     assert!(!body.contains("login-username"), "{body}");
     assert!(!body.contains("webauthn\""), "{body}");
     assert!(body.contains(r#"id="passkey-login-btn""#), "{body}");
-    assert_eq!(
-        body.matches(r#"<script src="/assets/passkeys."#).count(),
-        1,
-        "{body}"
-    );
-    assert!(body.contains(r#" defer></script>"#), "{body}");
+    assert_passkey_controller(&body);
     assert!(body.contains(r#"href="/signup""#), "{body}");
     assert!(body.contains(r#"href="/auth/github""#), "{body}");
     assert!(body.contains(r#"href="/recover""#), "{body}");
@@ -965,7 +1007,7 @@ async fn get_login_page_renders_both_methods(pool: PgPool) {
 /// Button-only passkey login (DEV-2896): the passkey form carries no
 /// visible text input — the browser's discoverable picker needs no
 /// username.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn login_passkey_form_has_no_text_input(pool: PgPool) {
     let fx = Fx::new(pool);
 
@@ -978,4 +1020,418 @@ async fn login_passkey_form_has_no_text_input(pool: PgPool) {
     let end = start + body[start..].find("</form>").expect("passkey form closes");
     let form = &body[start..end];
     assert!(!form.contains(r#"type="text""#), "{form}");
+}
+
+fn legacy_verifier() -> webauthn_rs::prelude::Webauthn {
+    webauthn_rs::prelude::WebauthnBuilder::new("localhost", &origin())
+        .unwrap()
+        .rp_name("Battlesnake")
+        .build()
+        .unwrap()
+}
+
+fn legacy_registration(
+    owner: Uuid,
+    auth: &mut Authenticator,
+) -> (
+    webauthn_rs::prelude::PasskeyRegistration,
+    cja_passkey::RegisterPublicKeyCredential,
+) {
+    let (options, state) = legacy_verifier()
+        .start_passkey_registration(owner, "legacy", "legacy", None)
+        .unwrap();
+    let mut options = serde_json::to_value(options).unwrap();
+    options["publicKey"]["authenticatorSelection"]["residentKey"] = serde_json::json!("preferred");
+    let answer = auth
+        .do_registration(origin(), serde_json::from_value(options).unwrap())
+        .unwrap();
+    (state, answer)
+}
+
+fn legacy_assertion(
+    options: RequestChallengeResponse,
+    id: &str,
+    auth: &mut Authenticator,
+) -> cja_passkey::PublicKeyCredential {
+    let mut options = serde_json::to_value(options).unwrap();
+    let allow = &mut options["publicKey"]["allowCredentials"];
+    assert!(allow.is_null() || *allow == serde_json::json!([]));
+    *allow = serde_json::json!([{"type":"public-key","id":id}]);
+    auth.do_authentication(origin(), serde_json::from_value(options).unwrap())
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn legacy_key_upgrade_and_rollback(pool: PgPool) -> cja::Result<()> {
+    use webauthn_rs::prelude::{DiscoverableKey, Passkey};
+    let fx = Fx::new(pool);
+    let old = legacy_verifier();
+    let mut auth = authenticator();
+    let account = create_user_session(fx.db(), 3211001, false).await;
+    let owner = user_of_session(fx.db(), account).await;
+    let (state, answer) = legacy_registration(owner, &mut auth);
+    let pk = old.finish_passkey_registration(&answer, &state)?;
+    let id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
+    let key:Uuid=sqlx::query_scalar(
+            "INSERT INTO passkey_credentials(user_id,credential_id,passkey,name) VALUES($1,$2,$3,'Legacy')
+            RETURNING passkey_id",
+        ).bind(owner).bind(&id).bind(serde_json::to_value(pk)?).fetch_one(fx.db()).await?;
+    let sid = fx.anonymous_session().await;
+    let assertion = fx
+        .passkey_login_credential(sid, serde_json::json!({}), &id, &mut auth)
+        .await;
+    let response = fx.finish_login(sid, &assertion).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    assert!(!fx.session_exists(sid).await);
+    assert_eq!(fx.session_count_of(owner).await, 2);
+    let fresh = fx.newest_session_of(owner).await.unwrap();
+    assert_ne!(fresh, account);
+    assert_eq!(user_of_session(fx.db(), fresh).await, owner);
+    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT passkey_id,credential_id,last_used_at IS NOT NULL
+            FROM passkey_credentials
+            WHERE user_id=$1",
+    )
+    .bind(owner)
+    .fetch_all(fx.db())
+    .await?;
+    assert_eq!(rows, vec![(key, id.clone(), true)]);
+    let mut second = authenticator();
+    let new_id = fx.register(fresh, &mut second, "New").await;
+    for (encoded, device) in [(&id, &mut auth), (&new_id, &mut second)] {
+        let json: serde_json::Value = sqlx::query_scalar(
+            "SELECT passkey FROM passkey_credentials WHERE user_id=$1 AND credential_id=$2",
+        )
+        .bind(owner)
+        .bind(encoded)
+        .fetch_one(fx.db())
+        .await?;
+        let stored: Passkey = serde_json::from_value(json)?;
+        let (options, challenge) = old.start_discoverable_authentication()?;
+        let assertion = legacy_assertion(options, encoded, device);
+        old.finish_discoverable_authentication(
+            &assertion,
+            challenge,
+            &[DiscoverableKey::from(stored)],
+        )?;
+    }
+    // Cross-revision in-flight login with a CLI hint.
+    let sid = fx.anonymous_session().await;
+    let (options, challenge) = old.start_discoverable_authentication()?;
+    sqlx::query(
+        "INSERT INTO webauthn_challenges(session_id,state,kind,is_cli_auth,expires_at)
+             VALUES($1,$2,'authentication',true,clock_timestamp()+interval '300 seconds')",
+    )
+    .bind(sid)
+    .bind(serde_json::to_string(&challenge)?)
+    .execute(fx.db())
+    .await?;
+    let answer = legacy_assertion(options, &id, &mut auth);
+    let response = fx.finish_login(sid, &serde_json::to_string(&answer)?).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_string(response).await;
+    let tokens = hex_runs(&body);
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(
+        crate::models::api_token::authenticate_token(fx.db(), tokens[0])
+            .await?
+            .unwrap()
+            .user_id,
+        owner
+    );
+    assert!(!fx.session_exists(sid).await);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn legacy_registration_slots_restart_without_writes(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let account = create_user_session(fx.db(), 3211002, false).await;
+    let owner = user_of_session(fx.db(), account).await;
+    let recovery = fx.anonymous_session().await;
+    crate::models::recovery::set_pending_recovery(
+        &mut *fx.db().acquire().await?,
+        recovery,
+        owner,
+        "legacy",
+    )
+    .await?;
+    let signup = fx.anonymous_session().await;
+    for (sid, path, target) in [
+        (signup, "/signup/passkey/finish", "/signup"),
+        (
+            account,
+            "/settings/security/passkeys/finish",
+            "/settings/security",
+        ),
+        (recovery, "/recover/passkey/finish", "/recover/passkey"),
+    ] {
+        let handle = if sid == signup { Uuid::new_v4() } else { owner };
+        let (state, answer) = legacy_registration(handle, &mut authenticator());
+        let json = if sid == signup {
+            serde_json::json!({"user_handle":handle,"username":"legacy","email":"legacy@example.com","registration":state})
+        } else {
+            serde_json::to_value(state)?
+        };
+        sqlx::query(
+            "INSERT INTO webauthn_challenges(session_id,user_id,state,kind,is_cli_auth,expires_at)
+             VALUES($1,$2,$3,'registration',false,clock_timestamp()+interval '300 seconds')",
+        )
+        .bind(sid)
+        .bind((sid != signup).then_some(owner))
+        .bind(json.to_string())
+        .execute(fx.db())
+        .await?;
+        let response = fx
+            .post_form(
+                path,
+                sid,
+                &[
+                    ("username", "legacy"),
+                    ("email", "legacy@example.com"),
+                    ("credential", &serde_json::to_string(&answer)?),
+                ],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], target);
+        assert!(fx.flash(sid).await.unwrap().contains("expired"));
+        assert!(fx.session_exists(sid).await);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM webauthn_challenges WHERE session_id=$1"
+            )
+            .bind(sid)
+            .fetch_one(fx.db())
+            .await?,
+            0
+        );
+    }
+    assert!(
+        crate::models::recovery::pending_recovery(fx.db(), recovery)
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT
+            (SELECT count(*) FROM users
+            WHERE username='legacy')
+            +(SELECT count(*) FROM passkey_credentials)
+            +(SELECT count(*) FROM notification_email_requests)
+            +(SELECT count(*) FROM notifications)",
+        )
+        .fetch_one(fx.db())
+        .await?,
+        0
+    );
+    fx.register(account, &mut authenticator(), "Restart").await;
+    for (sid, base) in [(signup, "/signup/passkey"), (recovery, "/recover/passkey")] {
+        let start = fx
+            .post_json(
+                &format!("{base}/start"),
+                Some(sid),
+                serde_json::json!({"username":"legacy","email":"legacy@example.com"}),
+            )
+            .await;
+        assert_eq!(start.status(), StatusCode::OK);
+        let options = serde_json::from_str(&body_string(start).await)?;
+        let answer = authenticator().do_registration(origin(), options).unwrap();
+        let response = fx
+            .post_form(
+                &format!("{base}/finish"),
+                sid,
+                &[
+                    ("username", "legacy"),
+                    ("email", "legacy@example.com"),
+                    ("credential", &serde_json::to_string(&answer)?),
+                ],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/");
+        assert!(!fx.session_exists(sid).await);
+    }
+    Ok(())
+}
+
+// Scope the rendezvous to one request so parallel sqlx tests cannot interfere.
+tokio::task_local! {
+    static PAUSE: (&'static str, std::sync::Arc<tokio::sync::Barrier>);
+}
+pub(super) async fn checkpoint(point: &str) {
+    if let Ok((wanted, gate)) = PAUSE.try_with(Clone::clone)
+        && point == wanted
+    {
+        gate.wait().await;
+        gate.wait().await;
+    }
+}
+pub(super) async fn race<A, B>(point: &'static str, first: A, second: B) -> (Response, B::Output)
+where
+    A: std::future::Future<Output = Response>,
+    B: std::future::Future,
+{
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let paused = PAUSE.scope((point, gate.clone()), first);
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(paused, async {
+            gate.wait().await;
+            let response = second.await;
+            gate.wait().await;
+            response
+        })
+    })
+    .await
+    .expect("competing requests timed out")
+}
+pub(super) fn assert_lost(response: Response, path: &str) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], path);
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn competing_logins_only_rotate_once(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let mut auth = authenticator();
+    let (owner, id) = user_with_passkey(&fx, 3211003, &mut auth).await;
+    for (point, cli) in [("extracted", true), ("verified", true), ("verified", false)] {
+        let sid = fx.anonymous_session().await;
+        let sessions = fx.session_count_of(owner).await;
+        let tokens = || {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM api_tokens WHERE name='arena-cli'")
+                .fetch_one(fx.db())
+        };
+        let before = tokens().await?;
+        let answer = fx
+            .passkey_login_credential(sid, serde_json::json!({"cli":true}), &id, &mut auth)
+            .await;
+        session::set_post_login_redirect(fx.db(), sid, "/welcome-back".into()).await?;
+        let (loser, winner) = race(point, fx.finish_login(sid, &answer), async {
+            let b = if point == "verified" {
+                fx.passkey_login_credential(
+                    sid,
+                    serde_json::json!({"cli":cli,"resume":true}),
+                    &id,
+                    &mut auth,
+                )
+                .await
+            } else {
+                answer.clone()
+            };
+            let result = fx.finish_login(sid, &b).await;
+            assert!(!fx.session_exists(sid).await);
+            result
+        })
+        .await;
+        assert_lost(loser, "/login");
+        let fresh = fx.assert_winner_cookie(winner.headers(), owner).await;
+        if cli {
+            assert_eq!(winner.status(), StatusCode::OK);
+            assert_eq!(hex_runs(&body_string(winner).await).len(), 1);
+        } else {
+            assert_eq!(winner.status(), StatusCode::SEE_OTHER);
+            assert_eq!(winner.headers()[header::LOCATION], "/welcome-back");
+        }
+        assert_eq!(tokens().await?, before + i64::from(cli));
+        assert_eq!(fx.session_count_of(owner).await, sessions + 1);
+        if !cli {
+            assert!(
+                session::take_post_login_redirect(fx.db(), fresh)
+                    .await?
+                    .is_none()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn malformed_cli_answer_consumes_slot_without_login(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let mut auth = authenticator();
+    let (owner, id) = user_with_passkey(&fx, 3211004, &mut auth).await;
+    let sid = fx.anonymous_session().await;
+    let valid = fx
+        .passkey_login_credential(sid, serde_json::json!({"cli":true}), &id, &mut auth)
+        .await;
+    for raw in ["{", &valid] {
+        assert_lost(fx.finish_login(sid, raw).await, "/login");
+        assert!(fx.flash(sid).await.unwrap().contains("expired"));
+    }
+    assert_eq!(fx.session_count_of(owner).await, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM api_tokens")
+            .fetch_one(fx.db())
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+// Force the final guarded DELETE to lose after the new session INSERT.
+// The update and all business writes must roll back together.
+pub(super) async fn expire_during_rotation(pool: &PgPool) -> cja::Result<()> {
+    sqlx::query(
+        "CREATE FUNCTION expire_sources() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+            UPDATE sessions SET expires_at=clock_timestamp()-interval '1 second'
+            WHERE user_id IS NULL;
+            RETURN NEW;
+         END $$",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER expire_sources BEFORE INSERT ON sessions
+         FOR EACH ROW WHEN (NEW.user_id IS NOT NULL) EXECUTE FUNCTION expire_sources()",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn login_expiring_at_delete_records_use_without_token(pool: PgPool) -> cja::Result<()> {
+    let fx = Fx::new(pool);
+    let mut auth = authenticator();
+    let (owner, id) = user_with_passkey(&fx, 3211006, &mut auth).await;
+    let sid = fx.anonymous_session().await;
+    let valid = fx
+        .passkey_login_credential(sid, serde_json::json!({"cli":true}), &id, &mut auth)
+        .await;
+    expire_during_rotation(fx.db()).await?;
+    assert_lost(fx.finish_login(sid, &valid).await, "/login");
+    assert_eq!(fx.session_count_of(owner).await, 1);
+    assert!(
+        session::get_active_session_by_id(fx.db(), sid)
+            .await?
+            .is_some()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT last_used_at IS NOT NULL FROM passkey_credentials WHERE user_id=$1"
+        )
+        .bind(owner)
+        .fetch_one(fx.db())
+        .await?
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM api_tokens")
+            .fetch_one(fx.db())
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn browser_module_served_by_site_router(pool: PgPool) {
+    let response = Fx::new(pool).get_anonymous("/assets/passkeys.mjs").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(body_string(response).await, cja_passkey::CLIENT_JS);
 }

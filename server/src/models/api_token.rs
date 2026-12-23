@@ -552,7 +552,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn authenticate_token_loads_scope(pool: sqlx::PgPool) {
         let user_id: Uuid = sqlx::query_scalar!(
             "INSERT INTO users (username)
@@ -609,7 +609,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn add_snake_to_token_is_idempotent_and_scoped(pool: sqlx::PgPool) {
         let user_id: Uuid = sqlx::query_scalar!(
             "INSERT INTO users (username)
@@ -655,7 +655,7 @@ mod tests {
         assert!(!auth.snake_ids.contains(&snake_ids[1]));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn list_user_tokens_returns_scope(pool: sqlx::PgPool) {
         let user_id: Uuid = sqlx::query_scalar!(
             "INSERT INTO users (username)

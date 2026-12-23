@@ -17,34 +17,29 @@
 //! in any `tracing` event — the URI already lands in Eyes telemetry, and
 //! the identifier leaks account-existence into logs.
 
+use crate::{
+    components::page_factory::PageFactory,
+    email::messages,
+    errors::ServerResult,
+    flasher::Flasher,
+    models::{passkey, rate_limit, recovery, user::get_user_by_id},
+    notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind},
+    routes::{
+        auth::{CurrentSession, OptionalUser},
+        login::{LoginCompletion, complete_login_after_rotation},
+        signup::client_ip,
+    },
+    state::AppState,
+};
 use axum::{
     Form,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use color_eyre::eyre::{Context as _, eyre};
 use maud::html;
 use uuid::Uuid;
-use webauthn_rs::prelude::{CredentialID, RegisterPublicKeyCredential};
-use webauthn_rs_proto::ResidentKeyRequirement;
-
-use crate::{
-    components::page_factory::PageFactory,
-    email::messages,
-    errors::{ServerError, ServerResult},
-    flasher::Flasher,
-    models::{passkey, rate_limit, recovery, user::get_user_by_id},
-    notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind},
-    routes::{
-        auth::{CurrentSession, OptionalUser},
-        login::{LoginCompletion, complete_login},
-        signup::client_ip,
-    },
-    state::AppState,
-};
 
 const ADD_FAILED_MESSAGE: &str = "Adding that passkey didn't work. Try again.";
 const PASSKEY_TAKEN_MESSAGE: &str =
@@ -531,7 +526,7 @@ pub async fn recovery_passkey_page(
                         style="min-height: 44px; font-size: 16px;" { "Cancel" }
                 }
             }
-            script src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
+            script data-passkeys-module="/assets/passkeys.mjs" src=(crate::arena_assets::asset_url("passkeys.js")) defer {}
         }),
     );
     Ok(page.into_response())
@@ -562,36 +557,44 @@ pub async fn recovery_passkey_start(
         ));
     };
 
-    let ids = passkey::credential_ids_for_user(
-        &state.db,
-        user.user_id,
-        passkey::EXCLUDE_CREDENTIALS_LIMIT,
-    )
-    .await?;
-    let id_bytes: Vec<CredentialID> = ids
-        .iter()
-        .filter_map(|id| URL_SAFE_NO_PAD.decode(id).ok())
-        .map(CredentialID::from)
-        .collect();
-    let (mut ccr, reg_state) = state
-        .webauthn
-        .start_passkey_registration(
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("starting").await;
+    // One connection holds the session against grant replacement while
+    // the crate stores options on another. Leave room for that second checkout.
+    static START: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let retry = || recovery_start_json_error("Recovery busy — try again.");
+    if state.db.options().get_max_connections() < 2 {
+        return Ok(retry());
+    }
+    let Ok(Ok(_permit)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), START.acquire()).await
+    else {
+        return Ok(retry());
+    };
+    let mut tx = state.db.begin().await?;
+    if !recovery::lock_grant(&mut tx, session.session_id, &pending, true).await? {
+        return Ok(retry());
+    }
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("locked").await;
+    let Ok(result) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.webauthn.start_enrollment(
+            &state.db,
+            session.session_id,
             user.user_id,
+            cja_passkey::Enrollment::Recovery,
             &user.username,
             user.public_name(),
-            Some(id_bytes),
-        )
-        .wrap_err("Failed to start passkey registration")?;
-    // Same tweak as security::register_start: ask for a discoverable
-    // credential so /login's discoverable-only flow can use the new key.
-    if let Some(selection) = ccr.public_key.authenticator_selection.as_mut() {
-        selection.resident_key = Some(ResidentKeyRequirement::Preferred);
-    }
-    let state_json =
-        serde_json::to_string(&reg_state).wrap_err("Failed to serialize registration state")?;
-    passkey::store_registration_challenge(&state.db, session.session_id, user.user_id, &state_json)
-        .await?;
-    Ok(axum::Json(ccr).into_response())
+        ),
+    )
+    .await
+    else {
+        return Ok(retry());
+    };
+    tx.commit().await?;
+    let ccr = result.map_err(passkey::internal)?;
+    Ok(([("cache-control", "no-store")], axum::Json(ccr)).into_response())
 }
 
 fn recovery_start_json_error(message: &str) -> Response {
@@ -603,7 +606,7 @@ fn recovery_start_json_error(message: &str) -> Response {
 }
 
 /// POST /recover/passkey/finish — verify, insert, notify, rotate into a
-/// normal session (mirrors security::register_finish + complete_login).
+/// normal session (mirrors security::register_finish + complete_login_after_rotation).
 pub async fn recovery_passkey_finish(
     State(state): State<AppState>,
     CurrentSession { session, user }: CurrentSession,
@@ -615,6 +618,8 @@ pub async fn recovery_passkey_finish(
     }
     let session_id = session.session_id;
 
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("extracted").await;
     let Some(pending) = recovery::pending_recovery(&state.db, session_id).await? else {
         return refuse(
             &state,
@@ -625,36 +630,28 @@ pub async fn recovery_passkey_finish(
         .await;
     };
 
-    // Consume BEFORE verifying: single use, fail closed.
-    let Some(state_json) =
-        passkey::consume_registration_challenge(&state.db, session_id, pending.user_id).await?
-    else {
-        return refuse(
-            &state,
-            session_id,
-            "Your add-passkey request expired — try again.",
-            "/recover/passkey",
-        )
-        .await;
-    };
-
-    let credential = match serde_json::from_str::<RegisterPublicKeyCredential>(&form.credential) {
-        Ok(credential) => credential,
-        Err(e) => {
-            tracing::warn!(error = %e, "Unparseable passkey registration");
-            return refuse(&state, session_id, ADD_FAILED_MESSAGE, "/recover/passkey").await;
-        }
-    };
-    let reg_state: webauthn_rs::prelude::PasskeyRegistration =
-        serde_json::from_str(&state_json).wrap_err("Failed to decode registration state")?;
-    let pk = match state
-        .webauthn
-        .finish_passkey_registration(&credential, &reg_state)
+    let proof = match passkey::registration(
+        &state.db,
+        session_id,
+        Some(pending.user_id),
+        &form.credential,
+        ADD_FAILED_MESSAGE,
+        "Your add-passkey request expired — try again.",
+        |answer| {
+            state.webauthn.finish_enrollment(
+                &state.db,
+                session_id,
+                pending.user_id,
+                cja_passkey::Enrollment::Recovery,
+                answer,
+            )
+        },
+    )
+    .await?
     {
-        Ok(pk) => pk,
-        Err(e) => {
-            tracing::warn!(error = %e, "Passkey registration refused");
-            return refuse(&state, session_id, ADD_FAILED_MESSAGE, "/recover/passkey").await;
+        Ok(proof) => proof,
+        Err(message) => {
+            return refuse(&state, session_id, message, "/recover/passkey").await;
         }
     };
     let name = match passkey::normalize_passkey_name(&form.name) {
@@ -665,18 +662,23 @@ pub async fn recovery_passkey_finish(
     };
 
     // One transaction: the credential + both security notices, or nothing.
-    let credential_id = URL_SAFE_NO_PAD.encode(pk.cred_id().as_ref());
-    let pk_json = serde_json::to_value(&pk).wrap_err("Failed to serialize passkey")?;
+    #[cfg(test)]
+    super::passkey_auth_tests::checkpoint("verified").await;
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin recovery finish tx")?;
-    let inserted =
-        passkey::insert_credential_tx(&mut tx, pending.user_id, &credential_id, &pk_json, &name)
-            .await;
+    if !passkey::lock_owner(&mut tx, pending.user_id).await?
+        || !recovery::lock_grant(&mut tx, session_id, &pending, false).await?
+    {
+        tx.rollback().await?;
+        return Ok(Redirect::to("/login").into_response());
+    }
+    recovery::clear_locked(&mut tx, session_id).await?;
+    let inserted = proof.insert(&mut tx, &name).await;
     let recorded = match inserted {
-        Ok(()) => {
+        Ok(_) => {
             // If the verified email vanished between redeem and finish, skip
             // both notices but still enroll — the user just proved email
             // ownership of some past verified address; the credential insert
@@ -721,14 +723,25 @@ pub async fn recovery_passkey_finish(
     let (recovery_receipt, added_receipt) = match recorded {
         Ok(receipts) => receipts,
         Err(err) => {
-            if crate::tournament_match::is_unique_violation(
-                &err,
-                "passkey_credentials_credential_id_key",
-            ) {
+            tx.rollback().await?;
+            if matches!(err, cja_passkey::Error::DuplicateCredential) {
                 return refuse(&state, session_id, PASSKEY_TAKEN_MESSAGE, "/login").await;
             }
-            return Err(ServerError(err, StatusCode::INTERNAL_SERVER_ERROR));
+            return Err(passkey::internal(err).into());
         }
+    };
+    let Some(fresh) = crate::models::session::rotate_session_in_tx(
+        &mut tx,
+        session_id,
+        pending.user_id,
+        crate::models::session::RotationSource::Passkey {
+            expected_user_id: None,
+        },
+    )
+    .await?
+    else {
+        tx.rollback().await?;
+        return Ok(Redirect::to("/login").into_response());
     };
     tx.commit()
         .await
@@ -744,10 +757,10 @@ pub async fn recovery_passkey_finish(
         .await?
         .ok_or_else(|| eyre!("user {} missing right after recovery", pending.user_id))?;
 
-    complete_login(
+    complete_login_after_rotation(
         &state,
         cookie_jar,
-        session_id,
+        fresh,
         LoginCompletion {
             user,
             method: "recovery",
@@ -779,7 +792,7 @@ async fn refuse(
     target: &str,
 ) -> ServerResult<Response, StatusCode> {
     Flasher::new(session_id, state.db.clone())
-        .error(message)
+        .passkey_error(message)
         .await?;
     Ok(Redirect::to(target).into_response())
 }

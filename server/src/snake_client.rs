@@ -1994,6 +1994,96 @@ mod tests {
         }
     }
 
+    /// The refused direct retry cannot receive a request. Check the full
+    /// proxy target on the wire and the built retry URL in the warning.
+    #[tokio::test]
+    async fn proxied_move_failures_never_log_url_credentials() {
+        let capture = crate::test_capture::Capture::shared();
+        let client = Client::new();
+        for (response, outcome) in [
+            (
+                ResponseTemplate::new(504)
+                    .insert_header(LATENCY_HEADER, "500")
+                    .insert_header(SERVER_ERROR_HEADER, "true"),
+                MoveOutcome::TimedOut,
+            ),
+            (ResponseTemplate::new(502), MoveOutcome::Transport),
+        ] {
+            let proxy = MockServer::start().await;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = listener.local_addr().unwrap();
+            drop(listener);
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let snake_id = format!("snake-{id}");
+            let base = format!("http://user-{id}:pass-{id}@{origin}/proxied-{id}");
+            let full_target = format!("{base}/move?token=secret-{id}");
+            let safe_move = format!("http://{origin}/proxied-{id}/move");
+            let endpoint = test_endpoint(
+                &snake_id,
+                format!("{base}?token=secret-{id}"),
+                EngineRegion::UsEast4,
+            );
+            Mock::given(method("POST"))
+                .and(path("/"))
+                .and(header("X-Request-URI", full_target.as_str()))
+                .respond_with(response)
+                .expect(1)
+                .mount(&proxy)
+                .await;
+            let config = EngineProxyConfig {
+                token: Some("pin-token-2139".to_string()),
+                us_east4_url: proxy.uri(),
+                europe_west4_url: proxy.uri(),
+            };
+            let clients = ProxyClients {
+                direct: &client,
+                east: &client,
+                europe: &client,
+                config: &config,
+            };
+            let game = create_test_engine_game_with_snakes(vec![&snake_id]);
+            let pre_len = capture.log_lines().len();
+            let result = request_move_routed(
+                &clients,
+                &endpoint,
+                &game,
+                Duration::from_millis(500),
+                Some(Direction::Left),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .await;
+            assert_eq!(result.outcome, outcome);
+            for part in ["user", "pass", "secret"] {
+                assert!(
+                    capture
+                        .log_lines_containing(&format!("{part}-{id}"))
+                        .is_empty(),
+                    "{part} leaked"
+                );
+            }
+            let lines = capture.log_lines();
+            let event = |message: &str| {
+                lines[pre_len..]
+                    .iter()
+                    .find(|fields| {
+                        fields.get("snake_id") == Some(&snake_id)
+                            && fields.get("message").map(String::as_str) == Some(message)
+                    })
+                    .unwrap_or_else(|| panic!("missing {message}"))
+            };
+            if outcome == MoveOutcome::TimedOut {
+                let timeout = event("Snake timed out, using fallback");
+                assert!(!timeout.contains_key("url"));
+                assert_eq!(timeout.get("region").map(String::as_str), Some("us-east4"));
+            } else {
+                let network = event("Network error calling snake, using fallback");
+                assert_eq!(network.get("url"), Some(&safe_move));
+                assert!(!event("Engine proxy fault, retried directly").contains_key("url"));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn oversized_move_response_uses_fallback() {
         let server = MockServer::start().await;

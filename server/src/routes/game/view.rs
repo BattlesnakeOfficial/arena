@@ -259,11 +259,11 @@ pub async fn view_game(
                             a href="/" class="btn" { "Back to Home" }
                         }
                         @if finished {
-                            a
-                                href=(export_gif_url(game_id))
-                                class="btn"
-                                target="_blank"
-                                rel="noopener" { "Export GIF" }
+                            // A POST form, not a link: crawlers follow every href, and
+                            // each GIF is an on-demand render (GET only serves cache).
+                            form action=(export_gif_url(game_id)) method="post" style="display: inline;" {
+                                button type="submit" class="btn" { "Download GIF" }
+                            }
                         }
                     }
                 }
@@ -491,7 +491,8 @@ fn append_show_spoilers(url: String, show_spoilers: bool) -> String {
     format!("{url}{sep}showSpoilers=true")
 }
 
-/// Arena GIF link for a public game.
+/// Arena GIF export endpoint for a public game: POST renders a download, GET
+/// serves only an already-cached render.
 pub(crate) fn export_gif_url(game_id: Uuid) -> String {
     format!("/games/{game_id}/gif")
 }

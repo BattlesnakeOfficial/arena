@@ -147,6 +147,81 @@ struct SeasonRow {
     now: chrono::DateTime<chrono::Utc>,
 }
 
+fn season_phase(row: SeasonRow) -> (LeaderboardSeason, SeasonPhase) {
+    let phase = SeasonPhase::at(row.starts_at, row.ends_at, row.now);
+    (
+        LeaderboardSeason {
+            season_id: row.season_id,
+            leaderboard_id: row.leaderboard_id,
+            name: row.name,
+            starts_at: row.starts_at,
+            ends_at: row.ends_at,
+        },
+        phase,
+    )
+}
+
+/// Every requested leaderboard's full [`SeasonSelection`] (default view,
+/// all seasons with phases judged against one `statement_timestamp()`),
+/// including empty groups for boards with no seasons. Callers that only
+/// need the default standings pair should use [`default_seasons`].
+pub(crate) async fn default_selections(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+) -> cja::Result<std::collections::HashMap<Uuid, SeasonSelection>> {
+    let rows = sqlx::query_as!(
+        SeasonRow,
+        r#"SELECT s.season_id, s.leaderboard_id, s.name, s.starts_at, s.ends_at,
+                statement_timestamp() AS "now!"
+         FROM leaderboard_seasons s
+         WHERE s.leaderboard_id = ANY($1::uuid[])
+         ORDER BY s.leaderboard_id, s.starts_at, s.season_id"#,
+        ids
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Loading default seasons")?;
+    let mut grouped = std::collections::HashMap::new();
+    for row in rows {
+        grouped
+            .entry(row.leaderboard_id)
+            .or_insert_with(Vec::new)
+            .push(season_phase(row));
+    }
+    let mut selections = std::collections::HashMap::new();
+    for &id in ids {
+        let SeasonLookup::Found(selection) =
+            build_selection(grouped.remove(&id).unwrap_or_default(), None)
+        else {
+            color_eyre::eyre::bail!("Foreign default season");
+        };
+        selections.insert(id, selection);
+    }
+    Ok(selections)
+}
+
+pub(super) async fn default_seasons(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+) -> cja::Result<std::collections::HashMap<Uuid, (Option<Uuid>, bool)>> {
+    let selections = default_selections(pool, ids).await?;
+    Ok(selections
+        .into_iter()
+        .map(|(id, selection)| {
+            (
+                id,
+                (
+                    selection
+                        .selected
+                        .as_ref()
+                        .map(|info| info.season.season_id),
+                    selection.league_active().is_some(),
+                ),
+            )
+        })
+        .collect())
+}
+
 /// Pure selection rule: requested (must be one of `seasons`, else
 /// `Foreign`) -> the active season -> the most recently ended -> none.
 fn build_selection(
@@ -206,22 +281,7 @@ pub async fn select_season(
     .await
     .wrap_err("Failed to fetch leaderboard seasons")?;
 
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            let phase = SeasonPhase::at(row.starts_at, row.ends_at, row.now);
-            (
-                LeaderboardSeason {
-                    season_id: row.season_id,
-                    leaderboard_id: row.leaderboard_id,
-                    name: row.name,
-                    starts_at: row.starts_at,
-                    ends_at: row.ends_at,
-                },
-                phase,
-            )
-        })
-        .collect();
+    let rows = rows.into_iter().map(season_phase).collect();
     Ok(build_selection(rows, requested))
 }
 

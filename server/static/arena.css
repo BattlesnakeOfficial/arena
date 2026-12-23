@@ -330,8 +330,6 @@ table.data td.rating { font-family: var(--mono); font-weight: 600; font-size: 15
 .global-rankings .ranking-avatar { width: 38px; height: 38px; flex: none; }
 .global-rankings .board-suffix { display: inline; }
 .profile-rating strong { font-family: var(--mono); font-size: 25px; }
-.global-rankings td.rating .total, .global-rankings td.rating .avg { display: block; }
-.global-rankings td.rating .avg { color: var(--muted); font-weight: 400; }
 .profile-rating .rating-note { color: var(--muted); max-width: 52ch; }
 @media (max-width: 640px) {
   table.data.global-rankings th, table.data.global-rankings td { padding: 8px 5px; }
@@ -2265,3 +2263,15 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .api-docs .ep-perm { font-family: var(--mono); font-size: 11px; background: var(--pill); color: var(--muted); padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
 .api-docs .ep-label { font-family: var(--mono); font-size: 11.5px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); margin: 14px 0 0; }
 .api-docs .table-scroll { margin-top: 10px; }
+
+.global-rankings td.rating .total, .board-breakdown {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.board-breakdown { color: var(--muted); line-height: 1.5; }
+.grade-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); gap: 1rem; }
+.grade-leader { overflow-wrap: anywhere; }
+.grade-charts figure { margin: 0; overflow-wrap: anywhere; }
+.grade-charts svg, .grade-bar { display: block; width: 100%; color: inherit; }
+.guide section#seasons p { overflow-wrap: anywhere; }

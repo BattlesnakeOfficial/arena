@@ -334,7 +334,11 @@ fn rate_limits_content() -> Markup {
                     (POLICY.general_per_minute) " requests per minute per IP, or "
                     (POLICY.general_per_minute * m) " per minute per account"
                 }
-                li { "Static assets and health checks are not limited." }
+                li {
+                    "Static assets, health checks, and "
+                    code { "/.well-known/apple-app-site-association" }
+                    " are not limited."
+                }
             }
             p {
                 "Each limit is a token bucket: you can burst up to the per-minute number, "
@@ -462,6 +466,7 @@ mod tests {
             "429 Too Many Requests",
             "Retry-After",
             r#"href="/settings/api-tokens""#,
+            "/.well-known/apple-app-site-association",
             "/games/{id}/events",
             "/games/{id}/frames",
             "/leaderboards/{id}/entries/{entry_id}",

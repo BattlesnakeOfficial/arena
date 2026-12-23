@@ -149,7 +149,7 @@ mod tests {
 
     /// A `running` game left behind by a dead runner is failed on the next
     /// sweep, and its `updated_at` is bumped.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_running_game_is_failed(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let game_id = insert_game(&pool, "running", base_time - Duration::hours(3)).await?;
@@ -164,7 +164,7 @@ mod tests {
     }
 
     /// A game that never left the queue is stuck just the same.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_waiting_game_is_failed(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let game_id = insert_game(&pool, "waiting", base_time - Duration::hours(3)).await?;
@@ -177,7 +177,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_ladder_held_waiter_survives_until_running_game_fails(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -222,7 +222,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ladder_waiter_age_and_disabled_leaderboard_do_not_exempt_sweep(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -256,7 +256,7 @@ mod tests {
     /// Games inside the window are live work, and terminal states are
     /// already done — the positive `IN ('waiting','running')` predicate must
     /// leave all three alone.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn fresh_and_terminal_games_are_untouched(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let fresh = insert_game(&pool, "running", base_time - Duration::minutes(10)).await?;
@@ -276,7 +276,7 @@ mod tests {
     /// Failing a tournament match game would livelock `run_match` (it
     /// re-enqueues any non-finished match game, and the runner short-circuits
     /// on failed), so match games are excluded no matter how stale.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tournament_match_games_are_excluded(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let match_game = insert_game(&pool, "running", base_time - Duration::hours(3)).await?;
@@ -378,7 +378,7 @@ mod tests {
     /// stall path from livelocking applies only to games of LIVE matches in
     /// an `in_progress` tournament. Match C pins the tournament-status half
     /// of the predicate (the legacy pre-bulk-cancel shape).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_game_of_a_canceled_match_is_failed(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let user_id: Uuid = sqlx::query_scalar(
@@ -442,7 +442,7 @@ mod tests {
 
     /// Aged-out running game with resume rows: swept to failed AND its
     /// resume rows deleted in the same transaction.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sweep_failing_stuck_games_deletes_resume_state(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let game_id = insert_game(&pool, "running", base_time - Duration::hours(3)).await?;
@@ -473,7 +473,7 @@ mod tests {
 
     /// Duplicate cron enqueues and cja retries converge: the second sweep
     /// matches nothing and leaves `updated_at` alone.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn second_sweep_is_a_no_op(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let game_id = insert_game(&pool, "running", base_time - Duration::hours(3)).await?;
@@ -491,7 +491,7 @@ mod tests {
     /// Age counts from the enqueue once a game has one: a ladder game held for a
     /// long time before dispatch must not be failed mid-run, while a game with no
     /// enqueue (held, never dispatched) still ages from creation.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn age_counts_from_enqueue_when_present(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let recently_started =
@@ -515,7 +515,7 @@ mod tests {
     /// The user-visible payoff: a swept game stops showing as "live now" on
     /// its leaderboard page, without changing the total game count. Driven
     /// through `run_sweep` so the AppState/config path is covered too.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn swept_games_drop_out_of_the_leaderboard_live_count(pool: PgPool) -> cja::Result<()> {
         let base_time = Utc::now();
         let leaderboard_id = sqlx::query_scalar!(

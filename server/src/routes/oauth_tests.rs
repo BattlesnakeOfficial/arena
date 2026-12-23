@@ -5,12 +5,13 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
+use lazy_regex::{Lazy, Regex, lazy_regex};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::models::api_token::Permission;
-use crate::models::oauth::{self, OauthClient};
+use crate::models::oauth::{self, NATIVE_REDIRECT_URI as NATIVE, OauthClient};
 use crate::routes::oauth::{consent_csrf_key, consent_csrf_message, mint_consent_csrf};
 use crate::routes::test_support::{
     api_app, create_user_session, send_api, session_user_id, signed_session_cookie,
@@ -119,7 +120,7 @@ impl Fixture {
             session_id,
             user_id,
             client: new_client.client,
-            secret: new_client.secret,
+            secret: new_client.secret.expect("standard secret"),
             snakes,
         }
     }
@@ -425,7 +426,7 @@ fn form_encode(fields: &[(&str, &str)]) -> String {
 // Happy path
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn full_flow_authorize_to_api(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -595,7 +596,7 @@ async fn full_flow_authorize_to_api(pool: PgPool) {
 // Consent-decision behavior
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -647,7 +648,7 @@ async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
     assert_eq!(json["scope"], "profile.read snakes.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -733,7 +734,7 @@ async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
     assert_eq!(codes, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
     use crate::models::session::rotate_session;
 
@@ -777,7 +778,7 @@ async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
     assert_eq!(codes, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -808,7 +809,7 @@ async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) 
     assert_eq!(body, "missing permission: profile.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn email_read_checked_grants_email(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     crate::routes::test_support::set_github_email(&pool, fx.user_id, Some("dev1766@example.com"))
@@ -839,7 +840,7 @@ async fn email_read_checked_grants_email(pool: PgPool) {
     assert_eq!(me["email"], "dev1766@example.com", "{me}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_rejects_foreign_or_deleted_snakes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -904,7 +905,7 @@ async fn decision_rejects_foreign_or_deleted_snakes(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_deny_redirects_without_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -939,7 +940,7 @@ async fn decision_deny_redirects_without_code(pool: PgPool) {
     assert_eq!(codes, 0, "deny must not create a code");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn decision_requires_explicit_approve(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -982,7 +983,7 @@ async fn decision_requires_explicit_approve(pool: PgPool) {
 // Negative tests: authorize
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unknown_client_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1006,7 +1007,7 @@ async fn unknown_client_no_redirect(pool: PgPool) {
     assert!(location.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1035,7 +1036,7 @@ async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
     assert!(location.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1071,7 +1072,7 @@ async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
     assert_eq!(query_param(&location, "state").as_deref(), Some("st2"));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn banned_scope_is_invalid_scope(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1091,7 +1092,7 @@ async fn banned_scope_is_invalid_scope(pool: PgPool) {
 // Negative tests: token exchange
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1121,7 +1122,7 @@ async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replayed_code_revokes_issued_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1162,7 +1163,7 @@ async fn replayed_code_revokes_issued_token(pool: PgPool) {
     assert!(revoked.is_some(), "no zombie grant after replay");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn expired_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1198,7 +1199,7 @@ async fn expired_code(pool: PgPool) {
     assert_eq!(json["error"], "invalid_grant");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let other = make_client(&pool, "Other Client", &["https://other.example/cb"]).await;
@@ -1217,7 +1218,10 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
                 ("redirect_uri", REDIRECT_URI),
                 ("code_verifier", &verifier),
             ],
-            Some((&other.client.public_client_id, &other.secret)),
+            Some((
+                &other.client.public_client_id,
+                other.secret.as_deref().expect("standard secret"),
+            )),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
@@ -1238,7 +1242,10 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
                 ("redirect_uri", REDIRECT_URI),
                 ("code_verifier", &verifier),
             ],
-            Some((&other.client.public_client_id, &other.secret)),
+            Some((
+                &other.client.public_client_id,
+                other.secret.as_deref().expect("standard secret"),
+            )),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
@@ -1251,7 +1258,7 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Register a second URI on the fixture client.
@@ -1292,7 +1299,7 @@ async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn disabled_client_and_revival(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1390,7 +1397,7 @@ async fn disabled_client_and_revival(pool: PgPool) {
     assert!(revoked.is_none());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoked_grant_token_dies(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1420,7 +1427,7 @@ async fn revoked_grant_token_dies(pool: PgPool) {
     assert!(revoked.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn revoke_grant_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant via an earlier exchange (the Authorized apps revoke only
@@ -1475,7 +1482,7 @@ async fn revoke_grant_invalidates_outstanding_codes(pool: PgPool) {
     assert_eq!(active, 0, "no active grant may survive the revoke");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn earlier_code_cannot_supersede_newer_exchange(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1526,7 +1533,7 @@ async fn earlier_code_cannot_supersede_newer_exchange(pool: PgPool) {
     assert_eq!(active, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_deletes_coexisting_outstanding_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1607,7 +1614,7 @@ async fn exchange_deletes_coexisting_outstanding_code(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn newer_consent_kills_older_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1667,7 +1674,7 @@ async fn newer_consent_kills_older_code(pool: PgPool) {
     assert_eq!(json["scope"], "profile.read");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant narrowed to [A], via an earlier exchange.
@@ -1721,7 +1728,7 @@ async fn grant_snake_edit_invalidates_outstanding_codes(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_can_remove_and_widen_selection(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx
@@ -1774,7 +1781,7 @@ async fn edit_grant_can_remove_and_widen_selection(pool: PgPool) {
     assert!(url_of(&token, "oauth-b").await.is_string());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_rejects_foreign_snake(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let _token = fx
@@ -1803,7 +1810,7 @@ async fn grant_snake_edit_rejects_foreign_snake(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]], "selection must be unchanged");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -1826,7 +1833,7 @@ async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     )
     .await
     .unwrap();
-    oauth::exchange_authorization_code(&pool, fx.client.id, &code, REDIRECT_URI, &verifier)
+    oauth::exchange_authorization_code(&pool, &fx.client, &code, REDIRECT_URI, &verifier)
         .await
         .unwrap()
         .unwrap();
@@ -1857,7 +1864,7 @@ async fn grant_snake_edit_rejects_foreign_grant(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn grant_snake_edit_waits_for_lock_and_fails_on_revoked_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Live grant G and token T with snake_access = all.
@@ -1959,7 +1966,7 @@ async fn grant_snake_edit_waits_for_lock_and_fails_on_revoked_token(pool: PgPool
     assert_eq!(rows, 0, "nothing was written onto the dead token");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_delete_only_own_snakes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // OAuth token with snake.delete (all access, so every snake passes the
@@ -2078,7 +2085,7 @@ async fn oauth_delete_only_own_snakes(pool: PgPool) {
 // Grant lifecycle
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_is_atomic_code_not_consumed_on_failure(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2137,7 +2144,7 @@ async fn exchange_is_atomic_code_not_consumed_on_failure(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exchange_after_selected_snake_deleted(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2189,7 +2196,7 @@ async fn exchange_after_selected_snake_deleted(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2233,7 +2240,7 @@ async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
     assert_eq!(total, 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_snakes_takes_effect_immediately(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx
@@ -2306,7 +2313,7 @@ async fn edit_grant_snakes_takes_effect_immediately(pool: PgPool) {
     assert_eq!(token_id, token_id_after, "no re-issue");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("snakes.read snake.url.read", "all", &[]).await;
@@ -2360,7 +2367,11 @@ async fn edit_grant_can_switch_all_to_selected(pool: PgPool) {
     assert_eq!(rows, vec![fx.snakes[0]]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+const NO_AUTHORIZED_APPS: &str = "You haven't authorized any applications.";
+static GRANT_REVOKE_FORM: Lazy<Regex> =
+    lazy_regex!(r#"<form\b[^>]*\saction="/settings/authorized-apps/[^"/]+/revoke""#);
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn authorized_apps_page_renders(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     fx.full_flow("profile.read snake.url.read", "selected", &[fx.snakes[0]])
@@ -2368,6 +2379,8 @@ async fn authorized_apps_page_renders(pool: PgPool) {
 
     let (status, _location, body, headers) = fx.get_authorize("/settings/authorized-apps").await;
     assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains(NO_AUTHORIZED_APPS));
+    assert!(GRANT_REVOKE_FORM.is_match(&body));
     assert!(body.contains("Test Client"), "{body}");
     assert!(body.contains("oauth-a"), "{body}");
     assert!(
@@ -2422,7 +2435,7 @@ async fn authorized_apps_page_renders(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_revoke_via_api_kills_grant(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -2462,7 +2475,7 @@ async fn token_revoke_via_api_kills_grant(pool: PgPool) {
     assert!(revoked.is_some());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Approve → exchange → token T.
@@ -2535,7 +2548,7 @@ async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
 // Token-endpoint client auth
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_basic_auth_and_dual_method(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2648,7 +2661,7 @@ async fn token_endpoint_basic_auth_and_dual_method(pool: PgPool) {
     assert_eq!(json["error"], "invalid_request");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_rejects_malformed_bodies(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -2696,7 +2709,7 @@ async fn token_endpoint_rejects_malformed_bodies(pool: PgPool) {
     assert_eq!(json["error"], "invalid_request");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn token_endpoint_invalid_utf8_still_returns_json_error(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let response = fx
@@ -2723,7 +2736,7 @@ async fn token_endpoint_invalid_utf8_still_returns_json_error(pool: PgPool) {
 // Admin
 // ---------------------------------------------------------------------------
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn oauth_client_admin_lifecycle(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -2783,7 +2796,7 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .find(|run| run.len() == 64 && *run != created.1)
         .expect("one-time secret in page")
         .to_string();
-    let authenticated = oauth::authenticate_client(&pool, &created.1, &secret)
+    let authenticated = oauth::authenticate_client(&pool, &created.1, Some(&secret))
         .await
         .unwrap();
     assert!(authenticated.is_some());
@@ -2841,14 +2854,14 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .unwrap()
         .to_string();
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&secret))
             .await
             .unwrap()
             .is_none(),
         "old secret must stop working"
     );
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &new_secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&new_secret))
             .await
             .unwrap()
             .is_some()
@@ -2868,14 +2881,14 @@ async fn oauth_client_admin_lifecycle(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(
-        oauth::authenticate_client(&pool, &created.1, &new_secret)
+        oauth::authenticate_client(&pool, &created.1, Some(&new_secret))
             .await
             .unwrap()
             .is_none()
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_rejects_javascript_urls(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922011, true).await;
@@ -2924,7 +2937,7 @@ async fn admin_create_rejects_javascript_urls(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_validates_redirect_uris(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922012, true).await;
@@ -3017,7 +3030,7 @@ async fn admin_create_validates_redirect_uris(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922013, true).await;
@@ -3211,7 +3224,7 @@ async fn admin_hosting_create_requires_and_validates_domains(pool: PgPool) {
     assert!(flash.contains("IP address"), "flash: {flash}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_standard_kind_ignores_or_omits_hosting_fields(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922014, true).await;
@@ -3287,7 +3300,7 @@ async fn admin_standard_kind_ignores_or_omits_hosting_fields(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_hosting_create_collapses_domains_after_normalization(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922015, true).await;
@@ -3335,7 +3348,7 @@ async fn admin_hosting_create_collapses_domains_after_normalization(pool: PgPool
     assert_eq!(domains, vec!["softmax.com"]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn consent_screen_renders_no_javascript_urls(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
 
@@ -3523,7 +3536,7 @@ mod resume {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn login_resume_returns_to_authorize(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3581,7 +3594,7 @@ mod resume {
         assert!(cleared.is_none(), "take clears the stored path");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_resume_is_cleared_by_normal_login(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3613,7 +3626,7 @@ mod resume {
         assert!(cleared.is_none());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn welcome_back_login_returns_to_welcome_back(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3637,7 +3650,7 @@ mod resume {
         assert_eq!(final_location, crate::routes::welcome_back::PATH);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn saved_paths_outside_the_allowlist_are_not_resumed(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -3656,4 +3669,755 @@ mod resume {
             assert_eq!(final_location, "/", "resumed to {path}");
         }
     }
+}
+
+async fn native_fixture(pool: &PgPool) -> Fixture {
+    let mut fx = Fixture::new(pool).await;
+    let created = oauth::create_client(
+        pool,
+        oauth::CreateOauthClientInput {
+            name: "Native".into(),
+            logo_url: None,
+            homepage_url: None,
+            onboarding_url: None,
+            description: None,
+            hosting_domains: vec![],
+            kind: oauth::OauthClientKind::Public,
+            redirect_uris: vec![NATIVE.into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created.secret.is_none());
+    assert!(created.client.secret_hash.is_none());
+    fx.client = created.client;
+    fx
+}
+
+async fn native_decision(fx: &Fixture, scope: &str, challenge: &str) -> String {
+    let csrf = fx.consent_csrf_for(NATIVE, challenge, scope, "xyz");
+    let (status, location, body) = fx
+        .post_decision(&[
+            ("client_id", &fx.client.public_client_id),
+            ("redirect_uri", NATIVE),
+            ("code_challenge", challenge),
+            ("state", "xyz"),
+            ("scope", scope),
+            ("csrf", &csrf),
+            ("decision", "approve"),
+            ("snake_access", "all"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let location = location.unwrap();
+    assert!(location.starts_with(&format!("{NATIVE}?")));
+    assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
+    location
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_authorization_limits(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (_, challenge) = make_verifier_pair();
+    let uri = authorize_uri(&fx.client, NATIVE, "profile.read", "xyz", &challenge);
+    for bad in [
+        uri.replace("S256", "plain"),
+        uri.replace(&format!("&code_challenge={challenge}"), ""),
+    ] {
+        let (status, location, _, _) = fx.get_authorize(&bad).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            query_param(&location.unwrap(), "error").as_deref(),
+            Some("invalid_request")
+        );
+    }
+    let wrong = authorize_uri(&fx.client, REDIRECT_URI, "profile.read", "xyz", &challenge);
+    for registered in [false, true] {
+        if registered {
+            sqlx::query(
+                "INSERT INTO oauth_client_redirect_uris (oauth_client_id, uri) VALUES ($1,$2)",
+            )
+            .bind(fx.client.id)
+            .bind(REDIRECT_URI)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let (status, location, body, _) = fx.get_authorize(&wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(location.is_none());
+        assert!(body.contains("Authorization error"));
+    }
+    for extra in ["games.create", "email.read", "snake.edit"] {
+        let scope = format!("profile.read {extra}");
+        let (status, location, _, _) = fx
+            .get_authorize(&authorize_uri(
+                &fx.client, NATIVE, &scope, "xyz", &challenge,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        for url in [
+            location.unwrap(),
+            native_decision(&fx, &scope, &challenge).await,
+        ] {
+            assert_eq!(query_param(&url, "error").as_deref(), Some("invalid_scope"));
+            assert!(query_param(&url, "code").is_none());
+        }
+    }
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM oauth_authorization_codes WHERE oauth_client_id=$1)"
+        )
+        .bind(fx.client.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_verifier_length_limits(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    for (length, expected) in [
+        (42, StatusCode::BAD_REQUEST),
+        (43, StatusCode::OK),
+        (128, StatusCode::OK),
+        (129, StatusCode::BAD_REQUEST),
+    ] {
+        // Match the challenge even outside the allowed range to isolate the length check.
+        let verifier = "a".repeat(length);
+        let challenge = oauth::pkce_s256(&verifier);
+        let location = native_decision(&fx, "profile.read", &challenge).await;
+        let code = query_param(&location, "code").unwrap();
+        let (status, json, _) = fx
+            .post_token(
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("redirect_uri", NATIVE),
+                    ("code_verifier", &verifier),
+                    ("client_id", &fx.client.public_client_id),
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(status, expected, "verifier length {length}");
+        if expected == StatusCode::OK {
+            assert!(json["access_token"].is_string());
+        } else {
+            assert_eq!(json["error"], "invalid_grant");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let scope = "profile.read snakes.read games.read";
+    let (status, _, body, _) = fx
+        .get_authorize(&authorize_uri(&fx.client, NATIVE, scope, "xyz", &challenge))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("name=\"csrf\""));
+    let code = query_param(&native_decision(&fx, scope, &challenge).await, "code").unwrap();
+    let id = fx.client.public_client_id.as_str();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+        ("client_id", id),
+    ];
+    for secret in ["", "attempt"] {
+        let mut form = fields.to_vec();
+        form.push(("client_secret", secret));
+        let (status, json, _) = fx.post_token(&form, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json["error"], "invalid_client");
+        let (status, json, headers) = fx.post_token(&fields[..4], Some((id, secret))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json["error"], "invalid_client");
+        assert_eq!(headers[header::WWW_AUTHENTICATE], "Basic");
+    }
+    let (status, json, _) = fx.post_token(&fields, Some((id, "attempt"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_request");
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/oauth/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::AUTHORIZATION, "Bearer invalid")
+                .body(Body::from(form_encode(&fields)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_string(response).await).unwrap()["error"],
+        "invalid_client"
+    );
+    let mut missing = fields.to_vec();
+    missing.remove(3);
+    let (status, json, _) = fx.post_token(&missing, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "invalid_request");
+    let wrong = "b".repeat(64);
+    for (index, value) in [(2, REDIRECT_URI), (3, wrong.as_str())] {
+        let mut bad = fields;
+        bad[index].1 = value;
+        let (status, json, _) = fx.post_token(&bad, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], "invalid_grant");
+    }
+    assert!(
+        oauth::set_client_disabled(&pool, fx.client.id, true)
+            .await
+            .unwrap()
+    );
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(json["error"], "invalid_client");
+    assert!(
+        oauth::set_client_disabled(&pool, fx.client.id, false)
+            .await
+            .unwrap()
+    );
+    let (status, json, headers) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(json["scope"], scope);
+    let token = json["access_token"].as_str().unwrap();
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["email"].is_null());
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let code = query_param(
+        &native_decision(&fx, "profile.read", &challenge).await,
+        "code",
+    )
+    .unwrap();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", fx.client.public_client_id.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+    ];
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["scope"], "profile.read");
+    let token = json["access_token"].as_str().unwrap();
+    let grant = fx.active_grant(&pool).await;
+    let wrong = "b".repeat(64);
+    for (uri, proof, revoke) in [
+        (NATIVE, wrong.as_str(), false),
+        (REDIRECT_URI, verifier.as_str(), false),
+        (NATIVE, verifier.as_str(), true),
+    ] {
+        if revoke {
+            sqlx::query("UPDATE oauth_authorization_codes SET expires_at=NOW() - interval '1 second' WHERE oauth_client_id=$1").bind(fx.client.id).execute(&pool).await.unwrap();
+        }
+        let mut retry = fields;
+        retry[3].1 = uri;
+        retry[4].1 = proof;
+        let (status, json, _) = fx.post_token(&retry, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(json["error"], "invalid_grant");
+        let (status, _) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+        assert_eq!(
+            status,
+            if revoke {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::OK
+            }
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT revoked_at IS NOT NULL FROM oauth_grants WHERE id=$1"
+            )
+            .bind(grant)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            revoke
+        );
+    }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn confidential_clients_still_require_secrets(pool: PgPool) {
+    let mut fx = Fixture::new(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    for hosting in [false, true] {
+        if hosting {
+            let created = oauth::create_client(
+                &pool,
+                oauth::CreateOauthClientInput {
+                    name: "Provider".into(),
+                    logo_url: None,
+                    homepage_url: None,
+                    onboarding_url: Some("https://made.example/start".into()),
+                    description: Some("We run your snake".into()),
+                    hosting_domains: vec!["made.com".into()],
+                    kind: oauth::OauthClientKind::HostingProvider,
+                    redirect_uris: vec![REDIRECT_URI.into()],
+                },
+            )
+            .await
+            .unwrap();
+            fx.client = created.client;
+            fx.secret = created.secret.expect("hosting secret");
+        }
+        for basic in [false, true] {
+            let code = fx
+                .approve("games.create", &challenge, "all", &[], false)
+                .await;
+            let id = fx.client.public_client_id.as_str();
+            let mut fields = vec![
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", REDIRECT_URI),
+                ("code_verifier", verifier.as_str()),
+            ];
+            let credentials = if basic {
+                Some((id, fx.secret.as_str()))
+            } else {
+                fields.push(("client_id", id));
+                for secret in [None, Some("wrong")] {
+                    let mut bad = fields.clone();
+                    if let Some(secret) = secret {
+                        bad.push(("client_secret", secret));
+                    }
+                    let (status, json, _) = fx.post_token(&bad, None).await;
+                    assert_eq!(status, StatusCode::UNAUTHORIZED);
+                    assert_eq!(json["error"], "invalid_client");
+                }
+                fields.push(("client_secret", &fx.secret));
+                None
+            };
+            let (status, json, _) = fx.post_token(&fields, credentials).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            assert_eq!(json["scope"], "games.create");
+            assert!(json["access_token"].is_string());
+        }
+    }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn public_admin_lifecycle(pool: PgPool) {
+    let mut fx = Fixture::new(&pool).await;
+    fx.cookie = signed_session_cookie(&fx.state, create_user_session(&pool, 9922010, true).await);
+    let (_, cookie) = fx.cookie_header();
+    let list = "/admin/oauth-clients";
+    let (status, _, page, _) = fx.get_authorize(list).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, create) = page
+        .split_once(r#"action="/admin/oauth-clients""#)
+        .expect("create form");
+    let (create, _) = create.split_once("</form>").unwrap();
+    let (_, kind) = create
+        .split_once(r#"<select id="oc-kind" name="kind">"#)
+        .expect("client kind selector");
+    let (kind, _) = kind.split_once("</select>").unwrap();
+    assert!(kind.contains(r#"<option value="standard" selected>"#));
+    assert!(kind.contains(r#"<option value="public">"#));
+    assert!(create.contains(&format!(
+        "Public clients require only <code>{NATIVE}</code>"
+    )));
+
+    let before = oauth::list_clients(&pool).await.unwrap().len();
+    for (uris, valid) in [
+        ("http://localhost/cb".to_owned(), false),
+        ("https://arena.battlesnake.com/wrong".to_owned(), false),
+        (format!("{NATIVE}/"), false),
+        (format!("{NATIVE}\n{REDIRECT_URI}"), false),
+        (format!(" {NATIVE} \n{NATIVE}"), true),
+    ] {
+        let response = fx
+            .app
+            .clone()
+            .oneshot(
+                Request::post(list)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(form_encode(&[
+                        ("name", "Native"),
+                        ("kind", "public"),
+                        ("redirect_uris", &uris),
+                    ])))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let clients = oauth::list_clients(&pool).await.unwrap();
+        if !valid {
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()[header::LOCATION], list);
+            assert_eq!(clients.len(), before);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(clients.len(), before + 1);
+        let entry = clients.iter().find(|c| c.client.name == "Native").unwrap();
+        let client = &entry.client;
+        assert_eq!(client.kind, oauth::OauthClientKind::Public);
+        assert!(client.secret_hash.is_none());
+        assert_eq!(entry.redirect_uris, [NATIVE]);
+        let base = format!("{list}/{}", client.id);
+        for body in [body_string(response).await, fx.get_authorize(list).await.2] {
+            assert!(body.contains(&client.public_client_id));
+            assert!(body.contains(NATIVE));
+            assert!(!body.contains("client_secret"));
+            assert!(!body.contains(&format!("{base}/rotate")));
+            assert!(body.contains(&format!("{base}/disable")));
+            assert!(body.contains(&format!("{list}/{}/rotate", fx.client.id)));
+        }
+        for action in ["rotate", "disable", "enable"] {
+            let response = fx
+                .app
+                .clone()
+                .oneshot(
+                    Request::post(format!("{base}/{action}"))
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if action == "rotate" {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            } else {
+                assert_eq!(response.status(), StatusCode::SEE_OTHER);
+                assert_eq!(response.headers()[header::LOCATION], list);
+            }
+            let stored = oauth::get_client_by_id(&pool, client.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(stored.secret_hash.is_none());
+            assert_eq!(stored.disabled_at.is_some(), action == "disable");
+            if action == "disable" {
+                assert!(
+                    fx.get_authorize(list)
+                        .await
+                        .2
+                        .contains(&format!("{base}/enable"))
+                );
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn anonymous_apple_association_only_claims_callback(pool: PgPool) {
+    let app = api_app(&AppState::test_from_pool(pool));
+    let response = app
+        .oneshot(
+            Request::get("/.well-known/apple-app-site-association")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert!(!response.headers().contains_key(header::LOCATION));
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let json: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "webcredentials":{"apps":["2U6LPQ7AH5.com.coreyja.battlesnake"]},
+            "applinks":{"details":[{"appIDs":["2U6LPQ7AH5.com.coreyja.battlesnake"],"components":[{"/":"/oauth/native/callback"}]}]}
+        })
+    );
+    assert_eq!(
+        NATIVE,
+        "https://arena.battlesnake.com/oauth/native/callback"
+    );
+    assert_eq!(
+        json["applinks"]["details"][0]["components"][0]["/"],
+        url::Url::parse(NATIVE).unwrap().path()
+    );
+}
+
+async fn native_standings(pool: &PgPool, scope: &str) -> ([Uuid; 3], StatusCode, String) {
+    let fx = native_fixture(pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let code = query_param(&native_decision(&fx, scope, &challenge).await, "code").unwrap();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_verifier", verifier.as_str()),
+        ("client_id", fx.client.public_client_id.as_str()),
+    ];
+    let (status, json, _) = fx.post_token(&fields, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = json["access_token"].as_str().unwrap();
+    let (status, body) = send_api(&fx.app, "GET", "/api/snakes/standings", Some(token), None).await;
+    (fx.snakes, status, body)
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_standings_requires_snakes_read(pool: PgPool) {
+    let (_, status, body) = native_standings(&pool, "profile.read").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "missing permission: snakes.read");
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_standings_account(pool: PgPool) {
+    let (mut snakes, status, body) = native_standings(&pool, "snakes.read").await;
+    assert_eq!(status, StatusCode::OK);
+    snakes.sort();
+    let groups: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        groups,
+        serde_json::json!(snakes.map(|id| serde_json::json!({"battlesnake_id":id,"standings":[]})))
+    );
+}
+
+// The rendered anchor: <a href="/settings/authorized-apps" class="btn">Authorized Apps</a>
+// Attribute-order tolerant, and requires the label — a plain link elsewhere
+// cannot substitute for the button.
+static AUTHORIZED_APPS_BUTTON: Lazy<Regex> =
+    lazy_regex!(r#"<a\s[^>]*href="/settings/authorized-apps"[^>]*>Authorized Apps</a>"#);
+
+fn profile_actions_slice(body: &str) -> &str {
+    let marker = r#"<div class="profile-actions">"#;
+    let start = body
+        .find(marker)
+        .map(|i| i + marker.len())
+        .unwrap_or_else(|| panic!("profile-actions div missing"));
+    let end = body[start..]
+        .find("</div>")
+        .map(|i| start + i)
+        .unwrap_or_else(|| panic!("profile-actions div unterminated"));
+    &body[start..end]
+}
+
+/// One assertion for every profile response: 200, the adjacent API Tokens
+/// button, and the expected Authorized Apps count — a redirect or 500
+/// renders zero links, so the count can never stand alone.
+fn assert_profile_actions(status: StatusCode, body: &str, expected_buttons: usize) {
+    assert_eq!(status, StatusCode::OK);
+    let slice = profile_actions_slice(body);
+    assert!(
+        slice.contains(r#"href="/settings/api-tokens""#),
+        "adjacent API Tokens button missing"
+    );
+    let count = AUTHORIZED_APPS_BUTTON.find_iter(slice).count();
+    assert_eq!(count, expected_buttons, "Authorized Apps button count");
+}
+
+/// A second active grant for `user_id` from a freshly-inserted synthetic
+/// client — direct rows, bypassing the flow (whose helpers are bound to
+/// the Fixture's client). Returns the grant id.
+async fn insert_synthetic_grant(
+    pool: &PgPool,
+    user_id: Uuid,
+    public_client_id: &str,
+    name: &str,
+) -> Uuid {
+    let client: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO oauth_clients (public_client_id, secret_hash, name) VALUES ($1, 'unused', $2) RETURNING id",
+    )
+    .bind(public_client_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let grant: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO oauth_grants (user_id, oauth_client_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(client)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, token_hash, name, snake_access, oauth_grant_id) VALUES ($1, $2, $3, 'all', $4)",
+    )
+    .bind(user_id)
+    .bind(format!("synthetic-{public_client_id}"))
+    .bind(name)
+    .bind(grant)
+    .execute(pool)
+    .await
+    .unwrap();
+    grant
+}
+
+/// GET `/me` as the fixture user, asserting the profile-actions state.
+async fn assert_me_buttons(fx: &Fixture, expected_buttons: usize) {
+    let (status, _location, body, _headers) = fx.get_authorize("/me").await;
+    assert_profile_actions(status, &body, expected_buttons);
+}
+
+/// POST the authorized-apps revoke for `grant` as the fixture user.
+async fn revoke_grant_via_route(fx: &Fixture, grant: Uuid) {
+    let (name, value) = fx.cookie_header();
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::post(format!("/settings/authorized-apps/{grant}/revoke"))
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/settings/authorized-apps"
+    );
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_without_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    // A personal API token never qualifies.
+    crate::models::api_token::create_api_token(
+        &pool,
+        fx.user_id,
+        "personal",
+        &[Permission::ProfileRead],
+        crate::models::api_token::SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_me_buttons(&fx, 0).await;
+
+    // The page itself stays reachable and shows the empty state.
+    let (status, _location, body, _headers) = fx.get_authorize("/settings/authorized-apps").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(NO_AUTHORIZED_APPS));
+    assert!(!GRANT_REVOKE_FORM.is_match(&body));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_for_other_users_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    assert_me_buttons(&fx, 1).await;
+
+    let other_session = create_user_session(&pool, 9922107, false).await;
+    let cookie = signed_session_cookie(&fx.state, other_session);
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/me")
+                .header(
+                    header::COOKIE,
+                    format!("{}={cookie}", crate::models::session::SESSION_COOKIE_NAME),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = body_string(response).await;
+    assert_profile_actions(status, &body, 0);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_renders_once_with_multiple_grants(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    insert_synthetic_grant(
+        &pool,
+        fx.user_id,
+        "dev29770000000000000000000000000",
+        "Second Client",
+    )
+    .await;
+    assert_me_buttons(&fx, 1).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_after_final_revocation(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_a = fx.active_grant(&pool).await;
+    let grant_b = insert_synthetic_grant(
+        &pool,
+        fx.user_id,
+        "dev29770000000000000000000000001",
+        "Second Client",
+    )
+    .await;
+    assert_me_buttons(&fx, 1).await;
+
+    revoke_grant_via_route(&fx, grant_a).await;
+    assert_me_buttons(&fx, 1).await;
+
+    revoke_grant_via_route(&fx, grant_b).await;
+    assert_me_buttons(&fx, 0).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_when_token_revoked(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_id = fx.active_grant(&pool).await;
+    // Real revoke_token also revokes the grant, so write the token row directly.
+    let affected = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = NOW() WHERE oauth_grant_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(grant_id)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(affected, 1);
+    let grant_revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM oauth_grants WHERE id = $1")
+            .bind(grant_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(grant_revoked.is_none(), "grant must still be live");
+    assert_me_buttons(&fx, 0).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn profile_authorized_apps_button_hidden_when_grant_revoked(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    fx.full_flow("profile.read", "all", &[]).await;
+    let grant_id = fx.active_grant(&pool).await;
+    let affected = sqlx::query(
+        "UPDATE oauth_grants SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(grant_id)
+    .bind(fx.user_id)
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(affected, 1);
+    let token_revoked: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT revoked_at FROM api_tokens WHERE oauth_grant_id = $1")
+            .bind(grant_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(token_revoked.is_none(), "token must still be live");
+    assert_me_buttons(&fx, 0).await;
 }

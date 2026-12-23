@@ -1,0 +1,93 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH observations AS (\n SELECT battlesnake_version_id,battlesnake_id,first_seen_at,first_seen_game_id,version,\n lag(version) OVER (PARTITION BY battlesnake_id ORDER BY first_seen_at,battlesnake_version_id) AS previous\n FROM battlesnake_versions)\n SELECT e.season_id,e.leaderboard_entry_id,v.battlesnake_version_id,v.battlesnake_id,v.first_seen_at,v.first_seen_game_id,\n EXISTS (SELECT FROM leaderboard_games g WHERE g.game_id=v.first_seen_game_id AND g.season_id=e.season_id\n AND EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id)) AS \"linked!\"\n FROM observations v JOIN leaderboard_entries e USING (battlesnake_id)\n WHERE v.previous IS NOT NULL AND v.previous <> v.version\n ORDER BY e.season_id,v.first_seen_at,v.battlesnake_version_id,e.leaderboard_entry_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "season_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "season_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "leaderboard_entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "battlesnake_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnake_versions",
+            "name": "battlesnake_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "battlesnake_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnake_versions",
+            "name": "battlesnake_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "first_seen_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "battlesnake_versions",
+            "name": "first_seen_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "first_seen_game_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnake_versions",
+            "name": "first_seen_game_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "linked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "dc54181ca14fc9902419392e102f21f73570e18c9ae6418712c7992777ae25bc"
+}

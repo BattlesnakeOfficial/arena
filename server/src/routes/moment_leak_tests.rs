@@ -87,7 +87,7 @@ async fn get_ok(state: &AppState, session: Option<Uuid>, path: &str) -> String {
     body_string(response).await
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn player_surfaces_carry_no_moment_content(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9980001, false).await;
@@ -162,7 +162,7 @@ async fn player_surfaces_carry_no_moment_content(db: PgPool) {
 /// Admin routes legitimately reference moment content and are exempt
 /// from the HTML sweep above; instead pin the gate itself: anonymous
 /// (401) and signed-in non-admin (403) requests never reach the page.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_moment_routes_are_admin_gated(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let session = create_user_session(&state.db, 9980002, false).await;
@@ -291,7 +291,7 @@ async fn moment_leak_rendered_clip(state: &AppState, clear_id: Uuid) {
 /// DEV-2868 hard rule: with clear rows seeded for scheduled defs, every
 /// moment share surface 404s before the def's release —
 /// byte-identically to a made-up slug — and serves at release.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn moment_clear_share_routes_404_before_release_and_live_at_release(db: PgPool) {
     crate::test_capture::Capture::shared();
     let state = AppState::test_from_pool(db.clone());
@@ -481,7 +481,7 @@ async fn moment_clear_share_routes_404_before_release_and_live_at_release(db: Pg
 /// The registry needle sweep: a moment page rendered just after its
 /// def's release names nothing that is still unreleased at that
 /// instant, across all three registries.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn moment_clear_share_needle_sweep_after_release(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let registry = crate::customizations::moments::production_registry();

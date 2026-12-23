@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use crate::models::game::{GameBoardSize, GameType};
 
-// Lifecycle of a tournament. Transitions are enforced by `can_transition_to`.
+// Lifecycle of a tournament: created -> registration -> in_progress ->
+// completed. Canceled is reachable from the three pre-completion states; both
+// completed and canceled are terminal. Transitions are enforced by
+// `can_transition_to`.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -30,13 +33,15 @@ impl TournamentStatus {
         }
     }
 
-    // Canceled is a terminal state reachable from anywhere; everything else
+    // Completed and Canceled are terminal states: once a champion is decided
+    // the result is final, and a canceled tournament stays canceled. Created,
+    // Registration and InProgress can still be canceled; everything else
     // moves strictly forward. Reset (in_progress -> registration) is allowed
     // so owners can regenerate a bracket before results matter.
     pub fn can_transition_to(&self, next: TournamentStatus) -> bool {
         use TournamentStatus::{Canceled, Completed, Created, InProgress, Registration};
         match (self, next) {
-            (Created | Registration | InProgress | Completed, Canceled) => true,
+            (Created | Registration | InProgress, Canceled) => true,
             (Created, Registration) => true,
             (Registration, InProgress) => true,
             (InProgress, Completed) => true,
@@ -1497,7 +1502,7 @@ where
 }
 
 pub async fn count_unfinished_matches_in_round(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     tournament_id: Uuid,
     round: i32,
 ) -> cja::Result<i64> {
@@ -1512,14 +1517,18 @@ pub async fn count_unfinished_matches_in_round(
         tournament_id,
         round,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .wrap_err("Failed to count unfinished matches")?;
 
     Ok(count)
 }
 
-pub async fn round_exists(pool: &PgPool, tournament_id: Uuid, round: i32) -> cja::Result<bool> {
+pub async fn round_exists(
+    tx: &mut Transaction<'_, Postgres>,
+    tournament_id: Uuid,
+    round: i32,
+) -> cja::Result<bool> {
     let exists = sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
@@ -1530,7 +1539,7 @@ pub async fn round_exists(pool: &PgPool, tournament_id: Uuid, round: i32) -> cja
         tournament_id,
         round,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .wrap_err("Failed to check round existence")?;
 
@@ -1929,11 +1938,11 @@ mod tests {
         assert!(InProgress.can_transition_to(Completed));
         assert!(InProgress.can_transition_to(Registration)); // reset
 
-        // Canceled is reachable from any other state, including Completed
+        // Cancellation stays available until the bracket finishes: owners
+        // can bail while setting up or mid-tournament, but not after.
         assert!(Created.can_transition_to(Canceled));
         assert!(Registration.can_transition_to(Canceled));
         assert!(InProgress.can_transition_to(Canceled));
-        assert!(Completed.can_transition_to(Canceled));
 
         // No skipping ahead or moving backward
         assert!(!Created.can_transition_to(InProgress));
@@ -1942,11 +1951,12 @@ mod tests {
         assert!(!Registration.can_transition_to(Completed));
         assert!(!Completed.can_transition_to(InProgress));
 
-        // Canceled is terminal
-        assert!(!Canceled.can_transition_to(Created));
-        assert!(!Canceled.can_transition_to(Registration));
-        assert!(!Canceled.can_transition_to(InProgress));
-        assert!(!Canceled.can_transition_to(Completed));
+        // Completed and Canceled are terminal: nothing out, including
+        // self-transitions.
+        for next in [Created, Registration, InProgress, Completed, Canceled] {
+            assert!(!Completed.can_transition_to(next));
+            assert!(!Canceled.can_transition_to(next));
+        }
     }
 
     #[test]
@@ -2069,7 +2079,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn counts_only_registrations_in_active_tournaments(pool: PgPool) -> cja::Result<()> {
         let (user_id, battlesnake_id) = fixture_user_and_snake(&pool).await?;
 
@@ -2117,7 +2127,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_tournament_status_is_a_compare_and_swap(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2162,7 +2172,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn seed_moves_and_renumbering_defer_the_seed_constraint(pool: PgPool) -> cja::Result<()> {
         let (user_id, snake_1) = fixture_user_and_snake(&pool).await?;
         let snake_2: Uuid = sqlx::query_scalar(
@@ -2278,7 +2288,7 @@ mod tests {
     /// to battlesnakes, so an arbitrary UUID would fail the FK and make the
     /// guard look like it works when it doesn't. A tie write (NULL) on a
     /// fresh row still succeeds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn match_game_winner_is_write_once(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let snake_a: Uuid = sqlx::query_scalar(
@@ -2338,7 +2348,7 @@ mod tests {
     /// DEV-2180: `set_match_status` is a compare-and-swap — a lost race (the
     /// match was canceled between read and write) errors instead of
     /// clobbering the new state.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn set_match_status_is_a_compare_and_swap(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2404,7 +2414,7 @@ mod tests {
 
     /// DEV-2180: the current_round write is guarded — a stale progression
     /// job must not move the counter, and a status change freezes it.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn current_round_write_is_guarded(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2460,7 +2470,7 @@ mod tests {
 
     /// DEV-2180: the bulk cancel touches only scheduled/in_progress
     /// matches — completed matches (including byes) are never re-canceled.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn cancel_unfinished_matches_only_touches_live_matches(pool: PgPool) -> cja::Result<()> {
         let (user_id, _) = fixture_user_and_snake(&pool).await?;
         let tournament = create_tournament(&pool, user_id, fixture_tournament()).await?;
@@ -2506,7 +2516,7 @@ mod tests {
 
     /// DEV-2180: the CHECK constraints from migration 20261108140000 pin
     /// the free-TEXT status columns to their enum value sets.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn tournament_status_check_constraint_rejects_unknown_values(
         pool: PgPool,
     ) -> cja::Result<()> {

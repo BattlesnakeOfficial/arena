@@ -140,6 +140,13 @@ fn routes() -> Vec<CoveredRoute> {
         covered("GET", "/me", no_body, Some(Permission::ProfileRead), false),
         covered(
             "GET",
+            "/snakes/standings",
+            no_body,
+            Some(Permission::SnakesRead),
+            false,
+        ),
+        covered(
+            "GET",
             "/snakes",
             no_body,
             Some(Permission::SnakesRead),
@@ -297,6 +304,7 @@ fn routes() -> Vec<CoveredRoute> {
         covered("GET", "/leaderboards", no_body, None, false),
         covered("GET", "/leaderboards/{id}/rankings", no_body, None, false),
         covered("GET", "/leaderboards/{id}/games", no_body, None, false),
+        covered("GET", "/customizations/art", no_body, None, false),
         covered(
             "GET",
             "/leaderboards/{id}/entries/{battlesnake_id}/games",
@@ -345,7 +353,7 @@ async fn mint(db: &PgPool, user_id: Uuid, permissions: &[Permission]) -> String 
         .secret
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn zero_permission_token_gets_403_on_every_authenticated_route(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -385,7 +393,7 @@ async fn zero_permission_token_gets_403_on_every_authenticated_route(db: PgPool)
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn exactly_listed_permission_passes_auth(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -417,7 +425,7 @@ async fn exactly_listed_permission_passes_auth(db: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn public_api_routes_need_no_auth(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);

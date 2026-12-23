@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 use crate::config::AppConfig;
 use crate::jobs::{
     BackfillAchievementsJob, ClearVideosSweepJob, ClipsSweepJob,
-    CustomizationActiveWeekBackfillJob, LeaderboardMatchmakerJob, NativeGameBackupJob,
-    PlayGrantReconcileJob, RateLimitPruneJob, ReconcileRecentAchievementsJob, SessionPruneJob,
-    SnakeHealthSweeperJob, StuckGameSweeperJob, StuckMatchSweeperJob, TurnRetentionJob,
+    CustomizationActiveWeekBackfillJob, NativeGameBackupJob, PlayGrantReconcileJob,
+    RateLimitPruneJob, ReconcileRecentAchievementsJob, SessionPruneJob, SnakeHealthSweeperJob,
+    StuckGameSweeperJob, StuckMatchSweeperJob, TurnRetentionJob,
 };
 use crate::state::AppState;
 
@@ -22,6 +22,8 @@ pub const MATCHMAKER_INTERVAL_SECS: u64 = 86_400 / GAMES_PER_SNAKE_PER_DAY;
 /// CJA requires elapsed > interval, so a short poll observes the 864s cadence
 /// without rounding each round up to the default 60s poll boundary.
 const CRON_POLL_SECS: u64 = 2;
+/// Poll for rotation opportunities and renew the legacy cron pause.
+pub const LADDER_ROUND_SCHEDULER_TICK_SECS: u64 = 5;
 const LADDER_DISPATCH_INTERVAL_SECS: u64 = 5;
 
 /// Snake health sweep interval. With the default failure threshold of 3,
@@ -125,11 +127,11 @@ pub(crate) fn cron_registry(config: &AppConfig) -> CronRegistry<AppState> {
         Duration::from_secs(crate::play_shutdown_notices::CRON_INTERVAL_SECS),
     );
 
-    // Leaderboard matchmaker: one round per derived interval, subject to worker delay.
-    registry.register_job(
-        LeaderboardMatchmakerJob,
-        Some("Create leaderboard match games"),
-        Duration::from_secs(MATCHMAKER_INTERVAL_SECS),
+    registry.register(
+        "LeaderboardRoundScheduler",
+        Some("Schedule staggered per-ladder matchmaker rounds"),
+        Duration::from_secs(LADDER_ROUND_SCHEDULER_TICK_SECS),
+        |app_state, _| Box::pin(leaderboard_round_scheduler_callback(app_state)),
     );
     registry.register(
         "LeaderboardGameDispatch",
@@ -192,6 +194,19 @@ pub(crate) fn cron_registry(config: &AppConfig) -> CronRegistry<AppState> {
     );
 
     registry
+}
+
+async fn leaderboard_round_scheduler_callback(
+    app_state: AppState,
+) -> Result<(), std::convert::Infallible> {
+    use std::{sync::LazyLock, time::Instant};
+    static FIRST_TICK: LazyLock<Instant> = LazyLock::new(Instant::now);
+    if let Err(error) =
+        crate::leaderboard_matchmaker::schedule_due_rounds(&app_state, FIRST_TICK.elapsed()).await
+    {
+        tracing::error!(error=%format!("{error:#}"),"Leaderboard round scheduling failed");
+    }
+    Ok(())
 }
 
 async fn dispatch_ladder_callback(
@@ -281,7 +296,26 @@ mod tests {
     }
 
     #[test]
+    fn leaderboard_round_scheduler_registered() {
+        let registry = cron_registry(&AppConfig::test_default());
+        assert!(registry.get("LeaderboardMatchmakerJob").is_none());
+        let job = registry.get("LeaderboardRoundScheduler").unwrap();
+        assert_eq!(
+            job.description,
+            Some("Schedule staggered per-ladder matchmaker rounds")
+        );
+        let Schedule::Interval(interval) = &job.schedule else {
+            panic!("expected interval")
+        };
+        assert_eq!(
+            interval.0,
+            Duration::from_secs(LADDER_ROUND_SCHEDULER_TICK_SECS)
+        );
+        assert_eq!(LADDER_ROUND_SCHEDULER_TICK_SECS, 5);
+    }
+    #[test]
     fn matchmaker_cadence() {
+        const { assert!(LADDER_ROUND_SCHEDULER_TICK_SECS < MATCHMAKER_INTERVAL_SECS) };
         assert_eq!(MATCHMAKER_INTERVAL_SECS, 864);
         assert_eq!(LADDER_DISPATCH_INTERVAL_SECS, 5);
         const { assert!(CRON_POLL_SECS < MATCHMAKER_INTERVAL_SECS) };
@@ -359,7 +393,7 @@ mod tests {
         assert_eq!(interval.0, Duration::from_secs(60 * 60));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn turn_retention_cron_row_seeded_so_first_prune_is_not_at_boot(pool: sqlx::PgPool) {
         // 20261103210000 seeds the crons row: without it, cja's
         // IntervalSchedule::should_run treats the cron as never-run and
@@ -410,7 +444,7 @@ mod tests {
         assert_eq!(SESSION_PRUNE_INTERVAL_SECS, 60 * 60);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn session_prune_cron_row_seeded_so_first_prune_is_not_at_boot(pool: sqlx::PgPool) {
         // 20261108160000 seeds the crons row: without it, cja's
         // IntervalSchedule::should_run treats the cron as never-run and
@@ -462,7 +496,8 @@ mod tests {
             [
                 "AchievementBackfillSchedule",
                 "AchievementReconcileSchedule",
-                "LeaderboardGameDispatch"
+                "LeaderboardGameDispatch",
+                "LeaderboardRoundScheduler"
             ]
         );
     }
@@ -501,7 +536,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn achievement_schedules_enqueue_background_priority(pool: sqlx::PgPool) {
         let app = AppState::test_from_pool(pool.clone());
         let registry = cron_registry(&AppConfig::test_default());
@@ -545,7 +580,7 @@ mod tests {
         assert!(rows.contains(&("AwardAchievementsForGameJob".to_string(), 0)));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn next_backfill_schedule_resumes_an_unfinished_page(pool: sqlx::PgPool) {
         let app = AppState::test_from_pool(pool.clone());
         for number in 0..27_i64 {

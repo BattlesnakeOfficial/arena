@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO food_eaten_stats (leaderboard_entry_id) SELECT id FROM unnest($1::uuid[]) AS u(id) ON CONFLICT (leaderboard_entry_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1559edb847ae394f15707127b80c9febe49b62b254c3de10aac9c3aeee2d1146"
+}

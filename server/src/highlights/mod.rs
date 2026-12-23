@@ -702,7 +702,7 @@ mod tests {
 
     // ------------------------------------------------- canonical section set
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn canonical_section_set_zero_game_window(pool: PgPool) {
         let digest = compute_digest(&pool, &HouseSnakeConfig::default(), w0(), w1())
             .await
@@ -745,7 +745,7 @@ mod tests {
 
     // ------------------------------------------------- window edges
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn window_edge_inclusion_is_half_open(pool: PgPool) {
         let (at_start, _) = seed_duel(
             &pool,
@@ -785,7 +785,7 @@ mod tests {
 
     // ------------------------------------------------- exactly-once
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn store_digest_is_exactly_once_and_misaligned_fails(pool: PgPool) {
         let digest = compute_digest(&pool, &HouseSnakeConfig::default(), w0(), w1())
             .await
@@ -813,7 +813,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn run_weekly_twice_stores_one_digest(pool: PgPool) {
         let state = crate::state::AppState::test_from_pool(pool.clone());
         run_weekly(&state).await.unwrap();
@@ -830,7 +830,7 @@ mod tests {
 
     // ------------------------------------------------- snapshot integrity
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn discord_message_snapshot_has_link_week_and_photo_finish(pool: PgPool) {
         let mid = w0() + chrono::Duration::hours(12);
         let (game_id, _) = seed_duel(
@@ -905,7 +905,7 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_success_marks_posted(pool: PgPool) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -938,7 +938,7 @@ mod tests {
         process_discord_posts(&state).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_failure_stays_pending_then_posts_once(pool: PgPool) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -970,7 +970,7 @@ mod tests {
         server.verify().await;
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn post_unauthorized_stays_pending(pool: PgPool) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -994,7 +994,7 @@ mod tests {
         server.verify().await;
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_notifier_marks_skipped_not_posted(pool: PgPool) {
         let mut state = crate::state::AppState::test_from_pool(pool.clone());
         let digest_id = insert_pending_digest(&pool, w1(), "snapshot text").await;
@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(status_of(&pool, digest_id).await, "skipped");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn past_deadline_pending_abandons_without_http(pool: PgPool) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -1049,7 +1049,7 @@ mod tests {
         Week::latest_completed(at).end.date_naive()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn past_deadline_backfill_lands_abandoned_at_insert(pool: PgPool) {
         // A week whose announcement deadline already passed stores directly
         // as abandoned — no error, no post attempt.
@@ -1075,7 +1075,7 @@ mod tests {
     /// PR review round 1 pin: two concurrent post passes (duplicate cron
     /// enqueue with ARENA_JOB_WORKERS > 1) must not both send the same
     /// week's announcement — the task requires "at most once, ever".
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_post_passes_send_at_most_once(pool: PgPool) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -1102,7 +1102,7 @@ mod tests {
 
     /// A corrupt final-frame field must not prevent the entire weekly digest.
     /// The extraction contract says malformed snake frames are skipped.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn malformed_final_frame_death_turn_does_not_abort_digest(pool: PgPool) {
         let (game_id, _) = seed_duel(
             &pool,

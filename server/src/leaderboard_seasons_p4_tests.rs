@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::models::api_token::{self, Permission, SnakeAccess};
 use crate::models::{game, leaderboard, leaderboard_registration, session};
 use crate::routes::test_support::{create_user_session, session_user_id, signed_session_cookie};
 use crate::state::AppState;
@@ -64,6 +65,32 @@ async fn send(
         location,
         body: String::from_utf8_lossy(&body).into_owned(),
     }
+}
+
+/// POST a form with a Bearer token and no cookie or browser Origin —
+/// the admin season write routes' token path. Returns the response
+/// status. Uses the real router (with its cookie middleware) so the
+/// handler's `Flasher` runs as it would in production.
+async fn bearer_post(
+    state: &AppState,
+    path: &str,
+    token: &str,
+    form: Option<String>,
+) -> StatusCode {
+    let app = crate::routes::routes(state.clone())
+        .expect("asset router")
+        .into_router();
+    let builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let request = match form {
+        Some(form) => builder
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form)),
+        None => builder.body(Body::empty()),
+    };
+    app.oneshot(request.unwrap()).await.unwrap().status()
 }
 
 async fn get(state: &AppState, path: &str) -> Response {
@@ -271,7 +298,7 @@ async fn rollover(pool: &PgPool) -> Rollover {
 
 // --- League page ---
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn preseason_only_league_renders_as_today_plus_one_chip(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Deploy Safety").await;
@@ -354,7 +381,7 @@ async fn preseason_only_league_renders_as_today_plus_one_chip(pool: PgPool) {
     assert_eq!(mine["active"], true);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn between_seasons_shows_frozen_standings_and_next_start(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Gap League").await;
@@ -440,7 +467,7 @@ async fn between_seasons_shows_frozen_standings_and_next_start(pool: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_future_seasons_render_the_empty_state(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Not Yet").await;
@@ -478,7 +505,7 @@ async fn only_future_seasons_render_the_empty_state(pool: PgPool) {
     assert_eq!(json["placement"], serde_json::json!([]));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn past_season_shows_frozen_standings_with_leavers(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -541,7 +568,7 @@ async fn past_season_shows_frozen_standings_with_leavers(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn season_selector_must_belong_to_the_league(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Mine").await;
@@ -576,7 +603,7 @@ async fn season_selector_must_belong_to_the_league(pool: PgPool) {
     assert_eq!(body, "Season not found");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn legacy_entry_url_shows_the_entry_ranked_in_its_own_season(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -622,7 +649,7 @@ async fn legacy_entry_url_shows_the_entry_ranked_in_its_own_season(pool: PgPool)
 
 // --- Admin ---
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_season_endpoints_require_an_admin(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let lb = league(&pool, "Guarded").await;
@@ -682,7 +709,137 @@ async fn admin_season_endpoints_require_an_admin(pool: PgPool) {
     assert_eq!(season_row(&pool, season).await.0, "Preseason");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn admin_season_bearer_writes(pool: PgPool) {
+    let state = AppState::test_from_pool(pool.clone());
+    let lb = league(&pool, "Bearer League").await;
+    let pre = preseason(&pool, lb).await;
+    let admin = crate::routes::test_support::create_user(&pool, 4_400_200, true).await;
+    let token = api_token::create_api_token(
+        &pool,
+        admin,
+        "season-test",
+        &[Permission::Admin],
+        SnakeAccess::All,
+        &[],
+    )
+    .await
+    .unwrap()
+    .secret;
+
+    // Preseason is active and open-ended; snapshot it before any write.
+    set_season_days(&pool, pre, -30, None).await;
+    let original = season_row(&pool, pre).await;
+
+    // A UTC midnight 30 days ahead: the shared boundary of both forms.
+    let boundary = Utc.from_utc_datetime(
+        &((Utc::now().date_naive() + chrono::Duration::days(30))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()),
+    );
+    let date = boundary.format("%Y-%m-%d").to_string();
+    let base = format!("/admin/leaderboards/{lb}/seasons");
+
+    // End Preseason at the boundary (name and start unchanged).
+    let status = bearer_post(
+        &state,
+        &format!("{base}/{pre}/edit"),
+        &token,
+        Some(format!(
+            "name=Preseason&ends_at={date}T00%3A00&timezone=UTC"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "edit Preseason via Bearer");
+    let row = season_row(&pool, pre).await;
+    assert_eq!(row.0, original.0);
+    assert_eq!(row.1, original.1);
+    assert_eq!(row.2, Some(boundary));
+
+    // Create Season 1 at that boundary, open-ended.
+    let status = bearer_post(
+        &state,
+        &base,
+        &token,
+        Some(format!(
+            "name=Season+1&starts_at={date}T00%3A00&ends_at=&timezone=UTC"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "create Season 1 via Bearer");
+    assert_eq!(season_count(&pool, lb).await, 2);
+    let new_id: Uuid = sqlx::query_scalar(
+        "SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1 AND name = 'Season 1'",
+    )
+    .bind(lb)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        season_row(&pool, new_id).await,
+        ("Season 1".to_string(), boundary, None)
+    );
+
+    // Delete the future Season 1, leaving only the original Preseason.
+    let status = bearer_post(&state, &format!("{base}/{new_id}/delete"), &token, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "delete Season 1 via Bearer");
+    assert_eq!(season_count(&pool, lb).await, 1);
+    assert_eq!(preseason(&pool, lb).await, pre);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn admin_season_bearer_requires_admin_scope(pool: PgPool) {
+    let state = AppState::test_from_pool(pool.clone());
+    let lb = league(&pool, "Bearer Scope").await;
+    let pre = preseason(&pool, lb).await;
+    set_season_days(&pool, pre, -30, Some(-10)).await;
+    let future = insert_season(&pool, lb, "Future", 10, Some(20)).await;
+    let pre_row = season_row(&pool, pre).await;
+    let future_row = season_row(&pool, future).await;
+
+    // An admin's token with no permissions: a 403 isolates scope
+    // enforcement from the account's admin status.
+    let admin = crate::routes::test_support::create_user(&pool, 4_400_201, true).await;
+    let token =
+        api_token::create_api_token(&pool, admin, "season-scope", &[], SnakeAccess::All, &[])
+            .await
+            .unwrap()
+            .secret;
+
+    let date = (Utc::now().date_naive() + chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+    let base = format!("/admin/leaderboards/{lb}/seasons");
+
+    // Every write path is refused with 403 — before any validation runs.
+    let status = bearer_post(
+        &state,
+        &base,
+        &token,
+        Some(format!(
+            "name=Blocked&starts_at={date}T00%3A00&ends_at=&timezone=UTC"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create via scoped token");
+    let status = bearer_post(
+        &state,
+        &format!("{base}/{future}/edit"),
+        &token,
+        Some("name=Renamed&timezone=UTC".to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "edit via scoped token");
+    let status = bearer_post(&state, &format!("{base}/{future}/delete"), &token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "delete via scoped token");
+
+    // Nothing was written.
+    assert_eq!(season_count(&pool, lb).await, 2);
+    assert_eq!(season_row(&pool, pre).await, pre_row);
+    assert_eq!(season_row(&pool, future).await, future_row);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_create_season_rules(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_050, true).await;
@@ -768,7 +925,7 @@ async fn admin_create_season_rules(pool: PgPool) {
     assert_eq!(season_count(&pool, lb).await, 2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_edit_rules_by_phase(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_060, true).await;
@@ -861,7 +1018,7 @@ async fn admin_edit_rules_by_phase(pool: PgPool) {
     assert_eq!(season_row(&pool, active).await.1, active_start);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_future_season_edit_and_delete(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_070, true).await;
@@ -974,7 +1131,7 @@ async fn admin_future_season_edit_and_delete(pool: PgPool) {
     assert_eq!(season_count(&pool, lb2).await, 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_page_renders_fields_by_phase(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_080, true).await;
@@ -1029,7 +1186,7 @@ async fn admin_page_renders_fields_by_phase(pool: PgPool) {
 /// A season created in UTC whose start reads as an ambiguous New York time
 /// can still be renamed from a New York form: the hidden current instant
 /// passes through. Without it, the same local value is refused.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_rename_passes_ambiguous_prefill_through(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_090, true).await;
@@ -1128,7 +1285,7 @@ async fn ladder_game(pool: &PgPool, leaderboard_id: Uuid, season_id: Uuid, minut
 /// Viewing a past season while one is live: the matchmaker countdown comes
 /// from the *active* season's last game, never the viewed season's
 /// (ever-staler) one.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn past_season_view_counts_down_from_the_active_seasons_last_game(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let r = rollover(&pool).await;
@@ -1155,7 +1312,7 @@ async fn past_season_view_counts_down_from_the_active_seasons_last_game(pool: Pg
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admin_edit_while_season_row_is_held_flashes_busy(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let admin = create_user_session(&pool, 4_400_090, true).await;

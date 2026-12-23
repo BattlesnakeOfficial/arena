@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE battlesnakes SET auto_rating_boost=$2 WHERE battlesnake_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8d0ec5ddfb7eda54ae18f0de09ee4c0692abf9a40235e97a2d19ad4055ff186c"
+}

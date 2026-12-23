@@ -1,4 +1,5 @@
-use super::FixedNow;
+use super::{FixedNow, media_host::build_media_router};
+use crate::config::AppConfig;
 use crate::{customizations::catalog_art, state::AppState};
 use arena::design_kit::AssetKind;
 use axum::{
@@ -16,6 +17,10 @@ use std::{
     io::Write,
     sync::{Arc, Mutex},
     time::Duration,
+};
+use tokio::{
+    sync::Semaphore,
+    time::{self, Instant, timeout},
 };
 use tower::ServiceExt;
 
@@ -139,6 +144,7 @@ struct Seen {
 struct Bucket {
     log: Arc<Mutex<Vec<Seen>>>,
     data: Arc<Vec<Case>>,
+    arrived: Arc<tokio::sync::Notify>,
     release: tokio::sync::watch::Sender<bool>,
 }
 impl Bucket {
@@ -179,6 +185,76 @@ impl Bucket {
                     .header("cache-control", "no-store")
                     .header("etag", "\"upstream-only\"")
                     .body(Body::from(xml))
+                    .unwrap();
+            }
+            "/no-headers" => {
+                let mut release = self.release.subscribe();
+                self.arrived.notify_one();
+                release.wait_for(|ready| *ready).await.unwrap();
+                return builder.body(Body::empty()).unwrap();
+            }
+            "/events/large.mp4" => {
+                use axum::http::{HeaderValue, StatusCode};
+                const FULL: usize = 33_554_433;
+                const BLOCK: usize = 16 * 1024;
+                let ranges: Vec<_> = req
+                    .headers()
+                    .get_all("range")
+                    .iter()
+                    .map(HeaderValue::as_bytes)
+                    .collect();
+                let count = match ranges.as_slice() {
+                    [] | [b"bytes=0-"] => FULL,
+                    [b"bytes=0-33554431"] => 33_554_432,
+                    [b"bytes=0-99"] => 100,
+                    _ => {
+                        let value = ranges
+                            .iter()
+                            .map(|v| String::from_utf8_lossy(v))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let mut response =
+                            Response::new(Body::from(format!("unexpected range: {value}")));
+                        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+                        return response;
+                    }
+                };
+                let mut response = Response::new(Body::empty());
+                let headers = response.headers_mut();
+                headers.insert("content-length", HeaderValue::from(count));
+                headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+                if !ranges.is_empty() {
+                    let Ok(range) = HeaderValue::try_from(format!("bytes 0-{}/{FULL}", count - 1))
+                    else {
+                        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                        return response;
+                    };
+                    headers.insert("content-range", range);
+                    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                }
+                if req.method() == Method::GET {
+                    let blocks = (0..count)
+                        .step_by(BLOCK)
+                        .enumerate()
+                        .map(move |(i, offset)| {
+                            let byte = if i.is_multiple_of(2) { 0x55 } else { 0xaa };
+                            Ok::<_, std::convert::Infallible>(Bytes::from(vec![
+                                byte;
+                                BLOCK.min(
+                                    count - offset
+                                )
+                            ]))
+                        });
+                    *response.body_mut() = Body::from_stream(futures::stream::iter(blocks));
+                }
+                return response;
+            }
+            "/events/many.mp4" => {
+                let blocks = (0u8..64).map(|byte| {
+                    Ok::<_, std::convert::Infallible>(Bytes::from(vec![byte; 16 * 1024]))
+                });
+                return builder
+                    .body(Body::from_stream(futures::stream::iter(blocks)))
                     .unwrap();
             }
             "/events/a%20b.mp4" => {
@@ -243,6 +319,7 @@ impl Stub {
         let bucket = Bucket {
             log: Arc::default(),
             data: Arc::new(data),
+            arrived: Arc::default(),
             release: tokio::sync::watch::channel(false).0,
         };
         let handler = bucket.clone();
@@ -359,7 +436,7 @@ fn check_headers(c: &Case, h: &HeaderMap, proxied: bool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replay(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -428,7 +505,7 @@ async fn replay(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn direct_origin_misses(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -467,7 +544,7 @@ async fn direct_origin_misses(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn direct_origin_cache_control(pool: PgPool) {
     let mut data = cases();
     data.retain(|c| {
@@ -496,7 +573,7 @@ async fn direct_origin_cache_control(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn release_gate(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -551,7 +628,7 @@ async fn release_gate(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn validators_and_ranges(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -559,6 +636,9 @@ async fn validators_and_ranges(pool: PgPool) {
     let tag = full.headers()["etag"].to_str().unwrap().to_owned();
     let modified = full.headers()["last-modified"].clone();
     let data = bytes(full).await;
+    let quoted = send_with_host(&app, "GET", SVG, MEDIA, &[("if-none-match", r#""a,*,b""#)]).await;
+    assert_eq!(quoted.status(), 200);
+    assert_eq!(bytes(quoted).await, data);
     let n = data.len();
     for method in ["GET", "HEAD"] {
         for value in ["*", &tag, &format!("\"miss\", W/{tag}")] {
@@ -622,7 +702,7 @@ async fn validators_and_ranges(pool: PgPool) {
     stub.stop().await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn forwarding(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA, "alias.invalid"]);
@@ -715,7 +795,7 @@ async fn forwarding(pool: PgPool) {
     assert_eq!(r.headers()["access-control-allow-origin"], "*");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn stream_capacity(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA, "alias.invalid"]);
@@ -750,7 +830,17 @@ async fn stream_capacity(pool: PgPool) {
     assert_eq!(local.headers()["content-type"], "image/svg+xml");
     assert_eq!(stub.take().len(), 32);
     drop(streams.pop().unwrap());
-    let r = send_with_host(&app, "GET", "/hold", MEDIA, &[]).await;
+    let r = timeout(Duration::from_secs(5), async {
+        loop {
+            let r = send_with_host(&app, "GET", "/hold", MEDIA, &[]).await;
+            if r.status() != 503 {
+                break r;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(stub.take().len(), 1);
     stub.bucket.release.send(true).unwrap();
@@ -774,7 +864,7 @@ fn same_route(a: &Response, b: &Response) {
         assert_eq!(a.headers().get(key), b.headers().get(key));
     }
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn isolation(pool: PgPool) {
     let stub = Stub::new().await;
     let app = stub.app(&pool, &[MEDIA]);
@@ -835,4 +925,249 @@ fn invalid_origins() {
         cfg.media_bucket_origin = origin.to_owned();
         assert!(super::media_host::media_router(&cfg).is_err());
     }
+}
+
+#[test]
+fn rejects_zero_send_idle() {
+    let mut config = AppConfig::test_default();
+    config.media_send_idle_secs = 0;
+    let error = super::media_host::media_router(&config).unwrap_err();
+    assert!(error.to_string().contains("MEDIA_SEND_IDLE_SECS"));
+}
+
+fn single_slot(stub: &Stub) -> (Router, Arc<Semaphore>) {
+    let mut config = AppConfig::test_default();
+    config.media_bucket_origin.clone_from(&stub.origin);
+    config.media_send_idle_secs = 2;
+    let slots = Arc::new(Semaphore::new(1));
+    (build_media_router(&config, slots.clone()).unwrap(), slots)
+}
+
+fn expected_video() -> Vec<u8> {
+    (0u8..64)
+        .flat_map(|byte| std::iter::repeat_n(byte, 16 * 1024))
+        .collect()
+}
+
+#[tokio::test]
+async fn stalled_reader_releases_slot_before_body_drop() {
+    let stub = Stub::new().await;
+    let (app, slots) = single_slot(&stub);
+    timeout(Duration::from_secs(15), async {
+        let start = Instant::now();
+        let response = send(&app, HttpRequest::get("/events/many.mp4")).await;
+        assert_eq!(response.status(), 200);
+        let mut stream = response.into_body().into_data_stream();
+        let mut received = stream.next().await.unwrap().unwrap().to_vec();
+        let first = received.len();
+        assert!(first > 0);
+        assert_eq!(slots.available_permits(), 0);
+        let path = "/events/a%20b.mp4";
+        let busy = send(&app, HttpRequest::get(path)).await;
+        assert_eq!(busy.status(), 503);
+        assert!(bytes(busy).await.is_empty());
+
+        let permit = time::timeout_at(start + Duration::from_secs(10), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_secs(2));
+        drop(permit);
+        let next = send(&app, HttpRequest::get(path)).await;
+        assert_eq!(next.status(), 206);
+        assert_eq!(bytes(next).await, "234");
+
+        while let Ok(chunk) = stream.next().await.expect("truncated stream ended cleanly") {
+            received.extend_from_slice(&chunk);
+        }
+        assert!(received.len() > first);
+        assert_eq!(received, &expected_video()[..received.len()]);
+    })
+    .await
+    .unwrap();
+    stub.stop().await;
+}
+
+#[tokio::test]
+async fn slow_reader_completes_across_idle_windows() {
+    let stub = Stub::new().await;
+    let (app, slots) = single_slot(&stub);
+    timeout(Duration::from_secs(60), async {
+        let response = send(&app, HttpRequest::get("/events/many.mp4")).await;
+        assert_eq!(response.status(), 200);
+        let mut stream = response.into_body().into_data_stream();
+        let mut received = Vec::new();
+        let mut count = 0;
+        let start = Instant::now();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.unwrap();
+            assert!(chunk.len() <= 16 * 1024);
+            received.extend_from_slice(&chunk);
+            count += 1;
+            time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(count >= 64);
+        assert!(start.elapsed() > Duration::from_secs(2));
+        assert_eq!(received, expected_video());
+        assert_eq!(slots.available_permits(), 1);
+    })
+    .await
+    .unwrap();
+    stub.stop().await;
+}
+
+#[tokio::test]
+async fn stalled_origin_returns_gateway_timeout() {
+    let stub = Stub::new().await;
+    let (app, slots) = single_slot(&stub);
+    let router = app.clone();
+    let request = tokio::spawn(async move { send(&router, HttpRequest::get("/no-headers")).await });
+    timeout(Duration::from_secs(5), stub.bucket.arrived.notified())
+        .await
+        .unwrap();
+    time::pause();
+    time::advance(Duration::from_secs(31)).await;
+    let response = timeout(Duration::from_secs(5), request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 504);
+    assert_eq!(response.headers()["access-control-allow-origin"], "*");
+    assert_eq!(response.headers()["access-control-expose-headers"], "*");
+    assert!(bytes(response).await.is_empty());
+    assert_eq!(slots.available_permits(), 1);
+    time::resume();
+    stub.bucket.release.send_replace(true);
+    stub.stop().await;
+}
+
+async fn assert_bucket_body(response: Response, expected_len: usize) {
+    let mut stream = response.into_body().into_data_stream();
+    let mut offset: usize = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.unwrap();
+        for &byte in &chunk {
+            let expected = if (offset / (16 * 1024)).is_multiple_of(2) {
+                0x55
+            } else {
+                0xaa
+            };
+            assert_eq!(byte, expected, "byte {offset}");
+            offset += 1;
+        }
+    }
+    assert_eq!(offset, expected_len);
+}
+
+fn assert_bucket_range(stub: &Stub, range: &str) {
+    let seen = stub.take();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, Method::GET);
+    assert_eq!(seen[0].headers["range"], range);
+}
+
+#[tokio::test]
+async fn large_bucket_get_streams_full_object() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let response = send(&app, HttpRequest::builder().uri("/events/large.mp4")).await;
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key("content-length"));
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_bucket_body(response, 33_554_433).await;
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_open_range_streams_full_object() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let response = send(
+            &app,
+            HttpRequest::builder()
+                .uri("/events/large.mp4")
+                .header("range", "bytes=0-"),
+        )
+        .await;
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response.headers()["content-range"],
+            "bytes 0-33554432/33554433"
+        );
+        assert!(!response.headers().contains_key("content-length"));
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_bucket_body(response, 33_554_433).await;
+        assert_bucket_range(&stub, "bytes=0-");
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_bounded_ranges_keep_lengths() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        for (range, content_range, length, count) in [
+            ("bytes=0-99", "bytes 0-99/33554433", "100", 100),
+            (
+                "bytes=0-33554431",
+                "bytes 0-33554431/33554433",
+                "33554432",
+                33_554_432,
+            ),
+        ] {
+            let response = send(
+                &app,
+                HttpRequest::builder()
+                    .uri("/events/large.mp4")
+                    .header("range", range),
+            )
+            .await;
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()["content-length"], length);
+            assert_eq!(response.headers()["content-range"], content_range);
+            assert_eq!(response.headers()["accept-ranges"], "bytes");
+            assert_bucket_body(response, count).await;
+            assert_bucket_range(&stub, range);
+        }
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
+}
+
+#[tokio::test]
+async fn large_bucket_head_keeps_length() {
+    timeout(Duration::from_secs(60), async {
+        let stub = Stub::from_cases(Vec::new()).await;
+        let (app, _slots) = single_slot(&stub);
+
+        let _ = stub.take();
+        let response = send(
+            &app,
+            HttpRequest::builder()
+                .method(Method::HEAD)
+                .uri("/events/large.mp4"),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-length"], "33554433");
+        assert_bucket_body(response, 0).await;
+        let seen = stub.take();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, Method::HEAD);
+        stub.stop().await;
+    })
+    .await
+    .expect("large bucket test timed out");
 }

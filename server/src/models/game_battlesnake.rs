@@ -284,6 +284,14 @@ impl GameHistoryEntry {
     pub fn is_draw(&self) -> bool {
         self.placement == Some(1) && self.winner_name.is_none()
     }
+
+    /// A finished game with exactly two actual participants — a duel, where
+    /// second place is a loss rather than silver. The count is the game's
+    /// own `game_battlesnakes` roster (any arm), never inferred from
+    /// placement, ladder config, or the page's opponents.
+    pub fn is_duel(&self) -> bool {
+        self.status == GameStatus::Finished && self.snake_count == 2
+    }
 }
 
 /// Return one page of profile history. Direct and per-leaderboard-entry paths
@@ -528,6 +536,109 @@ pub async fn count_game_history_for_battlesnake_in_leaderboard(
     Ok(total)
 }
 
+/// One page of profile history restricted to the snake's direct-participant
+/// games — the direct arm of `get_game_history_for_battlesnake` alone. Under
+/// the write-path invariant these are exactly the non-ladder games (custom,
+/// challenge and tournament games): the matchmaker inserts ladder
+/// participants via `leaderboard_entry_id`, never `battlesnake_id`, and
+/// imported legacy games have no participant rows. Note this is broader than
+/// `GameSource::Custom` — tournament games are direct participants too. Same
+/// ordering as the unfiltered query: participant creation time is the
+/// recency key; the row ID breaks timestamp ties.
+pub async fn get_game_history_for_battlesnake_non_ladder(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    limit: i64,
+    offset: i64,
+) -> cja::Result<Vec<GameHistoryEntry>> {
+    let rows = sqlx::query!(
+        r#"
+        WITH linked AS (
+            SELECT gb.game_battlesnake_id, gb.game_id, gb.placement,
+                   gb.created_at AS linked_at
+            FROM game_battlesnakes gb
+            WHERE gb.battlesnake_id = $1
+            ORDER BY gb.created_at DESC, gb.game_battlesnake_id DESC
+            LIMIT $2
+        ), page AS (
+            SELECT * FROM linked
+            ORDER BY linked_at DESC, game_battlesnake_id DESC
+            LIMIT $3 OFFSET $4
+        )
+        SELECT g.game_id, g.board_size, g.game_type, g.status, p.placement,
+               (SELECT COUNT(*) FROM game_battlesnakes gb2
+                WHERE gb2.game_id = p.game_id) AS "snake_count!",
+               winner.name AS "winner_name?", g.created_at
+        FROM page p
+        JOIN games g ON g.game_id = p.game_id
+        LEFT JOIN LATERAL (
+            -- A shared first place is a draw: no winner.
+            SELECT MIN(b.name) AS name
+            FROM game_battlesnakes gb_winner
+            LEFT JOIN leaderboard_entries le_winner
+              ON le_winner.leaderboard_entry_id = gb_winner.leaderboard_entry_id
+            JOIN battlesnakes b
+              ON b.battlesnake_id = COALESCE(gb_winner.battlesnake_id,
+                                            le_winner.battlesnake_id)
+            WHERE gb_winner.game_id = p.game_id AND gb_winner.placement = 1
+            HAVING COUNT(*) = 1
+        ) winner ON TRUE
+        ORDER BY p.linked_at DESC, p.game_battlesnake_id DESC
+        "#,
+        battlesnake_id,
+        offset + limit,
+        limit,
+        offset
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch non-ladder game history for battlesnake")?;
+
+    let entries = rows
+        .into_iter()
+        .map(|row| {
+            let board_size = GameBoardSize::from_str(&row.board_size)
+                .wrap_err_with(|| format!("Invalid board size: {}", row.board_size))?;
+            let game_type = GameType::from_str(&row.game_type)
+                .wrap_err_with(|| format!("Invalid game type: {}", row.game_type))?;
+            let status = GameStatus::from_str(&row.status)
+                .wrap_err_with(|| format!("Invalid game status: {}", row.status))?;
+
+            Ok(GameHistoryEntry {
+                game_id: row.game_id,
+                board_size,
+                game_type,
+                status,
+                placement: row.placement,
+                snake_count: row.snake_count,
+                winner_name: row.winner_name,
+                created_at: row.created_at,
+            })
+        })
+        .collect::<cja::Result<Vec<_>>>()?;
+
+    Ok(entries)
+}
+
+/// Count of direct-participant rows — the filtered twin of
+/// `GameHistoryStats.total_games` for the Non-ladder filter. Never joins
+/// `games` (the FK `game_battlesnakes.game_id REFERENCES games ON DELETE
+/// CASCADE` makes the join a no-op filter, and per-row probes of the ~1 GB,
+/// ~99%-legacy `games` table are the known 15 s statement_timeout trap).
+pub async fn count_game_history_for_battlesnake_non_ladder(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+) -> cja::Result<i64> {
+    let total = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "total!" FROM game_battlesnakes gb WHERE gb.battlesnake_id = $1"#,
+        battlesnake_id
+    )
+    .fetch_one(pool)
+    .await
+    .wrap_err("Failed to count non-ladder game history for battlesnake")?;
+    Ok(total)
+}
+
 #[derive(Debug)]
 pub struct GameHistoryStats {
     pub total_games: i64,
@@ -646,7 +757,7 @@ mod tests {
     use super::*;
     use crate::models::battlesnake::EngineRegion;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn game_projection_carries_engine_region(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username)
@@ -742,7 +853,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_membership_winner_and_stat_semantics(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -880,7 +991,7 @@ mod tests {
 
     /// Two snakes that die on the same final turn share first place: the game
     /// is a draw, so the profile shows no winner and counts no win.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn shared_first_place_is_a_draw_on_the_profile(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -916,7 +1027,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_paging_keeps_full_history_stats(pool: PgPool) -> cja::Result<()> {
         let user_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username)
@@ -984,7 +1095,7 @@ mod tests {
     /// via `leaderboard_games` appear — through both arms (direct-participant
     /// and entry-linked), entry-linked games of an unlinked league stay out
     /// (the `EXISTS` is load-bearing), and the unfiltered walk is untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn filtered_history_returns_only_that_leagues_games(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO users (username) VALUES ('profile-filter') RETURNING user_id",
@@ -1068,6 +1179,133 @@ mod tests {
         assert_eq!(
             page2.iter().map(|row| row.game_id).collect::<Vec<_>>(),
             vec![ladder_a3, ladder_a2]
+        );
+        Ok(())
+    }
+
+    /// DEV-3027: the non-ladder filter returns exactly the snake's
+    /// direct-participant games — including tournament games (the pinned
+    /// reason this is named non-ladder, not custom) and a direct row that
+    /// is also a league game (direct-branch semantics) — in recency order,
+    /// with the matching count.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn non_ladder_history_returns_only_direct_games(pool: PgPool) -> cja::Result<()> {
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username) VALUES ('nonladder-model') RETURNING user_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let snake = test_snake(&pool, user_id, "Direct Me").await?;
+        let ladder_only = test_snake(&pool, user_id, "Ladder Only").await?;
+        let entry_a = test_entry(&pool, snake, 0).await?;
+        let entry_ladder = test_entry(&pool, ladder_only, 0).await?;
+        let league_a: Uuid = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry_a)
+        .fetch_one(&pool)
+        .await?;
+
+        // Tournament chain: pins that tournament games (direct participants
+        // via `add_battlesnake_to_game`) are non-ladder games.
+        let tournament_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tournaments (name, user_id) VALUES ('non-ladder test', $1)
+             RETURNING tournament_id",
+        )
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await?;
+        let match_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tournament_matches (tournament_id, round, position, visual_column, visual_row)
+             VALUES ($1, 1, 0, 0, 0) RETURNING match_id",
+        )
+        .bind(tournament_id)
+        .fetch_one(&pool)
+        .await?;
+
+        let ladder_a1 = test_game(&pool, "Standard", "finished", 30).await?;
+        let ladder_a2 = test_game(&pool, "Standard", "finished", 29).await?;
+        let direct1 = test_game(&pool, "Standard", "finished", 25).await?;
+        let direct2 = test_game(&pool, "Standard", "finished", 24).await?;
+        let direct3 = test_game(&pool, "Standard", "finished", 23).await?;
+        test_link(&pool, ladder_a1, None, Some(entry_a), Some(2)).await?;
+        test_link(&pool, ladder_a2, None, Some(entry_a), Some(2)).await?;
+        // `direct1` is ALSO linked to league_a via `leaderboard_games`: a
+        // direct row that is a league game still counts as non-ladder
+        // (direct-branch semantics). No production writer creates this
+        // shape; the filter's meaning is pinned here, not discovered.
+        test_link(&pool, direct1, Some(snake), None, Some(1)).await?;
+        test_link(&pool, direct2, Some(snake), None, Some(2)).await?;
+        test_link(&pool, direct3, Some(snake), None, Some(2)).await?;
+        for game_id in [ladder_a1, ladder_a2, direct1] {
+            sqlx::query(
+                "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+                 VALUES ($1, $2,
+                         (SELECT season_id FROM leaderboard_seasons
+                          WHERE leaderboard_id = $1))",
+            )
+            .bind(league_a)
+            .bind(game_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        // A tournament game: direct participant row plus a match_games row.
+        let tourney = test_game(&pool, "Standard", "finished", 22).await?;
+        test_link(&pool, tourney, Some(snake), None, Some(1)).await?;
+        sqlx::query("INSERT INTO match_games (match_id, game_id, game_number) VALUES ($1, $2, 1)")
+            .bind(match_id)
+            .bind(tourney)
+            .execute(&pool)
+            .await?;
+
+        // The Ladder Only snake's single game is entry-linked: nothing
+        // direct, so the non-ladder filter finds nothing.
+        let ladder_only_game = test_game(&pool, "Standard", "finished", 21).await?;
+        test_link(&pool, ladder_only_game, None, Some(entry_ladder), Some(1)).await?;
+        sqlx::query(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+             VALUES ($1, $2,
+                     (SELECT season_id FROM leaderboard_seasons
+                      WHERE leaderboard_id = $1))",
+        )
+        .bind(league_a)
+        .bind(ladder_only_game)
+        .execute(&pool)
+        .await?;
+
+        let rows = get_game_history_for_battlesnake_non_ladder(&pool, snake, 50, 0).await?;
+        assert_eq!(
+            rows.iter().map(|row| row.game_id).collect::<Vec<_>>(),
+            vec![tourney, direct3, direct2, direct1]
+        );
+        // `direct1`: single placement-1 participant — pins the winner
+        // lateral in the non-ladder query.
+        assert_eq!(rows[3].winner_name.as_deref(), Some("Direct Me"));
+        assert_eq!(
+            count_game_history_for_battlesnake_non_ladder(&pool, snake).await?,
+            4
+        );
+        let page2 = get_game_history_for_battlesnake_non_ladder(&pool, snake, 2, 1).await?;
+        assert_eq!(
+            page2.iter().map(|row| row.game_id).collect::<Vec<_>>(),
+            vec![direct3, direct2]
+        );
+        assert!(
+            get_game_history_for_battlesnake_non_ladder(&pool, ladder_only, 50, 0)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            count_game_history_for_battlesnake_non_ladder(&pool, ladder_only).await?,
+            0
+        );
+        // Unfiltered behavior is untouched: 2 ladder + 4 direct = 6.
+        assert_eq!(
+            get_game_history_for_battlesnake(&pool, snake, 50, 0)
+                .await?
+                .len(),
+            6
         );
         Ok(())
     }

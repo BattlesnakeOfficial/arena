@@ -30,6 +30,7 @@ pub const DEFAULT_ENGINE_API_HOSTS: &[&str] = &["engine.battlesnake.com"];
 pub const DEFAULT_EXPORTER_HOSTS: &[&str] = &["exporter.battlesnake.com"];
 pub const DEFAULT_MEDIA_HOSTS: &[&str] = &["media.battlesnake.com"];
 const DEFAULT_MEDIA_BUCKET_ORIGIN: &str = "https://storage.googleapis.com/tf-media";
+const DEFAULT_MEDIA_SEND_IDLE_SECS: u64 = 30;
 
 /// Default hosts answered by the play.battlesnake.com redirect router
 /// ([`AppConfig::play_redirect_hosts`]).
@@ -263,6 +264,7 @@ pub struct AppConfig {
     /// and "disabled.invalid" replaces the default host.
     pub media_hosts: Vec<String>,
     pub media_bucket_origin: String,
+    pub media_send_idle_secs: u64,
 
     // Optional services
     pub gcs_bucket: Option<String>,
@@ -526,6 +528,7 @@ impl AppConfig {
             media_hosts: parse_hosts(std::env::var("MEDIA_HOSTS").ok(), DEFAULT_MEDIA_HOSTS),
             media_bucket_origin: std::env::var("MEDIA_BUCKET_ORIGIN")
                 .unwrap_or_else(|_| DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned()),
+            media_send_idle_secs: parse_env("MEDIA_SEND_IDLE_SECS", DEFAULT_MEDIA_SEND_IDLE_SECS),
 
             gcs_bucket: optional_env("GCS_BUCKET"),
             github: github_config_from_env(),
@@ -602,6 +605,7 @@ impl AppConfig {
                 .collect(),
             media_hosts: parse_hosts(None, DEFAULT_MEDIA_HOSTS),
             media_bucket_origin: DEFAULT_MEDIA_BUCKET_ORIGIN.to_owned(),
+            media_send_idle_secs: DEFAULT_MEDIA_SEND_IDLE_SECS,
             play_redirect_hosts: DEFAULT_PLAY_REDIRECT_HOSTS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -943,6 +947,7 @@ mod tests {
         assert_eq!(parse(Some(" A.COM , B.com ")), ["a.com", "b.com"]);
         let config = AppConfig::test_default();
         assert_eq!(config.media_hosts, parse(None));
+        assert_eq!(config.media_send_idle_secs, 30);
         assert_eq!(
             config.media_bucket_origin,
             "https://storage.googleapis.com/tf-media"

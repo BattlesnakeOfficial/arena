@@ -9,6 +9,7 @@ use axum::{
 use chrono_humanize::HumanTime;
 use color_eyre::eyre::Context as _;
 use maud::{Markup, PreEscaped, html};
+use ring::hmac;
 use uuid::Uuid;
 
 use crate::{
@@ -29,9 +30,12 @@ use crate::{
         game::GameType,
         leaderboard::{self, MIN_GAMES_FOR_RANKING},
         leaderboard_season::{self, SeasonLookup, SeasonPhase},
-        private_leaderboard, tag, user,
+        private_leaderboard,
+        rating_boost::{self, BoostAction},
+        tag, user,
     },
-    routes::auth::{CurrentUser, OptionalUser},
+    routes::auth::{CurrentSession, CurrentUser, OptionalUser},
+    routes::oauth::{mint_consent_csrf, verify_consent_csrf},
     routes::scoring_guide::SCORING_GUIDE_PATH,
     routes::{UuidPath, UuidPath2},
     scoring::EntryScore,
@@ -738,12 +742,97 @@ pub async fn show_leaderboard(
     .with_noindex(is_private)
     .into_response())
 }
+#[derive(serde::Deserialize)]
+pub struct BoostForm {
+    action: BoostAction,
+    csrf: String,
+}
+
+impl BoostAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::EnableAuto => "enable_auto",
+            Self::DisableAuto => "disable_auto",
+        }
+    }
+    fn message(self, session: Uuid, user: Uuid, board: Uuid, entry: Uuid) -> String {
+        format!("{session}\n{user}\n{board}\n{entry}\n{}", self.name())
+    }
+}
+fn boost_key(state: &AppState) -> hmac::Key {
+    let root = hmac::Key::new(hmac::HMAC_SHA256, state.cookie_key.master());
+    hmac::Key::new(
+        hmac::HMAC_SHA256,
+        hmac::sign(&root, b"arena.rating-boost.v1").as_ref(),
+    )
+}
+pub async fn rating_boost(
+    State(state): State<AppState>,
+    CurrentSession { session, user }: CurrentSession,
+    UuidPath2(board, entry): UuidPath2,
+    form: Result<Form<BoostForm>, axum::extract::rejection::FormRejection>,
+) -> ServerResult<axum::response::Response, StatusCode> {
+    let (Some(user), Ok(Form(form))) = (user, form) else {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    };
+    if !verify_consent_csrf(
+        &boost_key(&state),
+        &form
+            .action
+            .message(session.session_id, user.user_id, board, entry),
+        &form.csrf,
+    ) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Some(status) =
+        rating_boost::owner_action(&state.db, user.user_id, board, entry, form.action).await?
+    {
+        return Ok(status.into_response());
+    }
+    Ok(Redirect::to(&format!("/leaderboards/{board}/entries/{entry}")).into_response())
+}
+
+async fn boost_controls(
+    state: &AppState,
+    session: Uuid,
+    user: Uuid,
+    board: Uuid,
+    entry: Uuid,
+) -> cja::Result<Markup> {
+    let status = rating_boost::status(&state.db, entry).await?;
+    let next = status.next.filter(|t| *t > chrono::Utc::now());
+    let form = |action: BoostAction, label: &str, disabled: bool| {
+        let token = mint_consent_csrf(
+            &boost_key(state),
+            &action.message(session, user, board, entry),
+        );
+        html! {
+        form method="post" action={"/leaderboards/"(board)"/entries/"(entry)"/boost"} {
+        input type="hidden" name="action" value=(action.name());
+        input type="hidden" name="csrf" value=(token);
+        button class="btn" type="submit" disabled[disabled] {(label)}
+        }
+        }
+    };
+    Ok(html! {
+    section class="card" {
+    h2 {"Rating boost"}
+    p {"A boost speeds up rating updates on the experimental track for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. Even an improved version can see its conservative score dip as uncertainty rises. Boosts do not affect current displayed scores or matchmaking. " (status.remaining) " boosted games left here."}
+    p {"One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
+    @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
+    @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
+    @if let Some(time)=next {p {"Next boost available " (time.to_rfc3339()) "."}}
+    @if status.eligible {(form(BoostAction::Manual,"Boost rating adaptation",next.is_some()))}
+    }
+    })
+}
 
 /// GET /leaderboards/:id/entries/:entry_id — snake detail on leaderboard
 #[allow(clippy::too_many_lines)]
 pub async fn show_leaderboard_entry(
     State(state): State<AppState>,
-    OptionalUser(_user): OptionalUser,
+    CurrentSession { session, user }: CurrentSession,
     UuidPath2(leaderboard_id, entry_id): UuidPath2,
     Query(pagination): Query<PaginationParams>,
     page_factory: PageFactory,
@@ -778,6 +867,18 @@ pub async fn show_leaderboard_entry(
         .await?);
     };
 
+    let controls = if user.is_some_and(|u| u.user_id == snake.user_id) {
+        boost_controls(
+            &state,
+            session.session_id,
+            snake.user_id,
+            leaderboard_id,
+            entry_id,
+        )
+        .await?
+    } else {
+        html! {}
+    };
     let owner = user::get_user_by_id(&state.db, snake.user_id)
         .await
         .wrap_err("Failed to fetch owner")?;
@@ -1072,7 +1173,7 @@ pub async fn show_leaderboard_entry(
                 a href={"/battlesnakes/"(entry.battlesnake_id)"/profile"} class="btn head-cta" { "Snake Profile" }
             }
 
-            div class="stats" {
+            (controls) div class="stats" {
                 div class="stat" {
                     div class="label" { "Rating" }
                     div class="value" { (format!("{:.1}", entry.public_score)) }
@@ -1094,11 +1195,13 @@ pub async fn show_leaderboard_entry(
                     @if !recent_games.is_empty() {
                         div class="formrow" title="Recent form, newest first" {
                             @for game in &recent_games {
-                                @match (game.is_draw, game.placement) {
-                                    (true, _) => span { "🤝" },
-                                    (_, 1) => span { "🥇" },
-                                    (_, 2) => span { "🥈" },
-                                    (_, 3) => span { "🥉" },
+                                @match (game.is_draw, game.is_duel, game.placement) {
+                                    (true, _, _) => span role="img" title="Draw" aria-label="Draw" { "🤝" },
+                                    (_, true, 1) => span role="img" title="Win" aria-label="Win" { "W" },
+                                    (_, true, 2) => span role="img" title="Loss" aria-label="Loss" { "L" },
+                                    (_, _, 1) => span { "🥇" },
+                                    (_, _, 2) => span { "🥈" },
+                                    (_, _, 3) => span { "🥉" },
                                     _ => span { "▪️" },
                                 }
                             }
@@ -1251,7 +1354,7 @@ pub async fn show_leaderboard_entry(
                                             }
                                         }
                                         td class="r" {
-                                            (placement_badge(game.placement, game.is_draw))
+                                            (placement_badge(game.placement, game.is_draw, game.is_duel))
                                         }
                                         td class="r num" {
                                             (render_score_delta(game.display_score_change, "rating-positive", "rating-negative"))
@@ -1726,11 +1829,17 @@ pub(crate) fn render_score_delta(delta: f64, up_class: &str, down_class: &str) -
 }
 
 /// A game's placement as a badge. Sharing first place is a draw, not a win, so
-/// it never gets the gold medal.
-pub(crate) fn placement_badge(placement: i32, is_draw: bool) -> Markup {
+/// it never gets the gold medal. Duels — finished games with exactly two
+/// actual participants — read as win/lose instead: sole first place is a Win
+/// and second is a Loss, because silver in a two-player game is just a loss.
+pub(crate) fn placement_badge(placement: i32, is_draw: bool, is_duel: bool) -> Markup {
     html! {
         @if is_draw {
             span class="badge" { "🤝 Draw" }
+        } @else if is_duel && placement == 1 {
+            span class="badge ok" { "Win" }
+        } @else if is_duel && placement == 2 {
+            span class="badge" { "Loss" }
         } @else {
             @match placement {
                 1 => span class="badge ok" { "🥇 1st" },
@@ -1948,7 +2057,11 @@ mod tests {
     #[test]
     fn draws_never_show_a_medal() {
         assert_eq!(
-            placement_badge(1, true).into_string(),
+            placement_badge(1, true, false).into_string(),
+            r#"<span class="badge">🤝 Draw</span>"#
+        );
+        assert_eq!(
+            placement_badge(1, true, true).into_string(),
             r#"<span class="badge">🤝 Draw</span>"#
         );
         assert_eq!(
@@ -1960,16 +2073,34 @@ mod tests {
     #[test]
     fn outright_placements_keep_their_labels() {
         assert_eq!(
-            placement_badge(1, false).into_string(),
+            placement_badge(1, false, false).into_string(),
             r#"<span class="badge ok">🥇 1st</span>"#
         );
         assert_eq!(
-            placement_badge(3, false).into_string(),
+            placement_badge(3, false, false).into_string(),
             r#"<span class="badge">🥉 3rd</span>"#
         );
         assert_eq!(
             render_feed_place(1, false).into_string(),
             r#"<span class="place p1">1st</span>"#
+        );
+    }
+
+    #[test]
+    fn duels_read_as_win_and_loss() {
+        assert_eq!(
+            placement_badge(1, false, true).into_string(),
+            r#"<span class="badge ok">Win</span>"#
+        );
+        assert_eq!(
+            placement_badge(2, false, true).into_string(),
+            r#"<span class="badge">Loss</span>"#
+        );
+        // Corrupt data (a two-participant game with placement 3) falls back
+        // to the medal rather than guessing.
+        assert_eq!(
+            placement_badge(3, false, true).into_string(),
+            r#"<span class="badge">🥉 3rd</span>"#
         );
     }
 }
@@ -2061,30 +2192,48 @@ mod owner_name_route_tests {
         entry_id
     }
 
-    /// Records one finished two-snake leaderboard game for both entries.
-    async fn finished_duel(
+    /// Records one finished leaderboard game with the given
+    /// `(entry, placement, rating delta)` rows — two rows make a duel, three
+    /// or more a multiplayer game. The game and its `leaderboard_games` row
+    /// are stamped `age_minutes` old so history and recent-form order are
+    /// deterministic.
+    async fn finished_game(
         pool: &PgPool,
         leaderboard_id: Uuid,
-        results: [(Uuid, i32, f64); 2],
+        results: &[(Uuid, i32, f64)],
+        age_minutes: i64,
     ) -> Uuid {
-        let game = crate::models::game::create_game(
-            pool,
-            crate::models::game::CreateGame {
-                board_size: crate::models::game::GameBoardSize::Medium,
-                game_type: crate::models::game::GameType::Standard,
-            },
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status, created_at)
+             VALUES ('11x11', 'Standard', 'finished', now() - $1 * interval '1 minute')
+             RETURNING game_id",
         )
+        .bind(age_minutes)
+        .fetch_one(pool)
         .await
         .unwrap();
-        let lb_game = leaderboard::create_leaderboard_game(pool, leaderboard_id, game.game_id)
-            .await
-            .unwrap();
-        for (entry_id, placement, display_score_change) in results {
+        let lb_game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id, created_at)
+             SELECT $1, $2,
+                    (SELECT season_id FROM leaderboard_seasons s
+                     WHERE s.leaderboard_id = $1
+                       AND s.starts_at <= clock_timestamp()
+                       AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)),
+                    now() - $3 * interval '1 minute'
+             RETURNING leaderboard_game_id",
+        )
+        .bind(leaderboard_id)
+        .bind(game_id)
+        .bind(age_minutes)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for &(entry_id, placement, display_score_change) in results {
             sqlx::query(
                 "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id, placement)
                  VALUES ($1, $2, $3)",
             )
-            .bind(game.game_id)
+            .bind(game_id)
             .bind(entry_id)
             .bind(placement)
             .execute(pool)
@@ -2093,9 +2242,14 @@ mod owner_name_route_tests {
             leaderboard::create_game_result(
                 pool,
                 leaderboard::CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
-                    leaderboard_game_id: lb_game.leaderboard_game_id,
+                    public_mu_before: 25.0,
+                    public_sigma_before: 8.333,
+                    public_mu_after: 3.001,
+                    public_sigma_after: 1.0,
+                    leaderboard_game_id: lb_game_id,
                     leaderboard_entry_id: entry_id,
                     placement,
                     mu_before: 50.0,
@@ -2108,12 +2262,13 @@ mod owner_name_route_tests {
             .await
             .unwrap();
         }
-        game.game_id
+        game_id
     }
 
-    /// A veteran's history shows real numbers for tiny rating changes, and a
-    /// shared first place reads as a draw while an outright win keeps the medal.
-    #[sqlx::test(migrations = "../migrations")]
+    /// A veteran's history shows real numbers for tiny rating changes, a
+    /// shared first place reads as a draw, and a duel win reads as Win
+    /// rather than a medal.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_history_shows_small_deltas_and_draws(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -2125,10 +2280,11 @@ mod owner_name_route_tests {
         let veteran = entry(&pool, leaderboard_id, user, "Veteran", 3000, 0).await;
         let rival = entry(&pool, leaderboard_id, user, "Rival", 3000, 0).await;
 
-        let draw_game = finished_duel(
+        let draw_game = finished_game(
             &pool,
             leaderboard_id,
-            [(veteran, 1, -0.013), (rival, 1, 0.013)],
+            &[(veteran, 1, -0.013), (rival, 1, 0.013)],
+            2,
         )
         .await;
         let path = format!("/leaderboards/{leaderboard_id}/entries/{veteran}");
@@ -2138,7 +2294,7 @@ mod owner_name_route_tests {
         assert!(body.contains("🤝 Draw"), "shared first place is a draw");
         assert!(!body.contains("🥇 1st"), "a draw never gets the medal");
         assert!(
-            body.contains("<span>🤝</span>"),
+            body.contains(r#"aria-label="Draw">🤝</span>"#),
             "recent form shows the draw"
         );
         assert!(
@@ -2168,11 +2324,6 @@ mod owner_name_route_tests {
         assert!(body.contains("🤝 Draw"), "profile history shows the draw");
         assert!(!body.contains("🥇 1st"), "profile history has no medal");
 
-        sqlx::query("UPDATE games SET status = 'finished' WHERE game_id = $1")
-            .bind(draw_game)
-            .execute(&pool)
-            .await
-            .unwrap();
         let (status, body) = get(&pool, &format!("/games/{draw_game}")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -2182,25 +2333,232 @@ mod owner_name_route_tests {
         assert!(!body.contains("1st Place"), "game page has no first place");
         assert!(!body.contains("scard p1"), "game page highlights no winner");
 
-        finished_duel(
+        finished_game(
             &pool,
             leaderboard_id,
-            [(veteran, 1, 0.033), (rival, 2, -0.033)],
+            &[(veteran, 1, 0.033), (rival, 2, -0.033)],
+            1,
         )
         .await;
 
         let (_, body) = get(&pool, &path).await;
-        assert!(body.contains("🥇 1st"), "an outright win keeps the medal");
+        assert!(
+            body.contains(r#"<span class="badge ok">Win</span>"#),
+            "a duel win reads as Win, not a medal"
+        );
+        assert!(!body.contains("🥇 1st"), "no medal for the duel win");
+        assert!(!body.contains("🥈 2nd"), "no silver for the duel loss");
         assert!(body.contains(r#"<span class="rating-positive">+0.03</span>"#));
 
         let (_, body) = get(&pool, &format!("/leaderboards/{leaderboard_id}")).await;
         assert!(body.contains(r#"<span class="place p1">1st</span>"#));
     }
 
+    fn assert_history_badge(body: &str, game_id: Uuid, expected: &str) {
+        let (_, history) = body.split_once("Game History").expect("game history");
+        let (table, _) = history.split_once("</tbody>").expect("history table");
+        let watch = format!(r#"href="/games/{game_id}""#);
+        let row = table
+            .split("<tr>")
+            .find(|row| row.contains(&watch))
+            .unwrap_or_else(|| panic!("missing history row for {game_id}"));
+        // Placement is the first right-aligned cell, before rating and replay.
+        let (_, cells) = row.split_once(r#"<td class="r">"#).expect("placement cell");
+        let (badge, _) = cells.split_once("</td>").expect("end of placement cell");
+        assert_eq!(badge, expected, "placement for {game_id}");
+    }
+
+    fn recent_form(body: &str) -> &str {
+        let (_, form) = body.split_once(r#"class="formrow""#).expect("recent form");
+        let (_, contents) = form.split_once('>').expect("form opening tag");
+        contents.split_once("</div>").expect("end of recent form").0
+    }
+
+    /// Duel history reads as win/lose: sole first place in a finished
+    /// two-participant game is a Win, second is a Loss, a shared first keeps
+    /// Draw, and multiplayer placements keep their medals.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn entry_history_marks_duels_as_win_loss_and_draw(pool: PgPool) {
+        let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
+            .await
+            .unwrap()
+            .first()
+            .expect("migrations seed an active leaderboard")
+            .leaderboard_id;
+        let user = owner(&pool, "gh-duel-badges", None).await;
+        let ace = entry(&pool, leaderboard_id, user, "Ace", 4, 0).await;
+        let rival = entry(&pool, leaderboard_id, user, "Rival", 4, 0).await;
+        let third = entry(&pool, leaderboard_id, user, "Third", 1, 0).await;
+
+        let ace_win = finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.02), (rival, 2, -0.02)],
+            3,
+        )
+        .await;
+        let rival_win = finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.02), (ace, 2, -0.02)],
+            2,
+        )
+        .await;
+        let draw = finished_game(&pool, leaderboard_id, &[(ace, 1, 0.0), (rival, 1, 0.0)], 1).await;
+        let multiplayer = finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.0), (ace, 2, -0.01), (third, 3, -0.01)],
+            0,
+        )
+        .await;
+
+        let win = r#"<span class="badge ok">Win</span>"#;
+        let loss = r#"<span class="badge">Loss</span>"#;
+        let shared_first = r#"<span class="badge">🤝 Draw</span>"#;
+        let silver = r#"<span class="badge">🥈 2nd</span>"#;
+        let gold = r#"<span class="badge ok">🥇 1st</span>"#;
+
+        for (player, on_ace_win, on_rival_win, medal) in
+            [(ace, win, loss, silver), (rival, loss, win, gold)]
+        {
+            let (status, body) = get(
+                &pool,
+                &format!("/leaderboards/{leaderboard_id}/entries/{player}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_history_badge(&body, ace_win, on_ace_win);
+            assert_history_badge(&body, rival_win, on_rival_win);
+            assert_history_badge(&body, draw, shared_first);
+            assert_history_badge(&body, multiplayer, medal);
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn failed_two_player_game_keeps_silver_in_entry_history_and_recent_form(pool: PgPool) {
+        let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
+            .await
+            .unwrap()
+            .first()
+            .expect("migrations seed an active leaderboard")
+            .leaderboard_id;
+        let user = owner(&pool, "gh-failed-game", None).await;
+        let ace = entry(&pool, leaderboard_id, user, "Ace", 1, 0).await;
+        let rival = entry(&pool, leaderboard_id, user, "Rival", 1, 0).await;
+        let game_id =
+            finished_game(&pool, leaderboard_id, &[(rival, 1, 0.0), (ace, 2, 0.0)], 0).await;
+        // Keep both seats and placements so only the status rules out a duel.
+        sqlx::query("UPDATE games SET status = 'failed' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, body) = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{ace}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_history_badge(&body, game_id, r#"<span class="badge">🥈 2nd</span>"#);
+        assert_eq!(recent_form(&body), "<span>🥈</span>");
+    }
+
+    /// Recent form always shows the five newest outcomes regardless of the
+    /// history page being viewed — W/L/🤝 for duels and draws, medals for
+    /// multiplayer placements.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn recent_form_shows_five_newest_outcomes_on_later_page(pool: PgPool) {
+        let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
+            .await
+            .unwrap()
+            .first()
+            .expect("migrations seed an active leaderboard")
+            .leaderboard_id;
+        let user = owner(&pool, "gh-form-row", None).await;
+        let ace = entry(&pool, leaderboard_id, user, "Ace", 26, 0).await;
+        let rival = entry(&pool, leaderboard_id, user, "Rival", 26, 0).await;
+        let third = entry(&pool, leaderboard_id, user, "Third", 1, 0).await;
+
+        // Newest first: duel win, duel loss, duel draw, 3-player gold, 3-player
+        // silver, then 21 filler duel wins to push page 2 of the history.
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.01), (rival, 2, -0.01)],
+            0,
+        )
+        .await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.01), (ace, 2, -0.01)],
+            1,
+        )
+        .await;
+        finished_game(&pool, leaderboard_id, &[(ace, 1, 0.0), (rival, 1, 0.0)], 2).await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(ace, 1, 0.01), (rival, 2, -0.01), (third, 3, 0.0)],
+            3,
+        )
+        .await;
+        finished_game(
+            &pool,
+            leaderboard_id,
+            &[(rival, 1, 0.0), (ace, 2, -0.01), (third, 3, -0.01)],
+            4,
+        )
+        .await;
+        for age in 5i64..=25 {
+            finished_game(
+                &pool,
+                leaderboard_id,
+                &[(ace, 1, 0.01), (rival, 2, -0.01)],
+                age,
+            )
+            .await;
+        }
+
+        let (status, body) = get(
+            &pool,
+            &format!("/leaderboards/{leaderboard_id}/entries/{ace}?page=1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Page 2 of 2"), "{body}");
+        let formrow = recent_form(&body);
+        assert_eq!(formrow.matches("<span").count(), 5, "{formrow}");
+        let expected = concat!(
+            r#"<span role="img" title="Win" aria-label="Win">W</span>"#,
+            r#"<span role="img" title="Loss" aria-label="Loss">L</span>"#,
+            r#"<span role="img" title="Draw" aria-label="Draw">🤝</span>"#,
+            "<span>🥇</span>",
+            "<span>🥈</span>",
+        );
+        assert!(formrow.contains(expected), "{formrow}");
+        let tbody = body
+            .split("Game History")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        // Page 2's rows are all filler duel wins, so the formrow above is not
+        // simply mirroring the table.
+        assert_eq!(
+            tbody.matches(r#"class="badge ok">Win"#).count(),
+            6,
+            "{tbody}"
+        );
+    }
+
     /// Leaderboard surfaces show the owner's display name as link text while
     /// keeping the GitHub login as the `/users/{login}` URL key; owners
     /// without a display name fall back to their login.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_pages_show_owner_display_name(pool: PgPool) {
         // The homepage features the first active leaderboard, so use it.
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
@@ -2395,7 +2753,7 @@ mod tombstone_route_tests {
     /// Ended-season standings tombstone soft-deleted snakes on the league
     /// page and the rankings API: the row and its rank stay, identity is
     /// blanked, no links to the snake or its owner.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ended_season_standings_tombstone_deleted_snakes(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('tombstone-league') RETURNING leaderboard_id",
@@ -2548,6 +2906,12 @@ mod tombstone_route_tests {
 
 #[cfg(test)]
 mod column_route_tests {
+    use super::{BoostAction, boost_key, mint_consent_csrf};
+    use crate::models::session::SESSION_COOKIE_NAME;
+    use crate::routes::test_support::{
+        create_user_session, session_user_id, signed_session_cookie,
+    };
+
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -2563,6 +2927,264 @@ mod column_route_tests {
     };
     use crate::state::AppState;
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn future_entry_can_opt_out(pool: PgPool) -> cja::Result<()> {
+        let (board, id) = ranked_entry(&pool, 31322, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let (user,snake,season):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id,season_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let sid: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id")
+                .bind(user)
+                .fetch_one(&pool)
+                .await?;
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={}",
+            signed_session_cookie(&state, sid)
+        );
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()+interval '1 day',ends_at=NULL WHERE season_id=$1").bind(season).execute(&pool).await?;
+        let html = request(&state, &path, &cookie, None, StatusCode::OK).await;
+        assert!(!html.contains("value=\"manual\""));
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&form(&html, "disable_auto")),
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+        let token = mint_consent_csrf(
+            &boost_key(&state),
+            &BoostAction::Manual.message(sid, user, board, id),
+        );
+        request(
+            &state,
+            &post,
+            &cookie,
+            Some(&format!("action=manual&csrf={token}")),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE leaderboard_seasons SET starts_at=now()-interval '1 day' WHERE season_id=$1",
+        )
+        .bind(season)
+        .execute(&pool)
+        .await?;
+        let game: Uuid = sqlx::query_scalar(
+            "INSERT INTO games(board_size,game_type) VALUES('11x11','Standard') RETURNING game_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        for v in ["A", "B"] {
+            crate::models::battlesnake_version::record_battlesnake_version(
+                &pool,
+                snake,
+                game,
+                Some(v),
+            )
+            .await?;
+        }
+        let state = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(state.eligible && !state.auto);
+        assert_eq!((state.next, state.remaining), (None, 0));
+        Ok(())
+    }
+    async fn boost_snapshot(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT ROW(auto_rating_boost,last_rating_boost_at,boost_until_sequence,games_played,public_mu,public_sigma,public_score)::text FROM leaderboard_entries JOIN battlesnakes USING(battlesnake_id) ORDER BY leaderboard_entry_id").fetch_all(pool).await.unwrap()
+    }
+    async fn request(
+        state: &AppState,
+        path: &str,
+        cookie: &str,
+        body: Option<&str>,
+        expected: StatusCode,
+    ) -> String {
+        let before = boost_snapshot(&state.db).await;
+        let mut req = Request::builder().uri(path);
+        if !cookie.is_empty() {
+            req = req.header("cookie", cookie);
+        }
+        if body.is_some() {
+            req = req
+                .method("POST")
+                .header("content-type", "application/x-www-form-urlencoded");
+        }
+        let res = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router()
+            .oneshot(
+                req.body(Body::from(body.unwrap_or_default().to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        if expected == StatusCode::SEE_OTHER {
+            assert_eq!(
+                res.headers()["location"],
+                path.strip_suffix("/boost").unwrap()
+            );
+        } else {
+            assert_eq!(before, boost_snapshot(&state.db).await);
+        }
+        String::from_utf8(
+            to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+    fn form(html: &str, action: &str) -> String {
+        let token = html
+            .split_once(&format!("name=\"action\" value=\"{action}\""))
+            .unwrap()
+            .1
+            .split_once("name=\"csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        format!("action={action}&csrf={token}")
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn owner_boost_forms(pool: PgPool) -> cja::Result<()> {
+        use StatusCode as S;
+        let (board, id) = ranked_entry(&pool, 31320, "Standard 11x11").await;
+        let state = AppState::test_from_pool(pool.clone());
+        let path = format!("/leaderboards/{board}/entries/{id}");
+        let post = format!("{path}/boost");
+        let (user,snake):(Uuid,Uuid)=sqlx::query_as("SELECT user_id,battlesnake_id FROM battlesnakes JOIN leaderboard_entries USING(battlesnake_id) WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?;
+        let session = || {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO sessions(user_id) VALUES($1) RETURNING session_id",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+        };
+        let sid = session().await?;
+        let expired = session().await?;
+        sqlx::query("UPDATE sessions SET expires_at=now()-interval '1 hour' WHERE session_id=$1")
+            .bind(expired)
+            .execute(&pool)
+            .await?;
+        let admin = create_user_session(&pool, 31321, true).await;
+        let admin_id = session_user_id(&pool, admin).await;
+        let cookie = |s| format!("{SESSION_COOKIE_NAME}={}", signed_session_cookie(&state, s));
+        let owner = cookie(sid);
+        let signed = |s, u, b, a: BoostAction| {
+            format!(
+                "action={}&csrf={}",
+                a.name(),
+                mint_consent_csrf(&boost_key(&state), &a.message(s, u, b, id))
+            )
+        };
+        for (header, s, u) in [
+            (String::new(), sid, user),
+            (format!("{SESSION_COOKIE_NAME}=bad"), sid, user),
+            (cookie(expired), expired, user),
+            (cookie(admin), admin, admin_id),
+        ] {
+            let page = request(&state, &path, &header, None, S::OK).await;
+            assert!(!page.contains(&post));
+            for a in [
+                BoostAction::Manual,
+                BoostAction::EnableAuto,
+                BoostAction::DisableAuto,
+            ] {
+                request(
+                    &state,
+                    &post,
+                    &header,
+                    Some(&signed(s, u, board, a)),
+                    S::FORBIDDEN,
+                )
+                .await;
+            }
+        }
+        sqlx::query("UPDATE sessions SET flash_message='boost flash',flash_type='success' WHERE session_id=$1").bind(sid).execute(&pool).await?;
+        let html = request(&state, &path, &owner, None, S::OK).await;
+        assert!(html.contains("boost flash"));
+        assert!(html.contains(&format!(
+            "next {} rated games",
+            arena::rating_math::WINDOW_GAMES
+        )));
+        assert!(html.contains("Even an improved version"));
+        assert!(html.contains("do not affect current displayed scores"));
+        assert!(html.contains("Boost rating adaptation"));
+        assert!(!html.contains("next 50 rated games"));
+        assert!(!html.contains(&sid.to_string()));
+        assert!(
+            !request(&state, &path, &owner, None, S::OK)
+                .await
+                .contains("boost flash")
+        );
+        let manual = form(&html, "manual");
+        let disable = form(&html, "disable_auto");
+        assert!(!html.contains("value=\"enable_auto\""));
+        request(&state, &post, &owner, None, S::METHOD_NOT_ALLOWED).await;
+        for body in [
+            "",
+            "action=manual",
+            "action=manual&csrf=bad",
+            &manual.replace("manual", "disable_auto"),
+        ] {
+            request(&state, &post, &owner, Some(body), S::FORBIDDEN).await;
+        }
+        request(
+            &state,
+            &post,
+            &cookie(session().await?),
+            Some(&manual),
+            S::FORBIDDEN,
+        )
+        .await;
+        let wrong = Uuid::new_v4();
+        request(
+            &state,
+            &format!("/leaderboards/{wrong}/entries/{id}/boost"),
+            &owner,
+            Some(&signed(sid, user, wrong, BoostAction::Manual)),
+            S::NOT_FOUND,
+        )
+        .await;
+        request(&state, &post, &owner, Some(&disable), S::SEE_OTHER).await;
+        let off = request(&state, &path, &owner, None, S::OK).await;
+        assert!(!off.contains("value=\"disable_auto\""));
+        let enable = form(&off, "enable_auto");
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        let snapshot = boost_snapshot(&pool).await;
+        request(&state, &post, &owner, Some(&manual), S::SEE_OTHER).await;
+        assert_eq!(snapshot, boost_snapshot(&pool).await);
+        let page = request(&state, &path, &owner, None, S::OK).await;
+        assert!(page.contains("Next boost available"));
+        assert!(page.contains("disabled>Boost rating adaptation"));
+        let status = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(!status.auto);
+        assert_eq!(status.remaining, arena::rating_math::WINDOW_GAMES);
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()-interval '2 days',ends_at=now()-interval '1 day' WHERE season_id=(SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1)").bind(id).execute(&pool).await?;
+        request(&state, &post, &owner, Some(&manual), S::CONFLICT).await;
+        request(&state, &post, &owner, Some(&enable), S::SEE_OTHER).await;
+        let after = crate::models::rating_boost::status(&pool, id).await?;
+        assert!(after.auto);
+        assert_eq!(
+            (after.next, after.remaining),
+            (status.next, status.remaining)
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM battlesnake_versions WHERE battlesnake_id=$1"
+            )
+            .bind(snake)
+            .fetch_one(&pool)
+            .await?,
+            0
+        );
+        Ok(())
+    }
     /// GET `path` with the production scoring algorithms registered.
     async fn get(pool: &PgPool, path: &str) -> String {
         let mut state = AppState::test_from_pool(pool.clone());
@@ -2637,7 +3259,7 @@ mod column_route_tests {
     /// number twice). Constrictor never has food, so its pages drop every
     /// food stat, even if stale scores exist and even when the URL asks to
     /// sort by food (#233).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_columns_by_mode(pool: PgPool) {
         for (github_id, name, has_food) in [
             (2331, "Standard 11x11", true),
@@ -2669,7 +3291,7 @@ mod column_route_tests {
     /// The entry page shows both numbers (DEV-3020): the big "Rating" stat
     /// is the public ranking score (matching the rank shown next to it),
     /// and the Weng-Lin details row carries the raw live rating.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_shows_public_stat_and_raw_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
         sqlx::query(
@@ -2705,7 +3327,7 @@ mod column_route_tests {
     /// The trajectory chart covers only the most recent games, so its x axis
     /// says when the first and last plotted games were played and how many
     /// games it spans.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_labels_rating_trajectory_time_range(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30202, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -2786,7 +3408,7 @@ mod column_route_tests {
     /// scores, and the x positions the polylines draw — as one numbers-only
     /// JSON block for the hover crosshair (DEV-3072). Order is charting order
     /// (oldest first) and every value matches get_rating_history_for_entry.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_embeds_trajectory_point_data(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30721, "Standard 11x11").await;
         let (season_id, snake_id) = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -2915,7 +3537,7 @@ mod column_route_tests {
     /// get_rating_history_for_entry rows) serves the empty-state message and
     /// neither the hover payload block nor the rating-trajectory script
     /// asset (DEV-3072). get() asserts a 200 response, so the page rendered.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_skips_trajectory_data_below_two_points(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30722, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -2972,7 +3594,7 @@ mod column_route_tests {
 
     /// The trajectory chart draws the public ranking score next to the raw
     /// live rating, so the big "Rating" stat lands on a line in the chart.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_charts_public_score_beside_live_rating(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30203, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3086,7 +3708,7 @@ mod column_route_tests {
         assert!(body.contains("Live rating after each game"), "{body}");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rating_history_keeps_the_500_game_cap(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30204, "Standard 11x11").await;
         let season_id: Uuid = sqlx::query_scalar(
@@ -3232,7 +3854,7 @@ mod cosmetics_route_tests {
     /// Ranked and placement rows each show their own snake's head and tail
     /// art (the mini avatar that replaced the plain colour chip), and the
     /// declared colour flows through `--snake`.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ranked_and_placement_rows_show_their_own_head_and_tail(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -3306,7 +3928,7 @@ mod cosmetics_route_tests {
     }
 
     /// The home page's "Top of the ladder" preview shows the same avatar.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn home_ladder_preview_shows_head_and_tail(pool: PgPool) {
         let leaderboard_id = leaderboard::get_active_leaderboards(&pool)
             .await
@@ -3351,7 +3973,7 @@ mod your_snakes_rail_tests {
 
     /// The signed-in "Your Snakes" rail links each snake with an
     /// active-season entry to that entry's page (rating trajectory).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn your_snakes_rail_links_to_entry_page(pool: PgPool) {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'",

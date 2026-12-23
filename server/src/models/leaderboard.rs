@@ -204,10 +204,13 @@ pub async fn get_active_public_leaderboards(pool: &PgPool) -> cja::Result<Vec<Le
 /// the private ladders this snake is on. Test Snake is owner-only and the
 /// owner is a member of those, so nothing leaks — and a snake the health
 /// sweeper paused on a private ladder's shape can reproduce the failure.
-pub async fn get_active_leaderboards_for_battlesnake(
-    pool: &PgPool,
+pub async fn get_active_leaderboards_for_battlesnake<'e, E>(
+    executor: E,
     battlesnake_id: Uuid,
-) -> cja::Result<Vec<Leaderboard>> {
+) -> cja::Result<Vec<Leaderboard>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let rows = sqlx::query_as!(
         Leaderboard,
         r#"SELECT l.leaderboard_id, l.name, l.game_type, l.board_size, l.match_size,
@@ -222,7 +225,7 @@ pub async fn get_active_leaderboards_for_battlesnake(
          ORDER BY l.created_at ASC, l.name ASC"#,
         battlesnake_id
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .wrap_err("Failed to fetch leaderboards for battlesnake")?;
 
@@ -396,12 +399,15 @@ pub async fn ensure_active_season_entries(
     .await
     .wrap_err("Failed to create season leaderboard entries")?;
 
-    for entry in get_active_entries(pool, leaderboard_id).await? {
-        for algo in scoring.algorithms() {
-            algo.initialize_entry(pool, entry.leaderboard_entry_id)
-                .await
-                .wrap_err_with(|| format!("Failed to initialize {} for entry", algo.key()))?;
-        }
+    let ids: Vec<_> = get_active_entries(pool, leaderboard_id)
+        .await?
+        .into_iter()
+        .map(|e| e.leaderboard_entry_id)
+        .collect();
+    for algo in scoring.algorithms() {
+        algo.initialize_entries(pool, &ids)
+            .await
+            .wrap_err_with(|| format!("Failed to initialize {} for entries", algo.key()))?;
     }
     Ok(())
 }
@@ -505,6 +511,183 @@ pub async fn get_active_entries_with_owners(
         .collect())
 }
 
+// Keep SQLx's literal query checking. The public list can stop at LIMIT,
+// while the account query needs the same ordering inside a window.
+macro_rules! rating_query {
+    (@public $from:literal, $order:literal, $prefix:literal, $pairs:literal, $measure:literal,
+        $ty:ident, $projection:literal, $($args:tt)*) => {
+        sqlx::query_as!($ty, $prefix + $pairs + $measure + $projection + $from + $order + " LIMIT 100", $($args)*)
+    };
+    (@owned $from:literal, $order:literal, $prefix:literal, $pairs:literal, $measure:literal,
+        $ty:ident, $projection:literal, $($args:tt)*) => {
+        sqlx::query_as!($ty, $prefix + $pairs + $measure +
+            ", ranked AS (SELECT le.leaderboard_entry_id,
+             row_number() OVER (PARTITION BY le.leaderboard_id, le.season_id " +
+            $order + ") AS ordinal " + $from + ") " + $projection, $($args)*)
+    };
+    ($mode:ident, $pairs:literal, $($rest:tt)*) => {
+        rating_query!(@$mode
+            " FROM measurements le
+              JOIN leaderboard_seasons s ON s.season_id = le.season_id
+              JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id
+                  AND lr.battlesnake_id = le.battlesnake_id
+              JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+              JOIN users u ON u.user_id = b.user_id
+              WHERE ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
+                     OR lr.disabled_at IS NULL)
+                AND le.games_played >= $3 ",
+            " ORDER BY le.score DESC, le.leaderboard_entry_id",
+            "WITH selected(leaderboard_id, season_id) AS (", $pairs,
+            "), measurements AS (
+              SELECT le.leaderboard_entry_id, le.leaderboard_id, le.season_id,
+                     le.battlesnake_id, le.public_score AS score, le.games_played,
+                     le.public_score AS display_score, le.first_place_finishes,
+                     le.non_first_finishes, le.public_mu AS mu, le.public_sigma AS sigma
+              FROM selected p
+              JOIN leaderboard_entries le USING (leaderboard_id, season_id)
+            ) ",
+            $($rest)*)
+    };
+}
+
+#[derive(Default)]
+pub struct OwnedStandingRow {
+    pub battlesnake_id: Uuid,
+    pub leaderboard_id: Option<Uuid>,
+    pub season_id: Option<Uuid>,
+    pub name: Option<String>,
+    pub game_type: Option<String>,
+    pub board_size: Option<String>,
+    pub match_size: Option<i32>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub active: bool,
+    pub season_active: bool,
+    pub registration_disabled: bool,
+    pub is_public: Option<bool>,
+    pub score: Option<f64>,
+    pub games_played: Option<i32>,
+    pub rank: Option<i64>,
+}
+
+type Defaults = std::collections::HashMap<Uuid, (Option<Uuid>, bool)>;
+
+async fn owned_defaults(pool: &PgPool, user_id: Uuid) -> cja::Result<Defaults> {
+    let ids = sqlx::query_scalar!(
+        "SELECT DISTINCT lr.leaderboard_id FROM leaderboard_registrations lr
+         JOIN battlesnakes b USING (battlesnake_id)
+         WHERE b.user_id=$1 AND b.deleted_at IS NULL",
+        user_id
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Loading registered boards")?;
+    leaderboard_season::default_seasons(pool, &ids).await
+}
+
+fn consistent_standings(before: &Defaults, after: &Defaults, rows: &[OwnedStandingRow]) -> bool {
+    if before != after {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let Some(id) = row.leaderboard_id else {
+            continue;
+        };
+        let Some(&(season, active)) = before.get(&id) else {
+            return false;
+        };
+        seen.insert(id);
+        let eligible = row.games_played.unwrap_or_default() >= MIN_GAMES_FOR_RANKING
+            && (!row.registration_disabled || !active);
+        if row.season_id != season || row.rank.is_some() != eligible {
+            return false;
+        }
+    }
+    seen.len() == before.len()
+}
+
+#[test]
+fn standings_reject_rollover_and_incomplete_reads() {
+    let id = Uuid::new_v4();
+    let season = Some(Uuid::new_v4());
+    let active = Defaults::from([(id, (season, true))]);
+    let ended = Defaults::from([(id, (season, false))]);
+    let next = Defaults::from([(id, (Some(Uuid::new_v4()), true))]);
+    let disabled = |games| OwnedStandingRow {
+        leaderboard_id: Some(id),
+        season_id: season,
+        registration_disabled: true,
+        games_played: Some(games),
+        ..Default::default()
+    };
+    let mut rows = [disabled(MIN_GAMES_FOR_RANKING), disabled(1)];
+    assert!(consistent_standings(&active, &active, &rows));
+    assert!(!consistent_standings(&active, &ended, &rows));
+    assert!(!consistent_standings(&active, &next, &rows));
+    assert!(!consistent_standings(&next, &next, &rows));
+    assert!(!consistent_standings(&active, &Defaults::new(), &rows));
+    assert!(!consistent_standings(&active, &active, &[]));
+    assert!(!consistent_standings(&ended, &ended, &rows));
+    rows[0].rank = Some(2);
+    assert!(consistent_standings(&ended, &ended, &rows));
+    assert!(!consistent_standings(&active, &active, &rows));
+    assert!(!consistent_standings(&active, &ended, &rows));
+    rows[1].leaderboard_id = Some(Uuid::new_v4());
+    assert!(!consistent_standings(&ended, &ended, &rows));
+}
+
+pub async fn get_owned_standings(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> cja::Result<Vec<OwnedStandingRow>> {
+    // A rollover can change eligibility even if the selected season ID stays put.
+    for _ in 0..2 {
+        let before = owned_defaults(pool, user_id).await?;
+        let (boards, seasons): (Vec<_>, Vec<_>) = before
+            .iter()
+            .map(|(&id, &(season, _))| (id, season))
+            .unzip();
+        let mut rows = rating_query!(
+            owned,
+            "SELECT * FROM unnest($1::uuid[], $2::uuid[])",
+            OwnedStandingRow,
+            r#"SELECT b.battlesnake_id AS "battlesnake_id!",
+                lr.leaderboard_id AS "leaderboard_id?", p.season_id AS "season_id?",
+                l.name AS "name?", l.game_type AS "game_type?", l.board_size AS "board_size?",
+                l.match_size AS "match_size?", l.created_at AS "created_at?",
+                l.disabled_at IS NULL AS "active!", false AS "season_active!",
+                lr.disabled_at IS NOT NULL AS "registration_disabled!",
+                l.visibility = 'public' AS "is_public?", le.score AS "score?",
+                le.games_played AS "games_played?", ranked.ordinal AS "rank?"
+            FROM battlesnakes b
+            LEFT JOIN leaderboard_registrations lr ON lr.battlesnake_id=b.battlesnake_id
+            LEFT JOIN leaderboards l ON l.leaderboard_id=lr.leaderboard_id
+            LEFT JOIN selected p ON p.leaderboard_id=lr.leaderboard_id
+            LEFT JOIN measurements le ON le.leaderboard_id=lr.leaderboard_id
+                AND le.battlesnake_id=b.battlesnake_id AND le.season_id=p.season_id
+            LEFT JOIN ranked ON ranked.leaderboard_entry_id=le.leaderboard_entry_id
+            WHERE b.user_id=$4 AND b.deleted_at IS NULL
+            ORDER BY b.battlesnake_id, l.leaderboard_id"#,
+            &boards[..],
+            &seasons[..] as _,
+            MIN_GAMES_FOR_RANKING,
+            user_id
+        )
+        .fetch_all(pool)
+        .await
+        .wrap_err("Loading owned standings")?;
+        let after = owned_defaults(pool, user_id).await?;
+        if consistent_standings(&before, &after, &rows) {
+            for row in &mut rows {
+                row.season_active = row.leaderboard_id.is_some_and(|id| before[&id].1);
+                row.active &= row.season_active;
+            }
+            return Ok(rows);
+        }
+    }
+    color_eyre::eyre::bail!("Inconsistent standings after retry");
+}
+
 /// Get ranked entries (only snakes with enough games) with snake/owner info
 pub async fn get_ranked_entries(
     pool: &PgPool,
@@ -514,19 +697,19 @@ pub async fn get_ranked_entries(
 ) -> cja::Result<Vec<RankedEntry>> {
     let entries = match sort {
         LeaderboardSort::Rating => {
-            sqlx::query_as!(
+            rating_query!(public, "SELECT $1::uuid, $2::uuid",
                 RankedEntry,
                 r#"SELECT
-                    le.leaderboard_entry_id,
-                    le.battlesnake_id,
+                    le.leaderboard_entry_id AS "leaderboard_entry_id!",
+                    le.battlesnake_id AS "battlesnake_id!",
                     b.user_id,
-                    le.display_score,
-                    le.public_score,
-                    le.games_played,
-                    le.first_place_finishes,
-                    le.non_first_finishes,
-                    le.mu,
-                    le.sigma,
+                    le.display_score AS "display_score!",
+                    le.score AS "public_score!",
+                    le.games_played AS "games_played!",
+                    le.first_place_finishes AS "first_place_finishes!",
+                    le.non_first_finishes AS "non_first_finishes!",
+                    le.mu AS "mu!",
+                    le.sigma AS "sigma!",
                     (b.deleted_at IS NOT NULL) AS "deleted!",
                     CASE WHEN b.deleted_at IS NULL THEN b.name END AS "snake_name?",
                     CASE WHEN b.deleted_at IS NULL THEN b.color END AS "snake_color?",
@@ -534,18 +717,7 @@ pub async fn get_ranked_entries(
                     CASE WHEN b.deleted_at IS NULL THEN b.tail END AS "snake_tail?",
                     CASE WHEN b.deleted_at IS NULL THEN u.username END AS "owner_login?",
                     CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS "owner_name?",
-                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?"
-                 FROM leaderboard_entries le
-                 JOIN battlesnakes b ON le.battlesnake_id = b.battlesnake_id
-                 JOIN users u ON b.user_id = u.user_id
-                 JOIN leaderboard_seasons s ON s.season_id = le.season_id
-                 JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id AND lr.battlesnake_id = le.battlesnake_id
-                 WHERE le.leaderboard_id = $1 AND s.season_id = $2
-                   AND ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
-                        OR lr.disabled_at IS NULL)
-                   AND le.games_played >= $3
-                 ORDER BY le.public_score DESC
-                 LIMIT 100"#,
+                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS "owner_country?""#,
                 leaderboard_id,
                 season_id,
                 MIN_GAMES_FOR_RANKING
@@ -935,6 +1107,7 @@ pub async fn find_leaderboard_game_by_game_id(
 // --- Leaderboard game result queries ---
 
 pub struct CreateGameResult {
+    pub public_tau: f64,
     pub leaderboard_game_id: Uuid,
     pub leaderboard_entry_id: Uuid,
     pub placement: i32,
@@ -945,6 +1118,10 @@ pub struct CreateGameResult {
     pub display_score_change: f64,
     pub public_score_after: f64,
     pub public_sequence: i64,
+    pub public_mu_before: f64,
+    pub public_sigma_before: f64,
+    pub public_mu_after: f64,
+    pub public_sigma_after: f64,
 }
 
 /// Record a game result for a snake. Accepts any sqlx executor (pool or transaction).
@@ -960,9 +1137,10 @@ where
         LeaderboardGameResult,
         r#"INSERT INTO leaderboard_game_results (
             leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence, public_tau,
+            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING
          RETURNING
             leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,
@@ -975,7 +1153,11 @@ where
         data.mu_after,
         data.sigma_before,
         data.sigma_after,
-        data.display_score_change, data.public_score_after, data.public_sequence
+        data.display_score_change, data.public_score_after, data.public_sequence,data.public_tau,
+        data.public_mu_before,
+        data.public_sigma_before,
+        data.public_mu_after,
+        data.public_sigma_after
     )
     .fetch_optional(executor)
     .await
@@ -1137,6 +1319,9 @@ pub struct LeaderboardGameHistoryEntry {
     pub placement: i32,
     /// First place shared with another snake: nobody won.
     pub is_draw: bool,
+    /// A finished game with exactly two actual participants — a duel, where
+    /// second place is a loss rather than silver.
+    pub is_duel: bool,
     pub display_score_change: f64,
     pub mu_before: f64,
     pub mu_after: f64,
@@ -1146,7 +1331,10 @@ pub struct LeaderboardGameHistoryEntry {
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Get paginated game history for a leaderboard entry
+/// Get paginated game history for a leaderboard entry. Duels — finished
+/// games with exactly two `game_battlesnakes` participants — are flagged
+/// `is_duel` so history and recent form can render Win/Loss instead of
+/// medals.
 pub async fn get_game_history_for_entry(
     pool: &PgPool,
     leaderboard_entry_id: Uuid,
@@ -1157,27 +1345,37 @@ pub async fn get_game_history_for_entry(
     let entries = sqlx::query_as!(
         LeaderboardGameHistoryEntry,
         r#"SELECT
-            lgr.leaderboard_game_id,
-            lg.game_id,
-            lgr.placement,
-            lgr.placement = 1 AND EXISTS (
+            p.leaderboard_game_id,
+            p.game_id,
+            p.placement,
+            p.placement = 1 AND EXISTS (
                 SELECT 1 FROM leaderboard_game_results tied
-                WHERE tied.leaderboard_game_id = lgr.leaderboard_game_id
+                WHERE tied.leaderboard_game_id = p.leaderboard_game_id
                   AND tied.placement = 1
-                  AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id
+                  AND tied.leaderboard_entry_id <> $1
             ) AS "is_draw!",
-            lgr.display_score_change,
-            lgr.mu_before,
-            lgr.mu_after,
-            lgr.sigma_before,
-            lgr.sigma_after,
-            lgr.food_eaten,
-            lg.created_at as game_created_at
-         FROM leaderboard_game_results lgr
-         JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
-         WHERE lgr.leaderboard_entry_id = $1
-         ORDER BY lg.created_at DESC
-         LIMIT $2 OFFSET $3"#,
+            (COALESCE((SELECT g.status = 'finished' FROM games g WHERE g.game_id = p.game_id), false)
+             AND (SELECT COUNT(*) FROM game_battlesnakes gb
+                  WHERE gb.game_id = p.game_id) = 2) AS "is_duel!",
+            p.display_score_change,
+            p.mu_before,
+            p.mu_after,
+            p.sigma_before,
+            p.sigma_after,
+            p.food_eaten,
+            p.game_created_at
+         FROM (
+             SELECT lgr.leaderboard_game_id, lg.game_id, lgr.placement,
+                    lgr.display_score_change, lgr.mu_before, lgr.mu_after,
+                    lgr.sigma_before, lgr.sigma_after, lgr.food_eaten,
+                    lg.created_at AS game_created_at
+             FROM leaderboard_game_results lgr
+             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id
+             WHERE lgr.leaderboard_entry_id = $1
+             ORDER BY lg.created_at DESC
+             LIMIT $2 OFFSET $3
+         ) p
+         ORDER BY p.game_created_at DESC"#,
         leaderboard_entry_id,
         per_page,
         offset
@@ -1667,6 +1865,47 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 mod tests {
     use super::*;
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
+        use crate::scoring::{batch_tests, default_registry};
+        let (lb, ids) = batch_tests::fixture(&pool).await?;
+        let scoring = default_registry();
+        ensure_active_season_entries(&pool, &scoring, lb).await?;
+        batch_tests::assert_scores(&pool, &ids).await?;
+
+        // The next round must preserve scores earned since initialization.
+        let entry_id = ids[0];
+        for sql in [
+            "UPDATE weng_lin_ratings SET mu = 32, sigma = 6, display_score = 14
+             WHERE leaderboard_entry_id = $1",
+            "UPDATE win_rate_stats SET wins = 3, losses = 1, games_played = 4, score = 75
+             WHERE leaderboard_entry_id = $1",
+            "UPDATE food_eaten_stats SET food_score = 17 WHERE leaderboard_entry_id = $1",
+        ] {
+            let result = sqlx::query(sql).bind(entry_id).execute(&pool).await?;
+            assert_eq!(result.rows_affected(), 1);
+        }
+
+        // Compare complete rows so replacing a score row also fails the test.
+        let snapshot = || {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT jsonb_build_object('rating', w, 'win_rate', r, 'food', f)
+                 FROM weng_lin_ratings w
+                 JOIN win_rate_stats r USING (leaderboard_entry_id)
+                 JOIN food_eaten_stats f USING (leaderboard_entry_id)
+                 WHERE leaderboard_entry_id = $1",
+            )
+            .bind(entry_id)
+            .fetch_one(&pool)
+        };
+        let before = snapshot().await?;
+
+        ensure_active_season_entries(&pool, &scoring, lb).await?;
+        batch_tests::assert_scores(&pool, &ids).await?;
+        assert_eq!(snapshot().await?, before);
+        Ok(())
+    }
+
     /// The league's auto-created Preseason (its only season in these tests).
     async fn preseason_id(pool: &PgPool, leaderboard_id: Uuid) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar::<_, Uuid>(
@@ -1700,7 +1939,7 @@ mod tests {
     /// "In progress" means running. Terminal states (finished, failed) must
     /// never show as live, and a waiting ladder game may be held for minutes
     /// before its snakes are free (DEV-1613), so it isn't live yet either.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn games_in_progress_counts_only_live_states(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('status-test') RETURNING leaderboard_id",
@@ -1720,7 +1959,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn activity_feed_uses_snake_id_to_break_placement_ties(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('feed-order') RETURNING leaderboard_id"
@@ -1770,8 +2009,13 @@ mod tests {
             create_game_result(
                 &pool,
                 CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
+                    public_mu_before: 25.0,
+                    public_sigma_before: 8.333,
+                    public_mu_after: 3.001,
+                    public_sigma_after: 1.0,
                     leaderboard_game_id,
                     leaderboard_entry_id: entry_id,
                     placement: 1,
@@ -1812,7 +2056,7 @@ mod tests {
     /// Every leaderboard query that carries the owner's login also carries
     /// their public name: `display_name` when set, the GitHub login when it
     /// is NULL or empty.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_queries_return_owner_public_name(pool: PgPool) -> cja::Result<()> {
         use std::collections::BTreeSet;
 
@@ -1889,8 +2133,13 @@ mod tests {
                 create_game_result(
                     &pool,
                     CreateGameResult {
+                        public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                         public_score_after: 0.001,
                         public_sequence: 1,
+                        public_mu_before: 25.0,
+                        public_sigma_before: 8.333,
+                        public_mu_after: 3.001,
+                        public_sigma_after: 1.0,
                         leaderboard_game_id,
                         leaderboard_entry_id: entry_id,
                         placement: 1,
@@ -2007,8 +2256,13 @@ mod tests {
             create_game_result(
                 pool,
                 CreateGameResult {
+                    public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
+                    public_mu_before: 25.0,
+                    public_sigma_before: 8.333,
+                    public_mu_after: 3.001,
+                    public_sigma_after: 1.0,
                     leaderboard_game_id,
                     leaderboard_entry_id,
                     placement: i as i32 + 1,
@@ -2027,7 +2281,7 @@ mod tests {
     /// Every display query sees only the season it's given. An ended
     /// season's standings are frozen (entrants who later left still show);
     /// a live season's hide them.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn display_queries_are_scoped_to_one_season(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('scoped') RETURNING leaderboard_id",
@@ -2225,7 +2479,7 @@ mod tests {
     /// (`deleted == true`). Live seasons are unchanged — except the
     /// activity feed, which has no registration predicate and tombstones in
     /// every season by design.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ended_season_standings_tombstone_deleted_snakes(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('tombstone') RETURNING leaderboard_id",
@@ -2459,7 +2713,7 @@ mod tests {
         ))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn joining_a_deleted_snake_is_refused(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id = sqlx::query_scalar!(
             "INSERT INTO leaderboards (name) VALUES ('join-deleted') RETURNING leaderboard_id"
@@ -2513,7 +2767,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_still_resumes_manually_paused_and_health_entries(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2594,7 +2848,7 @@ mod tests {
     /// upsert never touches `battlesnakes`, so a join spawned before delete's
     /// entry write has nothing to block on, finishes first, and the test
     /// would pass on the old SQL.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_cannot_resurrect_an_entry_while_delete_holds_the_snake_row(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2688,7 +2942,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn join_waiting_behind_retirement_cannot_restore_entry(pool: PgPool) -> cja::Result<()> {
         use crate::models::battlesnake::{self, RetireBattlesnakeOutcome};
         let leaderboard_id: Uuid = sqlx::query_scalar(
@@ -2756,7 +3010,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn manual_resume_winning_snake_lock_is_recorded_by_retirement(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2838,7 +3092,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn ranks_by_generated_public_rating(pool: PgPool) -> cja::Result<()> {
         let leaderboard_id: Uuid = sqlx::query_scalar(
             "INSERT INTO leaderboards (name) VALUES ('public-score-board') RETURNING leaderboard_id",

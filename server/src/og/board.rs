@@ -25,7 +25,7 @@ pub fn shape(kind: AssetKind, slug: &str) -> Option<&'static CatalogShape> {
 }
 
 /// Strict catalog lookup, including image overrides, without social-card fallback.
-pub(super) fn catalog_shape(kind: AssetKind, slug: &str) -> Option<&'static CatalogShape> {
+pub(crate) fn catalog_shape(kind: AssetKind, slug: &str) -> Option<&'static CatalogShape> {
     // The art a slug draws is the file its image URL names: usually the slug,
     // but a few entries reuse another's art.
     let url = match kind {

@@ -615,7 +615,286 @@ mod scoped_token_tests {
         .battlesnake_id
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    use crate::models::leaderboard::{MIN_GAMES_FOR_RANKING as MIN, get_or_create_entry};
+    use serde_json::{Value, json};
+
+    async fn board(db: &PgPool) -> Uuid {
+        sqlx::query_scalar("INSERT INTO leaderboards(name) VALUES ($1) RETURNING leaderboard_id")
+            .bind(Uuid::new_v4().to_string())
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    async fn enroll(db: &PgPool, board: Uuid, snake: Uuid, games: i32, score: f64) {
+        let entry = get_or_create_entry(db, board, snake)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE leaderboard_entries SET games_played=$2, public_sigma=0, public_mu=$3, display_score=200-$3::float8 WHERE leaderboard_entry_id=$1")
+        .bind(entry.leaderboard_entry_id).bind(games).bind(score).execute(db).await.unwrap();
+    }
+
+    async fn get_json(app: &axum::Router, path: &str, token: Option<&str>) -> Value {
+        let (status, body) = send_api(app, "GET", path, token, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    async fn standings(app: &axum::Router, token: &str) -> Value {
+        let groups = get_json(app, "/api/snakes/standings", Some(token)).await;
+        for group in groups.as_array().unwrap() {
+            for item in group["standings"].as_array().unwrap() {
+                assert!(item.get("score").is_some());
+                assert!(item.get("smoothed_score").is_none() && item.get("public_score").is_none());
+                assert!(item["leaderboard"].get("invite_code").is_none());
+            }
+        }
+        groups
+    }
+
+    fn standing(groups: &Value, snake: Uuid, board: Uuid) -> &Value {
+        let group = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["battlesnake_id"] == json!(snake))
+            .unwrap();
+        group["standings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["leaderboard"]["id"] == json!(board))
+            .unwrap()
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn standings_full_population_and_cutoff(db: PgPool) {
+        use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
+        let mut state = AppState::test_from_pool(db.clone());
+        let mut scoring = ScoringRegistry::new();
+        scoring.register(Box::new(WengLinScoring));
+        state.scoring = std::sync::Arc::new(scoring);
+        let app = api_app(&state);
+        let owner = create_user(&db, 30203, false).await;
+        let other = create_user(&db, 30204, false).await;
+        let target = make_snake(&db, owner, "target").await;
+        let empty = make_snake(&db, owner, "empty").await;
+        let token = create_api_token(
+            &db,
+            owner,
+            "owner",
+            &[Permission::SnakesRead],
+            SnakeAccess::Selected,
+            &[empty],
+        )
+        .await
+        .unwrap();
+        let ladder = board(&db).await;
+        let placements = board(&db).await;
+        enroll(&db, ladder, target, MIN, 3.5).await;
+        enroll(&db, placements, target, 1, 7.5).await;
+        let mut peers = Vec::new();
+        for i in 0..150 {
+            let id = make_snake(&db, other, &format!("peer-{i}")).await;
+            enroll(&db, ladder, id, MIN, 180.0 - f64::from(i)).await;
+            if i < 101 {
+                enroll(&db, placements, id, MIN - 1, 8.0).await;
+            }
+            peers.push(id);
+        }
+        sqlx::query(
+            "UPDATE leaderboard_registrations SET disabled_at=now() WHERE battlesnake_id=$1",
+        )
+        .bind(peers[149])
+        .execute(&db)
+        .await
+        .unwrap();
+        let groups = standings(&app, &token.secret).await;
+        assert_eq!(groups.as_array().unwrap().len(), 2);
+        assert!(
+            groups
+                .as_array()
+                .unwrap()
+                .contains(&json!({"battlesnake_id":empty,"standings":[]}))
+        );
+        let ranked = standing(&groups, target, ladder);
+        assert_eq!(ranked["status"], "ranked");
+        assert_eq!(ranked["rank"], 150);
+        assert_eq!(ranked["games_played"], MIN);
+        assert_eq!(ranked["score"], 3.5);
+        assert!(ranked.get("min_games").is_none());
+        let placement = standing(&groups, target, placements);
+        assert_eq!(placement["status"], "placement");
+        assert_eq!(placement["score"], 7.5);
+        assert_eq!(placement["games_played"], 1);
+        assert_eq!(placement["min_games"], MIN);
+        assert!(placement.get("rank").is_none());
+        let capped = get_json(
+            &app,
+            &format!("/api/leaderboards/{placements}/rankings"),
+            None,
+        )
+        .await;
+        let list = capped["placement"].as_array().unwrap();
+        assert_eq!(list.len(), 100);
+        assert!(list.iter().all(|s| s["battlesnake_id"] != json!(target)));
+
+        let token = create_api_token(
+            &db,
+            other,
+            "other",
+            &[Permission::SnakesRead],
+            SnakeAccess::All,
+            &[],
+        )
+        .await
+        .unwrap();
+        let path = format!("/api/leaderboards/{ladder}/rankings");
+        let public = get_json(&app, &path, None).await;
+        let list = public["ranked"].as_array().unwrap();
+        assert_eq!(list.len(), 100);
+        let groups = standings(&app, &token.secret).await;
+        let peer = list
+            .iter()
+            .find(|s| s["battlesnake_id"] == json!(peers[50]))
+            .unwrap();
+        assert_eq!(peer["rank"], 51);
+        assert_eq!(standing(&groups, peers[50], ladder)["rank"], peer["rank"]);
+
+        enroll(&db, ladder, peers[100], MIN, 81.0).await;
+        let tied = standings(&app, &token.secret).await;
+        // Equal public scores break ties by ascending entry UUID everywhere.
+        let by_entry: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT battlesnake_id FROM leaderboard_entries
+             WHERE leaderboard_id=$1 AND battlesnake_id=ANY($2) ORDER BY leaderboard_entry_id",
+        )
+        .bind(ladder)
+        .bind(vec![peers[99], peers[100]])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(standing(&tied, by_entry[0], ladder)["rank"], 100);
+        assert_eq!(standing(&tied, by_entry[1], ladder)["rank"], 101);
+        let public = get_json(&app, &path, None).await;
+        let list = public["ranked"].as_array().unwrap();
+        assert_eq!(list.len(), 100);
+        let ties: Vec<_> = list
+            .iter()
+            .filter(|s| s["public_score"] == 81.0)
+            .collect();
+        assert_eq!(ties.len(), 1);
+        assert_eq!(ties[0]["rank"], 100);
+        assert_eq!(ties[0]["battlesnake_id"], json!(by_entry[0]));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn standings_pauses_and_missing_measurements(db: PgPool) {
+        let app = api_app(&AppState::test_from_pool(db.clone()));
+        let owner = create_user(&db, 30205, false).await;
+        let token = create_api_token(
+            &db,
+            owner,
+            "owner",
+            &[Permission::SnakesRead],
+            SnakeAccess::All,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(standings(&app, &token.secret).await, json!([]));
+        let retired = make_snake(&db, owner, "retired").await;
+        let low = make_snake(&db, owner, "low").await;
+        let deleted = make_snake(&db, owner, "deleted").await;
+        let ladder = board(&db).await;
+        enroll(&db, ladder, retired, MIN, 19.5).await;
+        enroll(&db, ladder, low, MIN - 1, 15.5).await;
+        enroll(&db, ladder, deleted, MIN, 23.0).await;
+        sqlx::query(
+            "UPDATE leaderboard_registrations SET disabled_at=now() WHERE leaderboard_id=$1",
+        )
+        .bind(ladder)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE battlesnakes SET retired_at=now() WHERE battlesnake_id=$1")
+            .bind(retired)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE battlesnakes SET deleted_at=now() WHERE battlesnake_id=$1")
+            .bind(deleted)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let live = standings(&app, &token.secret).await;
+        for id in [retired, low] {
+            let item = standing(&live, id, ladder);
+            assert_eq!(item["leaderboard"]["active"], true);
+            assert_eq!(item["status"], "paused");
+            assert!(item.get("rank").is_none());
+            assert!(item.get("min_games").is_none());
+        }
+
+        sqlx::query("UPDATE leaderboards SET disabled_at=now() WHERE leaderboard_id=$1")
+            .bind(ladder)
+            .execute(&db)
+            .await
+            .unwrap();
+        let before = standings(&app, &token.secret).await;
+        assert_eq!(before.as_array().unwrap().len(), 2);
+        let boards = get_json(&app, "/api/leaderboards", None).await;
+        let listed = boards
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == json!(ladder))
+            .unwrap();
+        assert_eq!(listed["active"], false);
+        for id in [retired, low] {
+            let item = standing(&before, id, ladder);
+            assert_eq!(item["status"], "paused");
+            assert!(item.get("rank").is_none() && item.get("min_games").is_none());
+            assert_eq!(item["leaderboard"]["active"], listed["active"]);
+            assert_eq!(item["leaderboard"]["is_public"], true);
+        }
+        let prior = standing(&before, retired, ladder);
+        assert_eq!(prior["score"], 19.5);
+        assert_eq!(prior["games_played"], MIN);
+        assert!(prior["season_id"].is_string());
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()-interval '2 days',ends_at=now()-interval '1 day' WHERE leaderboard_id=$1").bind(ladder).execute(&db).await.unwrap();
+        sqlx::query("UPDATE leaderboards SET disabled_at=NULL WHERE leaderboard_id=$1")
+            .bind(ladder)
+            .execute(&db)
+            .await
+            .unwrap();
+        let future = board(&db).await;
+        let missing = board(&db).await;
+        for id in [future, missing] {
+            sqlx::query("INSERT INTO leaderboard_registrations(leaderboard_id,battlesnake_id) VALUES($1,$2)").bind(id).bind(low).execute(&db).await.unwrap();
+        }
+        sqlx::query("UPDATE leaderboard_seasons SET starts_at=now()+interval '1 day' WHERE leaderboard_id=$1").bind(future).execute(&db).await.unwrap();
+        sqlx::query("UPDATE leaderboards SET visibility='private', invite_code='secret' WHERE leaderboard_id=$1").bind(missing).execute(&db).await.unwrap();
+        let after = standings(&app, &token.secret).await;
+        let frozen = standing(&after, retired, ladder);
+        assert_eq!(frozen["season_id"], prior["season_id"]);
+        assert_eq!(frozen["rank"], 2);
+        assert_eq!(frozen["score"], 19.5);
+        assert_eq!(frozen["leaderboard"]["active"], false);
+        assert_eq!(standing(&after, low, ladder)["status"], "placement");
+        for id in [future, missing] {
+            let item = standing(&after, low, id);
+            assert_eq!(item["status"], "placement");
+            assert_eq!(item["games_played"], 0);
+            assert!(item["score"].is_null());
+            assert_eq!(item["season_id"].is_string(), id == missing);
+            assert_eq!(item["leaderboard"]["is_public"], id == future);
+            assert_eq!(item["leaderboard"]["active"], id == missing);
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn compete_permission_gates_join_and_leave(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -702,7 +981,7 @@ mod scoped_token_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_snake_join_returns_conflict_and_unretired_join_succeeds(db: PgPool) {
         use crate::models::battlesnake;
         let state = AppState::test_from_pool(db.clone());
@@ -758,7 +1037,7 @@ mod scoped_token_tests {
     /// The rankings API ranks by the public score: order, rank
     /// fields, and the per-algorithm `scores` map follow `public_score`,
     /// while `display_score` keeps carrying the raw live value.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rankings_rank_by_public_score(db: PgPool) {
         use crate::models::leaderboard;
         use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
@@ -914,7 +1193,7 @@ mod entry_ratings_tests {
         .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_returns_trajectory_in_application_order(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -978,7 +1257,7 @@ mod entry_ratings_tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_selects_past_season_via_query_param(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1066,7 +1345,7 @@ mod entry_ratings_tests {
         assert_eq!(body, "Entry not found");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_404s_for_unknown_leaderboard_season_and_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1179,7 +1458,7 @@ mod entry_ratings_tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_empty_points_for_zero_game_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1216,7 +1495,7 @@ mod entry_ratings_tests {
         assert_eq!(json["battlesnake_id"].as_str().unwrap(), snake.to_string());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_ratings_410s_for_deleted_snakes_entry(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);

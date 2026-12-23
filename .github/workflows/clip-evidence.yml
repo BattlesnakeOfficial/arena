@@ -4,6 +4,10 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
+      - server/src/clips.rs
+      - server/src/clips/**
+      - scripts/fetch-gif-bench.py
+      - scripts/gif-bench-games.json
       - server/src/video.rs
       - server/src/game_clips.rs
       - server/src/og/**
@@ -57,11 +61,15 @@ jobs:
           free -m
           df -h / "$(dirname "$swapfile")"
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
 
       - name: Render and verify samples
         shell: bash
@@ -108,11 +116,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install sqlx-cli
-        run: command -v sqlx || cargo install sqlx-cli --no-default-features --features postgres
+      - name: Install pinned cja-cli
+        run: |
+          grep -F 'rev = "acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd"' server/Cargo.toml | grep '^cja = '
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev acc382c234cbb5e9f8125e065b8fb9f23c6ad6cd cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F 'acc382c2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
 
       - name: Run migrations
-        run: sqlx migrate run
+        run: cja migrate run --manifest-path server/Cargo.toml --source migrations
 
       - name: Measure cold GIF exports
         shell: bash
@@ -167,6 +179,36 @@ jobs:
               print(f"Peak RSS {max(peaks)} KiB, seed RSS {seeds} KiB, max paired difference {extra} KiB. Four workers ~{4*extra} KiB incremental. Separate process peaks are approximate.")
               print(f"5893 × {t:.6f} = {daily:.2f} worker-seconds/day, /3600 = {daily/3600:.3f} worker-hours, /86400 = {daily/86400:.4f} workers of 4.")
           print("1004² × 4 × 500 = 2,016,032,000 cumulative RGBA bytes before quantization. Four long games can occupy all slots after disconnect. Profile large boards before choosing a pixel-turn budget.")
+          PY
+      - name: Compare release GIF encoders
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/exporter-measurements"
+          export GIF_BENCH_DIR="$RUNNER_TEMP/gif-bench"
+          export GIF_BENCH_OUT="$out/gif-export-bench"
+          mkdir -p "$GIF_BENCH_OUT"
+          python3 scripts/fetch-gif-bench.py "$GIF_BENCH_DIR" scripts/gif-bench-games.json | tee "$GIF_BENCH_OUT/checksums"
+          bin=$(realpath "$(cat "$out/bin")")
+          test "$(grep -c '::gif_export_bench: test$' "$out/list")" -eq 1
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          rustc -Vv > "$GIF_BENCH_OUT/build"
+          echo "release cpu=$cpu" >> "$GIF_BENCH_OUT/build"
+          /usr/bin/time -v -o "$GIF_BENCH_OUT/process-time" taskset -c "$cpu" "$bin" gif_export_bench --ignored --nocapture --test-threads=1 | tee "$GIF_BENCH_OUT/stdout"
+          grep -F 'test result: ok. 1 passed' "$GIF_BENCH_OUT/stdout"
+          python3 - <<'PY'
+          import csv, json, os, pathlib
+          root = pathlib.Path(os.environ["GIF_BENCH_OUT"])
+          summary = (root / "summary.txt").read_text()
+          with (root / "turns.csv").open() as source:
+              rows = list(csv.DictReader(source))
+          expected = {g["id"]: range(g["frames"]) for g in json.load(open("scripts/gif-bench-games.json"))}
+          expected.update({"04e473b4": range(23), "addedb91": range(78), "addedb91-clip": range(52, 78)})
+          for game, turns in expected.items():
+              assert game in summary, game
+              assert [int(row["turn"]) for row in rows if row["game"] == game] == list(turns), game
+              assert (root / f"{game}-worst.png").stat().st_size > 0
+          print(summary)
           PY
       - uses: actions/upload-artifact@v4
         if: always()

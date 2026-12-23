@@ -181,7 +181,7 @@ pub async fn delete_resume_state<'e>(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn load_returns_none_without_a_state_row(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id: Uuid = sqlx::query_scalar(
             "INSERT INTO games (board_size, game_type, status)
@@ -193,7 +193,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn load_round_trips_values_and_delete_cascades(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id: Uuid = sqlx::query_scalar(
             "INSERT INTO games (board_size, game_type, status)
@@ -324,7 +324,7 @@ mod tests {
         Ok((game_id, game_battlesnake_ids))
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleting_a_roster_row_drops_only_its_resume_snake_row(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -345,7 +345,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleting_a_game_removes_all_resume_state(pool: sqlx::PgPool) -> cja::Result<()> {
         let (game_id, _ids) = game_with_two_resume_snakes(&pool).await?;
 

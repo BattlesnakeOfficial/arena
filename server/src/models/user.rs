@@ -713,7 +713,7 @@ mod tests {
             .collect())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn directory_is_empty_on_a_fresh_database(pool: PgPool) -> cja::Result<()> {
         assert_eq!(count_players(&pool, false, "").await?, 0);
         assert_eq!(count_players(&pool, true, "").await?, 0);
@@ -731,7 +731,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_filter_keys_off_enabled_leaderboard_entries(pool: PgPool) -> cja::Result<()> {
         // No snakes at all.
         create_named_user(&pool, 7001, "no-snakes", None).await?;
@@ -762,7 +762,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_filter_never_duplicates_a_player(pool: PgPool) -> cja::Result<()> {
         let user_id = create_named_user(&pool, 7101, "many-entries", None).await?;
 
@@ -784,7 +784,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_filter_ignores_visibility_and_parent_leaderboard_state(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -813,7 +813,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn public_name_falls_back_to_login(pool: PgPool) -> cja::Result<()> {
         create_named_user(&pool, 7301, "zeta-null", None).await?;
         create_named_user(&pool, 7302, "zeta-empty", Some("")).await?;
@@ -838,7 +838,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pagination_partitions_the_directory_deterministically(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -873,7 +873,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn usernames_are_unique_case_insensitively(pool: PgPool) -> cja::Result<()> {
         sqlx::query!(
             "INSERT INTO users (username)
@@ -906,7 +906,7 @@ mod tests {
     /// Replays the expand migration against pre-expand rows, loading the SQL
     /// from the migration files themselves so the test cannot drift from what
     /// runs in production.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expand_migration_backfills_identities_and_dedupes_usernames(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1044,7 +1044,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn first_login_creates_user_and_identity_and_relogin_never_renames(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1096,7 +1096,7 @@ mod tests {
     /// first so the legacy columns and fill trigger exist; in that relax
     /// state the ALTERs are no-ops and the NOT EXISTS guard makes the INSERT
     /// idempotent.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn relax_migration_catches_up_identities_for_rollout_window_users(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1188,7 +1188,7 @@ mod tests {
 
     /// Decision 5: a GitHub rename refreshes only the identity row;
     /// `users.username` never moves.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn github_rename_refreshes_identity_only(pool: PgPool) -> cja::Result<()> {
         let user_id: Uuid = sqlx::query_scalar(
             "INSERT INTO users (username)
@@ -1222,7 +1222,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn login_whose_username_is_taken_is_refused(pool: PgPool) -> cja::Result<()> {
         create_named_user(&pool, 8401, "Taken", None).await?;
 
@@ -1249,7 +1249,7 @@ mod tests {
     /// the same `UsernameUnavailable` way as a collision (DEV-2852
     /// round-1 follow-up): nothing is inserted. A pre-existing identity
     /// is unaffected — the identity lookup wins first.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn login_whose_username_is_reserved_is_refused(pool: PgPool) -> cja::Result<()> {
         // Mixed case: the reserved check is case-insensitive.
         let outcome = login_with_github(&pool, github_user(8411, "Admin"), None).await?;
@@ -1292,7 +1292,7 @@ mod tests {
     /// (identity still linked to `github_user.id`); a colliding `Some`
     /// resolves to `UsernameUnavailable { login }` naming the TRIED
     /// username.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chosen_username_creates_and_collides(pool: PgPool) -> cja::Result<()> {
         let GithubLoginOutcome::Created { user, identity } =
             login_with_github(&pool, github_user(8601, "gh-login"), Some("chosen-name")).await?
@@ -1327,7 +1327,7 @@ mod tests {
 
     /// Truth table over (notification_email NULL?) × (github identity?)
     /// plus the missing-user case → false.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn needs_email_verification_truth_table(pool: PgPool) -> cja::Result<()> {
         // Native user, no email: needs verification.
         let native: Uuid = sqlx::query_scalar!(
@@ -1377,7 +1377,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn concurrent_first_logins_create_exactly_one_user(pool: PgPool) -> cja::Result<()> {
         let (a, b) = tokio::join!(
             login_with_github(&pool, github_user(8501, "racer"), None),
@@ -1404,7 +1404,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn update_profile_fields_writes_and_clears(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9001).await?;
 
@@ -1437,7 +1437,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn theme_preferences_default_and_update(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9002).await?;
 
@@ -1461,7 +1461,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn country_check_rejects_non_codes(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 9003).await?;
 
@@ -1499,7 +1499,7 @@ mod tests {
     /// free-text values, loading every statement from the migration files
     /// themselves — nothing is hand-copied, so the test cannot drift from
     /// the SQL that actually runs in production.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn country_migration_normalization_maps_codes_names_aliases_and_junk(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1600,7 +1600,7 @@ mod tests {
 
     /// DEV-2206: the leaked-credential columns (DEV-2165) are gone from the
     /// schema after migrations run, and `users` remains writable.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn users_has_no_github_columns(pool: PgPool) -> cja::Result<()> {
         // INSERT via RETURNING proves the table still accepts the
         // post-DEV-2185 / post-DEV-2850 column set.

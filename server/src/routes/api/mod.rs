@@ -1,4 +1,5 @@
 pub mod challenges;
+pub mod customization_art;
 pub mod discord_links;
 pub mod game_clips;
 pub mod games;

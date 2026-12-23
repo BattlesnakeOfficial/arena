@@ -933,7 +933,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_claim_request_has_uniform_response_and_only_match_queues_delivery(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -981,7 +981,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn password_and_email_link_claim_routes_queue_original_play_address(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1039,7 +1039,7 @@ mod tests {
     /// a failure inside the claim rolls the consume back — the link
     /// survives a transient error instead of being burned by it (a fresh
     /// link costs one of 5 hourly claim attempts).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn email_claim_failure_rolls_back_token_so_link_survives(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1160,7 +1160,7 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_shows_claim_prompt_until_dismissed(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = app(&state);
@@ -1187,7 +1187,7 @@ mod tests {
         assert!(!page.contains(PROMPT_TITLE));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn profile_hides_claim_prompt_once_claimed(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = app(&state);
@@ -1208,7 +1208,7 @@ mod tests {
         assert!(!page.contains(PROMPT_TITLE));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn dismissing_claim_prompt_requires_sign_in(db: sqlx::PgPool) {
         let state = AppState::test_from_pool(db);
         let response = send(&app(&state), Method::POST, "/claim/dismiss-prompt", None).await;
@@ -1275,7 +1275,7 @@ mod tests {
         Ok(id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn confirm_with_no_matches_goes_home(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -1295,7 +1295,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn confirm_with_one_match_offers_claim(pool: PgPool) -> cja::Result<()> {
         let capture = crate::test_capture::Capture::shared();
         let state = AppState::test_from_pool(pool.clone());
@@ -1355,7 +1355,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn two_matches_one_with_snakes_offers_only_that_one(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -1407,7 +1407,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn two_matches_both_with_snakes_render_a_picker(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -1474,7 +1474,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn verified_claim_post_rejects_non_matching_accounts(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let app = app(&state);
@@ -1544,7 +1544,7 @@ mod tests {
 
     /// Password and email-link claims are login-method-agnostic: both work
     /// for passkey-only (native) users.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn password_and_email_link_claims_work_for_passkey_only_users(
         pool: PgPool,
     ) -> cja::Result<()> {

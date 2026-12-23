@@ -164,3 +164,45 @@ test.describe('Passkey login button ceremony', () => {
     expect(optionsRequests).toBe(1);
   });
 });
+
+test('a resident signup credential opens the same account after cookies are cleared', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'CDP virtual authenticator');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+    },
+  });
+  try {
+    const events: string[] = [];
+    page.on('response', response => {
+      if (response.url().endsWith('/assets/passkeys.mjs')) {
+        events.push(response.status() + ' ' + response.headers()['content-type']);
+      }
+    });
+    page.on('request', request => {
+      if (request.url().endsWith('/signup/passkey/start')) events.push('start');
+    });
+    const username = 'resident-' + Date.now();
+    await page.goto('/signup');
+    await page.fill('#signup-username', username);
+    await page.fill('#signup-email', username + '@example.com');
+    await page.click('#passkey-signup-btn');
+    await page.waitForURL('/');
+    expect(events).toEqual(['200 text/javascript', 'start']);
+    await page.goto('/settings/security');
+    const key = page.locator('.passkey-row input[name=name]');
+    const id = await key.getAttribute('id');
+    expect(id).toMatch(/^passkey-name-[a-f0-9-]{36}$/);
+    await page.context().clearCookies();
+    await page.goto('/login');
+    await page.click('#passkey-login-btn');
+    await page.waitForURL('/');
+    await page.goto('/settings/security');
+    await expect(key).toHaveAttribute('id', id!);
+  } finally {
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+  }
+});

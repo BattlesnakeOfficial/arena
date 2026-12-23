@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT le.leaderboard_entry_id,le.games_played\n FROM leaderboard_entries le JOIN leaderboard_seasons s USING(season_id)\n JOIN leaderboard_registrations r ON r.leaderboard_id=le.leaderboard_id AND r.battlesnake_id=le.battlesnake_id\n JOIN battlesnakes b ON b.battlesnake_id=le.battlesnake_id\n WHERE le.battlesnake_id=$1 AND s.starts_at<=$2 AND (s.ends_at IS NULL OR $2<s.ends_at)\n AND r.disabled_at IS NULL AND b.deleted_at IS NULL AND b.retired_at IS NULL\n ORDER BY le.leaderboard_entry_id FOR UPDATE OF le",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "games_played",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "65577b8220f07f53989ceb675fe4fed0c6b153607f0904a1aacd36997ade5027"
+}

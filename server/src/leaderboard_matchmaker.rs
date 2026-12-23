@@ -5,13 +5,406 @@ use uuid::Uuid;
 use crate::{
     jobs::GameRunnerJob,
     models::{
-        game::{self, CreateGame, GameBoardSize, GameType},
+        game::{self, GameBoardSize, GameType},
         leaderboard::{self, Leaderboard, MIN_MATCH_SIZE, MatchmakingEntry},
         leaderboard_season,
     },
     state::AppState,
 };
 
+use crate::cron::{LADDER_ROUND_SCHEDULER_TICK_SECS, MATCHMAKER_INTERVAL_SECS};
+use chrono::{DateTime, TimeDelta, Utc};
+use color_eyre::eyre::ensure;
+use std::time::Duration;
+
+const LEGACY_PAUSE_TTL_SECS: u64 = 1200;
+const LEGACY_PAUSE_RENEW_BELOW_SECS: u64 = 900;
+const LADDER_ROUND_ACTIVATION_SETTLE_SECS: u64 = 120;
+/// cja 7fecf45 registry.rs `claim_due` sets `statement_timeout` to 5s for a legacy
+/// claim: a claim can snapshot just before a renewal commits and still evaluate
+/// the old expiry up to 5s later, so renewal confirms only with more than this left.
+const LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS: u64 = 5;
+const _: () = assert!(
+    LEGACY_PAUSE_RENEW_BELOW_SECS
+        >= MATCHMAKER_INTERVAL_SECS + 2 * LADDER_ROUND_SCHEDULER_TICK_SECS
+);
+const _: () = assert!(LEGACY_PAUSE_TTL_SECS > LEGACY_PAUSE_RENEW_BELOW_SECS);
+
+type Time = DateTime<Utc>;
+type Member = (Uuid, Option<Time>);
+#[derive(sqlx::FromRow, Clone)]
+struct Rotation {
+    generation: i64,
+    cursor_id: Option<Uuid>,
+    visited_at: Option<Time>,
+    activated: bool,
+    drained_at: Option<Time>,
+    pause_until: Option<Time>,
+    renewal_from: Option<Time>,
+    matching: bool,
+    operator: bool,
+    legacy: bool,
+    now: Time,
+}
+
+impl Rotation {
+    fn due(&self, active: &[Member]) -> Option<Uuid> {
+        let barrier = self.drained_at?;
+        let now = self.now;
+        if self.operator
+            || self.legacy
+            || !self.matching
+            || self.renewal_from.is_some()
+            || self.pause_until? < now + TimeDelta::seconds(MATCHMAKER_INTERVAL_SECS as i64)
+            || now < barrier
+        {
+            return None;
+        }
+        let first = active.first()?;
+        let &(id, last) = active
+            .iter()
+            .find(|(id, _)| Some(*id) > self.cursor_id)
+            .unwrap_or(first);
+        let interval = MATCHMAKER_INTERVAL_SECS as i64 * 1000;
+        let n = active.len() as i64;
+        let step = (interval / n - 8000.min(interval / (4 * n))).max(1);
+        if self
+            .visited_at
+            .is_some_and(|t| now - t < TimeDelta::milliseconds(step))
+            || last.is_some_and(|t| now - t < TimeDelta::milliseconds(interval))
+        {
+            return None;
+        }
+        Some(id)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Wait,
+    RenewPause,
+    ConfirmRenewal,
+    Fence,
+    Drain,
+    Release,
+    Released,
+    Relapse,
+}
+fn cutover_action(s: &Rotation, uptime: Duration) -> Action {
+    use Action::*;
+    if s.operator {
+        return Wait;
+    }
+    if !s.activated
+        && s.pause_until.is_none()
+        && uptime.as_secs() < LADDER_ROUND_ACTIVATION_SETTLE_SECS
+    {
+        return Wait;
+    }
+    if !s.matching || s.pause_until.is_none_or(|p| p <= s.now) {
+        return if s.activated { Relapse } else { RenewPause };
+    }
+    if let Some(previous_expiry) = s.renewal_from {
+        return if previous_expiry - s.now
+            > TimeDelta::seconds(LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS as i64)
+        {
+            ConfirmRenewal
+        } else {
+            Relapse
+        };
+    }
+    if s.pause_until
+        .is_some_and(|p| p - s.now < TimeDelta::seconds(LEGACY_PAUSE_RENEW_BELOW_SECS as i64))
+    {
+        return RenewPause;
+    }
+    if !s.activated {
+        return Fence;
+    }
+    if s.legacy {
+        return Drain;
+    }
+    if s.drained_at.is_none() {
+        Release
+    } else {
+        Released
+    }
+}
+
+// Never decode operator-provided timestamps (including infinity).
+async fn rotation(db: &mut sqlx::PgConnection) -> cja::Result<Rotation> {
+    Ok(sqlx::query_as("WITH stamp AS (SELECT clock_timestamp() AS now)
+ SELECT generation,cursor_id,visited_at,activated_at IS NOT NULL AS activated,drained_at,pause_until,renewal_from,
+ COALESCE(p.paused_until=r.pause_until,false) AS matching,
+ COALESCE(p.paused_until>stamp.now AND p.paused_until>COALESCE(r.pause_until,'-infinity'),false) AS operator,
+ EXISTS(SELECT FROM jobs WHERE name='LeaderboardMatchmakerJob') AS legacy,stamp.now
+ FROM leaderboard_rotation r CROSS JOIN stamp LEFT JOIN cron_pauses p ON p.name='LeaderboardMatchmakerJob' WHERE singleton").fetch_one(db).await?)
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub enum CutoverPhase {
+    Waiting,
+    Busy,
+    Released,
+}
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum Point {
+    Paused,
+    Fenced,
+    Claimed,
+    Linked,
+    RolledBack,
+}
+async fn noop(_: Point) -> cja::Result<()> {
+    Ok(())
+}
+
+pub async fn advance_cutover(app: &AppState, uptime: Duration) -> cja::Result<CutoverPhase> {
+    advance_with(app, uptime, &noop).await
+}
+
+async fn advance_with<F: std::future::Future<Output = cja::Result<()>>>(
+    app: &AppState,
+    uptime: Duration,
+    hook: &impl Fn(Point) -> F,
+) -> cja::Result<CutoverPhase> {
+    use Action::*;
+    // Each write commits separately. In particular the fence must see a
+    // committed pause before it waits for legacy ACCESS SHARE holders.
+    loop {
+        let mut tx = app.db.begin().await?;
+        match cutover_action(&rotation(&mut tx).await?, uptime) {
+            Wait => return Ok(CutoverPhase::Waiting),
+            Drain => {
+                tracing::debug!("Draining legacy matchmaker jobs");
+                return Ok(CutoverPhase::Waiting);
+            }
+            Released => return Ok(CutoverPhase::Released),
+            _ => {}
+        }
+        if let Err(e) = sqlx::query(
+            "SELECT singleton FROM leaderboard_rotation WHERE singleton FOR UPDATE NOWAIT",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        {
+            if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") {
+                tx.rollback().await?;
+                tracing::debug!("Leaderboard rotation busy");
+                return Ok(CutoverPhase::Busy);
+            }
+            return Err(e.into());
+        }
+        let state = rotation(&mut tx).await?;
+        let action = cutover_action(&state, uptime);
+        match action {
+            RenewPause if state.activated => {
+                // A legacy claim can read the old expiry while this UPDATE
+                // waits or commits. Keep admission closed until a later
+                // transaction observes the renewal before that expiry.
+                let until: Option<Time> = sqlx::query_scalar(
+                    "UPDATE cron_pauses SET paused_until=clock_timestamp()+make_interval(secs=>$1)
+                     WHERE name='LeaderboardMatchmakerJob' AND paused_until=$2
+                     RETURNING paused_until",
+                )
+                .bind(LEGACY_PAUSE_TTL_SECS as f64)
+                .bind(state.pause_until)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some(until) = until else {
+                    // Changed or removed by an operator. Re-evaluate next tick.
+                    return Ok(CutoverPhase::Waiting);
+                };
+                sqlx::query(
+                    "UPDATE leaderboard_rotation SET renewal_from=pause_until, pause_until=$1",
+                )
+                .bind(until)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                tracing::info!(%until, "Legacy matchmaker pause renewed pending confirmation");
+                hook(Point::Paused).await?;
+            }
+            ConfirmRenewal => {
+                sqlx::query("UPDATE leaderboard_rotation SET renewal_from=NULL")
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            RenewPause | Relapse => {
+                let until:Option<Time>=sqlx::query_scalar("INSERT INTO cron_pauses(name,paused_until)
+ VALUES ('LeaderboardMatchmakerJob',clock_timestamp()+make_interval(secs=>$1))
+ ON CONFLICT(name) DO UPDATE SET paused_until=EXCLUDED.paused_until
+ WHERE cron_pauses.paused_until<=GREATEST(clock_timestamp(),COALESCE($2::timestamptz,'-infinity')) RETURNING paused_until")
+ .bind(LEGACY_PAUSE_TTL_SECS as f64).bind(state.pause_until).fetch_optional(&mut *tx).await?;
+                let Some(until) = until else {
+                    return Ok(CutoverPhase::Waiting);
+                };
+                sqlx::query(
+                    "UPDATE leaderboard_rotation SET pause_until=$1, renewal_from=NULL,
+                             activated_at=NULL, drained_at=NULL",
+                )
+                .bind(until)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                tracing::info!(%until,?action,"Legacy matchmaker pause written");
+                hook(Point::Paused).await?;
+            }
+            Fence => {
+                sqlx::query("SET LOCAL lock_timeout='3s'")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("LOCK TABLE cron_pauses IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("UPDATE leaderboard_rotation SET activated_at=clock_timestamp(),drained_at=NULL").execute(&mut *tx).await?;
+                tx.commit().await?;
+                tracing::info!("Legacy matchmaker fenced");
+                hook(Point::Fenced).await?;
+            }
+            Release => {
+                tracing::info!("Legacy matchmaker drained");
+                // One index probe per season via leaderboard_games_season_created_idx.
+                let seeds=sqlx::query("UPDATE leaderboards l SET matchmaker_last_round_at=GREATEST(l.matchmaker_last_round_at,s.last)
+ FROM (SELECT ls.leaderboard_id,MAX(g.created_at) AS last FROM leaderboard_seasons ls
+ CROSS JOIN LATERAL (SELECT created_at FROM leaderboard_games WHERE season_id=ls.season_id ORDER BY created_at DESC LIMIT 1) g
+ WHERE g.created_at>=clock_timestamp()-make_interval(secs=>$1) GROUP BY ls.leaderboard_id) s
+ WHERE l.leaderboard_id=s.leaderboard_id").bind(MATCHMAKER_INTERVAL_SECS as f64).execute(&mut *tx).await?.rows_affected();
+                sqlx::query("UPDATE leaderboard_rotation SET drained_at=clock_timestamp()")
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                tracing::info!(seeds, "Leaderboard rotation released");
+            }
+            _ => return Ok(CutoverPhase::Waiting),
+        }
+    }
+}
+
+async fn members(db: &mut sqlx::PgConnection) -> cja::Result<Vec<Member>> {
+    Ok(sqlx::query_as("SELECT leaderboard_id,matchmaker_last_round_at FROM leaderboards WHERE disabled_at IS NULL ORDER BY leaderboard_id").fetch_all(db).await?)
+}
+pub async fn schedule_due_rounds(app: &AppState, uptime: Duration) -> cja::Result<()> {
+    if advance_cutover(app, uptime).await? != CutoverPhase::Released {
+        return Ok(());
+    }
+    let mut db = app.db.acquire().await?;
+    let active = members(&mut db).await?;
+    let state = rotation(&mut db).await?;
+    drop(db);
+    let generation = state.generation;
+    if let Some(id) = state.due(&active)
+        && !crate::jobs::round_job_exists(&app.db, generation).await?
+    {
+        cja::jobs::Job::enqueue(
+            crate::jobs::LeaderboardRoundJob { generation },
+            app.clone(),
+            format!("Leaderboard rotation {generation}"),
+            None,
+        )
+        .await?;
+        tracing::info!(generation,leaderboard_id=%id,"Enqueued leaderboard round");
+    }
+    Ok(())
+}
+
+async fn lock_rotation(app: &AppState) -> cja::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='5s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT singleton FROM leaderboard_rotation WHERE singleton FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn visit(
+    db: &mut sqlx::PgConnection,
+    generation: i64,
+    id: Uuid,
+    start: Option<Time>,
+) -> cja::Result<()> {
+    let updated=sqlx::query("UPDATE leaderboard_rotation SET generation=generation+1,cursor_id=$1,visited_at=COALESCE($2,clock_timestamp()) WHERE generation=$3").bind(id).bind(start).bind(generation).execute(db).await?;
+    ensure!(updated.rows_affected() == 1, "Lost leaderboard generation");
+    Ok(())
+}
+async fn record_failed_visit(app: &AppState, generation: i64, id: Uuid) -> cja::Result<()> {
+    let mut tx = lock_rotation(app).await?;
+    if rotation(&mut tx).await?.generation == generation {
+        visit(&mut tx, generation, id, None).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+pub async fn run_scheduled_round(app: &AppState, generation: i64) -> cja::Result<()> {
+    run_with(app, generation, &noop).await
+}
+
+async fn run_with<F: std::future::Future<Output = cja::Result<()>>>(
+    app: &AppState,
+    generation: i64,
+    hook: &impl Fn(Point) -> F,
+) -> cja::Result<()> {
+    let mut tx = lock_rotation(app).await?;
+    let active = members(&mut tx).await?;
+    let state = rotation(&mut tx).await?;
+    if state.generation != generation {
+        return Ok(());
+    }
+    let Some(id) = state.due(&active) else {
+        return Ok(());
+    };
+    let Some(lb) = leaderboard::get_leaderboard_by_id(&app.db, id).await? else {
+        return Ok(());
+    };
+    if sqlx::query("SELECT leaderboard_id FROM leaderboards WHERE leaderboard_id=$1 AND disabled_at IS NULL FOR SHARE").bind(id).fetch_optional(&mut *tx).await?.is_none(){return Ok(())}
+    let active = members(&mut tx).await?;
+    let admission = rotation(&mut tx).await?;
+    if admission.due(&active) != Some(id) {
+        return Ok(());
+    }
+    let start = admission.now;
+    visit(&mut tx, generation, id, Some(start)).await?;
+    let result = async {
+        hook(Point::Claimed).await?;
+        round_core(app, &lb, &mut tx, |games| async { Ok(games) }, hook).await
+    }
+    .await;
+    match result {
+        Err(error) => {
+            tracing::error!(leaderboard_id=%id,generation,?error,"Leaderboard round failed");
+            tx.rollback().await?;
+            hook(Point::RolledBack).await?;
+            record_failed_visit(app, generation, id).await?;
+        }
+        Ok(Outcome::Skipped(reason)) => {
+            tx.commit().await?;
+            tracing::info!(leaderboard_id=%id,generation,reason,"Leaderboard round skipped");
+        }
+        Ok(Outcome::Completed(completed)) => {
+            let update = sqlx::query(
+                "UPDATE leaderboards SET matchmaker_last_round_at=$1 WHERE leaderboard_id=$2",
+            )
+            .bind(start)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            ensure!(update.rows_affected() == 1, "Lost leaderboard");
+            let lock_phase = completed.lock_started.elapsed();
+            tx.commit().await?;
+            let games = completed.games;
+            tracing::info!(leaderboard_id=%id,generation,lock_phase_ms=lock_phase.as_millis() as u64,round_started_at=%start.to_rfc3339_opts(chrono::SecondsFormat::Micros,true),active_count=active.len(),game_count=games.len(),"Leaderboard round committed");
+            for game_id in games {
+                tracing::info!(leaderboard_id=%id,%game_id,"Created leaderboard match game");
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
 /// Run the matchmaker for all active leaderboards
 pub async fn run_matchmaker(app_state: &AppState) -> cja::Result<()> {
     let pool = &app_state.db;
@@ -34,19 +427,47 @@ pub async fn run_matchmaker(app_state: &AppState) -> cja::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 async fn run_matchmaker_for_leaderboard(app_state: &AppState, lb: &Leaderboard) -> cja::Result<()> {
     run_leaderboard_round(app_state, lb, |round| async { Ok(round) }).await
 }
 
-/// One matchmaker round. `after_selection` runs between round selection and
-/// the per-group snake locks; production passes the round through unchanged,
-/// and the race test uses it to retire a snake mid-round.
+struct CompletedRound {
+    games: Vec<Uuid>,
+    lock_started: std::time::Instant,
+}
+
+enum Outcome {
+    Skipped(&'static str),
+    Completed(CompletedRound),
+}
+
+#[cfg(test)]
 async fn run_leaderboard_round<F, Fut>(
     app_state: &AppState,
     lb: &Leaderboard,
     after_selection: F,
 ) -> cja::Result<()>
 where
+    F: FnOnce(Vec<Vec<MatchmakingEntry>>) -> Fut,
+    Fut: std::future::Future<Output = cja::Result<Vec<Vec<MatchmakingEntry>>>>,
+{
+    let mut tx = app_state.db.begin().await?;
+    round_core(app_state, lb, &mut tx, after_selection, &noop).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn round_core<F, Fut, H, HF>(
+    app_state: &AppState,
+    lb: &Leaderboard,
+    tx: &mut sqlx::PgConnection,
+    after_selection: F,
+    hook: &H,
+) -> cja::Result<Outcome>
+where
+    H: Fn(Point) -> HF,
+    HF: std::future::Future<Output = cja::Result<()>>,
     F: FnOnce(Vec<Vec<MatchmakingEntry>>) -> Fut,
     Fut: std::future::Future<Output = cja::Result<Vec<Vec<MatchmakingEntry>>>>,
 {
@@ -59,7 +480,7 @@ where
     {
         tracing::debug!(leaderboard_id = %leaderboard_id, leaderboard_name = %lb.name,
             "Skipping matchmaker round: no active season");
-        return Ok(());
+        return Ok(Outcome::Skipped("season gap"));
     }
     let backlog = sqlx::query!(
         r#"SELECT COUNT(*) AS "backlog_count!", MIN(oldest_job_at) AS oldest_job_at
@@ -86,7 +507,7 @@ where
             backlog_count = backlog.backlog_count,
             oldest_unclaimed_job_age_secs = backlog.oldest_job_at.map(|at| (chrono::Utc::now() - at).num_seconds().max(0)).unwrap_or(0),
             "Skipping matchmaker round: old unclaimed runner jobs remain");
-        return Ok(());
+        return Ok(Outcome::Skipped("runner backlog"));
     }
 
     leaderboard::ensure_active_season_entries(pool, &app_state.scoring, leaderboard_id)
@@ -110,7 +531,7 @@ where
                 MIN_MATCH_SIZE
             );
         }
-        return Ok(());
+        return Ok(Outcome::Skipped("insufficient players"));
     }
     let match_size = entries.len().min(lb.match_size as usize);
     let game_type = GameType::from_str(&lb.game_type)
@@ -158,20 +579,22 @@ where
         }
     }
 
-    for selected in round {
-        if let Some(game_id) =
-            create_selected_game(pool, leaderboard_id, &selected, &board_size, &game_type).await?
-        {
-            tracing::info!(leaderboard_id = %leaderboard_id, game_id = %game_id,
-                "Created leaderboard match game");
-        }
+    if round.is_empty() {
+        return Ok(Outcome::Skipped("insufficient owners"));
     }
-
-    Ok(())
+    let lock_started = std::time::Instant::now();
+    let games = link_round(tx, leaderboard_id, &round, &board_size, &game_type).await?;
+    if games.is_empty() {
+        return Ok(Outcome::Skipped("all selected groups became stale"));
+    }
+    hook(Point::Linked).await?;
+    Ok(Outcome::Completed(CompletedRound {
+        games,
+        lock_started,
+    }))
 }
 
-/// Create one already-selected group. A retirement after selection skips only
-/// this group, leaving other groups in the round free to create games.
+#[cfg(test)]
 async fn create_selected_game(
     pool: &sqlx::PgPool,
     leaderboard_id: Uuid,
@@ -179,18 +602,37 @@ async fn create_selected_game(
     board_size: &GameBoardSize,
     game_type: &GameType,
 ) -> cja::Result<Option<Uuid>> {
-    // Use a transaction to atomically create the game and link it to the
-    // leaderboard. This prevents "zombie" games without a leaderboard record.
-    // enqueued_at stays NULL until the dispatcher enqueues the runner, so
-    // queue_wait measures enqueue-to-claim rather than the deliberate hold.
-    let mut tx = pool
-        .begin()
-        .await
-        .wrap_err("Failed to start matchmaker transaction")?;
+    let mut tx = pool.begin().await?;
+    let games = link_round(
+        &mut tx,
+        leaderboard_id,
+        &[selected.to_vec()],
+        board_size,
+        game_type,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(games.into_iter().next())
+}
 
-    let mut snake_ids: Vec<Uuid> = selected.iter().map(|p| p.entry.battlesnake_id).collect();
-    snake_ids.sort_unstable();
-    snake_ids.dedup();
+async fn link_round(
+    tx: &mut sqlx::PgConnection,
+    leaderboard_id: Uuid,
+    round: &[Vec<MatchmakingEntry>],
+    board_size: &GameBoardSize,
+    game_type: &GameType,
+) -> cja::Result<Vec<Uuid>> {
+    use std::collections::HashSet;
+    // Lock each row once in global order, even when fillers play several games.
+    let (mut snake_ids, mut entry_ids): (Vec<_>, Vec<_>) = round
+        .iter()
+        .flatten()
+        .map(|p| (p.entry.battlesnake_id, p.entry.leaderboard_entry_id))
+        .unzip();
+    for ids in [&mut snake_ids, &mut entry_ids] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     let locked = sqlx::query_scalar!(
             "SELECT battlesnake_id FROM battlesnakes WHERE battlesnake_id = ANY($1) AND deleted_at IS NULL AND retired_at IS NULL ORDER BY battlesnake_id FOR SHARE",
             &snake_ids
@@ -198,17 +640,13 @@ async fn create_selected_game(
         .fetch_all(&mut *tx)
         .await
         .wrap_err("Failed to lock matchmaker snakes")?;
-    if locked.len() != snake_ids.len() {
-        return Ok(None);
-    }
+    let live: HashSet<_> = locked.into_iter().collect();
 
-    // The season must still be active, and stays so until commit (FOR SHARE
-    // blocks an admin ending it). Each re-check below is its own statement so
-    // that, after any lock wait, it reads a fresh READ COMMITTED snapshot:
-    // a row lock only re-evaluates the locked row, never joined tables.
+    // Separate statements give each check a fresh snapshot after lock waits.
+    // Recheck natural season expiry again during the final insert.
     let Some(season) = leaderboard_season::lock_active_season(&mut *tx, leaderboard_id).await?
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let registrations = sqlx::query!(
         "SELECT battlesnake_id, disabled_at FROM leaderboard_registrations WHERE leaderboard_id = $1 AND battlesnake_id = ANY($2) ORDER BY battlesnake_id FOR UPDATE",
@@ -218,62 +656,101 @@ async fn create_selected_game(
     .fetch_all(&mut *tx)
     .await
     .wrap_err("Failed to lock matchmaker registrations")?;
-    if registrations.len() != snake_ids.len()
-        || registrations.iter().any(|r| r.disabled_at.is_some())
-    {
-        return Ok(None);
-    }
-    let entry_ids: Vec<Uuid> = selected
-        .iter()
-        .map(|p| p.entry.leaderboard_entry_id)
+    let active: HashSet<_> = registrations
+        .into_iter()
+        .filter(|r| r.disabled_at.is_none())
+        .map(|r| r.battlesnake_id)
         .collect();
     let entry_seasons = sqlx::query!(
-        "SELECT leaderboard_entry_id, season_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) FOR SHARE",
+        "SELECT leaderboard_entry_id, battlesnake_id, leaderboard_id, season_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) ORDER BY leaderboard_entry_id FOR SHARE",
         &entry_ids
     )
     .fetch_all(&mut *tx)
     .await
     .wrap_err("Failed to lock matchmaker entries")?;
-    if entry_seasons.len() != selected.len()
-        || entry_seasons
-            .iter()
-            .any(|e| e.season_id != Some(season.season_id))
-    {
-        return Ok(None);
+    let eligible: HashSet<_> = entry_seasons
+        .into_iter()
+        .filter(|e| e.leaderboard_id == leaderboard_id && e.season_id == Some(season.season_id))
+        .map(|e| (e.leaderboard_entry_id, e.battlesnake_id))
+        .collect();
+    let mut games = Vec::with_capacity(round.len());
+    let mut roster_games = Vec::new();
+    let mut roster_entries = Vec::new();
+    for group in round {
+        let mut seen = HashSet::new();
+        if !group.iter().all(|p| {
+            let snake = p.entry.battlesnake_id;
+            let entry = p.entry.leaderboard_entry_id;
+            live.contains(&snake)
+                && active.contains(&snake)
+                && eligible.contains(&(entry, snake))
+                && seen.insert(entry)
+        }) {
+            continue;
+        }
+        let game_id = Uuid::new_v4();
+        games.push(game_id);
+        for p in group {
+            roster_games.push(game_id);
+            roster_entries.push(p.entry.leaderboard_entry_id);
+        }
     }
-
-    let game = game::create_game(
-        &mut *tx,
-        CreateGame {
-            board_size: board_size.clone(),
-            game_type: game_type.clone(),
-        },
+    if games.is_empty() {
+        return Ok(games);
+    }
+    ensure!(
+        roster_games.len() == roster_entries.len(),
+        "Mismatched roster arrays"
+    );
+    let inserted = sqlx::query!(
+        "INSERT INTO games (game_id, board_size, game_type, status)
+         SELECT id, $2, $3, $4 FROM unnest($1::uuid[]) AS g(id)",
+        &games,
+        board_size.as_str(),
+        game_type.as_str(),
+        game::GameStatus::Waiting.as_str()
     )
+    .execute(&mut *tx)
     .await
-    .wrap_err("Failed to create game")?;
+    .wrap_err("Failed to create games")?;
+    ensure!(
+        inserted.rows_affected() == games.len() as u64,
+        "Incomplete round game insert"
+    );
 
-    // Add each selected entry by leaderboard_entry_id only — no redundant battlesnake_id copy.
-    // The effective battlesnake is resolved via JOIN in get_battlesnakes_by_game_id when needed.
-    for p in selected {
-        game::add_leaderboard_entry_to_game(&mut *tx, game.game_id, p.entry.leaderboard_entry_id)
-            .await
-            .wrap_err_with(|| {
-                format!(
-                    "Failed to add entry {} to game {}",
-                    p.entry.leaderboard_entry_id, game.game_id
-                )
-            })?;
-    }
+    let inserted = sqlx::query!(
+        "INSERT INTO game_battlesnakes (game_id, leaderboard_entry_id)
+         SELECT gid, eid FROM unnest($1::uuid[], $2::uuid[]) AS p(gid, eid)",
+        &roster_games,
+        &roster_entries
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to insert game rosters")?;
+    ensure!(
+        inserted.rows_affected() == roster_entries.len() as u64,
+        "Incomplete round roster insert"
+    );
 
-    leaderboard::create_leaderboard_game(&mut *tx, leaderboard_id, game.game_id)
-        .await
-        .wrap_err("Failed to create leaderboard game record")?;
-
-    tx.commit()
-        .await
-        .wrap_err("Failed to commit matchmaker transaction")?;
-
-    Ok(Some(game.game_id))
+    let inserted = sqlx::query!(
+        "INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id)
+         SELECT $1, g.id, s.season_id
+         FROM unnest($2::uuid[]) AS g(id)
+         JOIN leaderboard_seasons s ON s.season_id = $3 AND s.leaderboard_id = $1
+         WHERE s.starts_at <= clock_timestamp()
+           AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)",
+        leaderboard_id,
+        &games,
+        season.season_id
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to link leaderboard games")?;
+    ensure!(
+        inserted.rows_affected() == games.len() as u64,
+        "Incomplete round link insert"
+    );
+    Ok(games)
 }
 
 /// Discover and enqueue eligible waiting ladder games. The runner repeats the
@@ -698,8 +1175,1114 @@ mod tests {
     use crate::models::leaderboard::LeaderboardEntry;
     use proptest::prelude::*;
     use rand::SeedableRng;
+    use std::io::Write as _;
     use uuid::Uuid;
 
+    const SETTLED: Duration = Duration::from_secs(120);
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn scheduled_round_allows_waiting_entry_update(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 4).await?;
+        let barrier = LinkBarrier::default();
+        let mut observer = pool.acquire().await?;
+        let hook = |p| barrier.hook(p);
+        let update = async {
+            barrier.reached.notified().await;
+            tokio::join!(
+                sqlx::query("UPDATE leaderboard_entries SET mu=mu WHERE leaderboard_id=$1")
+                    .bind(id)
+                    .execute(&pool),
+                barrier.observe(
+                    &mut observer,
+                    "%UPDATE leaderboard_entries%",
+                    1,
+                    Duration::from_secs(1)
+                )
+            )
+        };
+        let (round, (write, waiters)) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(run_with(&app, 0, &hook), update)
+        })
+        .await?;
+        round?;
+        assert_eq!(waiters?, 1);
+        assert_eq!(write?.rows_affected(), 4);
+        assert!(stamp(&pool, id).await?.is_some());
+        assert_eq!(totals(&pool).await?, (1, 4, 1));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn suppressed_link_rolls_back_entire_round(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 8).await?;
+        sqlx::raw_sql("CREATE FUNCTION suppress_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+            CREATE TRIGGER suppress_link BEFORE INSERT ON leaderboard_games FOR EACH ROW EXECUTE FUNCTION suppress_link()").execute(&pool).await?;
+        let lb = leaderboard::get_leaderboard_by_id(&pool, id)
+            .await?
+            .unwrap();
+        let error = run_matchmaker_for_leaderboard(&app, &lb).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Incomplete round link insert"),
+            "{error:?}"
+        );
+        run_with(&app, 0, &noop).await?;
+        assert_eq!(snapshot(&app).await?.generation, 1);
+        assert!(stamp(&pool, id).await?.is_none());
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn soft_delete_skips_only_affected_group(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (lb, _) = seeded_mode(&pool, "Standard 11x11", 8).await?;
+        let app = AppState::test_from_pool(pool.clone());
+        let mut expected = Vec::<Uuid>::new();
+        run_leaderboard_round(&app, &lb, |groups| {
+            assert_eq!(groups.len(), 2);
+            expected.extend(groups[1].iter().map(|p| p.entry.leaderboard_entry_id));
+            let db = &pool;
+            async move {
+                let snake = groups[0][0].entry.battlesnake_id;
+                sqlx::query("UPDATE battlesnakes SET deleted_at=now() WHERE battlesnake_id=$1")
+                    .bind(snake)
+                    .execute(db)
+                    .await?;
+                Ok(groups)
+            }
+        })
+        .await?;
+        expected.sort_unstable();
+        let actual: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT leaderboard_entry_id FROM game_battlesnakes ORDER BY leaderboard_entry_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(actual, expected);
+        assert_eq!(totals(&pool).await?, (1, 4, 1));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct LinkBarrier {
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        entered: std::sync::atomic::AtomicBool,
+    }
+
+    impl LinkBarrier {
+        async fn hook(&self, point: Point) -> cja::Result<()> {
+            if point == Point::Linked
+                && !self.entered.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            Ok(())
+        }
+
+        async fn observe(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            pattern: &str,
+            expected: i64,
+            hold: Duration,
+        ) -> cja::Result<i64> {
+            let result = wait_for_lock_waiters(conn, pattern, expected).await;
+            if result.is_ok() {
+                tokio::time::sleep(hold).await;
+            }
+            self.release.notify_one();
+            result
+        }
+    }
+
+    async fn wait_for_lock_waiters(
+        conn: &mut sqlx::PgConnection,
+        pattern: &str,
+        expected: i64,
+    ) -> cja::Result<i64> {
+        let start = std::time::Instant::now();
+        loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(pattern)
+            .fetch_one(&mut *conn)
+            .await?;
+            if count == expected {
+                return Ok(count);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_millis(750),
+                "Expected {expected} lock waiters for {pattern}, observed {count}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// On main Linked fires after group one, leaving 55 groups of rechecks and
+    /// writes behind the barrier. Batched linking fires once after all writes.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn large_round_releases_shared_snakes_promptly(pool: sqlx::PgPool) -> cja::Result<()> {
+        const GREEN_BOUND: Duration = Duration::from_millis(880); // 0.4 × 55 × 40 ms
+        let (duels, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        let (standard, _) = seeded_mode(&pool, "Standard 11x11", 0).await?;
+        let app = AppState::test_from_pool(pool.clone());
+        let mut shared: Vec<_> =
+            leaderboard::get_active_entries_with_owners(&pool, duels.leaderboard_id)
+                .await?
+                .into_iter()
+                .take(4)
+                .map(|p| p.entry.battlesnake_id)
+                .collect();
+        // claim_game_start locks participants in ascending UUID order.
+        shared.sort_unstable();
+        for &id in &shared {
+            assert!(
+                leaderboard::get_or_create_entry(&pool, standard.leaderboard_id, id)
+                    .await?
+                    .is_some()
+            );
+        }
+        for (lb, n) in [(&duels, 112), (&standard, 4)] {
+            let season = leaderboard_season::get_active_season(&pool, lb.leaderboard_id)
+                .await?
+                .unwrap();
+            let entries =
+                leaderboard::get_active_entries_with_owners(&pool, lb.leaderboard_id).await?;
+            assert_eq!(entries.len(), n);
+            assert!(
+                entries
+                    .iter()
+                    .all(|p| p.entry.season_id == season.season_id)
+            );
+        }
+        run_matchmaker_for_leaderboard(&app, &standard).await?;
+        let game_id: Uuid = sqlx::query_scalar("SELECT game_id FROM games WHERE status='waiting'")
+            .fetch_one(&pool)
+            .await?;
+        dispatch_pending_ladder_games(&app).await?;
+        let seats: i64=sqlx::query_scalar("SELECT count(DISTINCT e.battlesnake_id) FROM game_battlesnakes g JOIN leaderboard_entries e USING(leaderboard_entry_id) WHERE g.game_id=$1 AND e.battlesnake_id=ANY($2)").bind(game_id).bind(&shared).fetch_one(&pool).await?;
+        assert_eq!(seats, 4);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM games WHERE status='running'")
+                .fetch_one(&pool)
+                .await?,
+            0
+        );
+        let mut observer = pool.acquire().await?;
+        drop((
+            pool.acquire().await?,
+            pool.acquire().await?,
+            pool.acquire().await?,
+        ));
+        sqlx::raw_sql("CREATE FUNCTION delay_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.04); RETURN NULL; END $$;
+        CREATE TRIGGER delay_games AFTER INSERT ON games FOR EACH STATEMENT EXECUTE FUNCTION delay_insert()").execute(&pool).await?;
+        let barrier = LinkBarrier::default();
+        let round = async {
+            let mut tx = pool.begin().await?;
+            round_core(&app, &duels, &mut tx, |r| async { Ok(r) }, &|p| {
+                barrier.hook(p)
+            })
+            .await?;
+            tx.commit().await?;
+            Ok::<_, color_eyre::Report>(())
+        };
+        let clients = async {
+            barrier.reached.notified().await;
+            let claim_waiting = tokio::sync::Notify::new();
+            let start = std::time::Instant::now();
+            tokio::join!(
+                async {
+                    let result = game::claim_game_start(&pool, game_id, 480).await;
+                    (result, start.elapsed())
+                },
+                async {
+                    // The claim holds the game FOR UPDATE. If the writer gets the
+                    // snake first its first_seen_game_id FK waits on that game,
+                    // creating a cycle that cannot occur on a real fresh start.
+                    claim_waiting.notified().await;
+                    let result = crate::models::battlesnake_version::record_battlesnake_version(
+                        &pool,
+                        shared[0],
+                        game_id,
+                        Some("round-lock-test"),
+                    )
+                    .await;
+                    (result, start.elapsed())
+                },
+                async {
+                    let pattern = "%FOR NO KEY UPDATE%";
+                    let first = wait_for_lock_waiters(&mut observer, pattern, 1).await;
+                    claim_waiting.notify_one();
+                    if let Err(error) = first {
+                        barrier.release.notify_one();
+                        return Err(error);
+                    }
+                    barrier
+                        .observe(&mut observer, pattern, 2, Duration::ZERO)
+                        .await
+                }
+            )
+        };
+        let (result, ((claim, ct), (version, vt), waiters)) =
+            tokio::time::timeout(Duration::from_secs(15), async {
+                tokio::join!(round, clients)
+            })
+            .await?;
+        result?;
+        let waiters = waiters?;
+        assert!(
+            waiters == 2
+                && matches!(claim, Ok(game::StartClaim::Started { .. }))
+                && version.is_ok()
+                && ct < GREEN_BOUND
+                && vt < GREEN_BOUND,
+            "waiters={waiters} claim={claim:?} after {ct:?}, version={version:?} after {vt:?}"
+        );
+        let seen:Uuid=sqlx::query_scalar("SELECT first_seen_game_id FROM battlesnake_versions WHERE battlesnake_id=$1 AND version='round-lock-test'").bind(shared[0]).fetch_one(&pool).await?;
+        assert_eq!(seen, game_id);
+        assert_eq!(totals(&pool).await?, (57, 116, 57));
+        writeln!(
+            std::io::stderr().lock(),
+            "cross-ladder waiters={waiters} claim=Started after {ct:?}, version=persisted after {vt:?}"
+        )?;
+        Ok(())
+    }
+
+    async fn sample_round(
+        pool: &sqlx::PgPool,
+        lb: &Leaderboard,
+        app: &AppState,
+        n: usize,
+    ) -> cja::Result<()> {
+        let start = std::time::Instant::now();
+        let mut tx = pool.begin().await?;
+        let selected = std::cell::Cell::new(start);
+        let result = round_core(
+            app,
+            lb,
+            &mut tx,
+            |groups| {
+                assert_eq!(groups.len(), n);
+                selected.set(std::time::Instant::now());
+                async { Ok(groups) }
+            },
+            &noop,
+        )
+        .await?;
+        let Outcome::Completed(completed) = result else {
+            panic!("sample round skipped")
+        };
+        assert_eq!(completed.games.len(), n);
+        let stamp = std::time::Instant::now();
+        sqlx::query(
+            "UPDATE leaderboards SET matchmaker_last_round_at=now() WHERE leaderboard_id=$1",
+        )
+        .bind(lb.leaderboard_id)
+        .execute(&mut *tx)
+        .await?;
+        let commit = std::time::Instant::now();
+        tx.commit().await?;
+        let end = std::time::Instant::now();
+        // Keep the samples visible in CI even when libtest captures passing tests.
+        writeln!(
+            std::io::stderr().lock(),
+            "games={n} full={:?} selection={:?} lock_phase={:?} stamp={:?} commit={:?}",
+            end - start,
+            selected.get() - start,
+            commit - completed.lock_started,
+            commit - stamp,
+            end - commit
+        )?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn benchmark_duels_60_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = scoring_state(&pool);
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 120).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 60).await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn benchmark_duels_56_round_samples(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = scoring_state(&pool);
+        let (lb, _) = seeded_mode(&pool, "Duels 11x11", 112).await?;
+        for _ in 0..3 {
+            sample_round(&pool, &lb, &app, 56).await?;
+        }
+        Ok(())
+    }
+
+    fn released() -> Rotation {
+        let now = Time::from_timestamp(1_700_000_000, 0).unwrap();
+        Rotation {
+            generation: 0,
+            cursor_id: None,
+            visited_at: None,
+            activated: true,
+            drained_at: Some(now),
+            pause_until: Some(now + TimeDelta::days(8)),
+            renewal_from: None,
+            matching: true,
+            operator: false,
+            legacy: false,
+            now,
+        }
+    }
+    #[test]
+    fn confirm_renewal_requires_margin_over_legacy_claim_statement_timeout() {
+        let margin = TimeDelta::seconds(LEGACY_CLAIM_STATEMENT_TIMEOUT_SECS as i64);
+        let mut r = released();
+        let old_expiry = r.now + TimeDelta::seconds(1000);
+        r.renewal_from = Some(old_expiry);
+        r.pause_until = Some(r.now + TimeDelta::seconds(LEGACY_PAUSE_TTL_SECS as i64));
+        for (left, want) in [
+            (margin + TimeDelta::milliseconds(1), Action::ConfirmRenewal),
+            (margin, Action::Relapse),
+            (TimeDelta::milliseconds(1), Action::Relapse),
+            (TimeDelta::zero(), Action::Relapse),
+            (-TimeDelta::seconds(1), Action::Relapse),
+        ] {
+            r.renewal_from = Some(r.now + left);
+            assert_eq!(cutover_action(&r, SETTLED), want, "old expiry {left} ahead");
+        }
+    }
+    fn four() -> Vec<Member> {
+        (1..=4).map(|i| (Uuid::from_u128(i * 10), None)).collect()
+    }
+
+    #[test]
+    fn admission_requires_a_full_interval_of_pause_coverage() {
+        let mut r = released();
+        let active = four();
+        r.pause_until = Some(r.now + TimeDelta::seconds(864));
+        assert_eq!(r.due(&active), Some(active[0].0));
+        r.now += TimeDelta::milliseconds(1);
+        assert_eq!(r.due(&active), None);
+    }
+
+    #[test]
+    fn seven_day_rotation() {
+        for jitter in [false, true] {
+            for failing in [false, true] {
+                let mut r = released();
+                let origin = r.now;
+                let mut active = four();
+                let mut counts = [0; 4];
+                let mut tick = 0;
+                let mut time = origin;
+                while time < origin + TimeDelta::days(7) {
+                    r.now = time;
+                    if let Some(id) = r.due(&active) {
+                        r.now += TimeDelta::seconds(if jitter { r.generation % 2 } else { 1 });
+                        assert_eq!(r.due(&active), Some(id));
+                        let i = r.generation as usize % 4;
+                        assert_eq!(active[i].0, id);
+                        if let Some(last) = r.visited_at {
+                            assert!(r.now - last >= TimeDelta::seconds(208))
+                        }
+                        if let Some(last) = active[i].1 {
+                            assert!(r.now - last >= TimeDelta::seconds(864))
+                        }
+                        if !failing || i != 0 {
+                            active[i].1 = Some(r.now);
+                            counts[i] += 1
+                        }
+                        r.visited_at = Some(r.now);
+                        r.cursor_id = Some(id);
+                        r.generation += 1;
+                    }
+                    time += TimeDelta::seconds(if jitter { 5 + tick % 3 } else { 6 });
+                    tick += 1;
+                }
+                for (i, count) in counts.into_iter().enumerate() {
+                    if failing && i == 0 {
+                        assert_eq!(count, 0);
+                        assert!(active[i].1.is_none())
+                    } else {
+                        assert!((686..=707).contains(&count), "{counts:?}")
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_overdue_still_staggered() {
+        let mut r = released();
+        let origin = r.now;
+        let mut active = four();
+        for (i, t) in [0, 216, 432, 648, 1800, 2008, 2216, 2424, 2664]
+            .into_iter()
+            .enumerate()
+        {
+            let id = active[i % 4].0;
+            let when = origin + TimeDelta::seconds(t);
+            if i > 4 {
+                r.now = when - TimeDelta::milliseconds(1);
+                assert_eq!(r.due(&active), None, "all-overdue minimum gap");
+            }
+            r.now = when;
+            assert_eq!(r.due(&active), Some(id));
+            active[i % 4].1 = Some(when);
+            r.visited_at = Some(when);
+            r.cursor_id = Some(id);
+            if i >= 4 {
+                assert!(r.due(&active).is_none(), "all-overdue minimum gap")
+            }
+        }
+    }
+
+    #[test]
+    fn successor_changes_at_pickup() {
+        let mut r = released();
+        let active = four();
+        let [a, b, c, d] = [active[0], active[1], active[2], active[3]];
+        assert!(r.due(&[]).is_none());
+        assert_eq!(r.due(&[a]), Some(a.0));
+        r.cursor_id = Some(b.0);
+        r.visited_at = Some(r.now);
+        r.now += TimeDelta::seconds(423);
+        assert!(r.due(&[a, c]).is_none());
+        r.now += TimeDelta::seconds(1);
+        assert_eq!(r.due(&[a, c]), Some(c.0));
+        assert_eq!(r.due(&[a, d]), Some(d.0));
+        let recent = (c.0, Some(r.now));
+        assert!(r.due(&[a, b, recent, d]).is_none());
+        r.now += TimeDelta::seconds(864);
+        assert_eq!(r.due(&[a, b, recent, d]), Some(c.0));
+    }
+
+    #[test]
+    fn automatic_cutover() {
+        let mut r = released();
+        let origin = r.now;
+        r.activated = false;
+        r.drained_at = None;
+        r.pause_until = None;
+        r.matching = false;
+        r.legacy = true;
+        assert_eq!(cutover_action(&r, Duration::from_secs(119)), Action::Wait);
+        r.operator = true;
+        assert_eq!(cutover_action(&r, SETTLED), Action::Wait);
+        r.operator = false;
+        assert_eq!(cutover_action(&r, SETTLED), Action::RenewPause);
+        r.matching = true;
+        r.pause_until = Some(origin + TimeDelta::seconds(1200));
+        assert_eq!(cutover_action(&r, SETTLED), Action::Fence);
+        r.activated = true;
+        assert_eq!(cutover_action(&r, SETTLED), Action::Drain);
+        r.legacy = false;
+        assert_eq!(cutover_action(&r, SETTLED), Action::Release);
+        r.drained_at = Some(origin);
+        r.now = origin + TimeDelta::seconds(300);
+        assert_eq!(cutover_action(&r, Duration::ZERO), Action::Released);
+        r.now += TimeDelta::milliseconds(1);
+        assert_eq!(cutover_action(&r, SETTLED), Action::RenewPause);
+        r.now = r.pause_until.unwrap();
+        assert_eq!(cutover_action(&r, SETTLED), Action::Relapse);
+        let mut ladders = four();
+        for item in &mut ladders {
+            item.1 = Some(origin)
+        }
+        for (i, t) in [864, 1072, 1280, 1488, 1728].into_iter().enumerate() {
+            r.now = origin + TimeDelta::seconds(t);
+            if cutover_action(&r, SETTLED) == Action::RenewPause {
+                r.pause_until = Some(r.now + TimeDelta::seconds(1200))
+            }
+            let id = r.due(&ladders).unwrap();
+            assert_eq!(id, ladders[i % 4].0);
+            ladders[i % 4].1 = Some(r.now);
+            r.cursor_id = Some(id);
+            r.visited_at = Some(r.now);
+        }
+    }
+
+    async fn fresh(pool: &sqlx::PgPool) -> cja::Result<AppState> {
+        sqlx::query("UPDATE leaderboards SET disabled_at=now()")
+            .execute(pool)
+            .await?;
+        Ok(AppState::test_from_pool(pool.clone()))
+    }
+    async fn snapshot(app: &AppState) -> cja::Result<Rotation> {
+        let mut db = app.db.acquire().await?;
+        rotation(&mut db).await
+    }
+    async fn setup(pool: &sqlx::PgPool, n: usize) -> cja::Result<(AppState, Uuid)> {
+        let app = fresh(pool).await?;
+        let id = leaderboard_with_snakes(pool, n).await?;
+        assert_eq!(
+            advance_cutover(&app, SETTLED).await?,
+            CutoverPhase::Released
+        );
+        Ok((app, id))
+    }
+    async fn age(pool: &sqlx::PgPool) -> cja::Result<()> {
+        sqlx::query("UPDATE leaderboard_rotation SET visited_at=now()-interval '1 hour'")
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+    async fn margin(pool: &sqlx::PgPool, seconds: f64) -> cja::Result<()> {
+        sqlx::query("WITH m AS (UPDATE leaderboard_rotation SET pause_until=clock_timestamp()+make_interval(secs=>$1) RETURNING pause_until) UPDATE cron_pauses SET paused_until=m.pause_until FROM m WHERE name='LeaderboardMatchmakerJob'").bind(seconds).execute(pool).await?;
+        Ok(())
+    }
+    async fn stamp(pool: &sqlx::PgPool, id: Uuid) -> cja::Result<Option<Time>> {
+        Ok(sqlx::query_scalar(
+            "SELECT matchmaker_last_round_at FROM leaderboards WHERE leaderboard_id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?)
+    }
+    async fn totals(pool: &sqlx::PgPool) -> cja::Result<(i64, i64, i64)> {
+        Ok(sqlx::query_as("SELECT (SELECT count(*) FROM games),(SELECT count(*) FROM game_battlesnakes),(SELECT count(*) FROM leaderboard_games)").fetch_one(pool).await?)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn delayed_pickup_rechecks_membership_and_never_drains_overdue_rounds(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (app, a) = setup(&pool, 3).await?;
+        let b: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards(name) VALUES('next') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE leaderboard_rotation SET cursor_id=$1,visited_at=now()-interval '1 day'",
+        )
+        .bind(b)
+        .execute(&pool)
+        .await?;
+        schedule_due_rounds(&app, SETTLED).await?;
+        assert!(crate::jobs::round_job_exists(&pool, 0).await?);
+        sqlx::query("UPDATE leaderboards SET disabled_at=now() WHERE leaderboard_id=$1")
+            .bind(a)
+            .execute(&pool)
+            .await?;
+        cja::jobs::Job::run(
+            &crate::jobs::LeaderboardRoundJob { generation: 0 },
+            app.clone(),
+        )
+        .await?;
+        let r = snapshot(&app).await?;
+        assert_eq!((r.cursor_id, r.generation), (Some(b), 1));
+        assert!(stamp(&pool, a).await?.is_none());
+        sqlx::query("UPDATE leaderboards SET disabled_at=NULL WHERE leaderboard_id=$1")
+            .bind(a)
+            .execute(&pool)
+            .await?;
+        schedule_due_rounds(&app, SETTLED).await?;
+        assert!(!crate::jobs::round_job_exists(&pool, 1).await?);
+        age(&pool).await?;
+        schedule_due_rounds(&app, SETTLED).await?;
+        assert!(crate::jobs::round_job_exists(&pool, 1).await?);
+        run_scheduled_round(&app, 1).await?;
+        assert_eq!(game_sizes(&pool, a).await?, [3]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn duplicate_round_jobs_create_one_round(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 8).await?;
+        sqlx::query("UPDATE leaderboards SET visibility='private',invite_code='private' WHERE leaderboard_id=$1").bind(id).execute(&pool).await?;
+        for _ in 0..2 {
+            schedule_due_rounds(&app, SETTLED).await?
+        }
+        let wakes: Vec<String> = sqlx::query_scalar(
+            "SELECT payload->>'generation' FROM jobs WHERE name='LeaderboardRoundJob'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(wakes, ["0"]);
+        run_scheduled_round(&app, 1).await?;
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        let (a, b) = tokio::join!(run_scheduled_round(&app, 0), run_scheduled_round(&app, 0));
+        a?;
+        b?;
+        assert_eq!(game_sizes(&pool, id).await?, [4, 4]);
+        let r = snapshot(&app).await?;
+        assert_eq!((r.generation, r.cursor_id), (1, Some(id)));
+        assert_eq!(stamp(&pool, id).await?, r.visited_at);
+        schedule_due_rounds(&app, SETTLED).await?;
+        assert!(!crate::jobs::round_job_exists(&pool, 1).await?);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn round_claims_enforce_actual_interval_between_rounds(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        age(&pool).await?;
+        for seconds in [800., 900.] {
+            sqlx::query(
+                "UPDATE leaderboards SET matchmaker_last_round_at=now()-make_interval(secs=>$1)",
+            )
+            .bind(seconds)
+            .execute(&pool)
+            .await?;
+            schedule_due_rounds(&app, SETTLED).await?;
+            assert_eq!(
+                crate::jobs::round_job_exists(&pool, 0).await?,
+                seconds > 864.
+            );
+            run_scheduled_round(&app, 0).await?;
+            assert_eq!(
+                game_sizes(&pool, id).await?.len(),
+                usize::from(seconds > 864.)
+            );
+        }
+        Ok(())
+    }
+
+    async fn failure_case(pool: sqlx::PgPool, n: usize, fault: Point) -> cja::Result<()> {
+        let (app, a) = setup(&pool, n).await?;
+        let b: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards(name) VALUES('successor') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE leaderboard_rotation SET cursor_id=$1")
+            .bind(b)
+            .execute(&pool)
+            .await?;
+        let before = totals(&pool).await?;
+        let start = snapshot(&app).await?.now;
+        run_with(&app, 0, &|p| async move {
+            ensure!(p != fault, "injected");
+            Ok(())
+        })
+        .await?;
+        let r = snapshot(&app).await?;
+        assert_eq!(r.generation, 1);
+        assert_eq!(r.cursor_id, Some(a));
+        assert!((start..=r.now).contains(&r.visited_at.unwrap()));
+        assert_eq!(totals(&pool).await?, before);
+        assert!(stamp(&pool, a).await?.is_none());
+        run_scheduled_round(&app, 0).await?;
+        run_scheduled_round(&app, 1).await?;
+        assert_eq!(snapshot(&app).await?.generation, 1);
+        age(&pool).await?;
+        run_scheduled_round(&app, 1).await?;
+        assert_eq!(snapshot(&app).await?.cursor_id, Some(b));
+        assert!(stamp(&pool, b).await?.is_none());
+        age(&pool).await?;
+        let start = snapshot(&app).await?.now;
+        for generation in [2, 2, 3] {
+            run_scheduled_round(&app, generation).await?
+        }
+        let r = snapshot(&app).await?;
+        assert_eq!(r.generation, 3);
+        assert!((start..=r.now).contains(&stamp(&pool, a).await?.unwrap()));
+        assert_eq!(game_sizes(&pool, a).await?, [4, 4]);
+        let entries:i64=sqlx::query_scalar("SELECT count(DISTINCT gb.leaderboard_entry_id) FROM game_battlesnakes gb JOIN leaderboard_games lg USING(game_id) WHERE lg.leaderboard_id=$1").bind(a).fetch_one(&pool).await?;
+        assert_eq!(entries, n as i64);
+        let owners:Vec<i64>=sqlx::query_scalar("SELECT count(DISTINCT b.user_id) FROM game_battlesnakes gb JOIN leaderboard_games lg USING(game_id) JOIN leaderboard_entries e ON e.leaderboard_entry_id=gb.leaderboard_entry_id JOIN battlesnakes b ON b.battlesnake_id=e.battlesnake_id WHERE lg.leaderboard_id=$1 GROUP BY lg.game_id").bind(a).fetch_all(&pool).await?;
+        assert_eq!(owners, [4, 4]);
+        Ok(())
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retry_after_linked_5(pool: sqlx::PgPool) -> cja::Result<()> {
+        failure_case(pool, 5, Point::Linked).await
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retry_after_claimed_5(pool: sqlx::PgPool) -> cja::Result<()> {
+        failure_case(pool, 5, Point::Claimed).await
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retry_after_linked_8(pool: sqlx::PgPool) -> cja::Result<()> {
+        failure_case(pool, 8, Point::Linked).await
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retry_after_claimed_8(pool: sqlx::PgPool) -> cja::Result<()> {
+        failure_case(pool, 8, Point::Claimed).await
+    }
+
+    async fn legacy_claim(db: &mut sqlx::PgConnection) -> cja::Result<bool> {
+        sqlx::raw_sql("SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='15s'").execute(&mut *db).await?;
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM cron_pauses WHERE name='LeaderboardMatchmakerJob' AND paused_until>clock_timestamp())").fetch_one(&mut *db).await?{return Ok(false)}
+        sqlx::query(
+            "SELECT last_run_at FROM crons WHERE name='LeaderboardMatchmakerJob' FOR UPDATE NOWAIT",
+        )
+        .fetch_one(&mut *db)
+        .await?;
+        sqlx::query("INSERT INTO jobs(job_id,name,payload,priority,context) VALUES(gen_random_uuid(),'LeaderboardMatchmakerJob','null',0,'cron')").execute(&mut *db).await?;
+        sqlx::query(
+            "UPDATE crons SET last_run_at=clock_timestamp() WHERE name='LeaderboardMatchmakerJob'",
+        )
+        .execute(db)
+        .await?;
+        Ok(true)
+    }
+    async fn old_cron(pool: &sqlx::PgPool) -> cja::Result<()> {
+        sqlx::query("INSERT INTO crons VALUES(gen_random_uuid(),'LeaderboardMatchmakerJob',now()-interval '1 hour',now(),now())").execute(pool).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn interrupted_renewal_blocks_workers_until_confirmed(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        margin(&pool, 880.).await?;
+        let before = snapshot(&app).await?;
+        assert!(
+            advance_with(&app, SETTLED, &|point| async move {
+                ensure!(point != Point::Paused, "crash after renewal commit");
+                Ok(())
+            })
+            .await
+            .is_err()
+        );
+        let mut pending = snapshot(&app).await?;
+        assert_eq!(pending.renewal_from, before.pause_until);
+        assert_eq!(
+            cutover_action(&pending, Duration::ZERO),
+            Action::ConfirmRenewal
+        );
+        pending.now = before.pause_until.unwrap();
+        assert_eq!(cutover_action(&pending, Duration::ZERO), Action::Relapse);
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        assert_eq!(
+            advance_cutover(&app, Duration::ZERO).await?,
+            CutoverPhase::Released
+        );
+        let confirmed = snapshot(&app).await?;
+        assert_eq!(confirmed.drained_at, before.drained_at);
+        assert!(confirmed.renewal_from.is_none());
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(game_sizes(&pool, id).await?, [3]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn renewal_crossing_expiry_reseeds(pool: sqlx::PgPool) -> cja::Result<()> {
+        use tokio::time::timeout;
+        let (app, id) = setup(&pool, 3).await?;
+        old_cron(&pool).await?;
+        margin(&pool, 2.).await?;
+        let mut holder = pool.begin().await?;
+        sqlx::query(
+            "SELECT name FROM cron_pauses WHERE name='LeaderboardMatchmakerJob' FOR UPDATE",
+        )
+        .fetch_one(&mut *holder)
+        .await?;
+        let tick = advance_cutover(&app, SETTLED);
+        tokio::pin!(tick);
+        assert!(timeout(Duration::from_secs(3), &mut tick).await.is_err());
+        let mut claim = pool.begin().await?;
+        assert!(legacy_claim(&mut claim).await?);
+        claim.commit().await?;
+        insert_backlog_game(&pool, id, true).await?;
+        sqlx::query("DELETE FROM jobs WHERE name='LeaderboardMatchmakerJob'")
+            .execute(&pool)
+            .await?;
+        holder.commit().await?;
+        timeout(Duration::from_secs(5), &mut tick).await??;
+        advance_cutover(&app, SETTLED).await?;
+        let last: Time = sqlx::query_scalar(
+            "SELECT max(created_at) FROM leaderboard_games WHERE leaderboard_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stamp(&pool, id).await?, Some(last));
+        assert!(snapshot(&app).await?.renewal_from.is_none());
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn legacy_claim_crossing_activation(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = fresh(&pool).await?;
+        old_cron(&pool).await?;
+        assert_eq!(
+            advance_cutover(&app, Duration::ZERO).await?,
+            CutoverPhase::Waiting
+        );
+        let mut claim = pool.begin().await?;
+        assert!(legacy_claim(&mut claim).await?);
+        // The uncommitted claim retains ACCESS SHARE through the fence timeout.
+        let err = advance_cutover(&app, SETTLED).await.unwrap_err();
+        assert!(format!("{err:#}").contains("lock timeout"));
+        let r = snapshot(&app).await?;
+        assert!(r.matching && !r.activated && r.drained_at.is_none());
+        let mut later = pool.begin().await?;
+        assert!(!legacy_claim(&mut later).await?);
+        later.rollback().await?;
+        let fence = advance_cutover(&app, SETTLED);
+        tokio::pin!(fence);
+        tokio::time::timeout(Duration::from_secs(2),async{
+            loop{
+                tokio::select!{
+                    result=&mut fence=>panic!("fence returned early {result:?}"),
+                    waiting=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE relation='cron_pauses'::regclass AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND mode='AccessExclusiveLock' AND NOT granted)").fetch_one(&pool)=>if waiting.unwrap(){break}
+                }
+            }
+        }).await?;
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT activated_at IS NULL FROM leaderboard_rotation")
+                .fetch_one(&pool)
+                .await?
+        );
+        claim.commit().await?;
+        assert_eq!(fence.await?, CutoverPhase::Waiting);
+        let r = snapshot(&app).await?;
+        assert!(r.legacy && r.activated && r.drained_at.is_none());
+        assert_eq!(r.generation, 0);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn outstanding_legacy_jobs_block_release_and_are_consumed(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let app = fresh(&pool).await?;
+        leaderboard_with_snakes(&pool, 3).await?;
+        sqlx::query("INSERT INTO jobs(job_id,name,payload,priority,context,locked_at,locked_by,error_count) SELECT gen_random_uuid(),'LeaderboardMatchmakerJob','null',0,'cron',CASE i WHEN 1 THEN now() WHEN 2 THEN now()-interval '1 day' END,CASE WHEN i IN(1,2) THEN 'worker' END,CASE WHEN i=3 THEN 1 ELSE 0 END FROM generate_series(1,4) i").execute(&pool).await?;
+        let before = totals(&pool).await?;
+        for left in (1..=4).rev() {
+            assert_eq!(advance_cutover(&app, SETTLED).await?, CutoverPhase::Waiting);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM jobs WHERE name='LeaderboardMatchmakerJob'"
+                )
+                .fetch_one(&pool)
+                .await?,
+                left
+            );
+            cja::jobs::Job::run(&crate::jobs::LeaderboardMatchmakerJob, app.clone()).await?;
+            sqlx::query("DELETE FROM jobs WHERE job_id=(SELECT job_id FROM jobs WHERE name='LeaderboardMatchmakerJob' LIMIT 1)").execute(&pool).await?;
+        }
+        assert_eq!(
+            advance_cutover(&app, SETTLED).await?,
+            CutoverPhase::Released
+        );
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        assert_eq!(before, totals(&pool).await?);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn existing_operator_pause_is_respected(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = fresh(&pool).await?;
+        leaderboard_with_snakes(&pool, 3).await?;
+        for expiry in ["tomorrow", "infinity"] {
+            sqlx::query("INSERT INTO cron_pauses(name,paused_until) VALUES('LeaderboardMatchmakerJob',$1::text::timestamptz) ON CONFLICT(name) DO UPDATE SET paused_until=excluded.paused_until").bind(expiry).execute(&pool).await?;
+            assert_eq!(advance_cutover(&app, SETTLED).await?, CutoverPhase::Waiting);
+            let r = snapshot(&app).await?;
+            assert!(r.operator && !r.activated && r.pause_until.is_none());
+        }
+        sqlx::query(
+            "UPDATE cron_pauses SET paused_until=now() WHERE name='LeaderboardMatchmakerJob'",
+        )
+        .execute(&pool)
+        .await?;
+        advance_cutover(&app, SETTLED).await?;
+        margin(&pool, 880.).await?;
+        sqlx::query(
+            "UPDATE cron_pauses SET paused_until='infinity' WHERE name='LeaderboardMatchmakerJob'",
+        )
+        .execute(&pool)
+        .await?;
+        schedule_due_rounds(&app, SETTLED).await?;
+        run_scheduled_round(&app, 0).await?;
+        let r = snapshot(&app).await?;
+        assert!(r.operator && r.drained_at.is_some());
+        assert_eq!(r.generation, 0);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn crash_between_cutover_steps_resumes(pool: sqlx::PgPool) -> cja::Result<()> {
+        let app = fresh(&pool).await?;
+        let id = leaderboard_with_snakes(&pool, 3).await?;
+        insert_backlog_game(&pool, id, true).await?;
+        insert_backlog_game(&pool, id, true).await?;
+        let last: Time = sqlx::query_scalar(
+            "SELECT max(created_at) FROM leaderboard_games WHERE leaderboard_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        for fault in [Point::Paused, Point::Fenced] {
+            assert!(
+                advance_with(&app, SETTLED, &|p| async move {
+                    ensure!(p != fault, "crash");
+                    Ok(())
+                })
+                .await
+                .is_err()
+            );
+            let r = snapshot(&app).await?;
+            assert_eq!(r.activated, fault == Point::Fenced);
+            assert!(r.matching && r.drained_at.is_none());
+        }
+        advance_cutover(&app, Duration::ZERO).await?;
+        let barrier = snapshot(&app).await?.drained_at.unwrap();
+        assert_eq!(stamp(&pool, id).await?, Some(last));
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        advance_cutover(&app, Duration::ZERO).await?;
+        assert_eq!(snapshot(&app).await?.drained_at, Some(barrier));
+        margin(&pool, -1.).await?;
+        sqlx::query("UPDATE leaderboards SET matchmaker_last_round_at=clock_timestamp()+interval '1 hour' WHERE leaderboard_id=$1").bind(id).execute(&pool).await?;
+        let later = stamp(&pool, id).await?;
+        assert!(
+            advance_with(&app, SETTLED, &|p| async move {
+                ensure!(p != Point::Paused, "stop");
+                Ok(())
+            })
+            .await
+            .is_err()
+        );
+        let r = snapshot(&app).await?;
+        assert!(!r.activated && r.drained_at.is_none());
+        advance_cutover(&app, SETTLED).await?;
+        assert!(snapshot(&app).await?.drained_at.unwrap() > barrier);
+        assert_eq!(stamp(&pool, id).await?, later);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn rollback_interlock(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        old_cron(&pool).await?;
+        for (generation, seconds) in [(0, 901.), (1, 870.)] {
+            margin(&pool, seconds).await?;
+            run_scheduled_round(&app, generation).await?;
+            let r = snapshot(&app).await?;
+            assert!(r.matching);
+            assert!(
+                r.pause_until.unwrap() - stamp(&pool, id).await?.unwrap()
+                    >= TimeDelta::seconds(864)
+            );
+            for offset in [seconds - 863., -1.] {
+                margin(&pool, offset).await?;
+                let mut tx = pool.begin().await?;
+                assert_eq!(legacy_claim(&mut tx).await?, offset < 0.);
+                tx.rollback().await?;
+            }
+            age(&pool).await?;
+            sqlx::query("UPDATE leaderboards SET matchmaker_last_round_at=now()-interval '1 hour'")
+                .execute(&pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn busy_tick_and_cancelled_worker(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        schedule_due_rounds(&app, SETTLED).await?;
+        let ready = tokio::sync::Notify::new();
+        let hook = |p| {
+            let ready = &ready;
+            async move {
+                if p == Point::Linked {
+                    ready.notify_one();
+                    std::future::pending::<()>().await
+                }
+                Ok(())
+            }
+        };
+        for seconds in [1000., 890.] {
+            margin(&pool, seconds).await?;
+            let original = snapshot(&app).await?.pause_until;
+            {
+                let worker = run_with(&app, 0, &hook);
+                tokio::pin!(worker);
+                tokio::select! {r=&mut worker=>panic!("worker returned {r:?}"),()=ready.notified()=>{}}
+                tokio::time::timeout(Duration::from_secs(2), schedule_due_rounds(&app, SETTLED))
+                    .await??;
+                assert_eq!(snapshot(&app).await?.pause_until, original);
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM jobs WHERE name='LeaderboardRoundJob'"
+                    )
+                    .fetch_one(&pool)
+                    .await?,
+                    1
+                );
+            }
+            // Dropping a SQLx transaction queues rollback on its connection.
+            lock_rotation(&app).await?.rollback().await?;
+            schedule_due_rounds(&app, SETTLED).await?;
+            let r = snapshot(&app).await?;
+            assert_eq!(r.generation, 0);
+            assert_eq!(r.pause_until != original, seconds < 900.);
+            assert!(game_sizes(&pool, id).await?.is_empty());
+        }
+        margin(&pool, 850.).await?;
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        schedule_due_rounds(&app, SETTLED).await?;
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(game_sizes(&pool, id).await?, [3]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn failed_visit_persistence_and_replay(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        let fail = |p| {
+            let pool = &pool;
+            async move {
+                ensure!(p != Point::Linked, "rollback");
+                if p == Point::RolledBack {
+                    sqlx::query("ALTER TABLE leaderboard_rotation ADD CONSTRAINT reject_failed_visit CHECK (generation=0)").execute(pool).await?;
+                }
+                Ok(())
+            }
+        };
+        let err = run_with(&app, 0, &fail).await.unwrap_err();
+        assert!(format!("{err:#}").contains("reject_failed_visit"));
+        assert_eq!(snapshot(&app).await?.generation, 0);
+        sqlx::query("ALTER TABLE leaderboard_rotation DROP CONSTRAINT reject_failed_visit")
+            .execute(&pool)
+            .await?;
+        let retry = |p| {
+            let app = &app;
+            async move {
+                ensure!(p != Point::Linked, "failed");
+                if p == Point::RolledBack {
+                    run_scheduled_round(app, 0).await?
+                }
+                Ok(())
+            }
+        };
+        run_with(&app, 0, &retry).await?;
+        assert_eq!(snapshot(&app).await?.generation, 1);
+        assert_eq!(game_sizes(&pool, id).await?, [3]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn backlog_consumes_visit_only(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        let game = insert_backlog_game(&pool, id, true).await?;
+        insert_old_unclaimed_job(&pool, game).await?;
+        run_scheduled_round(&app, 0).await?;
+        assert_eq!(snapshot(&app).await?.generation, 1);
+        assert!(stamp(&pool, id).await?.is_none());
+        sqlx::query("DELETE FROM jobs WHERE name='GameRunnerJob'")
+            .execute(&pool)
+            .await?;
+        age(&pool).await?;
+        run_scheduled_round(&app, 1).await?;
+        assert_eq!(game_sizes(&pool, id).await?, [3]);
+        Ok(())
+    }
     fn make_owned_entry(display_score: f64, owner_id: Uuid) -> MatchmakingEntry {
         MatchmakingEntry {
             entry: LeaderboardEntry {
@@ -1181,7 +2764,7 @@ mod tests {
     }
 
     /// A pool short of the configured match size still gets games — sized to the pool.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn matchmaker_creates_short_handed_games(pool: sqlx::PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let leaderboard_id = leaderboard_with_snakes(&pool, 3).await?;
@@ -1197,7 +2780,7 @@ mod tests {
     }
 
     /// Below MIN_MATCH_SIZE the matchmaker pauses instead of erroring.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn matchmaker_pauses_below_min_match_size(pool: sqlx::PgPool) -> cja::Result<()> {
         let app_state = crate::state::AppState::test_from_pool(pool.clone());
         let leaderboard_id = leaderboard_with_snakes(&pool, 1).await?;
@@ -1265,7 +2848,7 @@ mod tests {
     /// DEV-2871: a leaderboard game must never contain two snakes owned by
     /// the same arena user — clustered same-owner ranks (the collusion
     /// shape) must not land in one game, across repeated rounds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn same_owner_snakes_never_share_a_leaderboard_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1333,7 +2916,7 @@ mod tests {
     /// DEV-2871: two snakes of one owner on a match-size-2 league defer
     /// rather than pairing — the ladder pauses instead of scheduling a
     /// colluding duel.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duels_same_owner_pair_defers_instead_of_pairing(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1473,12 +3056,12 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, expected_games, match_size as usize).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn standard_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Standard 11x11", "Standard", 4, 21, 6).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retired_snake_is_not_scheduled_and_unretirement_restores_eligibility(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1536,7 +3119,34 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn stale_only_group_is_a_skip(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 3).await?;
+        let lb = leaderboard::get_leaderboard_by_id(&pool, id)
+            .await?
+            .unwrap();
+        let mut tx = pool.begin().await?;
+        let other = pool.clone();
+        let outcome = round_core(
+            &app,
+            &lb,
+            &mut tx,
+            move |groups| async move {
+                assert_eq!(groups.len(), 1);
+                sqlx::query("UPDATE battlesnakes SET retired_at=now() WHERE battlesnake_id=$1")
+                    .bind(groups[0][0].entry.battlesnake_id)
+                    .execute(&other)
+                    .await?;
+                Ok(groups)
+            },
+            &noop,
+        )
+        .await?;
+        assert!(matches!(outcome, Outcome::Skipped(_)));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn stale_selected_group_is_skipped_but_next_group_runs(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1588,22 +3198,22 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn duels_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Duels 11x11", "Standard", 2, 17, 9).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn royale_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Royale 11x11", "Royale", 4, 12, 3).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn constrictor_round(pool: sqlx::PgPool) -> cja::Result<()> {
         mode_round(pool, "Constrictor 11x11", "Constrictor", 4, 8, 2).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_entries_do_not_join_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, mut ids) = seeded_mode(&pool, "Standard 11x11", 6).await?;
         let disabled = *ids.iter().next().unwrap();
@@ -1651,7 +3261,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn waiting_backlog_skips_then_running_allows_round(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1671,7 +3281,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn old_waiting_game_does_not_block_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let game_id = insert_backlog_game(&pool, lb.leaderboard_id, true).await?;
@@ -1690,7 +3300,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn other_ladder_backlog_does_not_block(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let other = sqlx::query_scalar!(
@@ -1705,7 +3315,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn claimed_old_job_does_not_block_new_round(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let game_id = insert_backlog_game(&pool, lb.leaderboard_id, true).await?;
@@ -1722,7 +3332,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unenqueued_waiting_game_does_not_block(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, ids) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         insert_backlog_game(&pool, lb.leaderboard_id, false).await?;
@@ -1731,7 +3341,7 @@ mod tests {
         assert_created_round(&pool, &lb, &ids, 1, 4).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn held_rounds_dispatch_once_and_same_ladder_never_overlap(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1802,7 +3412,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_busy_job_is_redispatched_after_throttle(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1843,7 +3453,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_leaderboard_waits_then_dispatches_after_enable(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1885,7 +3495,7 @@ mod tests {
     /// the durable job; a concurrent pass waits on the row and sees it." A pass
     /// blocked on the `leaderboard_games` lock must not enqueue a second runner
     /// once the holder's job is committed and the holder rolls back.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn blocked_dispatch_sees_job_enqueued_by_rolled_back_holder(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -1960,7 +3570,7 @@ mod tests {
 
     /// queue_wait must measure enqueue-to-claim, not the deliberate hold, or the
     /// Eyes "Game queue delay" monitor (p95 > 30s critical) fires on every hold.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn dispatch_stamps_enqueued_at_and_claim_reads_it(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, _) = seeded_mode(&pool, "Standard 11x11", 4).await?;
         let app = crate::state::AppState::test_from_pool(pool.clone());
@@ -2032,9 +3642,44 @@ mod tests {
         ))
     }
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn create_selected_game_rejects_swapped_snakes(pool: sqlx::PgPool) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        // Both sets of IDs remain valid. Only the entry-to-snake pairs change.
+        let (first, second) = selected.split_at_mut(1);
+        std::mem::swap(
+            &mut first[0].entry.battlesnake_id,
+            &mut second[0].entry.battlesnake_id,
+        );
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn create_selected_game_rejects_another_ladders_entry(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (lb, mut selected, board, game_type) = two_snake_group(&pool).await?;
+        let (other, _) = seeded_mode(&pool, "Duels 11x11", 0).await?;
+        let snake = selected[0].entry.battlesnake_id;
+        selected[0].entry = leaderboard::get_or_create_entry(&pool, other.leaderboard_id, snake)
+            .await?
+            .expect("same snake joins both ladders");
+        assert_eq!(
+            create_selected_game(&pool, lb.leaderboard_id, &selected, &board, &game_type).await?,
+            None
+        );
+        assert_eq!(totals(&pool).await?, (0, 0, 0));
+        Ok(())
+    }
+
     /// A season that ended (ends_at is exclusive) creates no game, while the
     /// same group in an active season does.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn create_selected_game_requires_an_active_season(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, selected, board, game_type) = two_snake_group(&pool).await?;
         sqlx::query(
@@ -2074,7 +3719,7 @@ mod tests {
 
     /// Game start vs season end: the creator waits on the season row, the
     /// season ends meanwhile, and the re-check after the wait skips the group.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn season_ending_while_creator_waits_skips_the_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2110,7 +3755,7 @@ mod tests {
 
     /// Registration variant: a pause committed while the creator waits on
     /// the registration lock skips the group; an uncontended group is created.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn pause_while_creator_waits_skips_the_game(pool: sqlx::PgPool) -> cja::Result<()> {
         let (lb, selected, board, game_type) = two_snake_group(&pool).await?;
         let paused_snake = selected[0].entry.battlesnake_id;
@@ -2158,7 +3803,7 @@ mod tests {
 
     /// The round itself does nothing in a gap, and resumes when a season
     /// starts (the gap-join arrangement creates the first entries lazily).
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn round_waits_out_a_gap_and_runs_once_a_season_starts(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2279,7 +3924,7 @@ mod tests {
     /// default-rated entry (with its scoring rows) without rejoining, leaves
     /// the Preseason entries untouched, and stays one entry per snake across
     /// repeated rounds.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rollover_gives_registered_snakes_fresh_entries_without_rejoin(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2368,7 +4013,7 @@ mod tests {
     /// A waiting game whose season ended reserves no snakes: the same snakes'
     /// younger game in the new season dispatches and claims, while the
     /// expired one is never dispatched and claims Busy.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_season_game_does_not_reserve_the_next_seasons_game(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {
@@ -2402,7 +4047,7 @@ mod tests {
 
     /// The expired season's leftover unclaimed runner job doesn't count as
     /// backlog for the league's next-season round.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn expired_season_backlog_does_not_starve_the_next_season(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {

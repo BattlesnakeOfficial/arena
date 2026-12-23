@@ -1,0 +1,169 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH selected(leaderboard_id, season_id) AS (SELECT * FROM unnest($1::uuid[], $2::uuid[])), measurements AS (\n              SELECT le.leaderboard_entry_id, le.leaderboard_id, le.season_id,\n                     le.battlesnake_id, le.smoothed_score AS score, le.games_played,\n                     le.display_score, le.first_place_finishes, le.non_first_finishes,\n                     le.mu, le.sigma\n              FROM selected p\n              JOIN leaderboard_entries le USING (leaderboard_id, season_id)\n            ) , ranked AS (SELECT le.leaderboard_entry_id,\n             row_number() OVER (PARTITION BY le.leaderboard_id, le.season_id  ORDER BY le.score DESC) AS ordinal  FROM measurements le\n              JOIN leaderboard_seasons s ON s.season_id = le.season_id\n              JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id\n                  AND lr.battlesnake_id = le.battlesnake_id\n              JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id\n              JOIN users u ON u.user_id = b.user_id\n              WHERE ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)\n                     OR lr.disabled_at IS NULL)\n                AND le.games_played >= $3 ) SELECT b.battlesnake_id AS \"battlesnake_id!\",\n                lr.leaderboard_id AS \"leaderboard_id?\", p.season_id AS \"season_id?\",\n                l.name AS \"name?\", l.game_type AS \"game_type?\", l.board_size AS \"board_size?\",\n                l.match_size AS \"match_size?\", l.created_at AS \"created_at?\",\n                l.disabled_at IS NULL AS \"active!\", false AS \"season_active!\",\n                lr.disabled_at IS NOT NULL AS \"registration_disabled!\",\n                l.visibility = 'public' AS \"is_public?\", le.score AS \"score?\",\n                le.games_played AS \"games_played?\", ranked.ordinal AS \"rank?\"\n            FROM battlesnakes b\n            LEFT JOIN leaderboard_registrations lr ON lr.battlesnake_id=b.battlesnake_id\n            LEFT JOIN leaderboards l ON l.leaderboard_id=lr.leaderboard_id\n            LEFT JOIN selected p ON p.leaderboard_id=lr.leaderboard_id\n            LEFT JOIN measurements le ON le.leaderboard_id=lr.leaderboard_id\n                AND le.battlesnake_id=b.battlesnake_id AND le.season_id=p.season_id\n            LEFT JOIN ranked ON ranked.leaderboard_entry_id=le.leaderboard_entry_id\n            WHERE b.user_id=$4 AND b.deleted_at IS NULL\n            ORDER BY b.battlesnake_id, l.leaderboard_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "battlesnake_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_registrations",
+            "name": "leaderboard_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "season_id?",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "game_type?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "game_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "board_size?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "board_size"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "match_size?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "match_size"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "season_active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "registration_disabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "is_public?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "score?",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "smoothed_score"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "games_played?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "games_played"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "rank?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Int4",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "1a5faa5ff9d4378daec40213b4416f00f54723c04602b9dc018471c1fc3507b0"
+}

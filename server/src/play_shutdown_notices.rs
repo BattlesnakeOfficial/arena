@@ -861,7 +861,7 @@ mod tests {
             .unwrap();
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn eligibility_is_a_recent_login_or_an_active_leaderboard_snake(pool: PgPool) {
         create_play_tables(&pool).await;
         play_account(&pool, "recent", Some(30)).await;
@@ -880,7 +880,7 @@ mod tests {
         assert_eq!(eligible, ["never-ladder", "recent", "stale-ladder"]);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn leaderboard_snakes_group_by_snake_and_skip_inactive(pool: PgPool) {
         create_play_tables(&pool).await;
         play_account(&pool, "a", Some(1)).await;
@@ -972,7 +972,7 @@ mod tests {
             .collect()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn batches_send_once_per_wave_and_skip_claimed_unsubscribed_and_arena_users(
         pool: PgPool,
     ) {
@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(sent_bodies(&server).await.len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mailgun_503_stops_the_batch_and_releases_the_reservation(pool: PgPool) {
         create_play_tables(&pool).await;
         for account in ["a", "b", "c"] {
@@ -1114,7 +1114,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mailgun_400_keeps_the_failed_row(pool: PgPool) {
         create_play_tables(&pool).await;
         for account in ["a", "b", "c"] {
@@ -1164,7 +1164,7 @@ mod tests {
         assert_eq!(sent_bodies(&server).await.len(), 2);
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mailgun_timeout_keeps_the_failed_row_no_resend(pool: PgPool) {
         create_play_tables(&pool).await;
         for account in ["a", "b", "c"] {
@@ -1232,7 +1232,7 @@ mod tests {
         assert_ne!(to_of(&bodies[0]), to_of(&bodies[1]));
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rate_limited_sends_are_released_for_a_later_batch(pool: PgPool) {
         create_play_tables(&pool).await;
         play_account(&pool, "fresh", Some(10)).await;
@@ -1254,7 +1254,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unsubscribe_link_stops_later_notices(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let app = crate::routes::routes(state.clone())
@@ -1297,7 +1297,7 @@ mod tests {
         assert!(unsubscribed.is_some());
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_notices_carry_notice_and_wave_tags(pool: PgPool) {
         create_play_tables(&pool).await;
         play_account(&pool, "fresh", Some(10)).await;
@@ -1343,7 +1343,7 @@ mod tests {
         assert_eq!(tags[1], "play_shutdown_notice_wave_2");
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn job_does_nothing_unless_armed(pool: PgPool) {
         create_play_tables(&pool).await;
         play_account(&pool, "fresh", Some(10)).await;

@@ -199,7 +199,7 @@ async fn player(pool: &PgPool, github_id: i64) -> Player {
 
 /// A league between seasons: the snakes can join (registration, no entry),
 /// nothing is scheduled, and both the web and API surfaces say so cleanly.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_001).await;
@@ -386,7 +386,7 @@ async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
 
 /// Seasons are half-open: active from `starts_at` (inclusive) until
 /// `ends_at` (exclusive), and every game is stamped with its season.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn season_boundaries_are_half_open_and_games_carry_their_season(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_002).await;
@@ -473,7 +473,7 @@ async fn season_boundaries_are_half_open_and_games_carry_their_season(pool: PgPo
 
 /// A waiting game whose season ended is held (never dispatched or claimed);
 /// a game already running when its season ends still gets rated.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn waiting_game_is_held_and_running_game_is_rated_across_season_end(pool: PgPool) {
     let mut state = AppState::test_from_pool(pool.clone());
     // update_ratings is a rolled-back no-op with the empty test registry.
@@ -580,7 +580,7 @@ async fn waiting_game_is_held_and_running_game_is_rated_across_season_end(pool: 
 
 /// Leaving takes the snake out of matchmaking without touching its history;
 /// rejoining the same season resumes the same entry and rating.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_004).await;
@@ -679,7 +679,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
 
 /// Leaving in the Preseason and rejoining in Season 1 starts a fresh entry
 /// at default ratings; the Preseason entry keeps its history.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_101).await;
@@ -774,7 +774,7 @@ async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
 
 /// A disabled league refuses joins and isn't matched, even with an active
 /// season.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn disabled_league_refuses_joins_and_is_not_matched(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_005).await;
@@ -830,7 +830,7 @@ async fn disabled_league_refuses_joins_and_is_not_matched(pool: PgPool) {
 
 /// Private-league membership is league-level: a snake that joined during a
 /// gap (no entry) still makes its owner a member.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn private_membership_holds_during_a_gap(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let p = player(&pool, 9_266_006).await;
@@ -902,7 +902,7 @@ async fn private_membership_holds_during_a_gap(pool: PgPool) {
 
 /// A lazily created first entry starts at defaults without touching the
 /// registration's health streak.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
     let p = player(&pool, 9_266_007).await;
     let lb = league(&pool, "Streaky").await;
@@ -968,7 +968,7 @@ async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
 
 /// Un-retiring restores only the registrations retirement paused; manual and
 /// health pauses stay, and no re-enable path revives a terminal registration.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn unretire_restores_only_retired_registrations(pool: PgPool) {
     let p = player(&pool, 9_266_008).await;
     let snake_id = p.snakes[0];
@@ -1090,7 +1090,7 @@ async fn unretire_restores_only_retired_registrations(pool: PgPool) {
 /// concurrent pause: it runs to completion past an uncommitted pause without
 /// waiting on it, and the pause stands once committed (PR 2 dropped the sync
 /// trigger whose registration upsert used to queue behind the pause).
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn lazy_ensure_never_reverts_a_concurrent_pause(pool: PgPool) {
     let p = player(&pool, 9_266_009).await;
     let lb = league(&pool, "Clobber").await;

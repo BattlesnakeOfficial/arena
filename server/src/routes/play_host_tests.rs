@@ -217,7 +217,7 @@ fn is_listed_external(location: &str) -> bool {
         .any(|(_, target)| location.starts_with(target))
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn fixed_and_rewritten_routes(pool: PgPool) {
     let router = play_app(&pool);
     let welcome = format!("{BASE}/welcome-back");
@@ -360,7 +360,7 @@ async fn fixed_and_rewritten_routes(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn protocol_relative_paths_stay_on_arena(pool: PgPool) {
     let router = play_app(&pool);
     let (status, location) = send(&router, "GET", "//evil.example/x", Some(PLAY)).await;
@@ -377,7 +377,7 @@ async fn ladder_id(pool: &PgPool, name: &str) -> Uuid {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn play_ladders_resolve_by_name(pool: PgPool) {
     let router = play_app(&pool);
     for (slug, name) in [
@@ -486,7 +486,7 @@ async fn join_ladder(
     )
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn ladder_stats_go_to_the_players_best_entry(pool: PgPool) {
     let router = play_app(&pool);
     let standard = ladder_id(&pool, "Standard 11x11").await;
@@ -576,7 +576,7 @@ async fn play_snake(pool: &PgPool, owner: &str, play_snake_id: &str, materialize
     .unwrap();
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn play_snake_ids_resolve_through_the_import(pool: PgPool) {
     let router = play_app(&pool);
 
@@ -628,7 +628,7 @@ async fn play_snake_ids_resolve_through_the_import(pool: PgPool) {
     assert_redirect(&router, "/s/%00", &format!("{BASE}/s/%00")).await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn webhooks_are_gone_for_any_method(pool: PgPool) {
     let router = play_app(&pool);
     for (method, path) in [
@@ -653,7 +653,7 @@ async fn webhooks_are_gone_for_any_method(pool: PgPool) {
 
 /// cja ignores case, port and a trailing dot when matching hosts; only play
 /// hosts reach the play router.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn host_matching(pool: PgPool) {
     let router = play_app(&pool);
     for host in [
@@ -689,7 +689,7 @@ async fn host_matching(pool: PgPool) {
 /// Every play URL on the play host: a 307 to arena or a listed external URL,
 /// or a bare 410. Never a page, never a 4xx/5xx, never a cookie or a new
 /// session row, for any method; HEAD answers exactly like GET.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn inventory_sweep_on_the_play_host(pool: PgPool) {
     let router = play_app(&pool);
     let before = session_count(&pool).await;
@@ -748,7 +748,7 @@ async fn session_count(pool: &PgPool) -> i64 {
 /// Until DNS moves nothing changes for anyone else: on the arena host, with
 /// no Host header, and with the play router switched off, every play URL
 /// answers exactly as it does with no play router wired at all.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn other_hosts_are_unchanged(pool: PgPool) {
     let baseline = app(&state(&pool, &[]));
     let wired = play_app(&pool);

@@ -297,8 +297,10 @@ pub fn game_to_frame(
     }
 }
 
-/// Generate a consistent color for a snake based on its ID
-fn generate_snake_color(id: &str) -> String {
+/// Generate a consistent color for a snake based on its ID. Also used by
+/// the public game lists, which seed it with the snake's per-game seat so
+/// the generated color matches the game's frames.
+pub(crate) fn generate_snake_color(id: &str) -> String {
     // Generate a color from the hash of the ID
     let hash: u32 = id
         .bytes()

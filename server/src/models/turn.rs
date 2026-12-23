@@ -704,7 +704,7 @@ mod tests {
         })
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn solo_stats_reads_death_cause_from_final_frame(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_turn(&pool, game_id, 0, Some(frame(0, None))).await?;
@@ -719,7 +719,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn solo_stats_max_turns_frame_has_no_death_cause(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_turn(&pool, game_id, 5000, Some(frame(5000, None))).await?;
@@ -735,7 +735,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn solo_stats_missing_frames_returns_none(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
 
@@ -763,7 +763,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chunked_pages_match_single_pull(pool: sqlx::PgPool) -> cja::Result<()> {
         // Frames with NULL-frame rows interleaved between them — the
         // keyset cursor must skip NULLs so the walk never refetches them.
@@ -806,7 +806,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chunked_after_start_midgame(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_frames(&pool, game_id, &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11], &[4, 9]).await?;
@@ -819,7 +819,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chunked_empty_for_zero_frame_game(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_frames(&pool, game_id, &[], &[0, 1]).await?;
@@ -829,7 +829,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn latest_frame_cursor_matches_full_pull_seed(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_frames(&pool, game_id, &(0..=11).collect::<Vec<_>>(), &[12]).await?;
@@ -850,7 +850,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn latest_frame_cursor_none_for_zero_frame_game(pool: sqlx::PgPool) -> cja::Result<()> {
         let game_id = fixture_solo_game(&pool).await?;
         fixture_frames(&pool, game_id, &[], &[0, 1]).await?;
@@ -861,7 +861,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn chunked_pages_match_single_pull_at_production_size(
         pool: sqlx::PgPool,
     ) -> cja::Result<()> {

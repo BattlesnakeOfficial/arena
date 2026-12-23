@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cja::jobs::worker::IdlePollGate;
 use color_eyre::eyre::{Context as _, eyre};
-use sqlx::{PgPool, migrate::Migrator, postgres::PgPoolOptions};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::num::NonZeroUsize;
 
 use crate::config::AppConfig;
@@ -63,7 +63,7 @@ pub struct AppState {
     pub archive: crate::archive::ArchiveReader,
     /// WebAuthn Relying Party for passkey login (DEV-2851), built once at
     /// boot from `BASE_URL` (rp_id: see [`BATTLESNAKE_REGISTRABLE_DOMAIN`]).
-    pub webauthn: Arc<webauthn_rs::prelude::Webauthn>,
+    pub webauthn: Arc<cja_passkey::Passkeys>,
 }
 
 /// The registrable domain arena serves from, used as the WebAuthn rp_id
@@ -85,7 +85,7 @@ const BATTLESNAKE_REGISTRABLE_DOMAIN: &str = "battlesnake.com";
 /// WebAuthn Relying Party from BASE_URL: origin = base_url, rp_id = the
 /// registrable domain when serving from battlesnake.com (or a subdomain of
 /// it), otherwise the origin's own host.
-fn build_webauthn(config: &AppConfig) -> cja::Result<webauthn_rs::prelude::Webauthn> {
+fn build_webauthn(config: &AppConfig) -> cja::Result<cja_passkey::Passkeys> {
     let origin = url::Url::parse(&config.base_url)
         .wrap_err_with(|| format!("Invalid BASE_URL for WebAuthn origin: {}", config.base_url))?;
     let host = origin
@@ -99,61 +99,14 @@ fn build_webauthn(config: &AppConfig) -> cja::Result<webauthn_rs::prelude::Webau
     } else {
         host
     };
-    webauthn_rs::prelude::WebauthnBuilder::new(rp_id, &origin)
-        .wrap_err("WebAuthn rp_id does not match BASE_URL origin")?
-        .rp_name("Battlesnake")
-        .build()
-        .wrap_err("Failed to build Webauthn instance")
-}
-
-const MIGRATION_LOCK_ID: i64 = 0xDB_DB_DB_DB_DB_DB_DB;
-
-async fn run_migrations_with_lock(pool: &PgPool, migrator: &Migrator) -> cja::Result<()> {
-    let mut conn = pool.acquire().await?;
-    conn.close_on_drop();
-    // Poll for the lock instead of blocking in pg_advisory_lock: a session
-    // parked in that statement holds an open snapshot, so a concurrent
-    // CREATE INDEX CONCURRENTLY run by the lock holder waits on the waiter's
-    // virtualxid while the waiter waits on the advisory lock. Postgres then
-    // detects the cycle, aborts the index build, and leaves an INVALID index
-    // that a later `indisvalid` assertion turns into a permanent boot
-    // failure. Each pg_try_advisory_lock attempt is a short statement, so no
-    // booter ever holds an open transaction while waiting for the lock.
-    loop {
-        let acquired: bool = sqlx::query_scalar!(
-            r#"SELECT pg_try_advisory_lock($1) AS "acquired!""#,
-            MIGRATION_LOCK_ID
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if acquired {
-            break;
-        }
-        tracing::debug!(lock_id = MIGRATION_LOCK_ID, "migration lock held elsewhere");
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-
-    let migration_result = migrator.run(&mut *conn).await;
-    let unlock_result: cja::Result<()> = async {
-        let unlocked: bool = sqlx::query_scalar!(
-            r#"SELECT pg_advisory_unlock($1) AS "unlocked!""#,
-            MIGRATION_LOCK_ID
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if !unlocked {
-            return Err(eyre!("Failed to unlock migration lock"));
-        }
-        Ok(())
-    }
-    .await;
-    let close_result = conn.close().await;
-
-    migration_result?;
-    unlock_result?;
-    close_result?;
-    tracing::info!("Migration lock unlocked");
-    Ok(())
+    let rp_id = rp_id.to_owned();
+    cja_passkey::Passkeys::new(
+        &rp_id,
+        "Battlesnake",
+        origin,
+        cja_passkey::ResidentPolicy::Preferred,
+    )
+    .wrap_err("Failed to build Webauthn instance")
 }
 
 impl AppState {
@@ -169,7 +122,7 @@ impl AppState {
                 .acquire_timeout(std::time::Duration::from_secs(60))
                 .connect(database_url)
                 .await?;
-            run_migrations_with_lock(&pool, &sqlx::migrate!("../migrations")).await?;
+            cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations")).await?;
             Ok(pool)
         }
 
@@ -424,7 +377,7 @@ impl cja::app_state::AppState for AppState {
 
 #[cfg(test)]
 mod migration_lock_tests {
-    use super::{MIGRATION_LOCK_ID, run_migrations_with_lock};
+    use cja::db::MIGRATION_LOCK_ID;
     use sqlx::{PgPool, migrate::Migrator};
     use std::time::Duration;
 
@@ -436,7 +389,7 @@ mod migration_lock_tests {
         let directory_guard = directory;
         let migration = async move {
             let _directory_guard = directory_guard;
-            run_migrations_with_lock(&migration_pool, &migrator).await
+            cja::db::migrate_all(&migration_pool, &migrator).await
         };
 
         let observer = tokio::time::timeout(Duration::from_secs(5), async {
@@ -464,7 +417,7 @@ mod migration_lock_tests {
         let (result, holder) = tokio::join!(migration, observer);
         let holder = holder.expect("migrator must hold the application lock on its own backend");
         if should_fail {
-            let message = result.unwrap_err().to_string();
+            let message = format!("{:?}", result.unwrap_err());
             assert!(message.contains("sentinel migration failure"), "{message}");
         } else {
             result.unwrap();
@@ -476,7 +429,7 @@ mod migration_lock_tests {
                 .await
                 .unwrap();
         assert_eq!(remaining, 0, "migration backend must be closed");
-        // pg_locks is cluster-wide while each #[sqlx::test] runs in its own
+        // pg_locks is cluster-wide while each SQLx test runs in its own
         // database: scope to this database so a sibling test's advisory lock
         // (the success/failure probes and the CIC test all hold the same key
         // concurrently) is not counted here.
@@ -495,7 +448,7 @@ mod migration_lock_tests {
 
     #[sqlx::test(migrations = false)]
     async fn application_migrator_runs_on_disposable_database(pool: PgPool) {
-        run_migrations_with_lock(&pool, &sqlx::migrate!("../migrations"))
+        cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
             .await
             .unwrap();
         let seasons: i64 = sqlx::query_scalar("SELECT count(*) FROM leaderboard_seasons")
@@ -556,10 +509,10 @@ mod migration_lock_tests {
         // starts. With the old blocking wait that overlap deadlocked.
         let index_pool = pool.clone();
         let (index_run, waiter_run) = tokio::join!(
-            async { run_migrations_with_lock(&index_pool, &migrator).await },
+            async { cja::db::migrate_all(&index_pool, &migrator).await },
             async {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                run_migrations_with_lock(&pool, &migrator).await
+                cja::db::migrate_all(&pool, &migrator).await
             }
         );
         index_run.unwrap();
@@ -585,38 +538,43 @@ mod webauthn_rp_id_tests {
 
     /// The rp_id a Relying Party built from this base_url scopes passkeys
     /// to, as the login challenge's options report it.
-    fn challenge_rp_id(base_url: &str) -> String {
+    async fn challenge_rp_id(pool: &sqlx::PgPool, base_url: &str) -> String {
         let mut config = AppConfig::test_default();
         config.base_url = base_url.to_string();
         let webauthn = build_webauthn(&config).expect("WebAuthn Relying Party builds");
-        let (rcr, _state) = webauthn
-            .start_discoverable_authentication()
+        let session = crate::models::session::create_session(pool).await.unwrap();
+        let rcr = webauthn
+            .start_login(pool, session.session_id, false)
+            .await
             .expect("discoverable login challenge starts");
         rcr.public_key.rp_id
     }
 
-    #[test]
-    fn battlesnake_origins_scope_passkeys_to_the_registrable_domain() {
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn battlesnake_origins_scope_passkeys_to_the_registrable_domain(pool: sqlx::PgPool) {
         // The rp_id is baked into passkeys at registration and can't be
         // migrated, so prod (arena.battlesnake.com), the apex, and any
         // future subdomain must share one rp_id
         // (dq:webauthn-rp-id-host-scoped).
-        assert_eq!(challenge_rp_id(ARENA_PUBLIC_BASE_URL), "battlesnake.com");
         assert_eq!(
-            challenge_rp_id("https://battlesnake.com"),
+            challenge_rp_id(&pool, ARENA_PUBLIC_BASE_URL).await,
             "battlesnake.com"
         );
         assert_eq!(
-            challenge_rp_id("https://play.battlesnake.com"),
+            challenge_rp_id(&pool, "https://battlesnake.com").await,
+            "battlesnake.com"
+        );
+        assert_eq!(
+            challenge_rp_id(&pool, "https://play.battlesnake.com").await,
             "battlesnake.com"
         );
     }
 
-    #[test]
-    fn other_origins_keep_their_own_host_as_rp_id() {
-        assert_eq!(challenge_rp_id(LOCAL_BASE_URL), "localhost");
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn other_origins_keep_their_own_host_as_rp_id(pool: sqlx::PgPool) {
+        assert_eq!(challenge_rp_id(&pool, LOCAL_BASE_URL).await, "localhost");
         assert_eq!(
-            challenge_rp_id("https://arena.example.com"),
+            challenge_rp_id(&pool, "https://arena.example.com").await,
             "arena.example.com"
         );
     }

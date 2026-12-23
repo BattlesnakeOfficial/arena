@@ -866,6 +866,17 @@ pub async fn delete_battlesnake(
     .await
     .wrap_err("Failed to mark battlesnake deleted")?;
 
+    // Soft-delete doesn't fire ON DELETE CASCADE; drop the Test Snake run
+    // (and, by cascade, its games and calls) explicitly. The job treats a
+    // missing run as cancellation.
+    sqlx::query!(
+        "DELETE FROM snake_test_runs WHERE battlesnake_id = $1",
+        battlesnake_id
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to delete snake test run")?;
+
     crate::models::leaderboard_registration::mark_registrations_deleted_for_snake(
         &mut tx,
         battlesnake_id,
@@ -1196,7 +1207,7 @@ mod tests {
         Ok(row.battlesnake_id)
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retirement_restores_only_entries_it_disabled(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "retire-owner").await?;
         let other = create_user(&pool, "retire-other").await?;
@@ -1232,7 +1243,7 @@ mod tests {
         let score_before = crate::models::global_ranking::get_global_player_score(&pool, owner)
             .await?
             .expect("enabled ranked entry contributes");
-        assert_eq!(score_before.total_score, 42.5);
+        assert_eq!(score_before.total_score, 50.0);
 
         assert_eq!(
             retire_battlesnake(&pool, snake, other).await?,
@@ -1402,7 +1413,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn count_public_battlesnakes_excludes_private(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "count-owner").await?;
         create_snake(&pool, owner, "Alpha", Visibility::Public).await?;
@@ -1421,7 +1432,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn paginated_public_battlesnakes_exclude_private_and_join_owner(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1453,7 +1464,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn paginated_public_battlesnakes_honor_page_boundaries(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "page-owner").await?;
         for i in 0..5 {
@@ -1488,7 +1499,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn public_query_searches_name_and_owner_and_excludes_owner(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1601,7 +1612,7 @@ mod tests {
     // Regression: deleting a snake that had played a leaderboard game used to
     // 500 on game_battlesnakes_snake_or_entry_required. Soft delete keeps every
     // game row, so other players' results (including who won) are untouched.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn delete_battlesnake_keeps_leaderboard_and_casual_game_history(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1676,7 +1687,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_battlesnake_is_hidden_from_active_queries(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "hidden-owner").await?;
         let other = create_user(&pool, "hidden-other").await?;
@@ -1760,7 +1771,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_battlesnake_name_can_be_reused(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "reuse-owner").await?;
         let first = create_snake(&pool, owner, "Reuse", Visibility::Public).await?;
@@ -1785,7 +1796,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn delete_refuses_active_tournaments_and_withdraws_from_unopened_ones(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1851,7 +1862,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retire_refuses_active_tournaments_and_withdraws_created_registrations(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -1913,7 +1924,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn deleted_snake_leaderboard_entry_cannot_be_resumed(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "resume-owner").await?;
         let doomed = create_snake(&pool, owner, "Doomed", Visibility::Public).await?;
@@ -2011,7 +2022,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hosting_mark_follows_url_updates(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "hosting-owner").await?;
         let client = create_hosting_client(&pool, "Softmax Host", &["softmax.com"]).await?;
@@ -2068,7 +2079,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn hosting_mark_kept_on_same_url_and_name_only_edit(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "hosting-owner-2").await?;
         let client = create_hosting_client(&pool, "Softmax Host 2", &["softmax.com"]).await?;
@@ -2085,7 +2096,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_refuses_when_url_changed_since_check(pool: PgPool) -> cja::Result<()> {
         let owner = create_user(&pool, "hosting-owner-3").await?;
         let client = create_hosting_client(&pool, "Softmax Host 3", &["softmax.com"]).await?;
@@ -2107,7 +2118,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mark_hosting_outcomes_for_missing_other_owner_and_conflict(
         pool: PgPool,
     ) -> cja::Result<()> {

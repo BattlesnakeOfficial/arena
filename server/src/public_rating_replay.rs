@@ -1,5 +1,5 @@
 //! Rebuild only the public track, in canonical game order.
-use crate::scoring::weng_lin::{PUBLIC_DYNAMICS_FACTOR, rate_game};
+use crate::scoring::weng_lin::rate_game;
 use color_eyre::eyre::{Context, ensure, eyre};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::{collections::HashMap, time::Duration};
@@ -83,14 +83,14 @@ async fn run(pool: &PgPool, settings: Settings) -> cja::Result<()> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Inventory {
-    singletons: i64,
-    depleted: i64,
-    complete: i64,
-    missing_or_insufficient_seats: i64,
+pub(crate) struct Inventory {
+    pub(crate) singletons: i64,
+    pub(crate) depleted: i64,
+    pub(crate) complete: i64,
+    pub(crate) missing_or_insufficient_seats: i64,
 }
 
-async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
+pub(crate) async fn inventory(conn: &mut PgConnection) -> cja::Result<Inventory> {
     Ok(sqlx::query_as!(
         Inventory,
         r#"
@@ -116,8 +116,11 @@ struct Prior {
     ordinal: i64,
 }
 
-async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> cja::Result<()> {
-    eprintln!("{:?}", inventory(conn).await?);
+pub(crate) fn groups<T>(rows: &[T], id: fn(&T) -> Uuid) -> impl Iterator<Item = &[T]> {
+    rows.chunk_by(move |a, b| id(a) == id(b))
+}
+
+pub(crate) async fn validate_participants(conn: &mut PgConnection) -> cja::Result<()> {
     if let Some(row) = sqlx::query!(r#"
         SELECT r.leaderboard_game_id,r.leaderboard_entry_id,min(r.placement) placement,count(*) n
         FROM leaderboard_game_results r JOIN leaderboard_games g USING (leaderboard_game_id)
@@ -130,6 +133,12 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
         return Err(eyre!("invalid participant game {} entry {} count {:?} placement {:?}",
             row.leaderboard_game_id, row.leaderboard_entry_id, row.n, row.placement));
     }
+    Ok(())
+}
+
+async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> cja::Result<()> {
+    eprintln!("{:?}", inventory(conn).await?);
+    validate_participants(conn).await?;
     let entries = sqlx::query!(r#"
         SELECT e.leaderboard_entry_id,e.season_id,e.games_played,count(r.leaderboard_game_result_id) AS "n!"
         FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)
@@ -154,49 +163,33 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
             },
         );
     }
-    let mut cursor = (
-        None::<Uuid>,
-        None::<chrono::DateTime<chrono::Utc>>,
-        None::<Uuid>,
-    );
-    loop {
+    ensure!(page_size > 0, "invalid replay page size");
+    let games=sqlx::query_scalar!("SELECT g.leaderboard_game_id FROM leaderboard_games g WHERE EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id) ORDER BY g.season_id,g.public_apply_order NULLS FIRST,g.created_at,g.leaderboard_game_id").fetch_all(&mut *conn).await?;
+    for (page, chunk) in games.chunks(page_size as usize).enumerate() {
         ensure!(Instant::now() < deadline, "page deadline exceeded");
-        let rows = sqlx::query!(r#"
-            WITH page AS (
-                SELECT g.season_id,g.created_at,g.leaderboard_game_id
-                FROM leaderboard_games g
-                WHERE ($1::uuid IS NULL OR (g.season_id,g.created_at,g.leaderboard_game_id)>($1,$2,$3))
-                  AND EXISTS (SELECT FROM leaderboard_game_results r WHERE r.leaderboard_game_id=g.leaderboard_game_id)
-                ORDER BY 1,2,3 LIMIT $4
-            )
-            SELECT p.season_id AS "season!",p.created_at,p.leaderboard_game_id,
-                   r.leaderboard_game_result_id,r.leaderboard_entry_id,r.placement
-            FROM page p JOIN leaderboard_game_results r USING (leaderboard_game_id)
-            ORDER BY 1,2,3,r.leaderboard_entry_id"#,
-            cursor.0, cursor.1, cursor.2, page_size
-        )
-        .fetch_all(&mut *conn).await?;
-        let Some(last) = rows.last() else { break };
-        cursor = (
-            Some(last.season),
-            Some(last.created_at),
-            Some(last.leaderboard_game_id),
-        );
+        let rows=sqlx::query!("SELECT r.leaderboard_game_id,r.leaderboard_game_result_id,r.leaderboard_entry_id,r.placement,r.public_tau
+FROM unnest($1::uuid[]) WITH ORDINALITY AS p(leaderboard_game_id,ord)
+JOIN leaderboard_game_results r USING(leaderboard_game_id)
+ORDER BY p.ord,r.leaderboard_entry_id",chunk).fetch_all(&mut *conn).await?;
         let (mut ids, mut scores, mut sequences) = (Vec::new(), Vec::new(), Vec::new());
-        for group in rows.chunk_by(|a, b| a.leaderboard_game_id == b.leaderboard_game_id) {
+        let (mut mu_before, mut sigma_before) = (Vec::new(), Vec::new());
+        let (mut mu_after, mut sigma_after) = (Vec::new(), Vec::new());
+        for group in groups(&rows, |r| r.leaderboard_game_id) {
             let mut inputs = Vec::with_capacity(group.len());
             for r in group {
                 let prior = priors
                     .get(&r.leaderboard_entry_id)
                     .ok_or_else(|| eyre!("unknown entry {}", r.leaderboard_entry_id))?;
-                inputs.push((prior.mu, prior.sigma, r.placement));
+                inputs.push((prior.mu, prior.sigma, r.placement, r.public_tau));
             }
             // A lone survivor advances history without even inflating sigma.
-            let updates = (group.len() > 1).then(|| rate_game(&inputs, PUBLIC_DYNAMICS_FACTOR));
+            let updates = (group.len() > 1).then(|| rate_game(&inputs));
             for (i, r) in group.iter().enumerate() {
                 let prior = priors
                     .get_mut(&r.leaderboard_entry_id)
                     .ok_or_else(|| eyre!("unknown entry {}", r.leaderboard_entry_id))?;
+                mu_before.push(prior.mu);
+                sigma_before.push(prior.sigma);
                 if let Some(ref updated) = updates {
                     let rating = updated.get(i).ok_or_else(|| {
                         eyre!("missing rating for result {}", r.leaderboard_game_result_id)
@@ -208,17 +201,22 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
                 ids.push(r.leaderboard_game_result_id);
                 scores.push(prior.mu - 3. * prior.sigma);
                 sequences.push(prior.ordinal);
+                mu_after.push(prior.mu);
+                sigma_after.push(prior.sigma);
             }
         }
-        let written = sqlx::query!("UPDATE leaderboard_game_results r SET public_score_after=u.score, public_sequence=u.seq
-            FROM unnest($1::uuid[],$2::float8[],$3::bigint[]) u(id,score,seq)
+        let written = sqlx::query!("UPDATE leaderboard_game_results r SET public_score_after=u.score, public_sequence=u.seq,
+                public_mu_before=u.mu0, public_sigma_before=u.s0, public_mu_after=u.mu1, public_sigma_after=u.s1
+            FROM unnest($1::uuid[],$2::float8[],$3::bigint[],$4::float8[],$5::float8[],$6::float8[],$7::float8[])
+                u(id,score,seq,mu0,s0,mu1,s1)
             WHERE r.leaderboard_game_result_id=u.id",
-            &ids[..], &scores[..], &sequences[..]
+            &ids[..], &scores[..], &sequences[..],
+            &mu_before[..], &sigma_before[..], &mu_after[..], &sigma_after[..]
         )
         .execute(&mut *conn).await?;
         ensure!(
             written.rows_affected() == ids.len() as u64,
-            "incomplete page at {cursor:?}"
+            "incomplete page at {page}"
         );
     }
     for batch in entries.chunks(2000) {
@@ -252,6 +250,13 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
             "incomplete entry batch"
         );
     }
+    verify(conn).await
+}
+
+/// Check the persisted public track: per-entry scalar history, then the
+/// μ/σ audit pairs (finite, consistent with the score, continuous across
+/// `public_sequence`, and ending at the entry's terminal pair).
+pub(crate) async fn verify(conn: &mut PgConnection) -> cja::Result<()> {
     if let Some(id) = sqlx::query_scalar!(r#"
         SELECT e.leaderboard_entry_id FROM leaderboard_entries e
         LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)
@@ -264,14 +269,47 @@ async fn rebuild(conn: &mut PgConnection, deadline: Instant, page_size: i64) -> 
             OR min(r.public_sequence)<>1 OR max(r.public_sequence)<>e.games_played
             OR abs(max(r.public_score_after) FILTER (WHERE r.public_sequence=e.games_played)-e.public_score)>1e-9
         LIMIT 1"#)
-    .fetch_optional(conn).await?{
+    .fetch_optional(&mut *conn).await?{
         return Err(eyre!("public verification failed for entry {id}"));
+    }
+    if let Some(row) = sqlx::query!(
+        r#"
+        SELECT leaderboard_entry_id AS "id!", public_sequence AS "seq?" FROM (
+          SELECT r.leaderboard_entry_id, r.public_sequence, r.public_score_after,
+                 r.public_mu_before, r.public_sigma_before, r.public_mu_after, r.public_sigma_after,
+                 lag(r.public_mu_after)    OVER w AS prev_mu,
+                 lag(r.public_sigma_after) OVER w AS prev_sigma,
+                 row_number() OVER w AS n,
+                 count(*) OVER (PARTITION BY r.leaderboard_entry_id) AS total,
+                 e.public_mu AS entry_mu, e.public_sigma AS entry_sigma
+          FROM leaderboard_game_results r JOIN leaderboard_entries e USING (leaderboard_entry_id)
+          WINDOW w AS (PARTITION BY r.leaderboard_entry_id ORDER BY r.public_sequence)
+        ) x
+        WHERE NOT coalesce(abs(public_mu_before)    < 'Infinity'::float8, false)
+           OR NOT coalesce(abs(public_sigma_before) < 'Infinity'::float8, false)
+           OR NOT coalesce(abs(public_mu_after)     < 'Infinity'::float8, false)
+           OR NOT coalesce(abs(public_sigma_after)  < 'Infinity'::float8, false)
+           OR NOT coalesce(public_sigma_before > 0 AND public_sigma_after > 0, false)
+           OR abs(public_score_after - (public_mu_after - 3 * public_sigma_after)) > 1e-9
+           OR (n = 1 AND (abs(public_mu_before - 25) > 1e-9 OR abs(public_sigma_before - 8.333) > 1e-9))
+           OR (n > 1 AND (abs(public_mu_before - prev_mu) > 1e-9 OR abs(public_sigma_before - prev_sigma) > 1e-9))
+           OR (n = total AND (abs(entry_mu - public_mu_after) > 1e-9 OR abs(entry_sigma - public_sigma_after) > 1e-9))
+        LIMIT 1"#
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        return Err(eyre!(
+            "public audit verification failed for entry {} sequence {:?}",
+            row.id,
+            row.seq
+        ));
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         leaderboard_ratings::{tests::*, update_ratings},
@@ -283,7 +321,7 @@ mod tests {
         state::AppState,
     };
 
-    async fn setup(pool: &PgPool) -> cja::Result<(AppState, Uuid, [Uuid; 5])> {
+    pub(crate) async fn setup(pool: &PgPool) -> cja::Result<(AppState, Uuid, [Uuid; 5])> {
         let user = create_user(pool, 3110).await?;
         let board = sqlx::query_scalar(
             "INSERT INTO leaderboards(name) VALUES ('Replay') RETURNING leaderboard_id",
@@ -308,9 +346,10 @@ mod tests {
     }
 
     async fn capture(pool: &PgPool) -> cja::Result<Vec<(String, String)>> {
-        Ok(sqlx::query_as("SELECT ROW(e.public_mu,e.public_sigma,e.public_score,r.public_score_after,r.public_sequence)::text,
+        Ok(sqlx::query_as("SELECT ROW(e.public_mu,e.public_sigma,e.public_score,r.public_score_after,r.public_sequence,
+            r.public_mu_before,r.public_sigma_before,r.public_mu_after,r.public_sigma_after)::text,
         ROW(e.leaderboard_entry_id,e.mu,e.sigma,e.display_score,e.games_played,e.first_place_finishes,e.non_first_finishes,
-            r.leaderboard_game_result_id,r.placement,r.mu_before,r.sigma_before,r.mu_after,r.sigma_after,r.display_score_change,r.food_eaten)::text
+            r.leaderboard_game_result_id,r.public_tau,r.placement,r.mu_before,r.sigma_before,r.mu_after,r.sigma_after,r.display_score_change,r.food_eaten)::text
         FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING(leaderboard_entry_id)
         ORDER BY e.leaderboard_entry_id,r.leaderboard_game_result_id").fetch_all(pool).await?)
     }
@@ -323,21 +362,37 @@ mod tests {
                 .iter()
                 .map(|&(id, rank)| {
                     let &(mu, sigma, _) = state.get(&id).unwrap_or(&(25., 8.333, 0_i64));
-                    (mu, sigma, rank)
+                    (mu, sigma, rank, 0.01)
                 })
                 .collect();
-            let outputs = (inputs.len() > 1).then(|| rate_game(&inputs, 0.01));
+            let outputs = (inputs.len() > 1).then(|| rate_game(&inputs));
             for (i, &(id, _)) in participants.iter().enumerate() {
                 let (mu, sigma, n) = state.entry(id).or_insert((25., 8.333, 0_i64));
+                let (mu0, sigma0) = (*mu, *sigma);
                 if let Some(ref ratings) = outputs {
                     *mu = ratings[i].rating;
                     *sigma = ratings[i].uncertainty;
                 }
                 *n += 1;
                 total += 1;
-                let (score,seq):(f64,i64) = sqlx::query_as("SELECT public_score_after, public_sequence FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(pool).await?;
+                let (score, seq, pair): (f64, i64, [f64; 4]) = {
+                    let row: (f64, i64, f64, f64, f64, f64) = sqlx::query_as(
+                        "SELECT public_score_after, public_sequence, public_mu_before,
+                            public_sigma_before, public_mu_after, public_sigma_after
+                         FROM leaderboard_game_results
+                         WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
+                    )
+                    .bind(game)
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await?;
+                    (row.0, row.1, [row.2, row.3, row.4, row.5])
+                };
                 assert_eq!(seq, *n);
                 assert!((score - (*mu - 3. * *sigma)).abs() < 1e-9);
+                for (stored, expected) in pair.into_iter().zip([mu0, sigma0, *mu, *sigma]) {
+                    assert!((stored - expected).abs() < 1e-9);
+                }
             }
         }
         assert_eq!(
@@ -355,7 +410,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rebuilds_canonical_history(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, c, d, _]) = setup(&pool).await?;
         let mut games = vec![
@@ -368,7 +423,7 @@ mod tests {
             finished_game_with_lb_game_id(&pool, board, *game, seats).await?;
             update_ratings(&state, *game).await?;
         }
-        sqlx::query("UPDATE leaderboard_games SET created_at=now()")
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL,created_at=now()")
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE game_battlesnakes SET leaderboard_entry_id=NULL,battlesnake_id=(SELECT battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1) WHERE leaderboard_entry_id=$1").bind(d).execute(&pool).await?;
@@ -392,7 +447,8 @@ mod tests {
             .execute(&pool)
             .await?;
         sqlx::query(
-            "UPDATE leaderboard_game_results SET public_sequence=NULL,public_score_after=NULL",
+            "UPDATE leaderboard_game_results SET public_sequence=NULL,public_score_after=NULL,
+             public_mu_before=NULL,public_sigma_before=NULL,public_mu_after=NULL,public_sigma_after=NULL",
         )
         .execute(&pool)
         .await?;
@@ -414,6 +470,9 @@ mod tests {
         let late = finished_game(&pool, board, &seats).await?;
         sqlx::query("UPDATE leaderboard_games SET created_at=now()-interval '1 day' WHERE leaderboard_game_id=$1").bind(late).execute(&pool).await?;
         update_ratings(&state, late).await?;
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL")
+            .execute(&pool)
+            .await?;
         games.insert(0, (late, seats));
         // Reuse the same snakes in a different season with an independent draw.
         let draw = finished_game(&pool, board, &[(a, 1), (b, 1)]).await?;
@@ -439,7 +498,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn inventory_counts_missing_and_insufficient_seats_once(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         let missing = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
@@ -477,7 +536,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn retries_only_lock_acquisition(pool: PgPool) -> cja::Result<()> {
         setup(&pool).await?;
         let before = capture(&pool).await?;
@@ -502,7 +561,7 @@ mod tests {
         replay(&pool).await
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn invalid_history_and_late_page_failures_roll_back(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         for n in 1..=2 {
@@ -511,7 +570,8 @@ mod tests {
             update_ratings(&state, id).await?;
         }
         sqlx::query(
-            "UPDATE leaderboard_game_results SET public_sequence=NULL,public_score_after=NULL",
+            "UPDATE leaderboard_game_results SET public_sequence=NULL,public_score_after=NULL,
+             public_mu_before=NULL,public_sigma_before=NULL,public_mu_after=NULL,public_sigma_after=NULL",
         )
         .execute(&pool)
         .await?;
@@ -559,7 +619,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn waiting_worker_uses_rebuilt_priors(pool: PgPool) -> cja::Result<()> {
         let (state, board, [a, b, ..]) = setup(&pool).await?;
         let first = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
@@ -580,5 +640,327 @@ mod tests {
             &[(first, vec![(a, 1), (b, 2)]), (next, vec![(a, 2), (b, 1)])],
         )
         .await
+    }
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn replay_uses_applied_order_and_seat_tau(pool: PgPool) -> cja::Result<()> {
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        let legacy = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
+        update_ratings(&state, legacy).await?;
+        sqlx::query("UPDATE leaderboard_games SET public_apply_order=NULL")
+            .execute(&pool)
+            .await?;
+        let slow = finished_game(&pool, board, &[(a, 2), (b, 1)]).await?;
+        let fast = finished_game(&pool, board, &[(a, 1), (b, 1)]).await?;
+        let last = finished_game(&pool, board, &[(a, 1), (b, 2)]).await?;
+        for (game, end) in [(fast, 2_i64), (slow, 3), (last, 3)] {
+            sqlx::query("UPDATE leaderboard_entries SET boost_until_sequence=$2 WHERE leaderboard_entry_id=$1").bind(a).bind(end).execute(&pool).await?;
+            update_ratings(&state, game).await?;
+        }
+        let live = capture(&pool).await?;
+        assert_eq!(live.len(), 11);
+        sqlx::raw_sql("UPDATE battlesnakes SET auto_rating_boost=false; UPDATE leaderboard_entries SET boost_until_sequence=99,public_mu=5,public_sigma=3; UPDATE leaderboard_game_results SET public_score_after=NULL,public_sequence=NULL,public_mu_before=NULL,public_sigma_before=NULL,public_mu_after=NULL,public_sigma_after=NULL").execute(&pool).await?;
+        for _ in 0..2 {
+            run(
+                &pool,
+                Settings {
+                    page_size: 1,
+                    ..PRODUCTION
+                },
+            )
+            .await?;
+            assert_eq!(capture(&pool).await?, live);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM leaderboard_entries JOIN battlesnakes USING(battlesnake_id) WHERE NOT auto_rating_boost AND boost_until_sequence=99").fetch_one(&pool).await?,5);
+        }
+        Ok(())
+    }
+
+    const PUBLIC_AUDIT_MIGRATION: i64 = 20_261_222_000_100;
+    /// The arena migration immediately below the audit expansion.
+    const PUBLIC_AUDIT_PREDECESSOR: i64 = 20_261_220_190_000;
+    /// The newest migration production had applied before DEV-3326. Fixed.
+    const MAIN_NEWEST: i64 = 20_261_220_190_000;
+    const AUDIT_COLUMNS: [&str; 4] = [
+        "public_mu_before",
+        "public_sigma_before",
+        "public_mu_after",
+        "public_sigma_after",
+    ];
+    /// `create_game_result`'s INSERT as of main 6202d70, before DEV-3326.
+    const OLD_WRITER_INSERT: &str = r#"INSERT INTO leaderboard_game_results (
+            leaderboard_game_id, leaderboard_entry_id, placement,
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence, public_tau
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11)
+         ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING
+         RETURNING
+            leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,
+            placement, mu_before, mu_after, sigma_before, sigma_after,
+            display_score_change, food_eaten, created_at"#;
+
+    #[test]
+    fn public_audit_migration_sorts_after_main() {
+        let ups: Vec<i64> = arena::MIGRATOR
+            .iter()
+            .filter(|m| !m.migration_type.is_down_migration())
+            .map(|m| m.version)
+            .collect();
+        const { assert!(PUBLIC_AUDIT_MIGRATION > MAIN_NEWEST) };
+        assert!(ups.contains(&PUBLIC_AUDIT_MIGRATION));
+        assert_eq!(
+            ups.iter()
+                .copied()
+                .filter(|&v| v < PUBLIC_AUDIT_MIGRATION)
+                .max(),
+            Some(PUBLIC_AUDIT_PREDECESSOR)
+        );
+        assert!(
+            arena::MIGRATOR.iter().any(
+                |m| m.migration_type.is_down_migration() && m.version == PUBLIC_AUDIT_MIGRATION
+            )
+        );
+    }
+
+    async fn audit_columns(pool: &PgPool) -> cja::Result<Vec<(String, String, String, bool)>> {
+        Ok(sqlx::query_as(
+            "SELECT column_name::text, data_type::text, is_nullable::text, column_default IS NULL
+             FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'leaderboard_game_results'
+               AND column_name::text = ANY($1)
+             ORDER BY column_name",
+        )
+        .bind(&AUDIT_COLUMNS[..])
+        .fetch_all(pool)
+        .await?)
+    }
+
+    async fn old_writer_insert(
+        pool: &PgPool,
+        game: Uuid,
+        entry: Uuid,
+        placement: i32,
+        sequence: i64,
+    ) -> cja::Result<Uuid> {
+        use sqlx::Row;
+        let row = sqlx::query(OLD_WRITER_INSERT)
+            .bind(game)
+            .bind(entry)
+            .bind(placement)
+            .bind(25.0_f64)
+            .bind(26.0_f64)
+            .bind(8.333_f64)
+            .bind(8.0_f64)
+            .bind(1.0_f64)
+            .bind(2.5_f64)
+            .bind(sequence)
+            .bind(0.01_f64)
+            .fetch_one(pool)
+            .await?;
+        Ok(row.try_get("leaderboard_game_result_id")?)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn public_audit_migration_is_reversible_and_old_writer_compatible(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let mut expected: Vec<_> = AUDIT_COLUMNS
+            .iter()
+            .map(|c| {
+                (
+                    c.to_string(),
+                    "double precision".to_string(),
+                    "YES".to_string(),
+                    true,
+                )
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(audit_columns(&pool).await?, expected);
+
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        let duel = Uuid::from_u128(1);
+        finished_game_with_lb_game_id(&pool, board, duel, &[(a, 1), (b, 2)]).await?;
+        update_ratings(&state, duel).await?;
+        let legacy = |pool: PgPool| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT ROW(leaderboard_game_result_id,leaderboard_entry_id,placement,mu_before,mu_after,
+                    sigma_before,sigma_after,display_score_change,public_score_after,public_sequence,public_tau)::text
+                 FROM leaderboard_game_results WHERE leaderboard_game_id=$1 ORDER BY leaderboard_entry_id",
+            )
+            .bind(duel)
+            .fetch_all(&pool)
+            .await
+        };
+        let seeded = legacy(pool.clone()).await?;
+        assert_eq!(seeded.len(), 2);
+        let filled: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM leaderboard_game_results
+             WHERE public_mu_before IS NOT NULL AND public_sigma_before IS NOT NULL
+               AND public_mu_after IS NOT NULL AND public_sigma_after IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(filled, 2);
+
+        arena::MIGRATOR
+            .undo(&pool, PUBLIC_AUDIT_PREDECESSOR)
+            .await?;
+        assert!(audit_columns(&pool).await?.is_empty());
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = $1")
+                .bind(PUBLIC_AUDIT_MIGRATION)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(recorded, 0);
+        assert_eq!(legacy(pool.clone()).await?, seeded);
+
+        let pre = Uuid::from_u128(2);
+        finished_game_with_lb_game_id(&pool, board, pre, &[(a, 1), (b, 2)]).await?;
+        let pre_id = old_writer_insert(&pool, pre, a, 1, 2).await?;
+
+        arena::MIGRATOR.run(&pool).await?;
+        let success: bool =
+            sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = $1")
+                .bind(PUBLIC_AUDIT_MIGRATION)
+                .fetch_one(&pool)
+                .await?;
+        assert!(success);
+        assert_eq!(audit_columns(&pool).await?, expected);
+
+        let post = Uuid::from_u128(3);
+        finished_game_with_lb_game_id(&pool, board, post, &[(a, 1), (b, 2)]).await?;
+        let post_id = old_writer_insert(&pool, post, a, 1, 3).await?;
+        let nulls: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT leaderboard_game_result_id,
+                public_mu_before IS NULL AND public_sigma_before IS NULL
+                AND public_mu_after IS NULL AND public_sigma_after IS NULL
+             FROM leaderboard_game_results WHERE leaderboard_game_result_id = ANY($1)
+             ORDER BY leaderboard_game_result_id",
+        )
+        .bind(vec![pre_id, post_id])
+        .fetch_all(&pool)
+        .await?;
+        let mut ids = vec![pre_id, post_id];
+        ids.sort();
+        assert_eq!(
+            nulls,
+            ids.into_iter().map(|id| (id, true)).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn verify_rejects_tampered_pairs(pool: PgPool) -> cja::Result<()> {
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        for n in 1..=3 {
+            let id = Uuid::from_u128(n);
+            let seats = if n == 2 {
+                [(a, 2), (b, 1)]
+            } else {
+                [(a, 1), (b, 2)]
+            };
+            finished_game_with_lb_game_id(&pool, board, id, &seats).await?;
+            update_ratings(&state, id).await?;
+        }
+        replay(&pool).await?;
+        verify(&mut *pool.acquire().await?).await?;
+        // Each case violates exactly one new pair check; every statement
+        // targets one of `a`'s rows by public_sequence.
+        let tampers: [&[(i64, &str)]; 8] = [
+            &[(2, "public_score_after = public_score_after + 0.5")],
+            &[(2, "public_mu_before = public_mu_before + 0.5")],
+            &[(2, "public_sigma_before = 'NaN'")],
+            &[(1, "public_mu_after = 'Infinity'")],
+            &[(1, "public_sigma_after = NULL")],
+            &[(
+                3,
+                "public_mu_after = public_mu_after + 3, public_sigma_after = public_sigma_after + 1",
+            )],
+            // Initial prior only: sequence one has no predecessor to compare.
+            &[(1, "public_mu_before = public_mu_before + 0.5")],
+            // Positive sigma only: finite zero keeps continuity and score.
+            &[
+                (
+                    1,
+                    "public_sigma_after = 0, public_score_after = public_mu_after",
+                ),
+                (2, "public_sigma_before = 0"),
+            ],
+        ];
+        for statements in tampers {
+            let mut tx = pool.begin().await?;
+            for &(sequence, set) in statements {
+                let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE leaderboard_game_results SET {set}
+                     WHERE leaderboard_entry_id = $1 AND public_sequence = $2"
+                )))
+                .bind(a)
+                .bind(sequence)
+                .execute(&mut *tx)
+                .await?;
+                assert_eq!(changed.rows_affected(), 1, "{set}");
+            }
+            let err = verify(&mut tx).await.unwrap_err();
+            let message = format!("{err:#}");
+            assert!(
+                message.contains("public audit verification failed"),
+                "{statements:?}: {message}"
+            );
+            assert!(
+                message.contains(&a.to_string()),
+                "{statements:?}: {message}"
+            );
+            tx.rollback().await?;
+            verify(&mut *pool.acquire().await?).await?;
+        }
+        verify(&mut *pool.acquire().await?).await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn rebuild_rolls_back_when_written_pairs_fail_verification(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let (state, board, [a, b, ..]) = setup(&pool).await?;
+        for n in 1..=2 {
+            let id = Uuid::from_u128(n);
+            finished_game_with_lb_game_id(&pool, board, id, &[(a, 1), (b, 2)]).await?;
+            update_ratings(&state, id).await?;
+        }
+        sqlx::query(
+            "UPDATE leaderboard_game_results SET public_sequence=NULL,public_score_after=NULL,
+             public_mu_before=NULL,public_sigma_before=NULL,public_mu_after=NULL,public_sigma_after=NULL",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE leaderboard_entries SET public_mu = public_mu + 1 WHERE leaderboard_entry_id = $1",
+        )
+        .bind(a)
+        .execute(&pool)
+        .await?;
+        let before = capture(&pool).await?;
+        sqlx::raw_sql(
+            "CREATE FUNCTION poison_pair() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.public_sequence = 2 THEN NEW.public_sigma_after := 'NaN'; END IF;
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER poison_pair BEFORE UPDATE ON leaderboard_game_results
+              FOR EACH ROW EXECUTE FUNCTION poison_pair();",
+        )
+        .execute(&pool)
+        .await?;
+        let err = run(
+            &pool,
+            Settings {
+                backoff: Duration::from_millis(10),
+                ..PRODUCTION
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("public audit verification failed"));
+        assert_eq!(before, capture(&pool).await?);
+        Ok(())
     }
 }

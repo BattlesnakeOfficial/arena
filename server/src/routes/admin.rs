@@ -1733,7 +1733,7 @@ pub async fn show_admin_leaderboard(
 /// POST /admin/leaderboards/{id}/seasons — schedule a new season.
 pub async fn create_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path(leaderboard_id): Path<Uuid>,
     Form(form): Form<CreateSeasonForm>,
@@ -1805,7 +1805,7 @@ pub async fn create_season(
 /// POST /admin/leaderboards/{id}/seasons/{season_id}/edit
 pub async fn edit_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path((leaderboard_id, season_id)): Path<(Uuid, Uuid)>,
     Form(form): Form<EditSeasonForm>,
@@ -1874,7 +1874,7 @@ pub async fn edit_season(
 /// that hasn't started.
 pub async fn delete_season(
     State(state): State<AppState>,
-    AdminUser(_user): AdminUser,
+    AdminApiUser(_user): AdminApiUser,
     flasher: Flasher,
     Path((leaderboard_id, season_id)): Path<(Uuid, Uuid)>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
@@ -1998,6 +1998,7 @@ async fn render_oauth_clients_page(
                     label for="oc-kind" { "Kind" }
                     select id="oc-kind" name="kind" {
                         option value="standard" selected[true] { "standard" }
+                        option value="public" { "public (native app)" }
                         option value="hosting_provider" { "hosting_provider" }
                     }
                 }
@@ -2012,7 +2013,7 @@ async fn render_oauth_clients_page(
                 div class="field" {
                     label for="oc-uris" { "Redirect URIs" }
                     textarea id="oc-uris" name="redirect_uris" rows="3" placeholder="https://app.example/oauth/callback" {}
-                    p class="help" { "One per line. Registered URIs match exactly." }
+                    p class="help" { "One per line. Registered URIs match exactly. Public clients require only " code { (crate::models::oauth::NATIVE_REDIRECT_URI) } }
                 }
                 div class="field" {
                     label for="oc-onboarding" { "Onboarding URL" }
@@ -2099,8 +2100,10 @@ async fn render_oauth_clients_page(
                         }
                     }
                     div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px;" {
-                        form method="post" action=(format!("/admin/oauth-clients/{}/rotate", client.id)) {
-                            button type="submit" class="btn" { "Rotate secret" }
+                        @if client.kind != crate::models::oauth::OauthClientKind::Public {
+                            form method="post" action=(format!("/admin/oauth-clients/{}/rotate", client.id)) {
+                                button type="submit" class="btn" { "Rotate secret" }
+                            }
                         }
                         @if client.disabled_at.is_some() {
                             form method="post" action=(format!("/admin/oauth-clients/{}/enable", client.id)) {
@@ -2130,7 +2133,7 @@ pub async fn list_oauth_clients(
 }
 
 /// POST /admin/oauth-clients — create a client. On success the list page is
-/// rendered directly as this response with the one-time secret panel (never
+/// rendered directly as this response with the secret panel for confidential clients (never
 /// a redirect: the secret must not travel in a URL).
 pub async fn create_oauth_client(
     State(state): State<AppState>,
@@ -2165,6 +2168,18 @@ pub async fn create_oauth_client(
     if redirect_uris.is_empty() || redirect_uris.iter().any(|uri| !valid_redirect_uri(uri)) {
         flasher
             .error("At least one redirect URI is required, each an absolute https URL without a fragment (http is allowed only on localhost/127.0.0.1).")
+            .await
+            .wrap_err("Failed to flash")?;
+        return Ok(Redirect::to("/admin/oauth-clients").into_response());
+    }
+    if kind == crate::models::oauth::OauthClientKind::Public
+        && redirect_uris != [crate::models::oauth::NATIVE_REDIRECT_URI]
+    {
+        flasher
+            .error(format!(
+                "Public clients require exactly {}",
+                crate::models::oauth::NATIVE_REDIRECT_URI
+            ))
             .await
             .wrap_err("Failed to flash")?;
         return Ok(Redirect::to("/admin/oauth-clients").into_response());
@@ -2282,12 +2297,12 @@ pub async fn create_oauth_client(
     )
     .await?;
 
-    let one_time = OneTimeClientSecret {
+    let one_time = created.secret.map(|secret| OneTimeClientSecret {
         client_name: created.client.name.clone(),
         public_client_id: created.client.public_client_id.clone(),
-        secret: created.secret,
-    };
-    let body = render_oauth_clients_page(&state, Some(&one_time)).await?;
+        secret,
+    });
+    let body = render_oauth_clients_page(&state, one_time.as_ref()).await?;
     let page = page_factory.create_page("OAuth Clients".to_string(), Box::new(body));
     Ok(([(header::CACHE_CONTROL, "no-store")], page).into_response())
 }
@@ -2441,7 +2456,7 @@ mod email_tests {
         ])
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn catalog_and_previews_are_admin_only_and_escaped(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668001, true).await;
@@ -2572,7 +2587,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn test_send_uses_only_admin_address_and_test_lane(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668003, true).await;
@@ -2643,7 +2658,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn test_send_uses_github_then_claimed_play_when_override_is_pending(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2719,7 +2734,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn disabled_send_does_not_log(pool: PgPool) -> cja::Result<()> {
         let state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668004, true).await;
@@ -2748,7 +2763,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn mailgun_error_is_shown_and_attempt_is_committed(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668005, true).await;
@@ -2788,7 +2803,7 @@ mod email_tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn commit_failure_cannot_claim_sent(pool: PgPool) -> cja::Result<()> {
         let mut state = AppState::test_from_pool(pool.clone());
         let admin = create_user_session(&pool, 1668006, true).await;
@@ -2897,7 +2912,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn code_admin_guard_creation_and_disable(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())
@@ -3213,7 +3228,7 @@ mod tests {
     /// unreleased names — admin-gated, and (DEV-2742) listing the real
     /// Season 1 defs at every wall clock: the registry is code, not
     /// clock-dependent.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn release_preview_is_admin_gated(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = crate::routes::routes(state.clone())

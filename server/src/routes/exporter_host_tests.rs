@@ -199,7 +199,7 @@ fn compare_png(id: &str, actual: &[u8], expected: &[u8]) {
     assert!(actual_pixels.contains(&accent));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn hashless_png_preserves_group_clips_and_opacity(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool));
     for tile in [
@@ -264,7 +264,7 @@ async fn compare_body(router: &Router, row: &Value, expected: &[u8], body: &[u8]
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn replay(pool: PgPool) {
     let router = app(seed(&pool).await);
     let mut incomplete = BTreeSet::new();
@@ -329,7 +329,7 @@ async fn replay(pool: PgPool) {
     assert_eq!(seen, IDS.iter().copied().collect());
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn isolation(pool: PgPool) {
     let state = AppState::test_from_pool(pool.clone());
     let router = app(state.clone());
@@ -405,7 +405,7 @@ async fn sessions(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn gates_and_profile(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool.clone()));
     let before = sessions(&pool).await;
@@ -467,7 +467,7 @@ async fn gates_and_profile(pool: PgPool) {
     assert_eq!(before, sessions(&pool).await);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn parsing_and_query_variants(pool: PgPool) {
     let router = app(AppState::test_from_pool(pool));
     for suffix in [
@@ -540,7 +540,7 @@ async fn parsing_and_query_variants(pool: PgPool) {
     assert_eq!(plain.2, repeat.2);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn credentials_never_bypass_ip_limits(pool: PgPool) {
     use super::test_support::{create_user, create_user_session, signed_session_cookie};
     use crate::models::{
@@ -734,11 +734,124 @@ fn check_source(path: &std::path::Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Track the outermost test body, ignoring comments and string contents.
+/// Apostrophes are left alone for lifetimes like &'static str, so character
+/// literals containing braces or double quotes can confuse this scanner.
+fn in_test_scope(context: &str) -> bool {
+    // Keep punctuation and identifiers intact for attribute and item matching.
+    let mut code = String::new();
+    let mut chars = context.chars().peekable();
+    let mut comments = 0;
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.next_if_eq(&'*').is_some() {
+            comments += 1;
+            code.push(' ');
+        } else if comments > 0 {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                comments -= 1;
+            }
+        } else if c == '/' && chars.next_if_eq(&'/').is_some() {
+            chars.by_ref().take_while(|&ch| ch != '\n').count();
+            code.push(' ');
+        } else if c == '"' {
+            let prefix = code.trim_end_matches('#');
+            if prefix.ends_with('r') {
+                let hashes = &code[prefix.len()..];
+                while let Some(ch) = chars.next() {
+                    if ch == '"' && hashes.chars().all(|h| chars.next_if_eq(&h).is_some()) {
+                        break;
+                    }
+                }
+            } else {
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            code.push(' ');
+        } else {
+            code.push(c);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Marker {
+        None,
+        Config,
+        Test,
+        Item,
+    }
+    let mut marker = Marker::None;
+    let mut depth = 0;
+    let mut rest = code.trim_start();
+    while !rest.is_empty() {
+        if depth == 0 && rest.starts_with("#[") {
+            let attr = &rest[2..];
+            let Some((name, tail)) = attr.split_once(']') else {
+                return false;
+            };
+            let name = name.trim();
+            if name == "cfg(test)" {
+                marker = Marker::Config;
+            } else if name == "test" || name == "sqlx::test" || name.starts_with("sqlx::test(") {
+                marker = Marker::Test;
+            }
+            rest = tail.trim_start();
+            continue;
+        }
+
+        let len = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let (token, tail) = rest.split_at(if len == 0 {
+            rest.chars().next().unwrap().len_utf8()
+        } else {
+            len
+        });
+        rest = tail.trim_start();
+        if depth > 0 {
+            match token {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        marker = match (marker, token) {
+            (_, ";" | "}") => Marker::None,
+            (Marker::Item, "{") => {
+                depth = 1;
+                Marker::None
+            }
+            (Marker::Item, _) => Marker::Item,
+            (Marker::Config, "mod" | "fn") | (Marker::Test, "fn") => Marker::Item,
+            (_, "pub") => {
+                if rest.starts_with('(') {
+                    let Some((_, tail)) = rest.split_once(')') else {
+                        return false;
+                    };
+                    rest = tail.trim_start();
+                }
+                marker
+            }
+            (_, "async" | "const" | "unsafe" | "extern") => marker,
+            _ => Marker::None,
+        };
+    }
+    depth > 0
+}
+
 fn negative(prefix: &str, domain: &str) -> bool {
     let Some((context, body)) = prefix.rsplit_once("assert!(") else {
         return false;
     };
-    context.contains("#[cfg(test)]")
+    in_test_scope(context)
         && !body.trim_end_matches(';').contains(';')
         && body.split("&&").any(|part| {
             part.trim().starts_with('!') && part.contains(&format!(".contains(\"{domain}\")"))
@@ -746,15 +859,38 @@ fn negative(prefix: &str, domain: &str) -> bool {
 }
 #[test]
 fn no_legacy_links() {
+    let module = "#[cfg(test)] mod tests { fn check() {";
     assert!(negative(
-        "#[cfg(test)] assert!(\n !x.contains(\"example\"))",
+        &format!("{module} assert!(\n !x.contains(\"example\"))"),
         "example"
     ));
     assert!(!negative(
-        "#[cfg(test)] assert!(x.contains(\"example\"))",
+        &format!("{module} assert!(\n x.contains(\"example\"))"),
         "example"
     ));
     assert!(!negative("let url=\"example\";", "example"));
+
+    let assertion = r#"assert!(!x.contains("example"));"#;
+    for closed in [
+        "#[cfg(test)] mod tests { #[test] fn check() {} }",
+        r#"#[cfg(test)] mod tests { #[test] fn check() { let s = "{"; } }"#,
+    ] {
+        assert!(!negative(
+            &format!("{closed} fn prod() {{ {assertion}"),
+            "example"
+        ));
+    }
+    assert!(negative(
+        &format!("#[cfg(test)] pub(crate) mod t {{ fn check() {{ {assertion}"),
+        "example"
+    ));
+    let standalone = r#"#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn check(pool: PgPool) { if ready() {"#;
+    assert!(negative(&format!("{standalone} {assertion}"), "example"));
+    assert!(!negative(
+        &format!("{standalone} }} }} fn prod() {{ {assertion}"),
+        "example"
+    ));
     check_source(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap();
 }
 
@@ -763,16 +899,11 @@ fn count(state: &AppState) -> usize {
     state.exports.probe.renders.load(SeqCst)
 }
 fn rgba(data: &[u8]) -> Vec<Vec<u8>> {
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options.read_info(data).unwrap();
-    let mut frames = vec![];
-    while let Some(frame) = decoder.read_next_frame().unwrap() {
-        frames.push(frame.buffer.to_vec());
-    }
-    frames
+    let (w, h, frames) = crate::clips::gif_checks::decode_gif(data);
+    assert_eq!((w, h), (224, 224));
+    frames.into_iter().map(|(_, p)| p).collect()
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn variants(pool: PgPool) {
     let mut state = seed(&pool).await;
     let path = format!("/games/{NATIVE}/gif");
@@ -814,25 +945,32 @@ async fn variants(pool: PgPool) {
         let all = rgba(&whole);
         let chosen = rgba(&slice);
         assert_eq!(all.len(), 23);
-        assert_eq!(chosen, all[2..=4]);
+        assert_eq!(chosen.len(), 3);
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/exporter-native-04e473b4.json"
         ))
         .unwrap();
+        let references: Vec<_> = fixture["Frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let input = serde_json::from_value(v.clone()).unwrap();
+                let art = super::og::board(11, 11, Some(&input), true);
+                rgba(&crate::clips::encode_gif(&[art], 224, 224, None).unwrap()).remove(0)
+            })
+            .collect();
+        assert_eq!(references.len(), 23);
         for (i, frame) in all.iter().enumerate() {
-            let input = serde_json::from_value(fixture["Frames"][i].clone()).unwrap();
-            let art = super::og::board(11, 11, Some(&input), true);
-            let expected = crate::clips::encode_gif(&[art], 224, 224, None).unwrap();
-            assert_eq!(frame, &rgba(&expected)[0], "turn {i}");
+            crate::clips::gif_checks::matches_turn(frame, &references, i);
         }
-        for (i, frame) in all.iter().enumerate().take(6).skip(1) {
+        for (i, frame) in chosen.iter().enumerate() {
+            crate::clips::gif_checks::matches_turn(frame, &references, i + 2);
+            crate::clips::gif_checks::matches_turn(frame, &all, i + 2);
+        }
+        for (i, frame) in references.iter().enumerate().take(6).skip(1) {
             let still = get(&router, &format!("/games/{NATIVE}/frames/{i}/gif")).await;
             assert_eq!(frame, &rgba(&still.2)[0]);
-            if (2..=4).contains(&i) {
-                assert!(chosen.contains(frame));
-            } else {
-                assert!(!chosen.contains(frame));
-            }
         }
         assert_ne!(chosen[0], chosen[1]);
         assert_ne!(chosen[1], chosen[2]);
@@ -847,9 +985,18 @@ async fn variants(pool: PgPool) {
         }
         assert_eq!(count(&state), start + 9);
     }
+
+    let router = app(state);
+    let (status, _, body) = get(
+        &router,
+        &format!("{path}?frames=2-3&frameDelay=0&loopDelay=65535"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(metadata(&body)["delays_cs"], serde_json::json!([0, 65535]));
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn storage_and_status(pool: PgPool) {
     let mut state = seed(&pool).await;
     let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
@@ -895,7 +1042,7 @@ async fn wait_for(condition: impl Fn() -> bool) {
     .await
     .unwrap();
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn admission(pool: PgPool) {
     let mut state = seed(&pool).await;
     for queue in [0, 1] {
@@ -939,7 +1086,7 @@ async fn admission(pool: PgPool) {
     }
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn hidden_and_redirect(pool: PgPool) {
     let mut state = seed(&pool).await;
     let resolved =
@@ -967,7 +1114,8 @@ async fn hidden_and_redirect(pool: PgPool) {
         redirect.1["location"],
         format!("{}{path}", state.config.base_url.trim_end_matches('/'))
     );
-    let (code, h, b) = send(&router, request(SITE, &path, "GET")).await;
+    // The site only renders on POST (the game page's Download GIF form).
+    let (code, h, b) = send(&router, request(SITE, &path, "POST")).await;
     assert_eq!(code, 200);
     assert!(!h.contains_key("location"));
     assert_eq!(metadata(&b)["frames"], 2);
@@ -1008,7 +1156,89 @@ async fn hidden_and_redirect(pool: PgPool) {
     assert_eq!(count(&state), 1);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn site_get_serves_cache_only_and_post_renders(pool: PgPool) {
+    let mut state = seed(&pool).await;
+    let store = Arc::new(crate::object_store::InMemoryObjectStore::default());
+    state.object_store = store.clone();
+    let router = app(state.clone());
+    let path = format!("/games/{NATIVE}/gif");
+
+    // Cache miss: GET and HEAD answer 404 without rendering.
+    for method in ["GET", "HEAD"] {
+        let (code, h, body) = send(&router, request(SITE, &path, method)).await;
+        assert_eq!(code, 404, "{method}");
+        assert_no_store(&h);
+        if method == "GET" {
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains(&format!("/games/{NATIVE}")), "{body}");
+            assert!(body.contains("Download GIF"), "{body}");
+        }
+    }
+    assert_eq!(count(&state), 0);
+    assert_eq!(store.put_count(), 0);
+
+    // POST renders, persists, and downloads as an attachment.
+    let (code, h, posted) = send(&router, request(SITE, &path, "POST")).await;
+    assert_eq!(code, 200);
+    assert_eq!(h[header::CONTENT_TYPE], "image/gif");
+    assert_eq!(
+        h[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"battlesnake-{NATIVE}.gif\"")
+    );
+    assert_no_store(&h);
+    assert_eq!(metadata(&posted)["frames"], 23);
+    assert_eq!(count(&state), 1);
+    assert_eq!(store.put_count(), 1);
+
+    // Cache hit: GET serves the same bytes, inline and publicly cacheable,
+    // with no new render.
+    let (code, h, cached) = send(&router, request(SITE, &path, "GET")).await;
+    assert_eq!(code, 200);
+    assert_eq!(h[header::CONTENT_TYPE], "image/gif");
+    assert!(!h.contains_key(header::CONTENT_DISPOSITION));
+    assert_eq!(h[header::CACHE_CONTROL], "public, max-age=604800");
+    assert_eq!(cached, posted);
+    assert_eq!(count(&state), 1);
+
+    // A different variant is a separate cache entry: still a miss on GET.
+    let variant = format!("{path}?frames=0-1");
+    assert_eq!(send(&router, request(SITE, &variant, "GET")).await.0, 404);
+    assert_eq!(count(&state), 1);
+
+    // Unfinished games are never persisted, so GET never renders them.
+    sqlx::query("UPDATE games SET status='running' WHERE game_id=$1")
+        .bind(uuid::Uuid::parse_str(NATIVE).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, h, _) = send(&router, request(SITE, &variant, "GET")).await;
+    assert_eq!(code, 404);
+    assert_no_store(&h);
+    assert_eq!(count(&state), 1);
+
+    // The legacy exporter host keeps Go parity: GET still renders.
+    let (code, _, _) = get(&router, &variant).await;
+    assert_eq!(code, 200);
+    assert_eq!(count(&state), 2);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn game_page_has_no_crawlable_gif_link(pool: PgPool) {
+    let state = seed(&pool).await;
+    let router = app(state);
+    let (code, _, body) = send(&router, request(SITE, &format!("/games/{NATIVE}"), "GET")).await;
+    assert_eq!(code, 200);
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.contains(&format!("action=\"/games/{NATIVE}/gif\" method=\"post\"")),
+        "missing Download GIF form"
+    );
+    assert!(body.contains("Download GIF"));
+    assert!(!body.contains(&format!("href=\"/games/{NATIVE}/gif")));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn limits_and_recovery(pool: PgPool) {
     let mut state = seed(&pool).await;
     let router = app(state.clone());
@@ -1093,18 +1323,18 @@ async fn measure(pool: PgPool, id: &str, expected: usize) {
         state.exports.probe.micros.load(SeqCst)
     );
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 #[ignore]
 async fn measure_export_native(pool: PgPool) {
     measure(pool, NATIVE, 23).await;
 }
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 #[ignore]
 async fn measure_export_play(pool: PgPool) {
     measure(pool, PLAY, 78).await;
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn release_filter(pool: PgPool) {
     let state = seed(&pool).await;
     let id = uuid::Uuid::parse_str(NATIVE).unwrap();
@@ -1126,7 +1356,7 @@ async fn release_filter(pool: PgPool) {
     assert_ne!(images[0], images[2]);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn cold_play_reads_archive_once(pool: PgPool) {
     use crate::object_store::{InMemoryObjectStore, ObjectStore};
     let mut state = seed(&pool).await;

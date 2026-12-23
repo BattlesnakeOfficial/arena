@@ -1335,7 +1335,11 @@ pub async fn show_tournament(
                 }
 
                 aside class="rail" {
-                    @if is_owner {
+                    // Owner controls exist only while the owner can still act
+                    // on the tournament (i.e. it can be canceled): completed
+                    // and canceled tournaments are terminal, and an empty
+                    // panel would just bury the results.
+                    @if is_owner && t.status.can_transition_to(TournamentStatus::Canceled) {
                         div class="block" {
                             h3 { "Owner Controls" }
                             div class="owner-actions" {
@@ -1362,12 +1366,10 @@ pub async fn show_tournament(
                                 @if can_edit_registrations {
                                     a href={"/tournaments/"(t.tournament_id)"/edit"} class="btn sm" { "Edit Settings" }
                                 }
-                                @if t.status.can_transition_to(TournamentStatus::Canceled) {
-                                    form action={"/tournaments/"(t.tournament_id)"/status"} method="post" {
-                                        input type="hidden" name="action" value="cancel";
-                                        button type="submit" class="btn sm danger"
-                                            data-confirm="Are you sure you want to cancel this tournament?" { "Cancel Tournament" }
-                                    }
+                                form action={"/tournaments/"(t.tournament_id)"/status"} method="post" {
+                                    input type="hidden" name="action" value="cancel";
+                                    button type="submit" class="btn sm danger"
+                                        data-confirm="Are you sure you want to cancel this tournament?" { "Cancel Tournament" }
                                 }
                             }
                         }
@@ -2053,10 +2055,10 @@ pub async fn update_status(
 
     // Cancel stops the machine: every live match of the tournament is
     // canceled in the same transaction as the status flip, so a finishing
-    // game's completion hook can't resurrect the bracket. Unconditional on
-    // the from-status — cancel from `created`/`registration` has no matches
-    // (the bracket is generated at start), and cancel from `completed` finds
-    // no live matches; both are no-ops.
+    // game's completion hook can't resurrect the bracket. Pre-start
+    // cancellations (`created`/`registration`) have no bracket at all (it is
+    // generated at start), and terminal states are rejected by the transition
+    // check above, so only `in_progress` reaches here with live matches.
     if next_status == TournamentStatus::Canceled {
         let canceled_matches =
             tournament::cancel_unfinished_matches_for_tournament(&mut *tx, tournament_id)
@@ -2391,7 +2393,7 @@ pub async fn reset_tournament(
     let detail_url = format!("/tournaments/{tournament_id}");
 
     // Completed tournaments are intentionally not resettable: once a
-    // champion is decided the result is final (cancel is the only way out).
+    // champion is decided the result is final.
     if t.status != TournamentStatus::InProgress {
         return flash_redirect(
             &state,
@@ -2797,7 +2799,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn per_user_cap_and_dupes_enforced_inside_locked_transaction(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -2838,7 +2840,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn total_registration_cap_refuses_the_129th_snake(pool: PgPool) -> cja::Result<()> {
         let owner = fixture_user(&pool, "owner").await?;
         let t = tournament::create_tournament(&pool, owner, create_params(32)).await?;
@@ -2887,7 +2889,7 @@ mod tests {
     /// `participants_only` is "unlisted": off every listing, 404 for
     /// anonymous viewers, but anyone signed in with the direct link can view
     /// it and register under the normal registration rules.
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unlisted_tournaments_open_to_signed_in_link_holders(pool: PgPool) -> cja::Result<()> {
         use crate::routes::test_support::{
             create_user_session, session_user_id, signed_session_cookie,
@@ -3083,7 +3085,7 @@ mod tests {
     // --- DB tests: the start flow validates against the locked row and
     // in-transaction registrations, and refuses cleanly instead of 500ing. ---
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn start_with_one_registration_is_refused_under_the_lock(
         pool: PgPool,
     ) -> cja::Result<()> {
@@ -3125,7 +3127,7 @@ mod tests {
         Ok(())
     }
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn double_start_gets_a_friendly_refusal_not_a_raw_error(pool: PgPool) -> cja::Result<()> {
         let user_id = fixture_user(&pool, "double-starter").await?;
         let t = tournament::create_tournament(&pool, user_id, create_params(2)).await?;

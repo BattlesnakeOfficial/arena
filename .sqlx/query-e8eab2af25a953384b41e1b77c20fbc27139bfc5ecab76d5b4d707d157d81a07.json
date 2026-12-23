@@ -1,0 +1,103 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.user_id AS \"user_id!\", g.best_scores AS \"best_scores!\", g.total_score AS \"total_score!\",\n                  g.board_names AS \"board_names!\", g.unranked_names AS \"unranked_names!\", g.enabled_leaderboards AS \"enabled_leaderboards!\",\n                  u.username, gi.github_avatar_url AS \"avatar_url?\", u.country,\n                  COALESCE(NULLIF(u.display_name, ''), u.username) AS \"public_name!\"\n           FROM global_player_score_details($1) g\n           JOIN users u ON u.user_id = g.user_id\n           LEFT JOIN github_identities gi ON gi.user_id = u.user_id\n           ORDER BY g.total_score DESC,\n                    LOWER(COALESCE(NULLIF(u.display_name, ''), u.username)) ASC,\n                    LOWER(u.username) ASC, u.user_id ASC\n           LIMIT $2 OFFSET $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "best_scores!",
+        "type_info": "Float8Array",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "total_score!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "board_names!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "unranked_names!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "enabled_leaderboards!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "username",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "avatar_url?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "github_identities",
+            "name": "github_avatar_url"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "country",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "country"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "public_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "e8eab2af25a953384b41e1b77c20fbc27139bfc5ecab76d5b4d707d157d81a07"
+}

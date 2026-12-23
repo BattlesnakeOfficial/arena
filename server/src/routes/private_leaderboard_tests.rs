@@ -179,7 +179,7 @@ async fn snake(pool: &PgPool, user_id: Uuid, name: &str) -> Uuid {
     .unwrap()
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_admins_create_private_leaderboards(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let form = "name=Friday+League&game_type=Royale&board_size=19x19&match_size=2";
@@ -229,7 +229,7 @@ async fn only_admins_create_private_leaderboards(pool: PgPool) {
     assert!(body.contains("Standard 11x11"), "{body}");
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn create_rejects_invalid_settings(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     for (form, message) in [
@@ -266,7 +266,7 @@ async fn create_rejects_invalid_settings(pool: PgPool) {
     assert_eq!(private_count, 0);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn regenerating_the_invite_code_retires_the_old_one(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let lb = fx.create_private("Rotating League").await;
@@ -307,7 +307,7 @@ async fn regenerating_the_invite_code_retires_the_old_one(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn joining_takes_the_invite_code_unless_already_a_member(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let lb = fx.create_private("Invite League").await;
@@ -367,7 +367,7 @@ async fn joining_takes_the_invite_code_unless_already_a_member(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn api_join_takes_the_invite_code_too(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let lb = fx.create_private("API League").await;
@@ -416,7 +416,7 @@ async fn api_join_takes_the_invite_code_too(pool: PgPool) {
     assert_eq!(status, StatusCode::CREATED);
 }
 
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn private_leaderboards_are_unlisted(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let lb = fx.create_private("Hidden League").await;
@@ -569,7 +569,7 @@ async fn private_leaderboards_are_unlisted(pool: PgPool) {
 /// tournament page renders no import UI (migrations seed a public ladder,
 /// which is what made the block render), and the old route 404s without
 /// creating registrations.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn tournament_import_route_is_gone(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let outsider_id = session_user_id(fx.db(), fx.outsider_session).await;
@@ -624,7 +624,7 @@ async fn tournament_import_route_is_gone(pool: PgPool) {
 /// pre-check flashes, the POST still redirects (303), and the entry stays
 /// terminal. (Race serialization itself is covered by the model-level
 /// lock-harness test; this pins the wiring.)
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn deleted_snake_cannot_rejoin_via_web(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let public = fx.first_public_leaderboard().await;
@@ -673,7 +673,7 @@ async fn deleted_snake_cannot_rejoin_via_web(pool: PgPool) {
 /// Same refusal through the API handler: a deleted snake's join is a 404
 /// with the shared "Battlesnake not found" message, not a 500, and no entry
 /// is (re-)activated.
-#[sqlx::test(migrations = "../migrations")]
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn deleted_snake_cannot_join_via_api(pool: PgPool) {
     let fx = Fixture::new(pool).await;
     let public = fx.first_public_leaderboard().await;

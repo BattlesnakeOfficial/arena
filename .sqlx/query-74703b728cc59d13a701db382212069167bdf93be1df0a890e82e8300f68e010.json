@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT game_index FROM snake_test_run_calls WHERE run_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_index",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "snake_test_run_calls",
+            "name": "game_index"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "74703b728cc59d13a701db382212069167bdf93be1df0a890e82e8300f68e010"
+}

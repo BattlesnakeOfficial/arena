@@ -28,6 +28,8 @@ mod email;
 mod engine;
 mod engine_models;
 mod errors;
+#[cfg(test)]
+pub(crate) mod fake_snake;
 mod flasher;
 mod game_clips;
 mod game_progress;
@@ -41,6 +43,8 @@ mod leaderboard_ratings;
 mod leaderboard_seasons_p2_tests;
 #[cfg(test)]
 mod leaderboard_seasons_p4_tests;
+#[cfg(test)]
+mod migration_adoption;
 mod models;
 mod moderation;
 mod native_backup;
@@ -53,6 +57,7 @@ mod play_import;
 mod play_shutdown_notices;
 mod public_rating_replay;
 mod rate_limit;
+mod rating_backtest;
 mod routes;
 mod scoring;
 mod secrets;
@@ -61,6 +66,7 @@ mod snake_client;
 mod snake_client_contract_tests;
 mod snake_health;
 mod snake_health_sweeper;
+mod snake_test_run;
 mod state;
 cja::include_assets!(arena_assets);
 mod stuck_game_sweeper;
@@ -95,6 +101,7 @@ where
 }
 
 /// Frontend UI components only - do not place backend logic here
+/// New components are registered in this inline block, alphabetically
 mod components {
     pub mod avatar;
     pub mod flag;
@@ -119,6 +126,18 @@ fn main() -> color_eyre::Result<()> {
         std::process::exit(arena::studio_worker::worker_main(args));
     }
 
+    if std::env::args().nth(1).as_deref() == Some("backtest-ratings") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?)
+                    .await
+                    .map_err(|_| color_eyre::eyre::eyre!("backtest database connection failed"))?;
+                print!("{}", rating_backtest::run(&pool).await?);
+                Ok(())
+            });
+    }
     if std::env::args().nth(1).as_deref() == Some("replay-public-ratings") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -211,12 +230,28 @@ async fn run_application(config: config::AppConfig) -> cja::Result<()> {
     );
 
     let mut tracing = TracingConfig::new("arena").process(identity.clone());
-    if config.gcp_logging {
-        tracing = tracing.stdout_layer(telemetry::stdout_layer(
-            config.stdout_log.as_deref(),
-            std::io::stdout,
-        )?);
-    }
+    use tracing_subscriber::Layer as _;
+    let output: Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync> =
+        if config.gcp_logging {
+            telemetry::stdout_layer(config.stdout_log.as_deref(), std::io::stdout)?.boxed()
+        } else if std::env::var("JSON_LOGS").is_ok() {
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_current_span(true)
+                .boxed()
+        } else {
+            tracing_tree::HierarchicalLayer::default()
+                .with_writer(std::io::stdout)
+                .with_indent_lines(true)
+                .with_indent_amount(2)
+                .with_thread_names(true)
+                .with_thread_ids(true)
+                .with_verbose_exit(true)
+                .with_verbose_entry(true)
+                .with_targets(true)
+                .boxed()
+        };
+    tracing = tracing.stdout_layer(telemetry::webauthn_cap().and_then(output).boxed());
     if let Some(eyes) = &config.eyes {
         tracing = tracing.eyes_ids(eyes.org_id, eyes.app_id);
     }
@@ -249,13 +284,15 @@ async fn load_secrets_before_telemetry()
     // tracing-subscriber 0.3, so the builder colourizes by default — Cloud
     // Logging would ingest the escape codes verbatim as textPayload. The
     // real stdout layer makes the same choice (telemetry.rs).
+    use tracing_subscriber::layer::SubscriberExt as _;
     let boot_subscriber = tracing_subscriber::fmt::Subscriber::builder()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
             std::env::var("RUST_LOG")
                 .unwrap_or_else(|_| "info,arena=trace,tower_http=debug,serenity=error".into()),
         ))
         .with_ansi(false)
-        .finish();
+        .finish()
+        .with(telemetry::webauthn_cap());
 
     match secrets::load_from_env()
         .with_subscriber(boot_subscriber)
@@ -447,7 +484,7 @@ async fn spawn_application_tasks(
 mod tests {
     use super::*;
 
-    #[sqlx::test(migrations = "../migrations")]
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn real_inventory_passes_posthog_boot_manifest_validation(pool: sqlx::PgPool) {
         let state = AppState::test_from_pool(pool);
         let registry = cron::cron_registry(&state.config);
