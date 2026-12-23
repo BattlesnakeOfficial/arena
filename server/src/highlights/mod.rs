@@ -824,7 +824,7 @@ mod tests {
             .filter(|t| t.entry_id == a || t.entry_id == b)
             .map(|t| (t.game_id, t.entry_id, t.ordinal, t.clock, t.mu_after))
             .collect();
-        let mut expected = vec![
+        let mut expected = [
             (straddle, a, 2, hours(2), 31.0),
             (straddle, b, 2, hours(2), 21.0),
             // The clock never runs backwards: `inverted` finished at +1h

@@ -1882,14 +1882,10 @@ mod tests {
         let actual = game_of(&four).win_probs(1.0);
         let model = reference_win_probs(&four, PUBLIC_DYNAMICS_FACTOR, 1.0);
         let library = skillratings_probs(&four);
-        for i in 0..4 {
-            assert!((actual[i] - model[i]).abs() < 1e-12, "seat {i}");
-            assert!(
-                (actual[i] - library[i]).abs() > 1e-3,
-                "seat {i}: {} matches skillratings {}",
-                actual[i],
-                library[i]
-            );
+        assert_eq!(actual.len(), 4);
+        for ((a, m), l) in actual.iter().zip(&model).zip(&library) {
+            assert!((a - m).abs() < 1e-12, "{a} != model {m}");
+            assert!((a - l).abs() > 1e-3, "{a} matches skillratings {l}");
         }
 
         let duel = [(31.0, 2.0), (24.0, 0.5)];
@@ -2413,7 +2409,7 @@ mod tests {
             games.push(g);
         }
         games.sort_by_key(|g| g.created_at);
-        let entries: Vec<(u8, &str, Uuid)> = vec![(1, "Alpha", season()), (2, "Beta", season())];
+        let entries = [(1, "Alpha", season()), (2, "Beta", season())];
         let seeded = Utc.with_ymd_and_hms(2026, 10, 20, 0, 0, 0).unwrap();
         let start = vec![
             Transition {
@@ -2502,7 +2498,7 @@ mod tests {
         ];
         let outcome = replay_ladder(&walk_data(&entries, vec![], stream), 0, w0(), w1());
         assert_eq!(outcome.changes, 2);
-        let (new, old, at, game) = outcome.crowning.expect("Beta crowned");
+        let (new, old, at, game) = outcome.crowning.clone().expect("Beta crowned");
         assert_eq!((new.as_str(), old.as_deref()), ("Beta", Some("Alpha")));
         assert_eq!(at, at_hour(26, 10));
         assert_eq!(game, uuid(11));
@@ -2525,7 +2521,7 @@ mod tests {
         assert_eq!(outcome.rank0[&uuid(1)], 1);
         assert_eq!(outcome.rank0[&uuid(2)], 2);
         assert_eq!(outcome.changes, 1);
-        let (_, old, at, _) = outcome.crowning.expect("Beta crowned");
+        let (_, old, at, _) = outcome.crowning.clone().expect("Beta crowned");
         assert_eq!(old.as_deref(), Some("Alpha"));
         assert_eq!(at, w0());
         assert_eq!(held_hours(&outcome, "Alpha"), 0.0);
@@ -2549,7 +2545,7 @@ mod tests {
         ];
         let outcome = replay_ladder(&walk_data(&entries, vec![], stream), 0, w0(), w1());
         assert_eq!(outcome.changes, 2);
-        let (new, _, at, _) = outcome.crowning.expect("Beta crowned");
+        let (new, _, at, _) = outcome.crowning.clone().expect("Beta crowned");
         assert_eq!((new.as_str(), at), ("Beta", last));
         let beta = outcome.held.iter().find(|h| h.1 == "Beta").unwrap();
         assert_eq!(beta.2, 1.0);
@@ -2602,7 +2598,7 @@ mod tests {
             held_hours(&outcome, "Gamma"),
             (w1() - at_hour(28, 12)).num_hours() as f64
         );
-        let (new_name, old_name, _, _) = outcome.crowning.expect("Gamma crowned");
+        let (new_name, old_name, _, _) = outcome.crowning.clone().expect("Gamma crowned");
         assert_eq!((new_name.as_str(), old_name), ("Gamma", None));
         // Each season ranks its own entries.
         assert_eq!(outcome.rank1[&uuid(1)], 1);
@@ -2628,7 +2624,7 @@ mod tests {
         ];
         let outcome = replay_ladder(&walk_data(&entries, seeds, stream), 0, w0(), w1());
         assert_eq!(outcome.changes, 1);
-        let (new, old, at, game) = outcome.crowning.expect("Rookie crowned");
+        let (new, old, at, game) = outcome.crowning.clone().expect("Rookie crowned");
         assert_eq!((new.as_str(), old.as_deref()), ("Rookie", Some("Veteran")));
         assert_eq!((at, game), (at_hour(26, 0), uuid(52)));
         assert_eq!(
@@ -2646,7 +2642,7 @@ mod tests {
             step(7, 60, at_hour(25, 0), 10, 30.0),
         ];
         let outcome = replay_ladder(&walk_data(&entries, vec![], stream), 0, w0(), w1());
-        let (new, _, _, _) = outcome.crowning.expect("crowned");
+        let (new, _, _, _) = outcome.crowning.clone().expect("crowned");
         assert_eq!(new, "Low");
         assert_eq!(outcome.rank1[&uuid(7)], 1);
         assert_eq!(outcome.rank1[&uuid(9)], 2);
