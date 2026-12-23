@@ -2470,17 +2470,20 @@ mod tests {
             vec![entries[&("cy", season1)]]
         );
 
-        // Ranks stay within the season; the leaver counts only once frozen.
-        assert_eq!(
-            get_rank_for_entry(&pool, preseason, 45.0, 10).await?,
-            Some(2)
-        );
-        assert_eq!(
-            get_rank_for_entry(&pool, preseason, 30.0, 10).await?,
-            Some(3)
-        );
-        assert_eq!(get_rank_for_entry(&pool, season1, 30.0, 10).await?, Some(2));
-        assert_eq!(get_rank_for_entry(&pool, season1, 30.0, 9).await?, None);
+        // Ranks stay within the season; the leaver counts only once frozen,
+        // and an entry outside its season's eligible population (paused in a
+        // live season, or below the games floor) has no ordinal at all.
+        let rank = |name: &'static str, season: Uuid| {
+            let pool = pool.clone();
+            let entry = entries[&(name, season)];
+            async move { get_rank_for_entry(&pool, entry).await }
+        };
+        assert_eq!(rank("ada", preseason).await?, Some(1));
+        assert_eq!(rank("bea", preseason).await?, Some(2));
+        assert_eq!(rank("pip", preseason).await?, None);
+        assert_eq!(rank("cy", season1).await?, Some(1));
+        // Bea's 90 would lead Season 1, but her registration is paused.
+        assert_eq!(rank("bea", season1).await?, None);
         Ok(())
     }
 
@@ -2624,19 +2627,17 @@ mod tests {
                 assert!(bea.owner_name.is_none(), "{sort:?}");
                 assert!(bea.owner_country.is_none(), "{sort:?}");
                 // The row itself is intact: rank inputs and stats survive.
-                assert_eq!((bea.display_score, bea.games_played), (40.0, 11));
+                assert_eq!((bea.public_score, bea.games_played), (40.0, 11));
             }
         }
-        // The tombstone still counts and still holds its rank slot: a
-        // 45.0 snake ranks #2 behind ada, exactly as it would with bea live.
+        // The tombstone still counts and still holds its rank slot: #2
+        // behind ada, exactly as it would with bea live.
         assert_eq!(
             count_ranked_entries(&pool, leaderboard_id, preseason).await?,
             2
         );
-        assert_eq!(
-            get_rank_for_entry(&pool, preseason, 45.0, 10).await?,
-            Some(2)
-        );
+        assert_eq!(get_rank_for_entry(&pool, entries["bea"]).await?, Some(2));
+        assert_eq!(get_rank_for_entry(&pool, entries["ada"]).await?, Some(1));
 
         // Top eaters: bea is present as a tombstone between ada and pip.
         let eaters = get_top_eaters(&pool, leaderboard_id, preseason, 10).await?;
@@ -3152,18 +3153,33 @@ mod tests {
         )
         .await?;
         assert_eq!(page[0].leaderboard_entry_id, b);
-        assert_eq!(
-            get_rank_for_entry(&pool, season_id, 29.0, 41).await?,
-            Some(2)
-        );
+        assert_eq!(get_rank_for_entry(&pool, a).await?, Some(1));
+        assert_eq!(get_rank_for_entry(&pool, b).await?, Some(2));
+        // Equal public scores: ascending entry UUID decides, the same order
+        // on the ranked list, across a page boundary and in the rank lookup.
         sqlx::query("UPDATE leaderboard_entries SET public_mu=36 WHERE leaderboard_entry_id=$1")
             .bind(b)
             .execute(&pool)
             .await?;
-        assert_eq!(
-            get_rank_for_entry(&pool, season_id, 30.0, 41).await?,
-            Some(1)
-        );
+        let (first, second) = (a.min(b), a.max(b));
+        let ranked =
+            get_ranked_entries(&pool, leaderboard_id, season_id, LeaderboardSort::Rating).await?;
+        let order: Vec<Uuid> = ranked.iter().map(|e| e.leaderboard_entry_id).collect();
+        assert_eq!(order, vec![first, second]);
+        for (page, expected) in [(0, first), (1, second)] {
+            let rows = get_ranked_entries_paginated(
+                &pool,
+                leaderboard_id,
+                season_id,
+                page,
+                1,
+                LeaderboardSort::Rating,
+            )
+            .await?;
+            assert_eq!(rows[0].leaderboard_entry_id, expected);
+        }
+        assert_eq!(get_rank_for_entry(&pool, first).await?, Some(1));
+        assert_eq!(get_rank_for_entry(&pool, second).await?, Some(2));
         sqlx::query("UPDATE leaderboard_entries SET public_mu=DEFAULT,public_sigma=DEFAULT WHERE leaderboard_entry_id=$1").bind(a).execute(&pool).await?;
         assert!((get_entry_by_id(&pool, a).await?.unwrap().public_score - 0.001).abs() < 1e-9);
         Ok(())

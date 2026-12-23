@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n            p.leaderboard_game_id,\n            p.game_id,\n            p.placement,\n            p.placement = 1 AND EXISTS (\n                SELECT 1 FROM leaderboard_game_results tied\n                WHERE tied.leaderboard_game_id = p.leaderboard_game_id\n                  AND tied.placement = 1\n                  AND tied.leaderboard_entry_id <> $1\n            ) AS \"is_draw!\",\n            (COALESCE((SELECT g.status = 'finished' FROM games g WHERE g.game_id = p.game_id), false)\n             AND (SELECT COUNT(*) FROM game_battlesnakes gb\n                  WHERE gb.game_id = p.game_id) = 2) AS \"is_duel!\",\n            p.public_score_after - (p.public_mu_before - 3.0 * p.public_sigma_before)\n                AS \"display_score_change!\",\n            p.public_mu_before AS \"mu_before!\",\n            p.public_mu_after AS \"mu_after!\",\n            p.public_sigma_before AS \"sigma_before!\",\n            p.public_sigma_after AS \"sigma_after!\",\n            p.food_eaten,\n            p.game_created_at\n         FROM (\n             SELECT lgr.leaderboard_game_id, lg.game_id, lgr.placement,\n                    lgr.public_mu_before, lgr.public_sigma_before,\n                    lgr.public_mu_after, lgr.public_sigma_after,\n                    lgr.public_score_after, lgr.food_eaten,\n                    lg.created_at AS game_created_at\n             FROM leaderboard_game_results lgr\n             JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id\n             WHERE lgr.leaderboard_entry_id = $1\n             ORDER BY lg.created_at DESC\n             LIMIT $2 OFFSET $3\n         ) p\n         ORDER BY p.game_created_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "placement",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_draw!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_duel!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "display_score_change!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 6,
+        "name": "mu_before!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 7,
+        "name": "mu_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 8,
+        "name": "sigma_before!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 9,
+        "name": "sigma_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 10,
+        "name": "food_eaten",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "game_created_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "e2a41151ff50f190953e141c877d549df740b5086c97b07a82a9181fcc553754"
+}

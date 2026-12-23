@@ -638,7 +638,7 @@ pub async fn entry_card(
     Ok(png(bytes, HOUR))
 }
 
-async fn load_entry_card(
+pub(crate) async fn load_entry_card(
     state: &AppState,
     leaderboard_id: Uuid,
     entry_id: Uuid,

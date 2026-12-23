@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT lg.game_id, lg.leaderboard_id, lg.season_id AS \"season_id!\", lg.created_at,\n               r.leaderboard_entry_id, r.placement,\n               r.public_mu_before AS \"mu_before!\", r.public_sigma_before AS \"sigma_before!\",\n               r.public_mu_after AS \"mu_after!\", r.public_sigma_after AS \"sigma_after!\",\n               r.public_tau,\n               b.name AS snake_name, u.username AS \"owner_login?\"\n        FROM leaderboard_games lg\n        JOIN leaderboards l USING (leaderboard_id)\n        JOIN leaderboard_game_results r USING (leaderboard_game_id)\n        JOIN leaderboard_entries e USING (leaderboard_entry_id)\n        JOIN battlesnakes b USING (battlesnake_id)\n        LEFT JOIN users u ON u.user_id = b.user_id\n        WHERE lg.created_at >= $1 AND lg.created_at < $2\n          AND l.visibility = 'public'\n        ORDER BY lg.created_at, lg.game_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "placement",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "mu_before!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 7,
+        "name": "sigma_before!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 8,
+        "name": "mu_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 9,
+        "name": "sigma_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 10,
+        "name": "public_tau",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 11,
+        "name": "snake_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "owner_login?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "af5d43a33ca5dacdb9333bdb84cbebac05a4b8ff0668c69dcc5455c559018f23"
+}

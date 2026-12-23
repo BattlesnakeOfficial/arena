@@ -1233,7 +1233,7 @@ mod tests {
                     .execute(&pool)
                     .await?;
             }
-            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, display_score = 42.5, public_sigma = 0, public_mu = 42.5 WHERE leaderboard_entry_id = $1")
+            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, display_score = 7.0, public_sigma = 0, public_mu = 42.5 WHERE leaderboard_entry_id = $1")
                 .bind(entry.leaderboard_entry_id)
                 .execute(&pool)
                 .await?;
@@ -1339,7 +1339,7 @@ mod tests {
                 .expect("history remains");
             assert_eq!(entry.leaderboard_entry_id, *entry_id);
             assert_eq!(entry.games_played, 11);
-            assert_eq!(entry.display_score, 42.5);
+            assert_eq!(entry.public_score, 42.5);
             let registration = crate::models::leaderboard_registration::get_registration(
                 &pool,
                 *leaderboard_id,
@@ -1396,7 +1396,7 @@ mod tests {
                 .unwrap();
             assert_eq!(entry.leaderboard_entry_id, *entry_id);
             assert_eq!(entry.games_played, 11);
-            assert_eq!(entry.display_score, 42.5);
+            assert_eq!(entry.public_score, 42.5);
             let registration = crate::models::leaderboard_registration::get_registration(
                 &pool,
                 *leaderboard_id,

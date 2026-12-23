@@ -792,10 +792,7 @@ mod scoped_token_tests {
         let public = get_json(&app, &path, None).await;
         let list = public["ranked"].as_array().unwrap();
         assert_eq!(list.len(), 100);
-        let ties: Vec<_> = list
-            .iter()
-            .filter(|s| s["public_score"] == 81.0)
-            .collect();
+        let ties: Vec<_> = list.iter().filter(|s| s["public_score"] == 81.0).collect();
         assert_eq!(ties.len(), 1);
         assert_eq!(ties[0]["rank"], 100);
         assert_eq!(ties[0]["battlesnake_id"], json!(by_entry[0]));
@@ -1047,17 +1044,67 @@ mod scoped_token_tests {
         assert_eq!(status, StatusCode::CREATED);
     }
 
-    /// The rankings API ranks by the public score: order, rank
-    /// fields, and the per-algorithm `scores` map follow `public_score`,
-    /// while `display_score` keeps carrying the raw live value.
+    /// A Weng-Lin algorithm that disagrees with the public columns on every
+    /// read, so a response that reads it shows 777.7.
+    struct DisagreeingWengLin;
+
+    #[async_trait::async_trait]
+    impl crate::scoring::ScoringAlgorithm for DisagreeingWengLin {
+        fn key(&self) -> &'static str {
+            crate::scoring::weng_lin::WENG_LIN_KEY
+        }
+        fn display_name(&self) -> &'static str {
+            "Weng-Lin"
+        }
+        fn score_column_name(&self) -> &'static str {
+            "Rating"
+        }
+        async fn initialize_entry(&self, _pool: &PgPool, _id: Uuid) -> cja::Result<()> {
+            Ok(())
+        }
+        async fn process_game_result(
+            &self,
+            _conn: &mut sqlx::PgConnection,
+            _event: &crate::scoring::GameResultEvent,
+        ) -> cja::Result<bool> {
+            Ok(true)
+        }
+        async fn get_scores(
+            &self,
+            _pool: &PgPool,
+            ids: &[Uuid],
+        ) -> cja::Result<Vec<crate::scoring::EntryScore>> {
+            Ok(ids
+                .iter()
+                .map(|&id| crate::scoring::EntryScore {
+                    leaderboard_entry_id: id,
+                    score: 777.7,
+                    details: vec![],
+                })
+                .collect())
+        }
+        async fn get_entry_score(
+            &self,
+            pool: &PgPool,
+            id: Uuid,
+        ) -> cja::Result<Option<crate::scoring::EntryScore>> {
+            Ok(self.get_scores(pool, &[id]).await?.pop())
+        }
+    }
+
+    /// The rankings API ranks by the public score: order, rank fields,
+    /// `display_score` and the `scores.weng_lin` entry all repeat the
+    /// ordering row's `public_score` — one public score per response, even
+    /// when the registered Weng-Lin algorithm reports something else and
+    /// the legacy live column disagrees.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rankings_rank_by_public_score(db: PgPool) {
         use crate::models::leaderboard;
-        use crate::scoring::{ScoringRegistry, weng_lin::WengLinScoring};
+        use crate::scoring::ScoringRegistry;
 
         let mut state = AppState::test_from_pool(db.clone());
         let mut scoring = ScoringRegistry::new();
-        scoring.register(Box::new(WengLinScoring));
+        scoring.register(Box::new(DisagreeingWengLin));
         state.scoring = std::sync::Arc::new(scoring);
         let app = api_app(&state);
 
@@ -1106,18 +1153,14 @@ mod scoped_token_tests {
         assert_eq!(ranked[0]["rank"], 1);
         assert_eq!(ranked[1]["snake_name"], "public-api-a");
         assert_eq!(ranked[1]["rank"], 2);
-        // Both numbers are present: public is the ranking score, display
-        // keeps the raw live value.
+        // Every number is the public score, never the live 40/50 column
+        // or the algorithm's 777.7.
         assert_eq!(ranked[0]["public_score"], 35.0);
-        assert_eq!(ranked[0]["display_score"], 40.0);
         assert_eq!(ranked[1]["public_score"], 30.0);
-        assert_eq!(ranked[1]["display_score"], 50.0);
-        // The per-algorithm scores map carries the public score (it comes
-        // from WengLinScoring::get_scores, now public).
-        assert_eq!(ranked[0]["scores"]["weng_lin"], 35.0);
-        assert_eq!(ranked[1]["scores"]["weng_lin"], 30.0);
+        assert!(!body.contains("777.7"), "{body}");
         for row in ranked {
-            assert_eq!(row["public_score"], row["scores"]["weng_lin"]);
+            assert_eq!(row["display_score"], row["public_score"]);
+            assert_eq!(row["scores"]["weng_lin"], row["public_score"]);
             assert!(row.get("smoothed_score").is_none());
         }
     }
@@ -1163,7 +1206,7 @@ mod entry_ratings_tests {
     }
 
     /// One finished game + linked result for `entry_id` at `created_at` with
-    /// display score `mu` (sigma 0) — the seeding shape used by the entry-page
+    /// public score `mu − 1` after it (public σ 0, a complete public pair).
     async fn seed_game_result(
         db: &PgPool,
         leaderboard_id: Uuid,
@@ -1194,8 +1237,10 @@ mod entry_ratings_tests {
             "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
                   mu_before, mu_after, sigma_before, sigma_after, display_score_change,
-                  created_at, public_sequence, public_score_after)
-             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0)",
+                  created_at, public_sequence, public_score_after,
+                  public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
+             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
+                     $3 - 1.0, 0.0, $3 - 1.0, 0.0)",
         )
         .bind(leaderboard_game_id)
         .bind(entry_id)
@@ -1259,14 +1304,15 @@ mod entry_ratings_tests {
         let points = json["points"].as_array().unwrap();
         assert_eq!(points.len(), 3);
         let expected = [
-            ("2026-12-01T00:00:00Z", 10.0, 9.0),
-            ("2026-12-12T00:00:00Z", 20.0, 19.0),
-            ("2026-12-11T00:00:00Z", 30.0, 29.0),
+            ("2026-12-01T00:00:00Z", 9.0),
+            ("2026-12-12T00:00:00Z", 19.0),
+            ("2026-12-11T00:00:00Z", 29.0),
         ];
-        for (point, (game_created_at, display_score, public_score)) in points.iter().zip(expected) {
+        for (point, (game_created_at, public_score)) in points.iter().zip(expected) {
             assert_eq!(point["game_created_at"].as_str().unwrap(), game_created_at);
-            assert_eq!(point["display_score"], display_score);
             assert_eq!(point["public_score"], public_score);
+            // The alias repeats the public score, never the live column.
+            assert_eq!(point["display_score"], point["public_score"]);
         }
     }
 

@@ -630,21 +630,103 @@ async fn legacy_entry_url_shows_the_entry_ranked_in_its_own_season(pool: PgPool)
             .contains(r#"<span class="badge season">Preseason</span>"#)
     );
 
-    // Ranks don't interleave across seasons.
-    assert_eq!(
-        leaderboard::get_rank_for_entry(&pool, r.preseason, 45.0, 10)
+    // Ranks don't interleave across seasons, and each lookup ranks the
+    // entry itself within its own season's eligible population.
+    let entry_of = |season: Uuid, name: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT e.leaderboard_entry_id FROM leaderboard_entries e
+                 JOIN battlesnakes b USING (battlesnake_id)
+                 WHERE e.season_id = $1 AND b.name = $2",
+            )
+            .bind(season)
+            .bind(name)
+            .fetch_one(&pool)
             .await
-            .unwrap(),
-        Some(2),
-        "only Ada (50) is above 45 in Preseason"
-    );
+            .unwrap()
+        }
+    };
+    let rank = |entry: Uuid| {
+        let pool = pool.clone();
+        async move { leaderboard::get_rank_for_entry(&pool, entry).await.unwrap() }
+    };
+    assert_eq!(rank(r.ada_pre).await, Some(1));
     assert_eq!(
-        leaderboard::get_rank_for_entry(&pool, r.season1, 45.0, 10)
-            .await
-            .unwrap(),
+        rank(entry_of(r.preseason, "Bea").await).await,
         Some(2),
-        "only Dee (99) is above 45 live in Season 1 — Bea left"
+        "the ended Preseason keeps Bea, who left afterwards"
     );
+    assert_eq!(rank(entry_of(r.season1, "Dee").await).await, Some(1));
+    assert_eq!(
+        rank(entry_of(r.season1, "Cy").await).await,
+        Some(2),
+        "only Dee (99) is above Cy (45) live in Season 1 — Bea left"
+    );
+}
+
+/// A paused registration with enough games and a score above the live
+/// leader gets no ordinal while its season is live — not on the detail page,
+/// not on the social card — and the frozen ordinal once the season ends,
+/// matching the ranked list in both states.
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn paused_entry_has_no_live_ordinal_until_its_season_ends(pool: PgPool) {
+    let state = AppState::test_from_pool(pool.clone());
+    let r = rollover(&pool).await;
+    // Bea: 10 games, 90 in Season 1, paused — above live leader Cy (45).
+    let bea: Uuid = sqlx::query_scalar(
+        "SELECT e.leaderboard_entry_id FROM leaderboard_entries e
+         JOIN battlesnakes b USING (battlesnake_id)
+         WHERE e.season_id = $1 AND b.name = 'Bea'",
+    )
+    .bind(r.season1)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let card_rank = || async {
+        let card = crate::routes::og::load_entry_card(&state, r.lb, bea, &[], Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        card.stats[0].value.clone()
+    };
+    let page = || async {
+        let res = get(&state, &format!("/leaderboards/{}/entries/{bea}", r.lb)).await;
+        assert_eq!(res.status, StatusCode::OK);
+        res.body
+    };
+
+    assert_eq!(
+        leaderboard::get_rank_for_entry(&pool, bea).await.unwrap(),
+        None
+    );
+    let body = page().await;
+    assert!(!body.contains(r##"<div class="value">#"##), "{body}");
+    assert!(body.contains("Unranked"), "{body}");
+    assert_eq!(card_rank().await, "—");
+
+    // Season 1 ends: frozen standings include the paused entry at #1.
+    sqlx::query("UPDATE leaderboard_seasons SET ends_at = clock_timestamp() - interval '1 minute' WHERE season_id = $1")
+        .bind(r.season1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        leaderboard::get_rank_for_entry(&pool, bea).await.unwrap(),
+        Some(1)
+    );
+    let ranked = leaderboard::get_ranked_entries(
+        &pool,
+        r.lb,
+        r.season1,
+        leaderboard::LeaderboardSort::Rating,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ranked[0].leaderboard_entry_id, bea);
+    let body = page().await;
+    assert!(body.contains(r##"<div class="value">#1</div>"##), "{body}");
+    assert_eq!(card_rank().await, "#1");
 }
 
 // --- Admin ---

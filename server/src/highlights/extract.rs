@@ -69,7 +69,7 @@ pub async fn compute_digest(
     .wrap_err("highlights phase-2 task panicked")
 }
 
-async fn extract_window(
+pub(super) async fn extract_window(
     pool: &PgPool,
     house: &HouseSnakeConfig,
     w0: DateTime<Utc>,

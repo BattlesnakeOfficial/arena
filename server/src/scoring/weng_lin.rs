@@ -1,5 +1,5 @@
-pub use arena::rating_math::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, rate_game, rating_config};
 use arena::rating_math::tau_for;
+pub use arena::rating_math::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, rate_game, rating_config};
 use async_trait::async_trait;
 use color_eyre::eyre::Context as _;
 use sqlx::PgPool;
@@ -295,7 +295,14 @@ impl ScoringAlgorithm for WengLinScoring {
 
         Ok(rows
             .into_iter()
-            .map(|r| public_entry_score(r.leaderboard_entry_id, r.public_score, r.public_mu, r.public_sigma))
+            .map(|r| {
+                public_entry_score(
+                    r.leaderboard_entry_id,
+                    r.public_score,
+                    r.public_mu,
+                    r.public_sigma,
+                )
+            })
             .collect())
     }
 
@@ -314,7 +321,14 @@ impl ScoringAlgorithm for WengLinScoring {
         .await
         .wrap_err("Failed to fetch weng-lin entry score")?;
 
-        Ok(row.map(|r| public_entry_score(r.leaderboard_entry_id, r.public_score, r.public_mu, r.public_sigma)))
+        Ok(row.map(|r| {
+            public_entry_score(
+                r.leaderboard_entry_id,
+                r.public_score,
+                r.public_mu,
+                r.public_sigma,
+            )
+        }))
     }
 }
 
@@ -322,7 +336,12 @@ impl ScoringAlgorithm for WengLinScoring {
 /// orders the ladder plus its μ/σ pair as details. Ranked responses build
 /// this from the ordering row itself so one response never carries two
 /// different public scores.
-pub fn public_entry_score(leaderboard_entry_id: Uuid, score: f64, mu: f64, sigma: f64) -> EntryScore {
+pub fn public_entry_score(
+    leaderboard_entry_id: Uuid,
+    score: f64,
+    mu: f64,
+    sigma: f64,
+) -> EntryScore {
     EntryScore {
         leaderboard_entry_id,
         score,
@@ -336,8 +355,8 @@ pub fn public_entry_score(leaderboard_entry_id: Uuid, score: f64, mu: f64, sigma
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arena::rating_math::inflate;
     use crate::scoring::ScoringAlgorithm;
+    use arena::rating_math::inflate;
     use skillratings::{
         MultiTeamOutcome,
         weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team},
@@ -483,27 +502,69 @@ mod tests {
     }
 
     #[test]
-    fn test_weng_lin_entry_score_details_include_mu_and_sigma() {
-        use crate::scoring::EntryScore;
-
-        let score = EntryScore {
-            leaderboard_entry_id: Uuid::new_v4(),
-            score: 12.0,
-            details: vec![
+    fn public_entry_score_carries_the_public_pair_only() {
+        let id = Uuid::new_v4();
+        let score = public_entry_score(id, 12.0, 30.0, 6.0);
+        assert_eq!(score.leaderboard_entry_id, id);
+        assert_eq!(score.score, 12.0);
+        assert_eq!(
+            score.details,
+            vec![
                 ("mu".to_string(), "30.00".to_string()),
                 ("sigma".to_string(), "6.00".to_string()),
-                ("live rating".to_string(), "12.0".to_string()),
-            ],
-        };
-
-        assert_eq!(
-            score.details.len(),
-            3,
-            "WengLin should provide mu, sigma, and the raw live rating details"
+            ]
         );
-        assert_eq!(score.details[0].0, "mu");
-        assert_eq!(score.details[1].0, "sigma");
-        assert_eq!(score.details[2].0, "live rating");
+    }
+
+    /// The score getters read the entry's public track, never the live
+    /// `weng_lin_ratings` row.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn score_getters_read_the_public_track(pool: PgPool) -> cja::Result<()> {
+        let user: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ('getter') RETURNING user_id")
+                .fetch_one(&pool)
+                .await?;
+        let snake: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'getter', 'http://snake')
+             RETURNING battlesnake_id",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        let board: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('getter') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let entry = leaderboard::get_or_create_entry(&pool, board, snake)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+        sqlx::query("UPDATE leaderboard_entries SET public_mu = 40, public_sigma = 5, display_score = 1 WHERE leaderboard_entry_id = $1")
+            .bind(entry)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE weng_lin_ratings SET mu = 2, sigma = 3, display_score = 7 WHERE leaderboard_entry_id = $1")
+            .bind(entry)
+            .execute(&pool)
+            .await?;
+        let expected = |s: &EntryScore| {
+            assert_eq!(s.leaderboard_entry_id, entry);
+            assert!((s.score - 25.0).abs() < 1e-9);
+            assert_eq!(s.details[0], ("mu".to_string(), "40.00".to_string()));
+            assert_eq!(s.details[1], ("sigma".to_string(), "5.00".to_string()));
+            assert_eq!(s.details.len(), 2);
+        };
+        let many = WengLinScoring.get_scores(&pool, &[entry]).await?;
+        assert_eq!(many.len(), 1);
+        expected(&many[0]);
+        expected(
+            &WengLinScoring
+                .get_entry_score(&pool, entry)
+                .await?
+                .expect("entry score"),
+        );
+        Ok(())
     }
 
     #[test]

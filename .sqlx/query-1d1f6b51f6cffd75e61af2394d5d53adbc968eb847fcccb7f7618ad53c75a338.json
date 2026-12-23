@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH g AS (\n            SELECT lg.leaderboard_game_id, lg.game_id, lg.leaderboard_id, lg.season_id,\n                   lg.public_apply_order, lg.created_at, MIN(r.created_at) AS result_at\n            FROM leaderboard_games lg\n            JOIN leaderboards l USING (leaderboard_id)\n            JOIN leaderboard_game_results r USING (leaderboard_game_id)\n            WHERE l.visibility = 'public'\n            GROUP BY lg.leaderboard_game_id\n        ), c AS (\n            SELECT g.*, MAX(g.result_at) OVER (\n                PARTITION BY g.leaderboard_id, g.season_id\n                ORDER BY g.public_apply_order NULLS FIRST, g.created_at, g.leaderboard_game_id\n                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n            ) AS clock\n            FROM g\n        ), t AS (\n            SELECT c.leaderboard_id, c.season_id, c.game_id, c.clock, c.public_apply_order,\n                   c.created_at, c.leaderboard_game_id, r.leaderboard_entry_id,\n                   r.public_mu_after, r.public_sigma_after,\n                   row_number() OVER (\n                       PARTITION BY r.leaderboard_entry_id\n                       ORDER BY c.public_apply_order NULLS FIRST, c.created_at, c.leaderboard_game_id\n                   ) AS ordinal\n            FROM c JOIN leaderboard_game_results r USING (leaderboard_game_id)\n            WHERE c.clock < $2\n        ), last_seed AS (\n            SELECT t.*, MAX(t.ordinal) FILTER (WHERE t.clock < $1)\n                       OVER (PARTITION BY t.leaderboard_entry_id) AS seed_ordinal\n            FROM t\n        )\n        SELECT leaderboard_entry_id, game_id, clock AS \"clock!\", ordinal AS \"ordinal!\",\n               public_mu_after AS \"mu_after!\", public_sigma_after AS \"sigma_after!\"\n        FROM last_seed\n        WHERE clock >= $1 OR ordinal = seed_ordinal\n        ORDER BY leaderboard_id, season_id, public_apply_order NULLS FIRST, created_at,\n                 leaderboard_game_id, leaderboard_entry_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "game_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "clock!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "ordinal!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "mu_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 5,
+        "name": "sigma_after!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "1d1f6b51f6cffd75e61af2394d5d53adbc968eb847fcccb7f7618ad53c75a338"
+}

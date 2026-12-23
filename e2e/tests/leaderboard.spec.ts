@@ -143,12 +143,16 @@ test.describe('Leaderboard Pages', () => {
          VALUES ($1, $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1)) RETURNING leaderboard_game_id`,
         [leaderboard.leaderboard_id, game.game_id]
       );
+      // The feed derives its delta from the public audit pair.
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change)
-         VALUES ($1, $2, 1, 25, 25.5, 8.333, 8.333, 1.5)`,
-        [lg.leaderboard_game_id, entry.leaderboard_entry_id]
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+            public_score_after, public_sequence)
+         VALUES ($1, $2, 1, 25, 25.5, 8.333, 8.333, 1.5,
+                 $3::float8, 0, $3::float8 + 1.5, 0, $3::float8 + 1.5, $4::bigint)`,
+        [lg.leaderboard_game_id, entry.leaderboard_entry_id, 25 + 1.5 * i, i + 1]
       );
     }
 
@@ -715,10 +719,12 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at, public_sequence, public_score_after)
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at, public_sequence, public_score_after,
+            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
          VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz,
                  (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2),
-                 $3::float8 - 1.0)`,
+                 $3::float8 - 1.0,
+                 $3::float8 - 1.0, 0, $3::float8 - 1.0, 0)`,
         [lbGame.leaderboard_game_id, entry.leaderboard_entry_id, mu, created_at],
       );
     }
@@ -740,7 +746,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
     await query('DELETE FROM games WHERE game_id = ANY($1::uuid[])', [gameIds]);
   }
 
-  test('hover shows a crosshair and timestamp + both ratings', async ({ page }) => {
+  test('hover shows a crosshair and timestamp + the public rating', async ({ page }) => {
     const seed = await seedTrajectoryEntry();
     try {
       await page.goto(`/leaderboards/${seed.leaderboardId}/entries/${seed.entryId}`);
@@ -760,7 +766,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       await expect(tip).toBeVisible();
       await expect(tip).toContainText('Dec 9, 9:05 AM'); // 14:05 UTC → 9:05 AM ET
       await expect(tip).toContainText('Public rating 26.00');
-      await expect(tip).toContainText('Live rating 27.00');
+      await expect(tip).not.toContainText('Live rating');
       await expect(crosshair).toHaveAttribute('x1', '600');
       await expect(crosshair).toHaveAttribute('x2', '600');
       await expect(crosshair).not.toHaveCSS('display', 'none');
@@ -768,7 +774,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       // Left edge → the first game.
       await page.mouse.move(box!.x + box!.width * 0.05, box!.y + box!.height / 2);
       await expect(tip).toContainText('Dec 5, 3:15 AM');
-      await expect(tip).toContainText('Live rating 25.00');
+      await expect(tip).toContainText('Public rating 24.00');
       await expect(crosshair).toHaveAttribute('x1', '40');
 
       // Off the chart → hidden (pointerleave for a mouse pointer).
