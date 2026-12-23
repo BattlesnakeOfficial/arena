@@ -29,6 +29,8 @@ pub struct RatingUpdate {
     pub old_sigma: f64,
     pub new_mu: f64,
     pub new_sigma: f64,
+    pub old_public_mu: f64,
+    pub old_public_sigma: f64,
     pub new_public_mu: f64,
     pub new_public_sigma: f64,
     pub public_tau: f64,
@@ -83,6 +85,8 @@ pub fn calculate_rating_updates(
                 leaderboard_entry_id: entry.leaderboard_entry_id,
                 battlesnake_id: entry.battlesnake_id,
                 placement: *placement,
+                old_public_mu: entry.public_mu,
+                old_public_sigma: entry.public_sigma,
                 new_public_mu: published[i].rating,
                 new_public_sigma: published[i].uncertainty,
                 public_tau: public[i].3,
@@ -252,6 +256,10 @@ impl ScoringAlgorithm for WengLinScoring {
                     public_score_after: update.new_public_mu - 3. * update.new_public_sigma,
                     public_tau: update.public_tau,
                     public_sequence: update.public_sequence,
+                    public_mu_before: update.old_public_mu,
+                    public_sigma_before: update.old_public_sigma,
+                    public_mu_after: update.new_public_mu,
+                    public_sigma_after: update.new_public_sigma,
                     leaderboard_game_id: event.leaderboard_game_id,
                     leaderboard_entry_id: update.leaderboard_entry_id,
                     placement: update.placement,
@@ -953,6 +961,41 @@ mod tests {
                 assert_eq!(u.old_sigma, 2.);
                 assert_eq!(pre_game_sigma(u.old_sigma), (4. + 0.05_f64.powi(2)).sqrt());
             }
+        }
+    }
+
+    #[test]
+    fn old_public_pair_comes_from_entry() {
+        let build = |public: [(f64, f64); 3]| {
+            let entries: Vec<_> = [(31., 4.), (27., 6.), (22., 7.5)]
+                .into_iter()
+                .zip(public)
+                .zip([1, 2, 2])
+                .map(|(((mu, sigma), (public_mu, public_sigma)), rank)| {
+                    let mut entry = make_entry(mu, sigma);
+                    entry.public_mu = public_mu;
+                    entry.public_sigma = public_sigma;
+                    (entry, rank)
+                })
+                .collect();
+            let updates = calculate_rating_updates(&entries, &HashMap::new());
+            (entries, updates)
+        };
+        let (entries, updates) = build([(29., 5.), (20., 7.), (26., 3.)]);
+        for ((entry, _), update) in entries.iter().zip(&updates) {
+            assert_eq!(update.old_public_mu, entry.public_mu);
+            assert_eq!(update.old_public_sigma, entry.public_sigma);
+            assert_ne!(update.old_public_mu, entry.mu);
+            assert_ne!(update.old_public_sigma, entry.sigma);
+        }
+        let (_, other) = build([(18., 8.), (33., 2.), (25., 8.333)]);
+        for (a, b) in updates.iter().zip(&other) {
+            assert_ne!(a.old_public_mu, b.old_public_mu);
+            assert_eq!(a.old_mu, b.old_mu);
+            assert_eq!(a.old_sigma, b.old_sigma);
+            assert_eq!(a.new_mu, b.new_mu);
+            assert_eq!(a.new_sigma, b.new_sigma);
+            assert_eq!(a.display_score_change, b.display_score_change);
         }
     }
 }

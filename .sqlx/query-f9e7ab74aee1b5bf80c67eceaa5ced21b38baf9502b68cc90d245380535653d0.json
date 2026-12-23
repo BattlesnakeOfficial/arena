@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT leaderboard_entry_id AS \"id!\", public_sequence AS \"seq?\" FROM (\n          SELECT r.leaderboard_entry_id, r.public_sequence, r.public_score_after,\n                 r.public_mu_before, r.public_sigma_before, r.public_mu_after, r.public_sigma_after,\n                 lag(r.public_mu_after)    OVER w AS prev_mu,\n                 lag(r.public_sigma_after) OVER w AS prev_sigma,\n                 row_number() OVER w AS n,\n                 count(*) OVER (PARTITION BY r.leaderboard_entry_id) AS total,\n                 e.public_mu AS entry_mu, e.public_sigma AS entry_sigma\n          FROM leaderboard_game_results r JOIN leaderboard_entries e USING (leaderboard_entry_id)\n          WINDOW w AS (PARTITION BY r.leaderboard_entry_id ORDER BY r.public_sequence)\n        ) x\n        WHERE NOT coalesce(abs(public_mu_before)    < 'Infinity'::float8, false)\n           OR NOT coalesce(abs(public_sigma_before) < 'Infinity'::float8, false)\n           OR NOT coalesce(abs(public_mu_after)     < 'Infinity'::float8, false)\n           OR NOT coalesce(abs(public_sigma_after)  < 'Infinity'::float8, false)\n           OR NOT coalesce(public_sigma_before > 0 AND public_sigma_after > 0, false)\n           OR abs(public_score_after - (public_mu_after - 3 * public_sigma_after)) > 1e-9\n           OR (n = 1 AND (abs(public_mu_before - 25) > 1e-9 OR abs(public_sigma_before - 8.333) > 1e-9))\n           OR (n > 1 AND (abs(public_mu_before - prev_mu) > 1e-9 OR abs(public_sigma_before - prev_sigma) > 1e-9))\n           OR (n = total AND (abs(entry_mu - public_mu_after) > 1e-9 OR abs(entry_sigma - public_sigma_after) > 1e-9))\n        LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "seq?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "f9e7ab74aee1b5bf80c67eceaa5ced21b38baf9502b68cc90d245380535653d0"
+}

@@ -646,6 +646,7 @@ pub(crate) mod tests {
             update_ratings(&state, game).await?;
             for ((entry, rank), update) in entries.iter_mut().zip(expected) {
                 let id = entry.leaderboard_entry_id;
+                let public_before = (entry.public_mu, entry.public_sigma);
                 *entry = leaderboard::get_entry_by_id(&pool, id).await?.unwrap();
                 assert_eq!(entry.games_played, round);
                 let live = control
@@ -667,12 +668,51 @@ pub(crate) mod tests {
                     (entry.public_mu, entry.public_sigma),
                     (update.new_public_mu, update.new_public_sigma)
                 );
-                let snapshot:(i64,f64)=sqlx::query_as("SELECT public_sequence, public_score_after FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(&pool).await?;
+                let (
+                    seq,
+                    score,
+                    mu0,
+                    s0,
+                    mu1,
+                    s1,
+                    mu_before,
+                    mu_after,
+                    sigma_before,
+                    sigma_after,
+                    change,
+                ): (i64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) = sqlx::query_as(
+                    "SELECT public_sequence, public_score_after,
+                        public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+                        mu_before, mu_after, sigma_before, sigma_after, display_score_change
+                     FROM leaderboard_game_results
+                     WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
+                )
+                .bind(game)
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
                 assert_eq!(
-                    snapshot,
+                    (seq, score),
                     (
                         i64::from(round),
                         update.new_public_mu - 3. * update.new_public_sigma
+                    )
+                );
+                assert_eq!((mu0, s0), public_before);
+                assert_eq!(
+                    (update.old_public_mu, update.old_public_sigma),
+                    public_before
+                );
+                assert_eq!((mu1, s1), (update.new_public_mu, update.new_public_sigma));
+                assert!((score - (mu1 - 3. * s1)).abs() < 1e-9);
+                assert_eq!(
+                    (mu_before, mu_after, sigma_before, sigma_after, change),
+                    (
+                        update.old_mu,
+                        update.new_mu,
+                        update.old_sigma,
+                        update.new_sigma,
+                        update.display_score_change
                     )
                 );
                 *rank = 3 - *rank;
@@ -682,6 +722,134 @@ pub(crate) mod tests {
             update_ratings(&state, game).await?;
             assert_eq!(before, rating_state(&pool).await?);
         }
+        Ok(())
+    }
+
+    type AuditRow = (Uuid, f64, f64, f64, f64, f64);
+
+    /// `(entry, public_mu_before, public_sigma_before, public_mu_after,
+    /// public_sigma_after, public_score_after)` for every result of a game.
+    async fn audit_rows(pool: &PgPool, game: Uuid) -> cja::Result<Vec<AuditRow>> {
+        Ok(sqlx::query_as(
+            "SELECT leaderboard_entry_id, public_mu_before, public_sigma_before,
+                public_mu_after, public_sigma_after, public_score_after
+             FROM leaderboard_game_results WHERE leaderboard_game_id=$1
+             ORDER BY leaderboard_entry_id",
+        )
+        .bind(game)
+        .fetch_all(pool)
+        .await?)
+    }
+
+    async fn public_pairs(
+        pool: &PgPool,
+        ids: &[Uuid],
+    ) -> cja::Result<std::collections::HashMap<Uuid, (f64, f64)>> {
+        let rows: Vec<(Uuid, f64, f64)> = sqlx::query_as(
+            "SELECT leaderboard_entry_id, public_mu, public_sigma FROM leaderboard_entries
+             WHERE leaderboard_entry_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, mu, sigma)| (id, (mu, sigma)))
+            .collect())
+    }
+
+    /// Rate `game` and assert every result row carries the entry's public
+    /// pair from just before and just after the game.
+    async fn rate_and_check_audit(
+        state: &AppState,
+        game: Uuid,
+        seats: &[Uuid],
+    ) -> cja::Result<Vec<AuditRow>> {
+        let pool = &state.db;
+        let before = public_pairs(pool, seats).await?;
+        update_ratings(state, game).await?;
+        let after = public_pairs(pool, seats).await?;
+        let rows = audit_rows(pool, game).await?;
+        assert_eq!(rows.len(), seats.len());
+        for &(id, mu0, s0, mu1, s1, score) in &rows {
+            for value in [mu0, s0, mu1, s1, score] {
+                assert!(value.is_finite());
+            }
+            assert_eq!((mu0, s0), before[&id]);
+            assert_eq!((mu1, s1), after[&id]);
+            assert_ne!((mu0, s0), (mu1, s1));
+            assert!((score - (mu1 - 3. * s1)).abs() < 1e-9);
+        }
+        Ok(rows)
+    }
+
+    /// Delete an entry the way an account deletion does: its seats fall back
+    /// to the snake id and its results cascade away.
+    async fn delete_entry(pool: &PgPool, id: Uuid) -> cja::Result<()> {
+        sqlx::query("UPDATE game_battlesnakes SET leaderboard_entry_id=NULL,battlesnake_id=(SELECT battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id=$1) WHERE leaderboard_entry_id=$1").bind(id).execute(pool).await?;
+        sqlx::query("DELETE FROM leaderboard_entries WHERE leaderboard_entry_id=$1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn live_writes_store_public_audit_pairs(pool: PgPool) -> cja::Result<()> {
+        let (state, board, [a, b, c, d, e]) =
+            crate::public_rating_replay::tests::setup(&pool).await?;
+
+        // (a) A four-seat game with a tie for second.
+        let tied = finished_game(&pool, board, &[(a, 1), (b, 2), (c, 2), (d, 4)]).await?;
+        let first = rate_and_check_audit(&state, tied, &[a, b, c, d]).await?;
+        for &(_, mu0, s0, ..) in &first {
+            assert_eq!((mu0, s0), (25.0, 8.333));
+        }
+        let tie: Vec<_> = first
+            .iter()
+            .filter(|r| r.0 == b || r.0 == c)
+            .map(|r| (r.3, r.4))
+            .collect();
+        assert_eq!(tie[0], tie[1]);
+
+        // (b) Continuity: a's next game starts from its previous after-pair.
+        let duel = finished_game(&pool, board, &[(a, 2), (b, 1)]).await?;
+        let second = rate_and_check_audit(&state, duel, &[a, b]).await?;
+        let a_first = first.iter().find(|r| r.0 == a).unwrap();
+        let a_second = second.iter().find(|r| r.0 == a).unwrap();
+        assert_eq!((a_second.1, a_second.2), (a_first.3, a_first.4));
+
+        // (c) An opponent deleted before rating: the survivors still get pairs.
+        let depleted = finished_game(&pool, board, &[(a, 1), (c, 2), (e, 3)]).await?;
+        delete_entry(&pool, e).await?;
+        let survivors = rate_and_check_audit(&state, depleted, &[a, c]).await?;
+        assert_eq!(survivors.len(), 2);
+        let a_third = survivors.iter().find(|r| r.0 == a).unwrap();
+        assert_eq!((a_third.1, a_third.2), (a_second.3, a_second.4));
+
+        // (d) Deleting b after rating leaves singleton results whose pairs stay.
+        let mut kept: Vec<AuditRow> = Vec::new();
+        for game in [tied, duel] {
+            kept.extend(
+                audit_rows(&pool, game)
+                    .await?
+                    .into_iter()
+                    .filter(|r| r.0 != b),
+            );
+        }
+        delete_entry(&pool, b).await?;
+        let mut remaining = Vec::new();
+        for game in [tied, duel] {
+            remaining.extend(audit_rows(&pool, game).await?);
+        }
+        assert_eq!(remaining.len(), 4);
+        assert!(remaining.iter().all(|r| r.0 != b));
+        assert_eq!(remaining, kept);
+        assert_eq!(audit_rows(&pool, duel).await?.len(), 1);
+
+        // (e) The live-written history satisfies replay verification as-is.
+        crate::public_rating_replay::verify(&mut *pool.acquire().await?).await?;
+        crate::public_rating_replay::replay(&pool).await?;
         Ok(())
     }
 

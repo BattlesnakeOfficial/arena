@@ -1166,6 +1166,10 @@ pub struct CreateGameResult {
     pub display_score_change: f64,
     pub public_score_after: f64,
     pub public_sequence: i64,
+    pub public_mu_before: f64,
+    pub public_sigma_before: f64,
+    pub public_mu_after: f64,
+    pub public_sigma_after: f64,
 }
 
 /// Record a game result for a snake. Accepts any sqlx executor (pool or transaction).
@@ -1181,9 +1185,10 @@ where
         LeaderboardGameResult,
         r#"INSERT INTO leaderboard_game_results (
             leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence, public_tau
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_score_after, public_sequence, public_tau,
+            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING
          RETURNING
             leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,
@@ -1196,7 +1201,11 @@ where
         data.mu_after,
         data.sigma_before,
         data.sigma_after,
-        data.display_score_change, data.public_score_after, data.public_sequence,data.public_tau
+        data.display_score_change, data.public_score_after, data.public_sequence,data.public_tau,
+        data.public_mu_before,
+        data.public_sigma_before,
+        data.public_mu_after,
+        data.public_sigma_after
     )
     .fetch_optional(executor)
     .await
@@ -2077,6 +2086,10 @@ mod tests {
                     public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
+                    public_mu_before: 25.0,
+                    public_sigma_before: 8.333,
+                    public_mu_after: 3.001,
+                    public_sigma_after: 1.0,
                     leaderboard_game_id,
                     leaderboard_entry_id: entry_id,
                     placement: 1,
@@ -2197,6 +2210,10 @@ mod tests {
                         public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                         public_score_after: 0.001,
                         public_sequence: 1,
+                        public_mu_before: 25.0,
+                        public_sigma_before: 8.333,
+                        public_mu_after: 3.001,
+                        public_sigma_after: 1.0,
                         leaderboard_game_id,
                         leaderboard_entry_id: entry_id,
                         placement: 1,
@@ -2316,6 +2333,10 @@ mod tests {
                     public_tau: arena::rating_math::PUBLIC_DYNAMICS_FACTOR,
                     public_score_after: 0.001,
                     public_sequence: 1,
+                    public_mu_before: 25.0,
+                    public_sigma_before: 8.333,
+                    public_mu_after: 3.001,
+                    public_sigma_after: 1.0,
                     leaderboard_game_id,
                     leaderboard_entry_id,
                     placement: i as i32 + 1,
