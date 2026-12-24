@@ -956,8 +956,8 @@ fn select_round(
     let mut sorted: Vec<MatchmakingEntry> = pool.to_vec();
     sorted.sort_by(|a, b| {
         b.entry
-            .display_score
-            .total_cmp(&a.entry.display_score)
+            .public_score
+            .total_cmp(&a.entry.public_score)
             .then_with(|| {
                 a.entry
                     .leaderboard_entry_id
@@ -1189,9 +1189,11 @@ mod tests {
         let update = async {
             barrier.reached.notified().await;
             tokio::join!(
-                sqlx::query("UPDATE leaderboard_entries SET mu=mu WHERE leaderboard_id=$1")
-                    .bind(id)
-                    .execute(&pool),
+                sqlx::query(
+                    "UPDATE leaderboard_entries SET public_mu=public_mu WHERE leaderboard_id=$1"
+                )
+                .bind(id)
+                .execute(&pool),
                 barrier.observe(
                     &mut observer,
                     "%UPDATE leaderboard_entries%",
@@ -2283,21 +2285,16 @@ mod tests {
         assert_eq!(game_sizes(&pool, id).await?, [3]);
         Ok(())
     }
-    fn make_owned_entry(display_score: f64, owner_id: Uuid) -> MatchmakingEntry {
+    fn make_owned_entry(public_score: f64, owner_id: Uuid) -> MatchmakingEntry {
         MatchmakingEntry {
             entry: LeaderboardEntry {
-                public_mu: 25.,
+                public_mu: public_score + 3. * 8.333,
                 public_sigma: 8.333,
                 leaderboard_entry_id: Uuid::new_v4(),
                 leaderboard_id: Uuid::new_v4(),
                 season_id: Uuid::new_v4(),
                 battlesnake_id: Uuid::new_v4(),
-                mu: 25.0,
-                sigma: 8.333,
-                display_score,
-                // Not read by select_round (matchmaking sorts raw); keeps
-                // the struct literal compiling.
-                public_score: 25.0 - 3.0 * 8.333,
+                public_score,
                 games_played: 0,
                 first_place_finishes: 0,
                 non_first_finishes: 0,
@@ -2310,8 +2307,8 @@ mod tests {
         }
     }
 
-    fn make_entry(display_score: f64) -> MatchmakingEntry {
-        make_owned_entry(display_score, Uuid::new_v4())
+    fn make_entry(public_score: f64) -> MatchmakingEntry {
+        make_owned_entry(public_score, Uuid::new_v4())
     }
 
     /// Build a pool whose entry i has score 100 − 0.5·i (so index = rank)
@@ -2531,14 +2528,14 @@ mod tests {
         assert_eq!(selection.games.len(), 1);
         let game = &selection.games[0];
         assert_eq!(game.len(), 2);
-        let scores: Vec<f64> = game.iter().map(|p| p.entry.display_score).collect();
+        let scores: Vec<f64> = game.iter().map(|p| p.entry.public_score).collect();
         assert_eq!(
             scores,
             vec![30.0, 20.0],
             "strongest snake per owner, sorted"
         );
         assert_eq!(selection.deferred.len(), 1);
-        assert_eq!(selection.deferred[0].entry.display_score, 10.0);
+        assert_eq!(selection.deferred[0].entry.public_score, 10.0);
     }
 
     /// Two same-owner snakes on a match-size-2 league defer — the ladder
@@ -2747,6 +2744,59 @@ mod tests {
         Ok(leaderboard_id)
     }
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn scheduled_public_order_preserves_bottom_cluster(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        let (app, id) = setup(&pool, 19).await?;
+        sqlx::query("WITH ordered AS (SELECT leaderboard_entry_id,row_number() OVER (ORDER BY leaderboard_entry_id)::float8 AS n FROM leaderboard_entries WHERE leaderboard_id=$1)
+        UPDATE leaderboard_entries e SET public_mu=100-n+3*public_sigma,display_score=n FROM ordered o WHERE e.leaderboard_entry_id=o.leaderboard_entry_id").bind(id).execute(&pool).await?;
+        sqlx::query("UPDATE battlesnakes SET user_id=(SELECT b.user_id FROM leaderboard_entries e JOIN battlesnakes b USING(battlesnake_id) WHERE e.leaderboard_id=$1 ORDER BY e.public_score LIMIT 1) WHERE battlesnake_id IN (SELECT battlesnake_id FROM leaderboard_entries WHERE leaderboard_id=$1 ORDER BY public_score LIMIT 4)").bind(id).execute(&pool).await?;
+        let entries = leaderboard::get_active_entries_with_owners(&pool, id).await?;
+        assert_eq!(entries.len(), 19);
+        assert!(
+            entries
+                .windows(2)
+                .all(|w| w[0].entry.public_score > w[1].entry.public_score)
+        );
+        let mut reference = entries.clone();
+        for (i, e) in reference.iter_mut().enumerate() {
+            e.entry.public_score = -(i as f64);
+        }
+        let ids = |selection: RoundSelection| {
+            selection
+                .games
+                .into_iter()
+                .map(|g| {
+                    g.into_iter()
+                        .map(|p| p.entry.leaderboard_entry_id)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        for seed in 0..32 {
+            let actual = select_round(&mut rand::rngs::StdRng::seed_from_u64(seed), &entries, 4);
+            assert_owner_exclusion_invariants(&actual, 4);
+            assert!(actual.deferred.is_empty());
+            assert_eq!(
+                ids(actual),
+                ids(select_round(
+                    &mut rand::rngs::StdRng::seed_from_u64(seed),
+                    &reference,
+                    4
+                ))
+            );
+        }
+        for generation in 0..4 {
+            age(&pool).await?;
+            sqlx::query("UPDATE leaderboards SET matchmaker_last_round_at=now()-interval '1 hour' WHERE leaderboard_id=$1").bind(id).execute(&pool).await?;
+            run_scheduled_round(&app, generation).await?;
+            let played:Vec<i64>=sqlx::query_scalar("SELECT count(gb.game_id) FROM leaderboard_entries e LEFT JOIN game_battlesnakes gb USING (leaderboard_entry_id) WHERE e.leaderboard_id=$1 GROUP BY e.leaderboard_entry_id").bind(id).fetch_all(&pool).await?;
+            assert_eq!(played, vec![generation + 1; 19]);
+        }
+        Ok(())
+    }
+
     async fn game_sizes(pool: &sqlx::PgPool, leaderboard_id: Uuid) -> cja::Result<Vec<i64>> {
         // Matchmaker rows carry leaderboard_entry_id only (battlesnake_id
         // stays NULL and is resolved via JOIN), so count rows, not that column.
@@ -2832,7 +2882,7 @@ mod tests {
                     .await?
                     .expect("live snake joins");
                 sqlx::query!(
-                    "UPDATE leaderboard_entries SET display_score = $2
+                    "UPDATE leaderboard_entries SET public_mu = $2 + 3 * public_sigma, display_score = -$2
                      WHERE leaderboard_entry_id = $1",
                     entry.leaderboard_entry_id,
                     100.0 - (o * per_owner + i) as f64,
@@ -3898,7 +3948,7 @@ mod tests {
 
     async fn season_entries(pool: &sqlx::PgPool, season_id: Uuid) -> cja::Result<Vec<EntryValues>> {
         Ok(sqlx::query_as(
-            "SELECT battlesnake_id, mu, sigma, display_score, games_played
+            "SELECT battlesnake_id, public_mu, public_sigma, public_score, games_played
              FROM leaderboard_entries WHERE season_id = $1 ORDER BY battlesnake_id",
         )
         .bind(season_id)
@@ -3944,7 +3994,7 @@ mod tests {
         for (i, id) in preseason_ids.iter().enumerate() {
             sqlx::query(
                 "UPDATE leaderboard_entries
-                 SET mu = 30.5 + $2, sigma = 5.25, display_score = 14.5 + $2, games_played = 6 + $3
+                 SET public_mu = 30.5 + $2, public_sigma = 5.25, games_played = 6 + $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(id)
@@ -3964,10 +4014,10 @@ mod tests {
         assert_eq!(fresh.len(), 4, "one Season 1 entry per registered snake");
         let snakes: Vec<Uuid> = preseason_before.iter().map(|e| e.0).collect();
         assert_eq!(fresh.iter().map(|e| e.0).collect::<Vec<_>>(), snakes);
-        for (_, mu, sigma, display_score, games_played) in &fresh {
+        for (_, mu, sigma, public_score, games_played) in &fresh {
             assert_eq!(*mu, 25.0);
             assert!((sigma - 8.333).abs() < 1e-9, "{sigma}");
-            assert_eq!(*display_score, 0.0);
+            assert!((*public_score - 0.001).abs() < 1e-9);
             assert_eq!(*games_played, 0);
         }
         for table in ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"] {
@@ -3979,7 +4029,11 @@ mod tests {
             .bind(season_one)
             .fetch_one(&pool)
             .await?;
-            assert_eq!(rows, 4, "{table} row per Season 1 entry");
+            assert_eq!(
+                rows,
+                if table == "weng_lin_ratings" { 0 } else { 4 },
+                "{table}"
+            );
         }
         assert_eq!(
             season_entries(&pool, preseason).await?,

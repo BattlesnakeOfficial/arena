@@ -38,12 +38,8 @@ pub struct LeaderboardEntry {
     /// The season this entry's ratings belong to.
     pub season_id: Uuid,
     pub battlesnake_id: Uuid,
-    pub mu: f64,
-    pub sigma: f64,
     pub public_mu: f64,
     pub public_sigma: f64,
-    /// Live Weng-Lin display score (mu − 3·sigma) — the matchmaking input.
-    pub display_score: f64,
     /// Generated public rating (μ − 3σ).
     pub public_score: f64,
     pub games_played: i32,
@@ -333,7 +329,7 @@ pub async fn ensure_snake_season_entry(
         LeaderboardEntry,
         r#"SELECT
             le.leaderboard_entry_id, le.leaderboard_id, le.season_id AS "season_id!", le.battlesnake_id,
-            le.mu, le.sigma, le.public_mu, le.public_sigma, le.display_score, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
+            le.public_mu, le.public_sigma, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
             le.disabled_at, le.disabled_reason, le.created_at, le.updated_at
          FROM leaderboard_entries le
          JOIN leaderboard_registrations r
@@ -416,7 +412,7 @@ pub async fn get_active_entries(
         LeaderboardEntry,
         r#"SELECT
             le.leaderboard_entry_id, le.leaderboard_id, le.season_id AS "season_id!", le.battlesnake_id,
-            le.mu, le.sigma, le.public_mu, le.public_sigma, le.display_score, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
+            le.public_mu, le.public_sigma, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
             le.disabled_at, le.disabled_reason, le.created_at, le.updated_at
          FROM leaderboard_entries le
          JOIN leaderboard_seasons s ON s.season_id = le.season_id
@@ -428,7 +424,7 @@ pub async fn get_active_entries(
            AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)
            AND r.disabled_at IS NULL
            AND b.deleted_at IS NULL AND b.retired_at IS NULL
-         ORDER BY le.display_score DESC"#,
+         ORDER BY le.public_score DESC, le.leaderboard_entry_id ASC"#,
         leaderboard_id
     )
     .fetch_all(pool)
@@ -458,7 +454,7 @@ pub async fn get_active_entries_with_owners(
     let rows = sqlx::query!(
         r#"SELECT
             le.leaderboard_entry_id, le.leaderboard_id, le.season_id AS "season_id!", le.battlesnake_id,
-            le.mu, le.sigma, le.public_mu, le.public_sigma, le.display_score, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
+            le.public_mu, le.public_sigma, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
             le.disabled_at, le.disabled_reason, le.created_at, le.updated_at,
             b.user_id AS "owner_id!"
          FROM leaderboard_entries le
@@ -471,7 +467,7 @@ pub async fn get_active_entries_with_owners(
            AND (s.ends_at IS NULL OR clock_timestamp() < s.ends_at)
            AND r.disabled_at IS NULL
            AND b.deleted_at IS NULL AND b.retired_at IS NULL
-         ORDER BY le.display_score DESC"#,
+         ORDER BY le.public_score DESC, le.leaderboard_entry_id ASC"#,
         leaderboard_id,
     )
     .fetch_all(pool)
@@ -486,11 +482,8 @@ pub async fn get_active_entries_with_owners(
                 leaderboard_id: r.leaderboard_id,
                 season_id: r.season_id,
                 battlesnake_id: r.battlesnake_id,
-                mu: r.mu,
-                sigma: r.sigma,
                 public_mu: r.public_mu,
                 public_sigma: r.public_sigma,
-                display_score: r.display_score,
                 public_score: r.public_score,
                 games_played: r.games_played,
                 first_place_finishes: r.first_place_finishes,
@@ -822,7 +815,7 @@ pub async fn get_entry(
         LeaderboardEntry,
         r#"SELECT
             le.leaderboard_entry_id, le.leaderboard_id, le.season_id AS "season_id!", le.battlesnake_id,
-            le.mu, le.sigma, le.public_mu, le.public_sigma, le.display_score, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
+            le.public_mu, le.public_sigma, le.public_score, le.games_played, le.first_place_finishes, le.non_first_finishes,
             le.disabled_at, le.disabled_reason, le.created_at, le.updated_at
          FROM leaderboard_entries le
          JOIN leaderboard_seasons s ON s.season_id = le.season_id
@@ -853,7 +846,7 @@ where
         LeaderboardEntry,
         r#"SELECT
             leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
-            mu, sigma, public_mu, public_sigma, display_score, public_score, games_played, first_place_finishes, non_first_finishes,
+            public_mu, public_sigma, public_score, games_played, first_place_finishes, non_first_finishes,
             disabled_at, disabled_reason, created_at, updated_at
          FROM leaderboard_entries
          WHERE season_id = $1 AND battlesnake_id = $2
@@ -888,7 +881,7 @@ where
         LeaderboardEntry,
         r#"SELECT
             leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
-            mu, sigma, public_mu, public_sigma, display_score, public_score, games_played, first_place_finishes, non_first_finishes,
+            public_mu, public_sigma, public_score, games_played, first_place_finishes, non_first_finishes,
             disabled_at, disabled_reason, created_at, updated_at
          FROM leaderboard_entries
          WHERE season_id = $1 AND battlesnake_id = $2"#,
@@ -917,7 +910,7 @@ where
         LeaderboardEntry,
         r#"SELECT
             leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
-            mu, sigma, public_mu, public_sigma, display_score, public_score, games_played, first_place_finishes, non_first_finishes,
+            public_mu, public_sigma, public_score, games_played, first_place_finishes, non_first_finishes,
             disabled_at, disabled_reason, created_at, updated_at
          FROM leaderboard_entries
          WHERE leaderboard_entry_id = $1
@@ -940,7 +933,7 @@ pub async fn get_entry_by_id(
         LeaderboardEntry,
         r#"SELECT
             leaderboard_entry_id, leaderboard_id, season_id AS "season_id!", battlesnake_id,
-            mu, sigma, public_mu, public_sigma, display_score, public_score, games_played, first_place_finishes, non_first_finishes,
+            public_mu, public_sigma, public_score, games_played, first_place_finishes, non_first_finishes,
             disabled_at, disabled_reason, created_at, updated_at
          FROM leaderboard_entries
          WHERE leaderboard_entry_id = $1"#,
