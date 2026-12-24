@@ -3351,6 +3351,43 @@ mod column_route_tests {
         }
     }
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn entry_page_shows_wins_draws_losses(pool: PgPool) -> cja::Result<()> {
+        use crate::leaderboard_ratings::tests::{create_snake, create_user};
+        let owner = create_user(&pool, 3398).await?;
+        let snake = create_snake(&pool, owner, "Snake").await?;
+        let ladder = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name='Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let entry =
+            crate::scoring::win_rate::tests::seed_record(&pool, ladder, snake, owner).await?;
+        let url = |id: Uuid| format!("/leaderboards/{ladder}/entries/{id}");
+        let body = get(&pool, &url(entry)).await;
+        let played = r#"<td>Win Rate</td><td class="r num">25.0</td><td><span class="sub">wins 1 · draws 1 · losses 2 · games_played 4</span>"#;
+        assert!(body.contains(played));
+        assert!(!body.contains("losses 3"));
+        assert!(body.contains(r#">Win Rate</div><div class="value">25%</div>"#));
+        assert!(body.contains("<small>1 won</small>"));
+        assert!(body.contains("<td>Weng-Lin</td>"));
+        sqlx::query(
+            "UPDATE leaderboard_seasons SET starts_at = now() - interval '2 days', ends_at = now() - interval '1 day' WHERE leaderboard_id = $1",
+        ).bind(ladder).execute(&pool).await?;
+        sqlx::query(
+            "INSERT INTO leaderboard_seasons (leaderboard_id, name, starts_at) VALUES ($1,'Season 2',now())",
+        ).bind(ladder).execute(&pool).await?;
+
+        let next = crate::models::leaderboard::get_or_create_entry(&pool, ladder, snake)
+            .await?
+            .unwrap();
+        let fresh = get(&pool, &url(next.leaderboard_entry_id)).await;
+        assert!(fresh.contains(r#"<td>Win Rate</td><td class="r num">0.0</td><td><span class="sub">wins 0 · draws 0 · losses 0 · games_played 0</span>"#));
+        assert!(!fresh.contains(played));
+        assert!(get(&pool, &url(entry)).await.contains(played));
+        Ok(())
+    }
+
     /// The entry page shows one public score: the big "Rating" stat is the
     /// public ranking score (matching the rank shown next to it), and the
     /// Weng-Lin details row carries that score's public μ/σ — never the live
