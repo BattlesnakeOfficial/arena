@@ -66,17 +66,17 @@ impl Report {
         writeln!(out,"
 Observed result times span {range}. First version observation (deployment proxy) is {cutoff}. The inclusive recent cut retains full priors. Negative loss deltas favor the first policy. N/A indicates insufficient data.
 
-A applies τ={DYNAMICS_FACTOR} even before #418 when dynamics were zero. B uses τ={PUBLIC_DYNAMICS_FACTOR}. C uses B plus simulated version boosts (peak {PEAK_TAU}, {WINDOW_GAMES} games, auto on, 24h cooldown, restart) from recording until stored application order takes over. For original C, stored τ always wins, including manual boosts and baseline. Matching early games dilute differences. Fixed historical opponents cannot predict rematching.
+A replays each recorded seat’s τ. B uses τ={PUBLIC_DYNAMICS_FACTOR}. C uses B plus simulated version boosts (peak {PEAK_TAU}, {WINDOW_GAMES} games, auto on, 24h cooldown, restart) from recording until stored application order takes over. For original C, stored τ always wins, including manual boosts and baseline. Matching early games dilute differences. Fixed historical opponents cannot predict rematching.
 
 ## Coverage and anomalies
 
 Surviving groups include {} complete, {} depleted, {} singleton and {} with missing or insufficient original seats. Singletons only advance ordinals. Entry dispatches include {} linked and {} timestamp fallbacks. {} result-time regressions were clamped within seasons. Result time uses the earliest seat as a proxy for rating time. Linked observations fire first regardless of timestamps. {} adjacent dispatch reversals affected {} snakes. Dispatch order determines shared cooldown and can change which observation receives a boost. Missing registrations are estimated from current rows for simulation only. Removed registrations and past re-enables are unknowable.
 
-Pre-game pairwise natural log-loss and accuracy give ties half weight per direction. Accuracy gives half credit for either tie. Raw μ−3σ ranks include all surviving qualifiers after {} games, even inactive ones. The live board uses seven-day smoothing and hides paused registrations in active seasons. UTC snapshots carry across idle days and include the final observed day, possibly partial. Recent comparisons require two days starting after or at the cutoff. Absolute movement pools entry-days using full ranks for yesterday’s cohort. Spearman reranks common entries and pools valid season-days.
+Pre-game pairwise natural log-loss and accuracy give ties half weight per direction. Accuracy gives half credit for either tie. Raw μ−3σ ranks include all surviving qualifiers after {} games, even inactive ones. The ladder hides paused registrations in active seasons. UTC snapshots carry across idle days and include the final observed day, possibly partial. Recent comparisons require two days starting after or at the cutoff. Absolute movement pools entry-days using full ranks for yesterday’s cohort. Spearman reranks common entries and pools valid season-days.
 
 Response covers the next 50 multi-seat games per change and season entry, including overlapping windows and cooldown skips. Available loss pools all observed focal pairs. Movement and first game reaching one point in either direction use complete windows only. First-hit means include hits only. Overall snake rows pool boards.
 
-Final absolute drift includes zero-game entries and applies to both cuts. A compares to live μ/σ and B to public μ/σ. The shadow rebuild was held and public ratings may include boosts. Historical double increments can leave one result row. Matching counters alone cannot validate ratings.",inv.complete,inv.depleted,inv.singletons,inv.missing_or_insufficient_seats,d.linked,d.fallback,self.regressions,d.reversals,d.reversed.len(),crate::models::leaderboard::MIN_GAMES_FOR_RANKING).unwrap();
+Final absolute drift includes zero-game entries and applies to both cuts. A compares to the stored public μ and σ. Historical double increments can leave one result row. Matching counters alone cannot validate ratings.",inv.complete,inv.depleted,inv.singletons,inv.missing_or_insufficient_seats,d.linked,d.fallback,self.regressions,d.reversals,d.reversed.len(),crate::models::leaderboard::MIN_GAMES_FOR_RANKING).unwrap();
         self.overall.write(&mut out, "Overall", &snakes);
         for (i, stats) in self.boards.values().enumerate() {
             stats.write(&mut out, &format!("Board season {}", i + 1), &snakes)
@@ -128,7 +128,7 @@ impl Stats {
             d.errors[0].n, d.mismatches
         )
         .unwrap();
-        for (i, label) in ["A μ", "A σ", "B μ", "B σ"].iter().enumerate() {
+        for (i, label) in ["A μ", "A σ"].iter().enumerate() {
             writeln!(
                 out,
                 "- {label} {} / {}",
