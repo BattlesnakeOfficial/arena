@@ -362,12 +362,13 @@ pub(crate) mod tests {
         );
     }
 
+    /// Returns the snake's entry (1 win, 1 draw, 2 losses) and its rival's (3, 2, 1).
     pub(crate) async fn seed_record(
         pool: &PgPool,
         ladder: Uuid,
         snake: Uuid,
         owner: Uuid,
-    ) -> cja::Result<Uuid> {
+    ) -> cja::Result<(Uuid, Uuid)> {
         use crate::leaderboard_ratings::{
             tests::{create_snake, finished_game},
             update_ratings,
@@ -390,7 +391,12 @@ pub(crate) mod tests {
             let game = finished_game(pool, ladder, &seats).await?;
             update_ratings(&state, game).await?;
         }
-        Ok(ids[0])
+        // Give the rival distinct counts without changing the snake's four games.
+        for _ in 0..2 {
+            let game = finished_game(pool, ladder, &[(ids[1], 1), (ids[2], 2)]).await?;
+            update_ratings(&state, game).await?;
+        }
+        Ok((ids[0], ids[1]))
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
@@ -405,7 +411,7 @@ pub(crate) mod tests {
         )
         .fetch_one(&pool)
         .await?;
-        let entry = seed_record(&pool, ladder, snake, owner).await?;
+        let (entry, rival) = seed_record(&pool, ladder, snake, owner).await?;
         let score = WinRateScoring.get_entry_score(&pool, entry).await?.unwrap();
         assert!((score.score - 25.0).abs() < f64::EPSILON);
         let detail = |key: &str, value: &str| (key.to_owned(), value.to_owned());
@@ -416,6 +422,17 @@ pub(crate) mod tests {
                 detail("draws", "1"),
                 detail("losses", "2"),
                 detail("games_played", "4")
+            ]
+        );
+        let rival_score = WinRateScoring.get_entry_score(&pool, rival).await?.unwrap();
+        assert!((rival_score.score - 50.0).abs() < f64::EPSILON);
+        assert_eq!(
+            rival_score.details,
+            vec![
+                detail("wins", "3"),
+                detail("draws", "2"),
+                detail("losses", "1"),
+                detail("games_played", "6")
             ]
         );
         let batch = WinRateScoring.get_scores(&pool, &[entry]).await?;

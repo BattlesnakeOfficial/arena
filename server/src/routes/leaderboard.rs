@@ -3361,7 +3361,7 @@ mod column_route_tests {
         )
         .fetch_one(&pool)
         .await?;
-        let entry =
+        let (entry, rival) =
             crate::scoring::win_rate::tests::seed_record(&pool, ladder, snake, owner).await?;
         let url = |id: Uuid| format!("/leaderboards/{ladder}/entries/{id}");
         let body = get(&pool, &url(entry)).await;
@@ -3371,6 +3371,9 @@ mod column_route_tests {
         assert!(body.contains(r#">Win Rate</div><div class="value">25%</div>"#));
         assert!(body.contains("<small>1 won</small>"));
         assert!(body.contains("<td>Weng-Lin</td>"));
+        let rival_row = r#"<td>Win Rate</td><td class="r num">50.0</td><td><span class="sub">wins 3 · draws 2 · losses 1 · games_played 6</span>"#;
+        assert!(get(&pool, &url(rival)).await.contains(rival_row));
+
         sqlx::query(
             "UPDATE leaderboard_seasons SET starts_at = now() - interval '2 days', ends_at = now() - interval '1 day' WHERE leaderboard_id = $1",
         ).bind(ladder).execute(&pool).await?;
@@ -3385,6 +3388,7 @@ mod column_route_tests {
         assert!(fresh.contains(r#"<td>Win Rate</td><td class="r num">0.0</td><td><span class="sub">wins 0 · draws 0 · losses 0 · games_played 0</span>"#));
         assert!(!fresh.contains(played));
         assert!(get(&pool, &url(entry)).await.contains(played));
+        assert!(get(&pool, &url(rival)).await.contains(rival_row));
         Ok(())
     }
 
