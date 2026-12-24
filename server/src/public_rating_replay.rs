@@ -705,6 +705,10 @@ pub(crate) mod tests {
             .map(|m| m.version)
             .collect();
         const { assert!(PUBLIC_AUDIT_MIGRATION > MAIN_NEWEST) };
+        assert!(
+            ups.windows(2)
+                .any(|w| w == [20_261_222_000_101, 20_261_222_000_102])
+        );
         assert!(ups.contains(&PUBLIC_AUDIT_MIGRATION));
         assert_eq!(
             ups.iter()
@@ -780,6 +784,25 @@ pub(crate) mod tests {
         let duel = Uuid::from_u128(1);
         finished_game_with_lb_game_id(&pool, board, duel, &[(a, 1), (b, 2)]).await?;
         update_ratings(&state, duel).await?;
+        // A public-only result makes recovery forward-only. Exercise the
+        // guard in a transaction so the migration ledger stays untouched.
+        let mut tx = pool.begin().await?;
+        let err = sqlx::raw_sql(include_str!(
+            "../../migrations/20261222000102_retire_rating_audit_writes.down.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Public-only results exist"));
+        tx.rollback().await?;
+        // Model a dual-written game for the older expansion rollback test.
+        sqlx::query(
+            "UPDATE leaderboard_game_results SET mu_before=25, sigma_before=8.333,
+            mu_after=26, sigma_after=8, display_score_change=1 WHERE leaderboard_game_id=$1",
+        )
+        .bind(duel)
+        .execute(&pool)
+        .await?;
         let legacy = |pool: PgPool| async move {
             sqlx::query_scalar::<_, String>(
                 "SELECT ROW(leaderboard_game_result_id,leaderboard_entry_id,placement,mu_before,mu_after,

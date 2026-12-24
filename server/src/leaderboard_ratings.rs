@@ -548,23 +548,22 @@ pub(crate) mod tests {
 
         for entry in &entries {
             let id = entry.leaderboard_entry_id;
-            let row = sqlx::query!(
+            let (mu, games, first, wins, wr_games): (f64, i32, i32, i32, i32) = sqlx::query_as(
                 "SELECT le.public_mu, le.games_played, le.first_place_finishes, wr.wins, wr.games_played AS wr_games
                  FROM leaderboard_entries le
                  JOIN win_rate_stats wr USING (leaderboard_entry_id)
                  WHERE le.leaderboard_entry_id = $1",
-                id,
-            )
+            ).bind(id)
             .fetch_one(&pool)
             .await?;
-            assert_eq!(row.games_played, 1);
-            assert_eq!(row.first_place_finishes, 0, "a draw is not a win");
-            assert_eq!((row.wins, row.wr_games), (0, 1), "a draw is not a win");
+            assert_eq!(games, 1);
+            assert_eq!(first, 0, "a draw is not a win");
+            assert_eq!((wins, wr_games), (0, 1), "a draw is not a win");
             assert!(
-                (row.public_mu - entry.public_mu).abs() < 1e-9,
+                (mu - entry.public_mu).abs() < 1e-9,
                 "equals who draw keep their mu: {} -> {}",
                 entry.public_mu,
-                row.public_mu
+                mu
             );
         }
 
@@ -597,7 +596,7 @@ pub(crate) mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
-    async fn pipeline_dual_writes_once_per_game(pool: PgPool) -> cja::Result<()> {
+    async fn pipeline_writes_only_public_ratings_once_per_game(pool: PgPool) -> cja::Result<()> {
         let user_id = create_user(&pool, 30200).await?;
         let snake_a = create_snake(&pool, user_id, "public-a").await?;
         let snake_b = create_snake(&pool, user_id, "public-b").await?;
@@ -662,7 +661,7 @@ pub(crate) mod tests {
                     sqlx::query_as(
                         "SELECT public_sequence, public_score_after,
                         public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
-ROW(mu_before,mu_after,sigma_before,sigma_after,display_score_change) IS NULL
+                        ROW(mu_before,mu_after,sigma_before,sigma_after,display_score_change) IS NULL
                      FROM leaderboard_game_results
                      WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
                     )
@@ -688,6 +687,44 @@ ROW(mu_before,mu_after,sigma_before,sigma_after,display_score_change) IS NULL
                 assert!(dormant);
                 assert!(sqlx::query_scalar::<_,bool>("SELECT mu=25 AND abs(sigma-8.333)<1e-9 AND display_score=0 AND NOT EXISTS(SELECT FROM weng_lin_ratings WHERE leaderboard_entry_id=$1) FROM leaderboard_entries WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?);
                 *rank = 3 - *rank;
+            }
+            // Derive the expected update from the actual stored seat inputs,
+            // independently of the production inflation and mapping code.
+            let audit: Vec<(i32, f64, f64, f64, f64, f64)> = sqlx::query_as(
+                "SELECT placement, public_mu_before, public_sigma_before, public_tau,
+                        public_mu_after, public_sigma_after FROM leaderboard_game_results
+                 WHERE leaderboard_game_id=$1 ORDER BY leaderboard_entry_id",
+            )
+            .bind(game)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(audit.len(), 2);
+            let teams: Vec<_> = audit
+                .iter()
+                .map(|&(_, rating, sigma, tau, _, _)| {
+                    [skillratings::weng_lin::WengLinRating {
+                        rating,
+                        uncertainty: (sigma * sigma + tau * tau).sqrt(),
+                    }]
+                })
+                .collect();
+            let ranked: Vec<_> = teams
+                .iter()
+                .zip(&audit)
+                .map(|(team, row)| {
+                    (
+                        team.as_slice(),
+                        skillratings::MultiTeamOutcome::new(row.0 as usize),
+                    )
+                })
+                .collect();
+            let observed = skillratings::weng_lin::weng_lin_multi_team(
+                &ranked,
+                &skillratings::weng_lin::WengLinConfig::new(),
+            );
+            for (row, out) in audit.iter().zip(observed) {
+                assert!((row.4 - out[0].rating).abs() < 1e-12);
+                assert!((row.5 - out[0].uncertainty).abs() < 1e-12);
             }
             let before = rating_state(&pool).await?;
             assert_eq!(before.len(), 2 * round as usize);

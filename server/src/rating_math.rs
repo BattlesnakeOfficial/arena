@@ -1,14 +1,13 @@
 use chrono::{DateTime, Duration, Utc};
 use skillratings::MultiTeamOutcome;
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team};
-/// TrueSkill's per-game dynamics factor τ, applied once to each participant
-/// immediately before rating a game, independently of inactivity.
 
 /// The Weng-Lin configuration (including β) every rating update uses.
 pub fn rating_config() -> WengLinConfig {
     WengLinConfig::new()
 }
 
+/// Base uncertainty added in quadrature before each game.
 pub const PUBLIC_DYNAMICS_FACTOR: f64 = 0.01;
 pub fn inflate(sigma: f64, tau: f64) -> f64 {
     (sigma.powi(2) + tau.powi(2)).sqrt()

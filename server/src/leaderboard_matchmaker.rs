@@ -2881,12 +2881,10 @@ mod tests {
                 let entry = leaderboard::get_or_create_entry(pool, leaderboard_id, battlesnake_id)
                     .await?
                     .expect("live snake joins");
-                sqlx::query!(
-                    "UPDATE leaderboard_entries SET public_mu = $2 + 3 * public_sigma, display_score = -$2
+                sqlx::query(
+                    "UPDATE leaderboard_entries SET public_mu = $2::float8 + 3 * public_sigma, display_score = -$2
                      WHERE leaderboard_entry_id = $1",
-                    entry.leaderboard_entry_id,
-                    100.0 - (o * per_owner + i) as f64,
-                )
+                ).bind(entry.leaderboard_entry_id).bind(100.0 - (o * per_owner + i) as f64)
                 .execute(pool)
                 .await?;
                 ids.insert(entry.leaderboard_entry_id);
@@ -3994,7 +3992,7 @@ mod tests {
         for (i, id) in preseason_ids.iter().enumerate() {
             sqlx::query(
                 "UPDATE leaderboard_entries
-                 SET public_mu = 30.5 + $2, public_sigma = 5.25, games_played = 6 + $3
+                 SET public_mu = 30.5 + $2::float8, public_sigma = 5.25, games_played = 6 + $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(id)

@@ -82,7 +82,7 @@ pub struct RankedEntry {
     /// flow to enforce per-user caps) — not exposed in API responses.
     #[serde(skip)]
     pub user_id: Uuid,
-    /// Public rating (μ−3σ on the τ=0.01 public track) used for rank order.
+    /// Public rating (μ−3σ) used for ranking and matchmaking.
     pub public_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
@@ -959,7 +959,7 @@ where
 {
     sqlx::query!(
         r#"UPDATE leaderboard_entries
-SET public_mu=$3, public_sigma=$4,
+         SET public_mu = $3, public_sigma = $4,
 
              games_played = games_played + 1,
              first_place_finishes = first_place_finishes + CASE WHEN $2 THEN 1 ELSE 0 END,
@@ -1113,11 +1113,11 @@ where
             public_score_after, public_sequence, public_tau,
             public_mu_before, public_sigma_before, public_mu_after, public_sigma_after
          )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING
          RETURNING
             leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,
-placement, food_eaten, created_at"#,
+            placement, food_eaten, created_at"#,
         data.leaderboard_game_id,
         data.leaderboard_entry_id,
         data.placement,
@@ -1380,7 +1380,7 @@ pub async fn count_game_results_for_entry(
 /// Rating point for chart visualization
 #[derive(Debug, FromRow)]
 pub struct RatingPoint {
-    /// Stored public rating (μ−3σ, τ=0.01 track) immediately after this game.
+    /// Stored public rating (μ−3σ) immediately after this game.
     pub public_score_after: f64,
     pub game_created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -1874,7 +1874,7 @@ mod tests {
         let snapshot = || {
             sqlx::query_scalar::<_, serde_json::Value>(
                 "SELECT jsonb_build_object('rating', jsonb_build_array(w.public_mu,w.public_sigma,w.games_played), 'win_rate', r, 'food', f)
-FROM leaderboard_entries w
+                 FROM leaderboard_entries w
                  JOIN win_rate_stats r USING (leaderboard_entry_id)
                  JOIN food_eaten_stats f USING (leaderboard_entry_id)
                  WHERE leaderboard_entry_id = $1",

@@ -836,8 +836,9 @@ async fn boost_controls(
     Ok(html! {
     section class="card" {
     h2 {"Rating boost"}
-    p {"A boost speeds up rating updates on the experimental track for the next " (arena::rating_math::WINDOW_GAMES) " rated games on each active leaderboard. Even an improved version can see its conservative score dip as uncertainty rises. Boosts do not affect current displayed scores or matchmaking. " (status.remaining) " boosted games left here."}
-    p {"One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
+    p {"One score determines both rank and matchmaking. Before each game, σ becomes √(σ² + τ²). A boost raises τ from " (arena::rating_math::PUBLIC_DYNAMICS_FACTOR) " to " (arena::rating_math::PEAK_TAU) " for " (arena::rating_math::WINDOW_GAMES) " rated games on each active ladder. The extra uncertainty can briefly lower your score even if your code improved."}
+    p {(status.remaining) " boosted games left here."}
+    p {"Version changes trigger automatic boosts when enabled. One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
     @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
     @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
     @if let Some(time)=next {p {"Next boost available " (time.to_rfc3339()) "."}}
@@ -3169,13 +3170,15 @@ mod column_route_tests {
         let html = request(&state, &path, &owner, None, S::OK).await;
         assert!(html.contains("boost flash"));
         assert!(html.contains(&format!(
-            "next {} rated games",
+            "for {} rated games",
             arena::rating_math::WINDOW_GAMES
         )));
-        assert!(html.contains("Even an improved version"));
-        assert!(html.contains("do not affect current displayed scores"));
+        assert!(html.contains("briefly lower your score"));
         assert!(html.contains("Boost rating adaptation"));
-        assert!(!html.contains("next 50 rated games"));
+        assert!(html.contains("One score determines both rank and matchmaking"));
+        assert!(!html.contains("experimental track"));
+        assert!(!html.contains("Boosts do not affect"));
+        assert!(!html.contains("for 50 rated games"));
         assert!(!html.contains(&sid.to_string()));
         assert!(
             !request(&state, &path, &owner, None, S::OK)

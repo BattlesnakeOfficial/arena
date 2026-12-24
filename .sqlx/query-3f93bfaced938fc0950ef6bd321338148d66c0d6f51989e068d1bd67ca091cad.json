@@ -1,0 +1,134 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.leaderboard_entry_id,e.leaderboard_id,e.season_id,e.battlesnake_id,e.created_at,e.games_played,\n e.public_mu,e.public_sigma,s.starts_at AS \"starts_at?\",s.ends_at\n FROM leaderboard_entries e LEFT JOIN leaderboard_seasons s ON s.season_id=e.season_id ORDER BY e.leaderboard_entry_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "leaderboard_entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "leaderboard_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "season_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "season_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "battlesnake_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "battlesnake_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "games_played",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "games_played"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "public_mu",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "public_mu"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "public_sigma",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_entries",
+            "name": "public_sigma"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "starts_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_seasons",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_seasons",
+            "name": "ends_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3f93bfaced938fc0950ef6bd321338148d66c0d6f51989e068d1bd67ca091cad"
+}

@@ -122,7 +122,11 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         .zip(deltas(full))
         .zip(deltas(recent))
     {
-        assert_ne!(all, since);
+        if label == "B−A" {
+            assert_eq!((all.as_str(), since.as_str()), ("0.000000", "0.000000"));
+        } else {
+            assert_ne!(all, since);
+        }
         assert!(text.contains(&format!("| {label} log-loss | {all} | {since} |")));
     }
     // Overall and the populated season both report the complete window.
