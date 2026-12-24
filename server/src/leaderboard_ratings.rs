@@ -175,8 +175,6 @@ pub async fn update_ratings(app_state: &AppState, leaderboard_game_id: Uuid) -> 
                 leaderboard_entry_id: entry.leaderboard_entry_id,
                 battlesnake_id: entry.battlesnake_id,
                 placement: *placement,
-                mu: entry.mu,
-                sigma: entry.sigma,
                 game_battlesnake_id: *game_battlesnake_id,
             })
             .collect(),
@@ -551,7 +549,7 @@ pub(crate) mod tests {
         for entry in &entries {
             let id = entry.leaderboard_entry_id;
             let row = sqlx::query!(
-                "SELECT le.mu, le.games_played, le.first_place_finishes, wr.wins, wr.games_played AS wr_games
+                "SELECT le.public_mu, le.games_played, le.first_place_finishes, wr.wins, wr.games_played AS wr_games
                  FROM leaderboard_entries le
                  JOIN win_rate_stats wr USING (leaderboard_entry_id)
                  WHERE le.leaderboard_entry_id = $1",
@@ -563,10 +561,10 @@ pub(crate) mod tests {
             assert_eq!(row.first_place_finishes, 0, "a draw is not a win");
             assert_eq!((row.wins, row.wr_games), (0, 1), "a draw is not a win");
             assert!(
-                (row.mu - entry.mu).abs() < 1e-9,
+                (row.public_mu - entry.public_mu).abs() < 1e-9,
                 "equals who draw keep their mu: {} -> {}",
-                entry.mu,
-                row.mu
+                entry.public_mu,
+                row.public_mu
             );
         }
 
@@ -631,8 +629,6 @@ pub(crate) mod tests {
         for round in 1..=3 {
             let end = if round == 3 { 3_i64 } else { 1 };
             sqlx::query("UPDATE leaderboard_entries SET boost_until_sequence=$2 WHERE leaderboard_entry_id=$1").bind(a).bind(end).execute(&pool).await?;
-            let control =
-                crate::scoring::weng_lin::calculate_rating_updates(&entries, &Default::default());
             let expected = crate::scoring::weng_lin::calculate_rating_updates(
                 &entries,
                 &std::collections::HashMap::from([(a, end)]),
@@ -649,11 +645,6 @@ pub(crate) mod tests {
                 let public_before = (entry.public_mu, entry.public_sigma);
                 *entry = leaderboard::get_entry_by_id(&pool, id).await?.unwrap();
                 assert_eq!(entry.games_played, round);
-                let live = control
-                    .iter()
-                    .find(|u| u.leaderboard_entry_id == id)
-                    .unwrap();
-                assert_eq!((entry.mu, entry.sigma), (live.new_mu, live.new_sigma));
                 let tau:f64=sqlx::query_scalar("SELECT public_tau FROM leaderboard_game_results WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(game).bind(id).fetch_one(&pool).await?;
                 assert_eq!(
                     tau,
@@ -663,34 +654,22 @@ pub(crate) mod tests {
                         0.01
                     }
                 );
-                assert_eq!((entry.mu, entry.sigma), (update.new_mu, update.new_sigma));
                 assert_eq!(
                     (entry.public_mu, entry.public_sigma),
                     (update.new_public_mu, update.new_public_sigma)
                 );
-                let (
-                    seq,
-                    score,
-                    mu0,
-                    s0,
-                    mu1,
-                    s1,
-                    mu_before,
-                    mu_after,
-                    sigma_before,
-                    sigma_after,
-                    change,
-                ): (i64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64) = sqlx::query_as(
-                    "SELECT public_sequence, public_score_after,
+                let (seq, score, mu0, s0, mu1, s1, dormant): (i64, f64, f64, f64, f64, f64, bool) =
+                    sqlx::query_as(
+                        "SELECT public_sequence, public_score_after,
                         public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
-                        mu_before, mu_after, sigma_before, sigma_after, display_score_change
+ROW(mu_before,mu_after,sigma_before,sigma_after,display_score_change) IS NULL
                      FROM leaderboard_game_results
                      WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
-                )
-                .bind(game)
-                .bind(id)
-                .fetch_one(&pool)
-                .await?;
+                    )
+                    .bind(game)
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await?;
                 assert_eq!(
                     (seq, score),
                     (
@@ -706,16 +685,8 @@ pub(crate) mod tests {
                 );
                 assert_eq!((mu1, s1), (update.new_public_mu, update.new_public_sigma));
                 assert!((score - (mu1 - 3. * s1)).abs() < 1e-9);
-                assert_eq!(
-                    (mu_before, mu_after, sigma_before, sigma_after, change),
-                    (
-                        update.old_mu,
-                        update.new_mu,
-                        update.old_sigma,
-                        update.new_sigma,
-                        update.display_score_change
-                    )
-                );
+                assert!(dormant);
+                assert!(sqlx::query_scalar::<_,bool>("SELECT mu=25 AND abs(sigma-8.333)<1e-9 AND display_score=0 AND NOT EXISTS(SELECT FROM weng_lin_ratings WHERE leaderboard_entry_id=$1) FROM leaderboard_entries WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?);
                 *rank = 3 - *rank;
             }
             let before = rating_state(&pool).await?;
@@ -944,7 +915,7 @@ pub(crate) mod tests {
         let original = rating_state(&pool).await?;
         let before: Vec<(Uuid, i32, i32, i32, f64)> = sqlx::query_as(
             "SELECT leaderboard_entry_id, games_played, first_place_finishes, \
-                    non_first_finishes, mu \
+                    non_first_finishes, public_mu \
              FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) \
              ORDER BY leaderboard_entry_id",
         )
@@ -961,7 +932,7 @@ pub(crate) mod tests {
         .await?;
         let rows: Vec<(Uuid, Uuid, Option<i32>, f64, f64, Uuid)> = sqlx::query_as(
             "SELECT gb.leaderboard_entry_id, le.battlesnake_id, gb.placement, \
-                    le.mu, le.sigma, gb.game_battlesnake_id \
+                    le.public_mu, le.public_sigma, gb.game_battlesnake_id \
              FROM game_battlesnakes gb \
              JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id \
              WHERE gb.game_id = $1 \
@@ -985,14 +956,12 @@ pub(crate) mod tests {
                         sigma,
                         game_battlesnake_id,
                     )| GameResultEntry {
-                        public_mu: 25.,
-                        public_sigma: 8.333,
+                        public_mu: mu,
+                        public_sigma: sigma,
                         games_played: 0,
                         leaderboard_entry_id,
                         battlesnake_id,
                         placement: placement.unwrap_or(2),
-                        mu,
-                        sigma,
                         game_battlesnake_id,
                     },
                 )
@@ -1010,7 +979,7 @@ pub(crate) mod tests {
         assert_eq!(original, rating_state(&pool).await?);
         let after: Vec<(Uuid, i32, i32, i32, f64)> = sqlx::query_as(
             "SELECT leaderboard_entry_id, games_played, first_place_finishes, \
-                    non_first_finishes, mu \
+                    non_first_finishes, public_mu \
              FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($1) \
              ORDER BY leaderboard_entry_id",
         )

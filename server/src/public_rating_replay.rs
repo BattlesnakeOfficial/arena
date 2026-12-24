@@ -348,8 +348,8 @@ pub(crate) mod tests {
     async fn capture(pool: &PgPool) -> cja::Result<Vec<(String, String)>> {
         Ok(sqlx::query_as("SELECT ROW(e.public_mu,e.public_sigma,e.public_score,r.public_score_after,r.public_sequence,
             r.public_mu_before,r.public_sigma_before,r.public_mu_after,r.public_sigma_after)::text,
-        ROW(e.leaderboard_entry_id,e.mu,e.sigma,e.display_score,e.games_played,e.first_place_finishes,e.non_first_finishes,
-            r.leaderboard_game_result_id,r.public_tau,r.placement,r.mu_before,r.sigma_before,r.mu_after,r.sigma_after,r.display_score_change,r.food_eaten)::text
+        ROW(e.leaderboard_entry_id,e.games_played,e.first_place_finishes,e.non_first_finishes,
+            r.leaderboard_game_result_id,r.public_tau,r.placement,r.food_eaten)::text
         FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING(leaderboard_entry_id)
         ORDER BY e.leaderboard_entry_id,r.leaderboard_game_result_id").fetch_all(pool).await?)
     }

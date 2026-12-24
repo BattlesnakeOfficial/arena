@@ -2264,15 +2264,11 @@ mod owner_name_route_tests {
                     leaderboard_game_id: lb_game_id,
                     leaderboard_entry_id: entry_id,
                     placement,
-                    mu_before: 50.0,
-                    mu_after: 50.0,
-                    sigma_before: 0.6,
-                    sigma_after: 0.6,
-                    display_score_change: display_score_change + 1000.0,
                 },
             )
             .await
             .unwrap();
+            sqlx::query("UPDATE leaderboard_game_results SET mu_before=50,mu_after=50,sigma_before=0.6,sigma_after=0.6,display_score_change=$3 WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(lb_game_id).bind(entry_id).bind(display_score_change+1000.).execute(pool).await.unwrap();
         }
         game_id
     }
@@ -3361,14 +3357,6 @@ mod column_route_tests {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
         sqlx::query(
             "UPDATE leaderboard_entries SET display_score = 30.0, public_sigma = 0, public_mu = 39.1
-             WHERE leaderboard_entry_id = $1",
-        )
-        .bind(entry_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE weng_lin_ratings SET display_score = 30.0
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)
