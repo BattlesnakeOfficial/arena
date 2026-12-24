@@ -128,9 +128,10 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 p {
                     "With τ in place, an active snake's σ levels off at a steady value "
                     "instead of shrinking toward 0. As a result, a snake's score keeps "
-                    "moving a little even when its code does not change, and a snake whose "
-                    "code genuinely got better or broke moves to its new level within a "
-                    "handful of games."
+                    "moving a little even when its code does not change. When a snake's "
+                    "code genuinely gets better or breaks, its score moves to the new level "
+                    "over hundreds of games. At about " (games_per_day) " games per day, "
+                    "a big change can take about a week to show in full."
                 }
             }
 
@@ -300,7 +301,8 @@ mod tests {
             format!("every {matchmaker_minutes} minutes"),
             format!("up to ±{rank_band} places"),
             format!("(±{duel_rank_band} on Duels)"),
-            format!("about {games_per_day} games per day"),
+            format!("At about {games_per_day} games per day, a big change"),
+            format!("in rotation plays about {games_per_day} games per day"),
             format!("fewer than {min_games} games"),
         ] {
             assert!(html.contains(needle.as_str()), "missing {needle:?}");
@@ -313,6 +315,7 @@ mod tests {
             "μ - 3σ",
             "The rating model",
             "Why ratings keep moving",
+            "over hundreds of games",
             "Rating boosts",
             "Leaderboard pages",
             "A snake's ladder page",
@@ -335,6 +338,7 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
+        assert!(!html.contains("handful of games"));
         // Red-first (DEV-3051): the Seasons section must render dates from
         // `leaderboard_seasons` at request time, so no literal Season 1
         // dates or names may survive in the served copy.
