@@ -1,5 +1,5 @@
+use arena::rating_math::tau_for;
 pub use arena::rating_math::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, rate_game, rating_config};
-use arena::rating_math::{inflate, tau_for};
 use async_trait::async_trait;
 use color_eyre::eyre::Context as _;
 use sqlx::PgPool;
@@ -10,13 +10,9 @@ use crate::models::leaderboard::{self, LeaderboardEntry};
 
 use super::{EntryScore, GameResultEvent, ScoringAlgorithm};
 
-/// The uncertainty a rating update actually feeds the model for a snake whose
-/// stored (pre-game) σ is `sigma`: σ inflated by [`DYNAMICS_FACTOR`]. Stored
-/// `sigma_before` values are the un-inflated σ, so anything that models a
-/// pre-game prediction must go through this.
-pub fn pre_game_sigma(sigma: f64) -> f64 {
-    inflate(sigma, DYNAMICS_FACTOR)
-}
+/// `ScoringAlgorithm::key` of [`WengLinScoring`]: the `scores` map key whose
+/// value is the public score.
+pub const WENG_LIN_KEY: &str = "weng_lin";
 
 /// Computed rating update for a single snake in a game.
 /// Separated from DB logic for testability.
@@ -109,7 +105,7 @@ pub struct WengLinScoring;
 #[async_trait]
 impl ScoringAlgorithm for WengLinScoring {
     fn key(&self) -> &'static str {
-        "weng_lin"
+        WENG_LIN_KEY
     }
 
     fn display_name(&self) -> &'static str {
@@ -194,9 +190,7 @@ impl ScoringAlgorithm for WengLinScoring {
                 mu,
                 sigma,
                 display_score: mu - 3.0 * sigma,
-                // Not read by calculate_rating_updates; keeps the struct
-                // coherent with its display_score sibling.
-                smoothed_score: mu - 3.0 * sigma,
+                public_score: result.public_mu - 3.0 * result.public_sigma,
                 public_mu: result.public_mu,
                 public_sigma: result.public_sigma,
                 games_played: result.games_played,
@@ -280,31 +274,19 @@ impl ScoringAlgorithm for WengLinScoring {
             if result.is_none() {
                 return Ok(false);
             }
-
-            // Recompute the smoothed public-ranking score inside the same
-            // transaction (the result row above is in the window). Propagate
-            // the error: a silently-skipped recompute is an invisible stale
-            // ranking score. The entry row is already locked FOR UPDATE by
-            // the orchestrator, so this adds no new lock ordering.
-            leaderboard::update_smoothed_score(&mut *conn, update.leaderboard_entry_id)
-                .await
-                .wrap_err("Failed to update smoothed score")?;
         }
 
         Ok(true)
     }
 
     async fn get_scores(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<Vec<EntryScore>> {
-        // The score the public sees for this algorithm is the smoothed
-        // ranking score (leaderboard_entries.smoothed_score); the raw
-        // live rating rides along as a details entry. The INNER JOIN can't
-        // drop rows: weng_lin_ratings.leaderboard_entry_id is NOT NULL with
-        // ON DELETE CASCADE, so a rating row can't outlive its entry.
+        // The public track is the only displayed Weng-Lin score: rank by
+        // `public_score` and show its μ/σ pair. The live matchmaking rating
+        // stays internal until DEV-3135 retires it.
         let rows = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
-             FROM weng_lin_ratings wlr \
-             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
-             WHERE wlr.leaderboard_entry_id = ANY($1)",
+            "SELECT leaderboard_entry_id, public_mu, public_sigma, public_score \
+             FROM leaderboard_entries \
+             WHERE leaderboard_entry_id = ANY($1)",
             entry_ids as &[Uuid],
         )
         .fetch_all(pool)
@@ -313,14 +295,13 @@ impl ScoringAlgorithm for WengLinScoring {
 
         Ok(rows
             .into_iter()
-            .map(|r| EntryScore {
-                leaderboard_entry_id: r.leaderboard_entry_id,
-                score: r.smoothed_score,
-                details: vec![
-                    ("mu".to_string(), format!("{:.2}", r.mu)),
-                    ("sigma".to_string(), format!("{:.2}", r.sigma)),
-                    ("live rating".to_string(), format!("{:.1}", r.display_score)),
-                ],
+            .map(|r| {
+                public_entry_score(
+                    r.leaderboard_entry_id,
+                    r.public_score,
+                    r.public_mu,
+                    r.public_sigma,
+                )
             })
             .collect())
     }
@@ -330,27 +311,44 @@ impl ScoringAlgorithm for WengLinScoring {
         pool: &PgPool,
         leaderboard_entry_id: Uuid,
     ) -> cja::Result<Option<EntryScore>> {
-        // See get_scores: the public score is the smoothed ranking score.
         let row = sqlx::query!(
-            "SELECT wlr.leaderboard_entry_id, wlr.display_score, wlr.mu, wlr.sigma, le.smoothed_score \
-             FROM weng_lin_ratings wlr \
-             JOIN leaderboard_entries le ON le.leaderboard_entry_id = wlr.leaderboard_entry_id \
-             WHERE wlr.leaderboard_entry_id = $1",
+            "SELECT leaderboard_entry_id, public_mu, public_sigma, public_score \
+             FROM leaderboard_entries \
+             WHERE leaderboard_entry_id = $1",
             leaderboard_entry_id,
         )
         .fetch_optional(pool)
         .await
         .wrap_err("Failed to fetch weng-lin entry score")?;
 
-        Ok(row.map(|r| EntryScore {
-            leaderboard_entry_id: r.leaderboard_entry_id,
-            score: r.smoothed_score,
-            details: vec![
-                ("mu".to_string(), format!("{:.2}", r.mu)),
-                ("sigma".to_string(), format!("{:.2}", r.sigma)),
-                ("live rating".to_string(), format!("{:.1}", r.display_score)),
-            ],
+        Ok(row.map(|r| {
+            public_entry_score(
+                r.leaderboard_entry_id,
+                r.public_score,
+                r.public_mu,
+                r.public_sigma,
+            )
         }))
+    }
+}
+
+/// The Weng-Lin `EntryScore` for one entry's public track: the score that
+/// orders the ladder plus its μ/σ pair as details. Ranked responses build
+/// this from the ordering row itself so one response never carries two
+/// different public scores.
+pub fn public_entry_score(
+    leaderboard_entry_id: Uuid,
+    score: f64,
+    mu: f64,
+    sigma: f64,
+) -> EntryScore {
+    EntryScore {
+        leaderboard_entry_id,
+        score,
+        details: vec![
+            ("mu".to_string(), format!("{mu:.2}")),
+            ("sigma".to_string(), format!("{sigma:.2}")),
+        ],
     }
 }
 
@@ -358,6 +356,7 @@ impl ScoringAlgorithm for WengLinScoring {
 mod tests {
     use super::*;
     use crate::scoring::ScoringAlgorithm;
+    use arena::rating_math::inflate;
     use skillratings::{
         MultiTeamOutcome,
         weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team},
@@ -440,7 +439,7 @@ mod tests {
             mu,
             sigma,
             display_score: mu - 3.0 * sigma,
-            smoothed_score: mu - 3.0 * sigma,
+            public_score: mu - 3.0 * sigma,
             public_mu: mu,
             public_sigma: sigma,
             games_played: 5,
@@ -503,27 +502,69 @@ mod tests {
     }
 
     #[test]
-    fn test_weng_lin_entry_score_details_include_mu_and_sigma() {
-        use crate::scoring::EntryScore;
-
-        let score = EntryScore {
-            leaderboard_entry_id: Uuid::new_v4(),
-            score: 12.0,
-            details: vec![
+    fn public_entry_score_carries_the_public_pair_only() {
+        let id = Uuid::new_v4();
+        let score = public_entry_score(id, 12.0, 30.0, 6.0);
+        assert_eq!(score.leaderboard_entry_id, id);
+        assert_eq!(score.score, 12.0);
+        assert_eq!(
+            score.details,
+            vec![
                 ("mu".to_string(), "30.00".to_string()),
                 ("sigma".to_string(), "6.00".to_string()),
-                ("live rating".to_string(), "12.0".to_string()),
-            ],
-        };
-
-        assert_eq!(
-            score.details.len(),
-            3,
-            "WengLin should provide mu, sigma, and the raw live rating details"
+            ]
         );
-        assert_eq!(score.details[0].0, "mu");
-        assert_eq!(score.details[1].0, "sigma");
-        assert_eq!(score.details[2].0, "live rating");
+    }
+
+    /// The score getters read the entry's public track, never the live
+    /// `weng_lin_ratings` row.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn score_getters_read_the_public_track(pool: PgPool) -> cja::Result<()> {
+        let user: Uuid =
+            sqlx::query_scalar("INSERT INTO users (username) VALUES ('getter') RETURNING user_id")
+                .fetch_one(&pool)
+                .await?;
+        let snake: Uuid = sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'getter', 'http://snake')
+             RETURNING battlesnake_id",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        let board: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('getter') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let entry = leaderboard::get_or_create_entry(&pool, board, snake)
+            .await?
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+        sqlx::query("UPDATE leaderboard_entries SET public_mu = 40, public_sigma = 5, display_score = 1 WHERE leaderboard_entry_id = $1")
+            .bind(entry)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE weng_lin_ratings SET mu = 2, sigma = 3, display_score = 7 WHERE leaderboard_entry_id = $1")
+            .bind(entry)
+            .execute(&pool)
+            .await?;
+        let expected = |s: &EntryScore| {
+            assert_eq!(s.leaderboard_entry_id, entry);
+            assert!((s.score - 25.0).abs() < 1e-9);
+            assert_eq!(s.details[0], ("mu".to_string(), "40.00".to_string()));
+            assert_eq!(s.details[1], ("sigma".to_string(), "5.00".to_string()));
+            assert_eq!(s.details.len(), 2);
+        };
+        let many = WengLinScoring.get_scores(&pool, &[entry]).await?;
+        assert_eq!(many.len(), 1);
+        expected(&many[0]);
+        expected(
+            &WengLinScoring
+                .get_entry_score(&pool, entry)
+                .await?
+                .expect("entry score"),
+        );
+        Ok(())
     }
 
     #[test]
@@ -959,7 +1000,10 @@ mod tests {
                     (team[0].rating, team[0].uncertainty)
                 );
                 assert_eq!(u.old_sigma, 2.);
-                assert_eq!(pre_game_sigma(u.old_sigma), (4. + 0.05_f64.powi(2)).sqrt());
+                assert_eq!(
+                    inflate(u.old_sigma, arena::rating_math::DYNAMICS_FACTOR),
+                    (4. + 0.05_f64.powi(2)).sqrt()
+                );
             }
         }
     }

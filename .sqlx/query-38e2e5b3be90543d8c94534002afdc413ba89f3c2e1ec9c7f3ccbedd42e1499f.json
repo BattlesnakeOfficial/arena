@@ -1,0 +1,120 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH selected(leaderboard_id, season_id) AS (SELECT $1::uuid, $2::uuid), measurements AS (\n              SELECT le.leaderboard_entry_id, le.leaderboard_id, le.season_id,\n                     le.battlesnake_id, le.public_score AS score, le.games_played,\n                     le.first_place_finishes, le.non_first_finishes,\n                     le.public_mu AS mu, le.public_sigma AS sigma\n              FROM selected p\n              JOIN leaderboard_entries le USING (leaderboard_id, season_id)\n            ) SELECT\n                    le.leaderboard_entry_id AS \"leaderboard_entry_id!\",\n                    le.battlesnake_id AS \"battlesnake_id!\",\n                    b.user_id,\n                    le.score AS \"public_score!\",\n                    le.games_played AS \"games_played!\",\n                    le.first_place_finishes AS \"first_place_finishes!\",\n                    le.non_first_finishes AS \"non_first_finishes!\",\n                    le.mu AS \"mu!\",\n                    le.sigma AS \"sigma!\",\n                    (b.deleted_at IS NOT NULL) AS \"deleted!\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.name END AS \"snake_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.color END AS \"snake_color?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.head END AS \"snake_head?\",\n                    CASE WHEN b.deleted_at IS NULL THEN b.tail END AS \"snake_tail?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.username END AS \"owner_login?\",\n                    CASE WHEN b.deleted_at IS NULL THEN COALESCE(NULLIF(u.display_name, ''), u.username) END AS \"owner_name?\",\n                    CASE WHEN b.deleted_at IS NULL THEN u.country END AS \"owner_country?\" FROM measurements le\n              JOIN leaderboard_seasons s ON s.season_id = le.season_id\n              JOIN leaderboard_registrations lr ON lr.leaderboard_id = le.leaderboard_id\n                  AND lr.battlesnake_id = le.battlesnake_id\n              JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id\n              JOIN users u ON u.user_id = b.user_id\n              WHERE ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)\n                     OR lr.disabled_at IS NULL)\n                AND le.games_played >= $3  ORDER BY le.score DESC, le.leaderboard_entry_id LIMIT 100",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "battlesnake_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "public_score!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 4,
+        "name": "games_played!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "first_place_finishes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "non_first_finishes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "mu!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 8,
+        "name": "sigma!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 9,
+        "name": "deleted!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "snake_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "snake_color?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "snake_head?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "snake_tail?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "owner_login?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "owner_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "owner_country?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "38e2e5b3be90543d8c94534002afdc413ba89f3c2e1ec9c7f3ccbedd42e1499f"
+}

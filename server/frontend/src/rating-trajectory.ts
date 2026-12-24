@@ -1,22 +1,20 @@
 // DEV-3072: hover readout for the entry page's Rating Trajectory chart.
 // Contract (routes/leaderboard.rs, trajectory_data_json): the page embeds
 // `<script type="application/json" id="rating-trajectory-data">` next to the
-// svg with `{windowDays, xs, points}` — `xs[i]` is the viewBox x of plotted
-// game i (the same x the polylines draw), `points[i]` is
-// [unix_seconds, smoothed, live]. With JS disabled nothing here runs and the
+// svg with `{xs, points}` — `xs[i]` is the viewBox x of plotted
+// game i (the same x the polyline draws), `points[i]` is
+// [unix_seconds, publicRating]. With JS disabled nothing here runs and the
 // SSR chart stands alone.
 
 type TrajectoryData = {
-  windowDays: number;
   xs: number[];
-  points: Array<[unixSeconds: number, smoothed: number, live: number]>;
+  points: Array<[unixSeconds: number, publicRating: number]>;
 };
 
 const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   if (typeof v !== 'object' || v === null) return false;
   const d = v as Record<string, unknown>;
   return (
-    typeof d.windowDays === 'number' &&
     Array.isArray(d.xs) &&
     d.xs.every((x) => typeof x === 'number') &&
     Array.isArray(d.points) &&
@@ -24,7 +22,7 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
     d.points.every(
       (p) =>
         Array.isArray(p) &&
-        p.length === 3 &&
+        p.length === 2 &&
         p.every((n) => typeof n === 'number'),
     )
   );
@@ -74,8 +72,8 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   // its 1px stroke from ever being an event target.
   svg.appendChild(crosshair);
 
-  // Tooltip with the legend's own label terms; the swatches reuse the
-  // legend's recipe so each row maps onto its line. Text nodes are created
+  // Tooltip with the legend's own label term; the swatch reuses the
+  // legend's recipe so the row maps onto the line. Text nodes are created
   // once and updated in place — replacing row.textContent would drop the
   // swatch span.
   const tip = document.createElement('div');
@@ -83,22 +81,16 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
   tip.hidden = true;
   const tipTime = document.createElement('div');
   tipTime.className = 'tip-time';
-  const smoothedRow = document.createElement('div');
-  smoothedRow.className = 'tip-row';
-  const smoothedSwatch = document.createElement('span');
-  smoothedSwatch.className = 'tip-swatch';
-  const smoothedText = document.createTextNode('');
-  smoothedRow.append(smoothedSwatch, smoothedText);
-  const liveRow = document.createElement('div');
-  liveRow.className = 'tip-row';
-  const liveSwatch = document.createElement('span');
-  liveSwatch.className = 'tip-swatch raw';
-  const liveText = document.createTextNode('');
-  liveRow.append(liveSwatch, liveText);
+  const publicRatingRow = document.createElement('div');
+  publicRatingRow.className = 'tip-row';
+  const publicRatingSwatch = document.createElement('span');
+  publicRatingSwatch.className = 'tip-swatch';
+  const publicRatingText = document.createTextNode('');
+  publicRatingRow.append(publicRatingSwatch, publicRatingText);
   const version = document.createElement('div');
   version.className = 'tip-version';
   version.hidden = true;
-  tip.append(tipTime, smoothedRow, liveRow, version);
+  tip.append(tipTime, publicRatingRow, version);
   container.appendChild(tip);
 
   // One formatter, built once. Intl throws RangeError under a POSIX locale
@@ -125,10 +117,9 @@ const isTrajectoryData = (v: unknown): v is TrajectoryData => {
     // suggested (fill runs again after a hide, when tip.hidden is set).
     if (i !== shownIndex || tip.hidden) {
       shownIndex = i;
-      const [ts, smoothed, live] = points[i];
+      const [ts, publicRating] = points[i];
       tipTime.textContent = fmt(new Date(ts * 1000));
-      smoothedText.textContent = `${data.windowDays}-day average ${smoothed.toFixed(2)}`;
-      liveText.textContent = `Live rating ${live.toFixed(2)}`;
+      publicRatingText.textContent = `Public rating ${publicRating.toFixed(2)}`;
       const marker = markers.get(i);
       version.textContent = marker?.title ?? '';
       version.hidden = !marker;

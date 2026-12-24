@@ -4,7 +4,7 @@ Byte owns rollout outside the hourly :20–:45 game window. Keep smoothing activ
 
 ## Inventory and rehearsal
 
-Resolve the replica URL at runtime with `PGDATABASE="$(mull secrets get byte/arena/neon-readonly/url)" psql -X -v ON_ERROR_STOP=1`. Run the following in one snapshot. Require no integrity errors. Missing historical public values are expected between expansion and replay.
+Resolve the replica URL at runtime with `psql "$(mull secrets get byte/arena/neon-readonly/url)" -X -v ON_ERROR_STOP=1`. Run the following in one snapshot. Require no integrity errors. Missing historical public values are expected between expansion and replay.
 
 ```sql
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -53,7 +53,7 @@ The new peak applies to future games including unexpired boosts. Only subsequent
 activations use the new duration. Until Corey approves cutover, matchmaking,
 smoothing and displayed scores stay on τ=0.05.
 
-Corey merges for normal deployment. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with writer DATABASE_URL injected at runtime. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
+The arena-public-rank-track coordinator merges under its merge grant. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with `DATABASE_URL` injected at runtime from `byte/arena/neon-readonly/url` with its `-pooler` host swapped for the direct host (the `byte_readonly` role has write grants; there is no separate writer secret). Never route the replay through the pooler. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
 
 On failure keep PR 1 and smoothing active. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.
 
@@ -70,13 +70,14 @@ so the `ALTER TABLE` is metadata-only (it runs under `lock_timeout = '5s'`). The
 live writer fills them on every new result and `arena replay-public-ratings`
 fills them for history. `public_sigma_before` is the un-inflated stored σ, like
 `sigma_before`. A pre-game prediction must inflate it with the row's
-`public_tau` (√(σ²+τ²), as `scoring::weng_lin::pre_game_sigma` does for the
-legacy track); never use it directly. Invariants: `public_score_after =
+`public_tau` (√(σ²+τ²) via `rating_math::inflate`, as the highlights win
+probabilities do); never use it directly. Invariants: `public_score_after =
 public_mu_after − 3·public_sigma_after`, an entry's first row starts at
 (25, 8.333), each later row's before pair equals the previous row's after pair,
 and the highest-sequence row's after pair equals the entry's
-`public_mu`/`public_sigma`. Nothing reads these columns yet: matchmaking and
-displayed scores stay on τ=0.05.
+`public_mu`/`public_sigma`. Since DEV-3111 the entry game history, the
+activity feed and the highlights digest read these columns and fail rather than
+fall back when a value is missing; matchmaking stays on τ=0.05 until DEV-3135.
 
 Deploy order:
 

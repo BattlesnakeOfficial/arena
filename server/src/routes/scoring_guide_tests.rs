@@ -135,7 +135,7 @@ async fn guide_curves_and_leader(pool: PgPool) {
                 &format!("snake-{i}-{j}"),
             )
             .await;
-            sqlx::query("UPDATE leaderboard_entries SET games_played=10,smoothed_score=$1 WHERE leaderboard_entry_id=$2").bind(s).bind(e).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE leaderboard_entries SET games_played=10,public_sigma=0,public_mu=$1 WHERE leaderboard_entry_id=$2").bind(s).bind(e).execute(&pool).await.unwrap();
         }
         if i == 0 {
             let (_, solo) = get(&pool, path).await;

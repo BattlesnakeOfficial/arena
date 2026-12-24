@@ -96,12 +96,18 @@ test.describe('Homepage - calm surfaces', () => {
          VALUES ($1, $2, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1)) RETURNING leaderboard_game_id`,
         [leaderboard.leaderboard_id, game.game_id]
       );
+      // A consistent public pair: public_score_after −
+      // (public_mu_before − 3·public_sigma_before) = +2.25 per game. The
+      // legacy display_score_change (+1.5) must never reach the page.
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change)
-         VALUES ($1, $2, 1, 25, 25.5, 8.333, 8.333, 1.5)`,
-        [lg.leaderboard_game_id, entry.leaderboard_entry_id]
+            mu_before, mu_after, sigma_before, sigma_after, display_score_change,
+            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+            public_score_after, public_sequence)
+         VALUES ($1, $2, 1, 25, 25.5, 8.333, 8.333, 1.5,
+                 $3::float8 + 1.5, 0.5, $3::float8 + 2.25, 0, $3::float8 + 2.25, $4::bigint)`,
+        [lg.leaderboard_game_id, entry.leaderboard_entry_id, 25 + 2.25 * i, i + 1]
       );
     }
 
@@ -110,6 +116,11 @@ test.describe('Homepage - calm surfaces', () => {
 
     // Feed is capped at 8: 12 seeded games produce exactly 8 rail rows.
     await expect(page.locator('.rail .feed li')).toHaveCount(8);
+    // Each row's delta is derived from the public audit pair, not the
+    // legacy column.
+    const ours = page.locator('.rail .feed li', { hasText: snakeName });
+    await expect(ours.first().locator('.delta.up')).toHaveText('+2.25');
+    await expect(ours.filter({ hasText: '+1.50' })).toHaveCount(0);
 
     // The recent-games ticker strip was removed; activity exists, so its
     // absence isn't just the empty-feed branch.

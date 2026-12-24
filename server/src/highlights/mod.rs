@@ -651,8 +651,10 @@ mod tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)",
+                  mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at,
+                  public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+                  public_score_after, public_sequence)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $4, $6, $5, $7, $5 - 3 * $7, 1)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
@@ -691,6 +693,150 @@ mod tests {
             .await
             .unwrap();
         (game_id, gb_ids)
+    }
+
+    /// One rated duel on `ladder` for existing entries: created at
+    /// `created_at`, applied at `apply_order`, its results landing at
+    /// `result_at` with the given public μ after (σ 0).
+    async fn rated_game(
+        pool: &PgPool,
+        ladder: Uuid,
+        created_at: DateTime<Utc>,
+        apply_order: i64,
+        result_at: DateTime<Utc>,
+        results: [(Uuid, f64); 2],
+    ) -> Uuid {
+        let game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO games (board_size, game_type, status, created_at)
+             VALUES ('11x11', 'standard', 'finished', $1) RETURNING game_id",
+        )
+        .bind(created_at)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let leaderboard_game_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_games (leaderboard_id, game_id, created_at, season_id, public_apply_order)
+             VALUES ($1, $2, $3, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $4)
+             RETURNING leaderboard_game_id",
+        )
+        .bind(ladder)
+        .bind(game_id)
+        .bind(created_at)
+        .bind(apply_order)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for (seat, (entry_id, mu_after)) in results.into_iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO leaderboard_game_results
+                 (leaderboard_game_id, leaderboard_entry_id, placement,
+                  mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at,
+                  public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+                  public_score_after, public_sequence)
+                 VALUES ($1, $2, $3, 25, 25, 1, 1, 0, $4, 25, 0, $5, 0, $5, $6)",
+            )
+            .bind(leaderboard_game_id)
+            .bind(entry_id)
+            .bind(seat as i32 + 1)
+            .bind(result_at)
+            .bind(mu_after)
+            .bind(apply_order)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        game_id
+    }
+
+    /// The extractor's transition stream: each entry's last pre-`w0`
+    /// transition seeds the walk; a game created before `w0` whose results
+    /// apply inside the window is in the stream; and the stream runs in
+    /// replay order on a monotonic clock even when a later-applied game was
+    /// created and finished earlier.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn transition_stream_is_replay_ordered_on_a_monotonic_clock(pool: PgPool) {
+        let ladder = ladder_id(&pool, "Duels 11x11").await;
+        let user_id = seed_user(&pool, "stream-owner").await;
+        let mut entries = [Uuid::nil(); 2];
+        for (i, name) in ["Stream A", "Stream B"].iter().enumerate() {
+            let snake_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url)
+                 VALUES ($1, $2, 'https://example.com') RETURNING battlesnake_id",
+            )
+            .bind(user_id)
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            entries[i] = sqlx::query_scalar(
+                "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+                 VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2)
+                 RETURNING leaderboard_entry_id",
+            )
+            .bind(ladder)
+            .bind(snake_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            crate::routes::test_support::register_snake_entries(&pool, snake_id).await;
+        }
+        let [a, b] = entries;
+        let hours = |h: i64| w0() + chrono::Duration::hours(h);
+        let seed = rated_game(
+            &pool,
+            ladder,
+            hours(-3),
+            1,
+            hours(-2),
+            [(a, 30.0), (b, 20.0)],
+        )
+        .await;
+        // Created before w0, applied inside the window.
+        let straddle = rated_game(
+            &pool,
+            ladder,
+            hours(-1),
+            2,
+            hours(2),
+            [(a, 31.0), (b, 21.0)],
+        )
+        .await;
+        // Applied last, but created and finished before `straddle` finished.
+        let inverted =
+            rated_game(&pool, ladder, hours(0), 3, hours(1), [(a, 32.0), (b, 22.0)]).await;
+        // Applied at or after w1: outside the window.
+        rated_game(&pool, ladder, hours(5), 4, w1(), [(a, 99.0), (b, 99.0)]).await;
+
+        let data = extract::extract_window(&pool, &HouseSnakeConfig::default(), w0(), w1())
+            .await
+            .unwrap();
+        for entry in [a, b] {
+            let start = &data.start_ratings[&entry];
+            assert_eq!(
+                (start.game_id, start.ordinal, start.clock),
+                (seed, 1, hours(-2))
+            );
+        }
+        assert_eq!(data.start_ratings[&a].mu_after, 30.0);
+        let stream: Vec<(Uuid, Uuid, i64, DateTime<Utc>, f64)> = data
+            .transitions
+            .iter()
+            .filter(|t| t.entry_id == a || t.entry_id == b)
+            .map(|t| (t.game_id, t.entry_id, t.ordinal, t.clock, t.mu_after))
+            .collect();
+        let mut expected = [
+            (straddle, a, 2, hours(2), 31.0),
+            (straddle, b, 2, hours(2), 21.0),
+            // The clock never runs backwards: `inverted` finished at +1h
+            // but applies after a game that finished at +2h.
+            (inverted, a, 3, hours(2), 32.0),
+            (inverted, b, 3, hours(2), 22.0),
+        ];
+        // Within one game, entries come out in UUID order.
+        for pair in expected.chunks_mut(2) {
+            pair.sort_by_key(|t| t.1);
+        }
+        assert_eq!(stream, expected);
     }
 
     async fn count_digests(pool: &PgPool) -> i64 {

@@ -171,8 +171,8 @@ mod tests {
     ) -> cja::Result<(Uuid, Uuid)> {
         let snake_id = snake_for(pool, user_id).await?;
         let entry_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, smoothed_score, games_played)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, $3, $3, $4) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, public_sigma, public_mu, games_played)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, $3, 0, $3, $4) RETURNING leaderboard_entry_id",
         )
         .bind(board_id).bind(snake_id).bind(score).bind(games)
         .fetch_one(pool).await?;
@@ -263,8 +263,8 @@ mod tests {
         games: i32,
     ) -> cja::Result<Uuid> {
         Ok(sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, smoothed_score, games_played)
-             VALUES ($1, $2, $3, $4, $4, $5) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, display_score, public_sigma, public_mu, games_played)
+             VALUES ($1, $2, $3, $4, 0, $4, $5) RETURNING leaderboard_entry_id",
         )
         .bind(leaderboard_id)
         .bind(season_id)
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(grades, [100.; 3]);
         for (i, id) in entries.into_iter().enumerate() {
             for increase in [0.25, 2., 17.] {
-                sqlx::query("UPDATE leaderboard_entries SET smoothed_score = smoothed_score + $2 WHERE leaderboard_entry_id = $1")
+                sqlx::query("UPDATE leaderboard_entries SET public_mu = public_mu + $2 WHERE leaderboard_entry_id = $1")
                     .bind(id).bind(increase).execute(&pool).await?;
                 let (_, actual, next, _) = read().await?;
                 grades[i] += 10. * increase;
@@ -556,6 +556,8 @@ mod tests {
         let (_, first_entry) = entry(&pool, first, board_id, 10.0, 10).await?;
         let (_, second_entry) = entry(&pool, second, board_id, 10.0, 10).await?;
         let mut tx = pool.begin().await?;
+        // Public scores (8, 25) must win over the reversed live display
+        // scores (15, 12): the second player tops the field.
         super::super::leaderboard::update_rating(
             &mut *tx,
             first_entry,
@@ -563,7 +565,7 @@ mod tests {
             5.0,
             15.0,
             true,
-            (30., 5.),
+            (23.0, 5.0),
         )
         .await?;
         super::super::leaderboard::update_rating(
@@ -573,28 +575,16 @@ mod tests {
             5.0,
             12.0,
             false,
-            (27., 5.),
+            (40.0, 5.0),
         )
         .await?;
-        // The public global score is the smoothed one; the raw write-through
-        // alone does not move it, so carry the change on as the pipeline does.
-        for (entry_id, score) in [(first_entry, 15.0_f64), (second_entry, 12.0_f64)] {
-            sqlx::query(
-                "UPDATE leaderboard_entries SET smoothed_score = $2
-                 WHERE leaderboard_entry_id = $1",
-            )
-            .bind(entry_id)
-            .bind(score)
-            .execute(&mut *tx)
-            .await?;
-        }
         tx.commit().await?;
         assert!(
             (get_global_player_score(&pool, first)
                 .await?
                 .unwrap()
                 .best_scores[0]
-                - 100.0)
+                - 0.0)
                 .abs()
                 < 1e-9
         );
@@ -603,7 +593,7 @@ mod tests {
                 .await?
                 .unwrap()
                 .best_scores[0]
-                - 0.0)
+                - 100.0)
                 .abs()
                 < 1e-9
         );
@@ -990,7 +980,7 @@ mod tests {
                 .await?;
             owners.push(id);
         }
-        sqlx::query("UPDATE leaderboard_entries SET display_score=999 WHERE smoothed_score=10")
+        sqlx::query("UPDATE leaderboard_entries SET display_score=999 WHERE public_score=10")
             .execute(&pool)
             .await?;
         let before = results(&pool, 10).await?;
@@ -1023,15 +1013,15 @@ mod tests {
             .filter(|r| !r.deleted && seen.insert(r.user_id))
             .collect();
         assert_eq!(
-            best.iter().map(|r| r.smoothed_score).collect::<Vec<_>>(),
+            best.iter().map(|r| r.public_score).collect::<Vec<_>>(),
             [100., 40., 30., 20., 10.]
         );
-        let median = best[2].smoothed_score;
-        let p90 = best[1].smoothed_score + 0.6 * (best[0].smoothed_score - best[1].smoothed_score);
+        let median = best[2].public_score;
+        let p90 = best[1].public_score + 0.6 * (best[0].public_score - best[1].public_score);
         for r in best {
             let actual = before.iter().find(|row| row.0 == r.user_id).unwrap().2;
             assert!(
-                (actual - (50. + 40. * (r.smoothed_score - median) / (p90 - median))).abs() < 1e-9
+                (actual - (50. + 40. * (r.public_score - median) / (p90 - median))).abs() < 1e-9
             );
         }
         let solo = league(&pool, "Solo").await?;

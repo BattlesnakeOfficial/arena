@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             public_score_after as \"public_score_after!\",\n             game_created_at as \"game_created_at!\"\n         FROM (\n            SELECT lgr.public_score_after, lgr.public_sequence,\n                   lg.created_at as game_created_at\n            FROM leaderboard_game_results lgr\n            JOIN leaderboard_games lg ON lgr.leaderboard_game_id = lg.leaderboard_game_id\n            WHERE lgr.leaderboard_entry_id = $1\n            ORDER BY lgr.public_sequence DESC NULLS FIRST\n            LIMIT 500\n         ) recent\n         ORDER BY public_sequence ASC NULLS LAST",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public_score_after!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 1,
+        "name": "game_created_at!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "571fa48296d7f35043e31b3c747b3309292e8a6e1290f47ea03f2a9ff5d377ea"
+}

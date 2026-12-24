@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.season_id, s.starts_at, s.ends_at\n        FROM leaderboard_seasons s\n        JOIN leaderboards l USING (leaderboard_id)\n        WHERE l.visibility = 'public'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "season_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "starts_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "ends_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "fb509adb4571cbd3bc26fc1f52b57bc3229054bf1daf8fb6eb9e3627b8c244cb"
+}

@@ -1,17 +1,16 @@
 //! `GET /leaderboards/scoring`: the player-facing explanation of arena
-//! scoring — the Weng-Lin rating model, the live score μ - 3σ, the smoothed
+//! scoring — the Weng-Lin rating model, the live score μ - 3σ, the public
 //! score every leaderboard ranks by, how τ keeps ratings moving, how the
 //! matchmaker pairs snakes, and how seasons and the global player rankings
 //! work. Every number is interpolated from the code constant it describes,
 //! and the season schedule is read from `leaderboard_seasons` at request
 //! time (DEV-3051, rendered by the `seasons` module), so the copy cannot
 //! drift from the implementation (DEV-3021).
-//! Describes the post-DEV-3020 split: public ranking (leaderboards,
-//! /rankings grades) follows the smoothed score; the matchmaker follows the live
-//! score. The chart description matches the entry page after #446: the
-//! smoothed score is the Rating Trajectory chart's main line, the live
-//! score the faint line behind it.
+//! Describes the two-track split (DEV-3111): public ranking (leaderboards,
+//! /rankings grades, the Rating Trajectory chart) follows the public
+//! τ=0.01 score; the matchmaker follows the live τ=0.05 score.
 
+use arena::rating_math::{PEAK_TAU, WINDOW_GAMES};
 use axum::response::IntoResponse;
 use maud::{Markup, html};
 use skillratings::weng_lin::WengLinRating;
@@ -19,8 +18,8 @@ use skillratings::weng_lin::WengLinRating;
 use crate::components::page_factory::PageFactory;
 use crate::cron::{GAMES_PER_SNAKE_PER_DAY, MATCHMAKER_INTERVAL_SECS};
 use crate::leaderboard_matchmaker::{DUEL_RANK_JITTER, RANK_JITTER};
-use crate::models::leaderboard::{MIN_GAMES_FOR_RANKING, SMOOTHED_SCORE_WINDOW_DAYS};
-use crate::scoring::weng_lin::DYNAMICS_FACTOR;
+use crate::models::leaderboard::MIN_GAMES_FOR_RANKING;
+use crate::scoring::weng_lin::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR};
 
 /// This page. A static segment, so matchit resolves it before
 /// `/leaderboards/{id}` (same as `/games/new` vs `/games/{id}`).
@@ -51,7 +50,7 @@ pub async fn scoring_guide_page(
         )
         .with_description(
             "How Battlesnake ratings work: the skill estimate, the \
-             uncertainty, and the smoothed score every ladder ranks by.",
+             uncertainty, and the public score every ladder ranks by.",
         )
 }
 
@@ -67,7 +66,9 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
     let min_games = MIN_GAMES_FOR_RANKING;
     let rank_band = format!("{:.0}", RANK_JITTER);
     let duel_rank_band = format!("{:.0}", DUEL_RANK_JITTER);
-    let window_days = SMOOTHED_SCORE_WINDOW_DAYS;
+    let public_tau = format!("{PUBLIC_DYNAMICS_FACTOR:.2}");
+    let peak_tau = format!("{PEAK_TAU:.2}");
+    let boost_games = WINDOW_GAMES;
 
     html! {
         div .guide data-testid="scoring-guide" {
@@ -82,7 +83,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 ul {
                     li { a href="#rating-model" { "The rating model" } }
                     li { a href="#ratings-move" { "Why ratings keep moving" } }
-                    li { a href="#live-and-smoothed" { "Live score and smoothed score" } }
+                    li { a href="#live-and-public" { "Live score and public score" } }
                     li { a href="#leaderboard-pages" { "Leaderboard pages" } }
                     li { a href="#snake-page" { "A snake's ladder page" } }
                     li { a href="#matchmaking" { "Matchmaking" } }
@@ -96,10 +97,10 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 p {
                     "Battlesnake uses Weng-Lin, a Bayesian rating model related to "
                     "TrueSkill. Each ladder (leaderboard) rates its snakes separately, so a "
-                    "snake entered on two ladders has two separate ratings."
+                    "snake has a live and a public rating on each ladder."
                 }
                 p {
-                    "For each ladder it plays on, a snake has two rating numbers: μ (mu), its "
+                    "Each rating tracks μ (mu), the snake’s "
                     "estimated skill, and σ (sigma), the uncertainty in that estimate. After "
                     "every game, μ goes up if the snake placed better than the ratings "
                     "predicted and down if it placed worse. The more unexpected the result, "
@@ -108,7 +109,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 }
                 p {
                     "A new snake on a ladder starts at μ = " (initial_mu) " and σ = "
-                    (initial_sigma) ". From those two numbers, the system calculates a live "
+                    (initial_sigma) ". Each track calculates its "
                     "score using the formula μ - 3σ. For a new snake, that works out to "
                     "about 0 (" (initial_mu) " - 3 × " (initial_sigma) "). The starting "
                     "score is low because σ is high when there is little data, not because "
@@ -124,8 +125,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
             section #ratings-move class="guide-section" aria-labelledby="guide-ratings-move" {
                 h2 #guide-ratings-move { "Why ratings keep moving" }
                 p {
-                    "Before each game, the system adds τ (tau) = " (tau) " of uncertainty to "
-                    "each player's σ. Without τ, after thousands of games σ would approach 0 "
+                    "Before each game, σ becomes √(σ² + τ²). We use τ = " (public_tau) " for public ranking and τ = " (tau) " for live matchmaking. Without τ, after thousands of games σ would approach 0 "
                     "and the rating would almost stop changing, even if the snake's code got "
                     "much better or much worse."
                 }
@@ -138,22 +138,10 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 }
             }
 
-            section #live-and-smoothed class="guide-section" aria-labelledby="guide-live-and-smoothed" {
-                h2 #guide-live-and-smoothed { "Live score and smoothed score" }
+            section #live-and-public class="guide-section" aria-labelledby="guide-live-and-public" {
+                h2 #guide-live-and-public { "Live score and public score" }
                 p {
-                    "Alongside the live score, each snake on a ladder has a smoothed score. "
-                    "The smoothed score is the mean of the snake's live score after each of "
-                    "its games on that ladder in the last " (window_days) " days. It is "
-                    "recalculated after every game the snake plays, and a snake that plays "
-                    "no games keeps its last smoothed score."
-                }
-                p {
-                    "Because it averages recent games, one unusually good or bad game moves "
-                    "the smoothed score only slightly. Fewer games in the window means the "
-                    "average covers fewer games, so smoothing is weakest for new snakes. "
-                    "Because it is a trailing average, the smoothed score lags behind "
-                    "changes in the live score; while a snake's live score is rising, its "
-                    "smoothed score sits below it."
+                    "Each game updates two estimates of skill. Both use μ - 3σ. The smaller public τ allows less movement per game, while the live rating responds faster to changes in play."
                 }
                 p {
                     "The site splits the two scores so that standings change gradually while "
@@ -161,16 +149,23 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 }
                 ul {
                     li {
-                        "The smoothed score is used for leaderboard rank order, the Rating "
+                        "The public score is used for leaderboard rank order, the Rating "
                         "column on a leaderboard, the big rating number on a snake's page, "
-                        "the main line of the snake's chart, and the grades on the "
+                        "the snake's rating chart, and the grades on the "
                         a href="/rankings" { "global player rankings" }
                         "."
                     }
                     li {
-                        "The live score is used for matchmaking and the faint second line of "
-                        "the snake's chart."
+                        "The live score is used for matchmaking. It is not shown on the site."
                     }
+                }
+                p {
+                    "When a snake's version changes, its public τ rises to " (peak_tau)
+                    " for its next " (boost_games) " games so the public score can catch "
+                    "up with the new code, then returns to " (public_tau) ". For now the "
+                    "matchmaker still pairs on the live score, so a boosted public score "
+                    "can sit away from the snakes it is matched against until pairing "
+                    "switches to the public score too."
                 }
             }
 
@@ -179,8 +174,8 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 p {
                     "Each "
                     a href="/leaderboards" { "leaderboard" }
-                    " shows a ranked table sorted by smoothed score, highest first, with the "
-                    "smoothed score displayed in the Rating column. Snakes with fewer than "
+                    " shows a ranked table sorted by public score, highest first, with the "
+                    "public score displayed in the Rating column. Snakes with fewer than "
                     (min_games) " games on the ladder this season are \"In Placement\". They "
                     "play and get rated normally, but they are listed apart from the ranked "
                     "table until they reach " (min_games) " games."
@@ -197,29 +192,16 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
             section #snake-page class="guide-section" aria-labelledby="guide-snake-page" {
                 h2 #guide-snake-page { "A snake's ladder page" }
                 p {
-                    "On a snake's page for a ladder, the big number labelled \"Rating ("
-                    (window_days)
-                    "-day avg)\" shows the smoothed score."
+                    "The big number labelled \"Rating\" shows the public score."
                 }
                 p {
-                    "The chart titled \"Rating Trajectory\" plots two lines with one point "
-                    "per game:"
-                }
-                ul {
-                    li {
-                        "The main line shows the smoothed score after each game, labelled \""
-                        (window_days)
-                        "-day average (ranks by this)\"."
-                    }
-                    li {
-                        "The faint line shows the live score after each game, labelled "
-                        "\"Live rating after each game\"."
-                    }
+                    "The chart titled \"Rating Trajectory\" plots one line with one point "
+                    "per game: the public score after each game, labelled \"Public rating "
+                    "after each game (ranks by this)\". Its newest point is the Rating."
                 }
                 p {
-                    "The main line trails the faint line, so for a climbing snake the main "
-                    "line sits below the faint line. The \"Scores by Algorithm\" section "
-                    "shows μ, σ, and the live rating (μ - 3σ)."
+                    "The \"Scores by Algorithm\" section shows the public score with its "
+                    "μ and σ."
                 }
             }
 
@@ -227,7 +209,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 h2 #guide-matchmaking { "Matchmaking" }
                 p {
                     "The matchmaker runs about every " (matchmaker_minutes) " minutes for "
-                    "each ladder and uses the live score rather than the smoothed score. On "
+                    "each ladder and uses the live score rather than the public score. On "
                     "each run, it sorts the ladder's snakes by live score, moves each "
                     "snake's position by a random amount of up to ±" (rank_band) " places "
                     "(±" (duel_rank_band) " on Duels), and splits the shuffled list into "
@@ -264,7 +246,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                         (initial_sigma) ", so its live score starts at about 0."
                     }
                     li { "Games played, wins, Win %, and food eaten count from zero." }
-                    li { "The smoothed score averages only the new season's games." }
+                    li { "Both ratings reset at the start of each season." }
                     li {
                         "Every snake is \"In Placement\" until it plays " (min_games) " "
                         "games in the new season."
@@ -328,7 +310,6 @@ mod tests {
         let min_games = MIN_GAMES_FOR_RANKING;
         let rank_band = format!("{:.0}", RANK_JITTER);
         let duel_rank_band = format!("{:.0}", DUEL_RANK_JITTER);
-        let window_days = SMOOTHED_SCORE_WINDOW_DAYS;
 
         let html = scoring_guide_content(html! {}, seasons::fallback()).into_string();
         assert!(html.contains(" page, each board is graded on a curve. The typical snake (the median) gets 50 and the top-10% line gets 90, with the same scale everywhere in between. Run away with a board and you can go past 100. Grades never go below 0. Your global score adds up your grades across every board you're ranked on."));
@@ -341,14 +322,13 @@ mod tests {
         // they are server-rendered by the `seasons` module (DEV-3051).
         for needle in [
             format!("μ = {initial_mu} and σ = {initial_sigma}"),
-            format!("= {tau} of uncertainty"),
+            format!("τ = {tau} for live matchmaking"),
+            format!("τ = {PUBLIC_DYNAMICS_FACTOR:.2} for public ranking"),
             format!("every {matchmaker_minutes} minutes"),
             format!("up to ±{rank_band} places"),
             format!("(±{duel_rank_band} on Duels)"),
             format!("about {games_per_day} games per day"),
             format!("fewer than {min_games} games"),
-            format!("last {window_days} days"),
-            format!("Rating ({window_days}-day avg)"),
         ] {
             assert!(html.contains(needle.as_str()), "missing {needle:?}");
         }
@@ -360,7 +340,7 @@ mod tests {
             "μ - 3σ",
             "The rating model",
             "Why ratings keep moving",
-            "Live score and smoothed score",
+            "Live score and public score",
             "Leaderboard pages",
             "A snake's ladder page",
             "Matchmaking",
@@ -375,9 +355,10 @@ mod tests {
             "covers the current season only",
             "Rating Trajectory",
             "returns automatically once it passes health checks again",
-            "the live rating",
             "The live score is used for matchmaking",
-            "Live rating after each game",
+            "Public rating after each game (ranks by this)",
+            "√(σ² + τ²)",
+            "plots one line",
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
@@ -422,7 +403,7 @@ mod tests {
         for id in [
             "rating-model",
             "ratings-move",
-            "live-and-smoothed",
+            "live-and-public",
             "leaderboard-pages",
             "snake-page",
             "matchmaking",

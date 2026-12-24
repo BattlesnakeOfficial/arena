@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT e.leaderboard_entry_id, e.leaderboard_id, e.season_id AS \"season_id!\", r.disabled_at,\n               b.name AS snake_name, u.username AS \"owner_login?\"\n        FROM leaderboard_entries e\n        JOIN leaderboards l USING (leaderboard_id)\n        JOIN battlesnakes b USING (battlesnake_id)\n        JOIN leaderboard_registrations r\n          ON r.leaderboard_id = e.leaderboard_id AND r.battlesnake_id = e.battlesnake_id\n        LEFT JOIN users u ON u.user_id = b.user_id\n        WHERE l.visibility = 'public'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "season_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "disabled_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "snake_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner_login?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "3215db7591db1abf7066c666c40897ee31e8025a924ae6f76ee82b8c45adb564"
+}

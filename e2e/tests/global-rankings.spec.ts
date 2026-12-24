@@ -60,15 +60,15 @@ test('rankings, profile and committed score changes are public', async ({ authen
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await query(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       VALUES ($1, $3, $2, 10, 15, 15)`, [board.leaderboard_id, snake.battlesnake_id, board.season_id],
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+       VALUES ($1, $3, $2, 10, 15, 0, 15)`, [board.leaderboard_id, snake.battlesnake_id, board.season_id],
     );
     await query(
       `WITH u AS (INSERT INTO users (username) VALUES ($1) RETURNING user_id),
        s AS (INSERT INTO battlesnakes (user_id,name,url,visibility)
        SELECT user_id,$1,'https://example.com','private' FROM u RETURNING battlesnake_id)
-       INSERT INTO leaderboard_entries (leaderboard_id,season_id,battlesnake_id,games_played,display_score,smoothed_score)
-       SELECT $2,$3,battlesnake_id,10,17,17 FROM s`, [rival, board.leaderboard_id, board.season_id],
+       INSERT INTO leaderboard_entries (leaderboard_id,season_id,battlesnake_id,games_played,display_score,public_sigma,public_mu)
+       SELECT $2,$3,battlesnake_id,10,17,0,17 FROM s`, [rival, board.leaderboard_id, board.season_id],
     );
     await registerFixtureEntries();
     await checkOwners(board.leaderboard_id, 2);
@@ -95,7 +95,7 @@ test('rankings, profile and committed score changes are public', async ({ authen
     await expect(row.locator('.board-breakdown')).toContainText(`${board.name} 0.0`);
 
     await query(
-      `UPDATE leaderboard_entries SET display_score = 20, smoothed_score = 20
+      `UPDATE leaderboard_entries SET display_score = 20, public_sigma = 0, public_mu = 20
        WHERE battlesnake_id = $1 AND leaderboard_id = $2`,
       [snake.battlesnake_id, board.leaderboard_id],
     );
@@ -149,8 +149,8 @@ test('rankings pages past fifty rows', async ({ page }) => {
            WHEN username ~ '_(3|4|5|6|7|8|9|10)$' THEN 100 ELSE 50 END AS score
          FROM inserted_snakes JOIN inserted_users USING (user_id)
        )
-       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       SELECT $2, $5, battlesnake_id, 10, score, score FROM graded`,
+       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+       SELECT $2, $5, battlesnake_id, 10, score, 0, score FROM graded`,
       [prefix, board.leaderboard_id, longLogin, longDisplayName, board.season_id],
     );
     await registerFixtureEntries();
@@ -214,8 +214,8 @@ test('rankings player cell shows the owner country flag', async ({ page }) => {
       [owner.user_id, `Ranking Flag Snake ${stamp}`],
     );
     await query(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       VALUES ($1, $3, $2, 10, 15, 15)`,
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+       VALUES ($1, $3, $2, 10, 15, 0, 15)`,
       [board.leaderboard_id, snake.battlesnake_id, board.season_id],
     );
     await registerFixtureEntries();
@@ -243,8 +243,8 @@ test('guide wraps the leader and separates skewed curve labels at 375px', async 
          SELECT user_id, username, 'https://example.com', 'private' FROM owners
          RETURNING battlesnake_id, name
        )
-       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, smoothed_score)
-       SELECT $3, $4, battlesnake_id, 10, 0,
+       INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
+       SELECT $3, $4, battlesnake_id, 10, 0, 0,
               CASE WHEN name=$1 || '10' THEN 1000 ELSE right(name,1)::int END FROM snakes`,
       [prefix, name, board.leaderboard_id, board.season_id],
     );

@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use super::detectors;
 use super::types::{
-    ComputedDigest, EntryInfo, FinalFrame, HouseSnakeConfig, LADDER_ORDER, Ladder, WindowData,
-    WindowGame, WindowSnake,
+    ComputedDigest, EntryInfo, FinalFrame, HouseSnakeConfig, LADDER_ORDER, Ladder, SeasonBounds,
+    Transition, WindowData, WindowGame, WindowSnake,
 };
 
 /// Compute a digest for an arbitrary window (`w0 <= created_at < w1`).
@@ -69,7 +69,7 @@ pub async fn compute_digest(
     .wrap_err("highlights phase-2 task panicked")
 }
 
-async fn extract_window(
+pub(super) async fn extract_window(
     pool: &PgPool,
     house: &HouseSnakeConfig,
     w0: DateTime<Utc>,
@@ -107,10 +107,10 @@ async fn extract_window(
         .map(|(i, ladder)| (ladder.leaderboard_id, i))
         .collect();
 
-    // 4. Entries (needed to filter start_ratings and for throne walks).
+    // 4. Entries (needed to filter the transition stream and for throne walks).
     let entry_rows = sqlx::query!(
         r#"
-        SELECT e.leaderboard_entry_id, e.leaderboard_id, r.disabled_at,
+        SELECT e.leaderboard_entry_id, e.leaderboard_id, e.season_id AS "season_id!", r.disabled_at,
                b.name AS snake_name, u.username AS "owner_login?"
         FROM leaderboard_entries e
         JOIN leaderboards l USING (leaderboard_id)
@@ -132,6 +132,7 @@ async fn extract_window(
                 row.leaderboard_entry_id,
                 EntryInfo {
                     leaderboard_id: row.leaderboard_id,
+                    season_id: row.season_id,
                     snake_name: row.snake_name,
                     owner_login: row.owner_login,
                     disabled_at: row.disabled_at,
@@ -141,39 +142,117 @@ async fn extract_window(
         })
         .collect();
 
-    // 3. Start ratings: each entry's last pre-window result. The query is
-    // an unindexed full scan + sort of leaderboard_game_results, once per
-    // week — accepted; no index is added in this PR.
-    let start_rows = sqlx::query!(
+    // Season bounds for the ladder walk's per-season partitions.
+    let season_rows = sqlx::query!(
         r#"
-        SELECT DISTINCT ON (r.leaderboard_entry_id)
-               r.leaderboard_entry_id, r.mu_after, r.sigma_after
-        FROM leaderboard_game_results r
-        WHERE r.created_at < $1
-        ORDER BY r.leaderboard_entry_id, r.created_at DESC
-        "#,
-        w0
+        SELECT s.season_id, s.starts_at, s.ends_at
+        FROM leaderboard_seasons s
+        JOIN leaderboards l USING (leaderboard_id)
+        WHERE l.visibility = 'public'
+        "#
     )
     .fetch_all(pool)
     .await
-    .wrap_err("highlights: failed to load start ratings")?;
-    // Seed only entries on public ladders (the prototype's entries join).
-    let start_ratings: BTreeMap<Uuid, (f64, f64)> = start_rows
+    .wrap_err("highlights: failed to load season bounds")?;
+    let seasons: BTreeMap<Uuid, SeasonBounds> = season_rows
         .into_iter()
-        .filter_map(|row| {
-            entries
-                .contains_key(&row.leaderboard_entry_id)
-                .then_some((row.leaderboard_entry_id, (row.mu_after, row.sigma_after)))
+        .map(|row| {
+            (
+                row.season_id,
+                SeasonBounds {
+                    starts_at: row.starts_at,
+                    ends_at: row.ends_at,
+                },
+            )
         })
         .collect();
+
+    // 3. The ladder walk's transition stream: every rated result on public
+    // boards, one row per (game, entry), in replay order per (board,
+    // season) — public_apply_order NULLS FIRST, then creation time, then
+    // game id, as public_rating_replay applies them. Each transition's
+    // rating clock is the running maximum of its games' earliest result
+    // times, computed over the whole season before any window filter, so
+    // the clock < w0 rows form a true prefix (the seed) and each transition
+    // lands in exactly one digest. One full scan per digest, accepted like
+    // the start-ratings scan it replaces. Public pairs must be complete:
+    // the `!` overrides fail on a missing replay value.
+    let transition_rows = sqlx::query!(
+        r#"
+        WITH g AS (
+            SELECT lg.leaderboard_game_id, lg.game_id, lg.leaderboard_id, lg.season_id,
+                   lg.public_apply_order, lg.created_at, MIN(r.created_at) AS result_at
+            FROM leaderboard_games lg
+            JOIN leaderboards l USING (leaderboard_id)
+            JOIN leaderboard_game_results r USING (leaderboard_game_id)
+            WHERE l.visibility = 'public'
+            GROUP BY lg.leaderboard_game_id
+        ), c AS (
+            SELECT g.*, MAX(g.result_at) OVER (
+                PARTITION BY g.leaderboard_id, g.season_id
+                ORDER BY g.public_apply_order NULLS FIRST, g.created_at, g.leaderboard_game_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS clock
+            FROM g
+        ), t AS (
+            SELECT c.leaderboard_id, c.season_id, c.game_id, c.clock, c.public_apply_order,
+                   c.created_at, c.leaderboard_game_id, r.leaderboard_entry_id,
+                   r.public_mu_after, r.public_sigma_after,
+                   row_number() OVER (
+                       PARTITION BY r.leaderboard_entry_id
+                       ORDER BY c.public_apply_order NULLS FIRST, c.created_at, c.leaderboard_game_id
+                   ) AS ordinal
+            FROM c JOIN leaderboard_game_results r USING (leaderboard_game_id)
+            WHERE c.clock < $2
+        ), last_seed AS (
+            SELECT t.*, MAX(t.ordinal) FILTER (WHERE t.clock < $1)
+                       OVER (PARTITION BY t.leaderboard_entry_id) AS seed_ordinal
+            FROM t
+        )
+        SELECT leaderboard_entry_id, game_id, clock AS "clock!", ordinal AS "ordinal!",
+               public_mu_after AS "mu_after!", public_sigma_after AS "sigma_after!"
+        FROM last_seed
+        WHERE clock >= $1 OR ordinal = seed_ordinal
+        ORDER BY leaderboard_id, season_id, public_apply_order NULLS FIRST, created_at,
+                 leaderboard_game_id, leaderboard_entry_id
+        "#,
+        w0,
+        w1
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("highlights: failed to load the rating transition stream")?;
+    let mut start_ratings: BTreeMap<Uuid, Transition> = BTreeMap::new();
+    let mut transitions: Vec<Transition> = Vec::new();
+    for row in transition_rows {
+        // Seed only entries on public ladders (the prototype's entries join).
+        if !entries.contains_key(&row.leaderboard_entry_id) {
+            continue;
+        }
+        let transition = Transition {
+            entry_id: row.leaderboard_entry_id,
+            game_id: row.game_id,
+            clock: row.clock,
+            ordinal: row.ordinal,
+            mu_after: row.mu_after,
+            sigma_after: row.sigma_after,
+        };
+        if transition.clock < w0 {
+            start_ratings.insert(transition.entry_id, transition);
+        } else {
+            transitions.push(transition);
+        }
+    }
 
     // 2. Results: every rated result in the window, one row per
     // (game, snake).
     let result_rows = sqlx::query!(
         r#"
-        SELECT lg.game_id, lg.leaderboard_id, lg.created_at,
+        SELECT lg.game_id, lg.leaderboard_id, lg.season_id AS "season_id!", lg.created_at,
                r.leaderboard_entry_id, r.placement,
-               r.mu_before, r.sigma_before, r.mu_after, r.sigma_after,
+               r.public_mu_before AS "mu_before!", r.public_sigma_before AS "sigma_before!",
+               r.public_mu_after AS "mu_after!", r.public_sigma_after AS "sigma_after!",
+               r.public_tau,
                b.name AS snake_name, u.username AS "owner_login?"
         FROM leaderboard_games lg
         JOIN leaderboards l USING (leaderboard_id)
@@ -203,6 +282,7 @@ async fn extract_window(
                 games.push(WindowGame {
                     game_id: row.game_id,
                     ladder_index: ladder_idx,
+                    season_id: row.season_id,
                     created_at: row.created_at,
                     snakes: Vec::new(),
                     final_turn: None,
@@ -222,6 +302,7 @@ async fn extract_window(
             sigma_before: row.sigma_before,
             mu_after: row.mu_after,
             sigma_after: row.sigma_after,
+            public_tau: row.public_tau,
             frame: None,
         });
     }
@@ -357,6 +438,8 @@ async fn extract_window(
         games,
         entries,
         start_ratings,
+        transitions,
+        seasons,
     })
 }
 

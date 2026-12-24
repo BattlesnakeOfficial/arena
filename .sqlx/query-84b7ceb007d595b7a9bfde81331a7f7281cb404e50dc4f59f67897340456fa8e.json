@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE leaderboard_entries SET games_played = $2, display_score = 40, public_sigma = 0, public_mu = 40\n         WHERE leaderboard_entry_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84b7ceb007d595b7a9bfde81331a7f7281cb404e50dc4f59f67897340456fa8e"
+}

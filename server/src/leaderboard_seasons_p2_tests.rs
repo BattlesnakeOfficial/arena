@@ -303,7 +303,7 @@ async fn gap_join_registers_without_entry_and_schedules_nothing(pool: PgPool) {
         assert_eq!(memberships.len(), 2);
         for m in &memberships {
             assert_eq!(m.leaderboard_entry_id, None);
-            assert_eq!(m.smoothed_score, 0.0);
+            assert_eq!(m.public_score, 0.0);
             assert_eq!(m.games_played, 0);
             assert!(m.disabled_at.is_none());
         }
@@ -596,7 +596,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
     }
     let leaver = &entries[0];
     sqlx::query(
-        "UPDATE leaderboard_entries SET mu = 31.5, display_score = 12.25, games_played = 7 WHERE leaderboard_entry_id = $1",
+        "UPDATE leaderboard_entries SET mu = 31.5, display_score = 99.0, public_mu = 12.25, public_sigma = 0, games_played = 7 WHERE leaderboard_entry_id = $1",
     )
     .bind(leaver.leaderboard_entry_id)
     .execute(&pool)
@@ -626,7 +626,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
         .unwrap()
         .expect("entry survives leave");
     assert_eq!(
-        (kept.mu, kept.display_score, kept.games_played),
+        (kept.mu, kept.public_score, kept.games_played),
         (31.5, 12.25, 7)
     );
     assert!(
@@ -652,6 +652,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
         json["leaderboard_entry_id"],
         leaver.leaderboard_entry_id.to_string()
     );
+    // The alias carries the public score, never the live 99.0.
     assert_eq!(json["display_score"], 12.25);
     assert_eq!(json["games_played"], 7);
     assert_eq!(json["active"], true);
@@ -717,7 +718,13 @@ async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
         .parse()
         .unwrap();
     assert_ne!(fresh_id, old.leaderboard_entry_id);
-    assert_eq!(json["display_score"], 0.0);
+    // A fresh entry's public score is the prior's μ − 3σ (≈ 0).
+    let fresh = leaderboard::get_entry_by_id(&pool, fresh_id)
+        .await
+        .unwrap()
+        .expect("fresh entry");
+    assert_eq!(json["display_score"], fresh.public_score);
+    assert!(fresh.public_score.abs() < 0.01, "{}", fresh.public_score);
     assert_eq!(json["games_played"], 0);
     assert_eq!(json["active"], true);
     let fresh = leaderboard::get_entry_by_id(&pool, fresh_id)
@@ -889,7 +896,7 @@ async fn private_membership_holds_during_a_gap(pool: PgPool) {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].leaderboard_id, lb);
     assert_eq!(listed[0].leaderboard_entry_id, None);
-    assert_eq!(listed[0].smoothed_score, None);
+    assert_eq!(listed[0].public_score, None);
     assert!(listed[0].disabled_at.is_none());
     // Public surfaces still don't list the private league.
     assert!(
