@@ -4047,6 +4047,27 @@ async fn native_consent_lists_write_permissions(pool: PgPool) {
     assert!(!body.contains(r#"name="email_read""#), "{body}");
 }
 
+async fn assert_native_game_created(fx: &Fixture, token: &str) {
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        "/api/games",
+        Some(token),
+        Some(serde_json::json!({ "snakes": [fx.snakes[0]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let game: serde_json::Value = serde_json::from_str(&body).unwrap();
+    Uuid::parse_str(game["id"].as_str().expect("game id")).expect("valid game UUID");
+}
+
+async fn assert_native_profile(fx: &Fixture, token: &str) {
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let profile: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(profile["id"], fx.user_id.to_string());
+}
+
 #[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     let fx = native_fixture(&pool).await;
@@ -4058,15 +4079,7 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     // games.create: any of the player's snakes (the picker never narrows
     // game creation).
     let token = native_token(&fx, "games.create", "all", &[]).await;
-    let (status, body) = send_api(
-        &fx.app,
-        "POST",
-        "/api/games",
-        Some(&token),
-        Some(serde_json::json!({ "snakes": [fx.snakes[0]] })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    assert_native_game_created(&fx, &token).await;
 
     // snakes.create: the app registers a snake for the player.
     let token = native_token(&fx, "snakes.create", "all", &[]).await;
@@ -4082,7 +4095,9 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
-    assert!(body.contains("app-made"), "body: {body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["name"], "app-made");
+    assert!(created.get("url").is_none(), "{created}");
 
     // snake.url.read (with the snakes.read the list endpoint requires):
     // every snake's url is present, the created one included.
@@ -4119,6 +4134,21 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
+    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let snake_id = fx.snakes[0].to_string();
+    assert_eq!(updated["id"], snake_id);
+    assert!(updated.get("url").is_none(), "{updated}");
+
+    // The write-only token cannot see the URL. Read it back with a fresh grant.
+    let token = native_token(&fx, "snakes.read snake.url.read", "all", &[]).await;
+    let (status, body) = send_api(&fx.app, "GET", "/api/snakes", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let moved = list
+        .iter()
+        .find(|snake| snake["id"] == snake_id)
+        .expect("updated snake");
+    assert_eq!(moved["url"], "https://moved.example");
 
     // snake.edit: rename a snake (url untouched).
     let token = native_token(&fx, "snake.edit", "all", &[]).await;
@@ -4131,7 +4161,9 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert!(body.contains("renamed"), "body: {body}");
+    let renamed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(renamed["id"], snake_id);
+    assert_eq!(renamed["name"], "renamed");
 
     // snake.compete: enter a leaderboard.
     let leaderboard_id: Uuid =
@@ -4149,6 +4181,12 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(entry["battlesnake_id"], snake_id);
+    assert!(
+        entry["active"].as_bool().expect("entry active flag"),
+        "{entry}"
+    );
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
@@ -4158,8 +4196,7 @@ async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
     let upgrade = "profile.read snakes.read games.read games.create";
     let old_token = native_token(&fx, read_only, "all", &[]).await;
 
-    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&old_token), None).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_native_profile(&fx, &old_token).await;
     let (status, body) = send_api(
         &fx.app,
         "POST",
@@ -4180,16 +4217,14 @@ async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
         Some("access_denied")
     );
     assert!(query_param(&denied, "code").is_none());
-    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&old_token), None).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_native_profile(&fx, &old_token).await;
 
     // Approving without exchanging: the old token is still the live one —
     // replacement happens at the exchange, not at approval.
     let (verifier, challenge) = make_verifier_pair();
     let approved = native_decision_with(&fx, upgrade, &challenge, "approve", "all", &[]).await;
     let code = query_param(&approved, "code").expect("code in redirect");
-    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&old_token), None).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_native_profile(&fx, &old_token).await;
 
     // Exchanging: the new token gains games.create; the old one 401s.
     let (status, json, _) = fx
@@ -4207,17 +4242,8 @@ async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["scope"], upgrade);
     let new_token = json["access_token"].as_str().unwrap();
-    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(new_token), None).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let (status, body) = send_api(
-        &fx.app,
-        "POST",
-        "/api/games",
-        Some(new_token),
-        Some(serde_json::json!({ "snakes": [fx.snakes[0]] })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    assert_native_profile(&fx, new_token).await;
+    assert_native_game_created(&fx, new_token).await;
     let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&old_token), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert_eq!(body, "Invalid or revoked token");
@@ -4263,6 +4289,9 @@ async fn native_selected_token_covers_snakes_it_creates(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
+    let renamed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(renamed["id"], created_id.to_string());
+    assert_eq!(renamed["name"], "app-renamed");
 
     // snakes[1] was neither picked nor created through this token.
     let (status, body) = send_api(
