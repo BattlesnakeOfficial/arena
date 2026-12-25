@@ -400,7 +400,14 @@ pub async fn authorize(
     // a bare fragment would lay out at ~980px on phones.
     let page = page_factory.create_page(
         format!("Authorize {}", validated.client.name),
-        Box::new(consent_screen(&validated, &redirect_uri, &snakes, &csrf)),
+        Box::new(consent_screen(
+            &validated,
+            &redirect_uri,
+            &snakes,
+            &csrf,
+            None,
+            true,
+        )),
     );
     Ok((anti_framing_headers(), page).into_response())
 }
@@ -436,6 +443,8 @@ fn consent_screen(
     redirect_uri: &str,
     snakes: &[battlesnake::Battlesnake],
     csrf: &str,
+    conflicting_ids: Option<&BTreeSet<Uuid>>,
+    email_checked: bool,
 ) -> Markup {
     let requestable = &validated.permissions;
     let logo = oauth::renderable_https_url(&validated.client.logo_url);
@@ -469,6 +478,12 @@ fn consent_screen(
                     input type="hidden" name="scope" value=(validated.scope_str);
                     input type="hidden" name="csrf" value=(csrf);
 
+                    @if conflicting_ids.is_some() {
+                        div role="alert" tabindex="-1" autofocus
+                            style="margin-top: 20px; padding: 16px; background: var(--pink-wash); border: 2px solid var(--pink); color: var(--ink);" {
+                            "Nothing was approved. You checked snakes while All was selected. We selected Only the snakes I pick. Review your choices and approve again."
+                        }
+                    }
                     h2 style="margin-top: 28px;" { "The app will be able to:" }
                     ul style="list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 10px;" {
                         @for permission in Permission::ALL {
@@ -476,7 +491,7 @@ fn consent_screen(
                                 @if permission == Permission::EmailRead {
                                     li {
                                         label style="display: flex; gap: 12px; align-items: flex-start; font-size: 16px; min-height: 44px; padding: 6px 0; cursor: pointer;" {
-                                            input type="checkbox" name="email_read" checked[true]
+                                            input type="checkbox" name="email_read" checked[email_checked]
                                                 style="width: 22px; height: 22px; margin-top: 2px; flex: none;";
                                             span { (permission.description()) }
                                         }
@@ -504,38 +519,46 @@ fn consent_screen(
                         }
                     }
 
-                    h2 style="margin-top: 28px;" { "Which of your snakes?" }
-                    div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px;" {
-                        label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
-                            input type="radio" name="snake_access" value="all" checked[true]
-                                style="width: 22px; height: 22px; flex: none;";
-                            span { "All of my snakes" }
+                    fieldset id="oauth-snake-access" aria-describedby="oauth-snake-help"
+                        style="border: 0; min-width: 0; margin: 28px 0 0; padding: 0;" {
+                        legend style="font-size: 20px; font-weight: bold;" { "Which of your snakes?" }
+                        p id="oauth-snake-help" {
+                            "For individual snakes, choose Only the snakes I pick. For All, leave every snake unchecked."
                         }
-                        label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
-                            input type="radio" name="snake_access" value="selected"
-                                style="width: 22px; height: 22px; flex: none;";
-                            span { "Only the snakes I pick" }
+                        div role="status" class="visually-hidden" {}
+                        div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px;" {
+                            label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
+                                input type="radio" name="snake_access" value="all" checked[conflicting_ids.is_none()]
+                                    style="width: 22px; height: 22px; flex: none;";
+                                span { "All of my snakes" }
+                            }
+                            label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
+                                input type="radio" name="snake_access" value="selected" checked[conflicting_ids.is_some()]
+                                    style="width: 22px; height: 22px; flex: none;";
+                                span { "Only the snakes I pick" }
+                            }
                         }
-                    }
-                    p style="font-size: 16px; color: var(--muted); margin-top: 10px;" {
-                        "This choice limits which snakes the app can see the URL of, edit, "
-                        "delete (app-created only), and enter into leaderboards. It does not "
-                        "limit seeing your snakes or starting games — those permissions "
-                        "always apply to all your snakes."
-                    }
+                        p style="font-size: 16px; color: var(--muted); margin-top: 10px;" {
+                            "This choice limits which snakes the app can see the URL of, edit, "
+                            "delete (app-created only), and enter into leaderboards. It does not "
+                            "limit seeing your snakes or starting games — those permissions "
+                            "always apply to all your snakes."
+                        }
 
-                    @if snakes.is_empty() {
-                        p style="font-size: 16px; color: var(--muted);" {
-                            "You have no battlesnakes yet."
-                        }
-                    } @else {
-                        ul style="list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 4px;" {
-                            @for snake in snakes {
-                                li {
-                                    label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
-                                        input type="checkbox" name="snake_ids" value=(snake.battlesnake_id)
-                                            style="width: 22px; height: 22px; flex: none;";
-                                        span { (snake.name) }
+                        @if snakes.is_empty() {
+                            p style="font-size: 16px; color: var(--muted);" {
+                                "You have no battlesnakes yet."
+                            }
+                        } @else {
+                            ul style="list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 4px;" {
+                                @for snake in snakes {
+                                    li {
+                                        label style="display: flex; gap: 12px; align-items: center; font-size: 16px; min-height: 44px; cursor: pointer;" {
+                                            input type="checkbox" name="snake_ids" value=(snake.battlesnake_id)
+                                                checked[conflicting_ids.is_some_and(|ids| ids.contains(&snake.battlesnake_id))]
+                                                style="width: 22px; height: 22px; flex: none;";
+                                            span style="overflow-wrap: anywhere;" { (snake.name) }
+                                        }
                                     }
                                 }
                             }
@@ -553,6 +576,7 @@ fn consent_screen(
                         }
                     }
                 }
+                script src=(crate::arena_assets::asset_url("oauth-consent.js")) {}
             }
         }
     }
@@ -653,8 +677,7 @@ pub async fn authorize_decision(
         permissions.remove(&Permission::EmailRead);
     }
 
-    // Snake access: `selected` requires every checked id to parse as a UUID
-    // and belong to the user.
+    // Validate every pick before redisplaying a conflict or granting access.
     let snake_access = match field("snake_access") {
         Some("all") => SnakeAccess::All,
         Some("selected") => SnakeAccess::Selected,
@@ -669,7 +692,7 @@ pub async fn authorize_decision(
         };
         snake_ids.insert(id);
     }
-    if snake_access == SnakeAccess::Selected && !snake_ids.is_empty() {
+    if !snake_ids.is_empty() {
         let id_list: Vec<Uuid> = snake_ids.iter().copied().collect();
         let owned: i64 = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64"
@@ -685,11 +708,24 @@ pub async fn authorize_decision(
             return Ok(authorization_error_page(page_factory));
         }
     }
-    let snake_ids: Vec<Uuid> = if snake_access == SnakeAccess::All {
-        Vec::new()
-    } else {
-        snake_ids.into_iter().collect()
-    };
+    if snake_access == SnakeAccess::All && !snake_ids.is_empty() {
+        let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+            .await
+            .wrap_err("Failed to load user's snakes for consent screen")?;
+        let page = page_factory.create_page(
+            format!("Review snake access for {}", validated.client.name),
+            Box::new(consent_screen(
+                &validated,
+                &redirect_uri,
+                &snakes,
+                field("csrf").unwrap_or_default(),
+                Some(&snake_ids),
+                field("email_read").is_some(),
+            )),
+        );
+        return Ok((StatusCode::BAD_REQUEST, anti_framing_headers(), page).into_response());
+    }
+    let snake_ids: Vec<Uuid> = snake_ids.into_iter().collect();
 
     let permissions: Vec<Permission> = permissions.into_iter().collect();
     let code = oauth::create_authorization_code(

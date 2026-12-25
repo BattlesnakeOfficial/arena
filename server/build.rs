@@ -51,6 +51,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             "live-page-refresh.js",
         ))
         .entry(cja_build::Entry::new(
+            "src/oauth-consent.ts",
+            "oauth-consent.js",
+        ))
+        .entry(cja_build::Entry::new(
             "src/snake-access-toggle.ts",
             "snake-access-toggle.js",
         ))

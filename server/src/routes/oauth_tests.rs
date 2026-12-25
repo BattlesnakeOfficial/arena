@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::models::api_token::Permission;
+use crate::models::api_token::{Permission, SnakeAccess, list_user_tokens};
 use crate::models::oauth::{self, NATIVE_REDIRECT_URI as NATIVE, OauthClient};
 use crate::routes::oauth::{consent_csrf_key, consent_csrf_message, mint_consent_csrf};
 use crate::routes::test_support::{
@@ -459,10 +459,8 @@ async fn full_flow_authorize_to_api(pool: PgPool) {
     // Exactly one permission checkbox (email.read), default checked; every
     // other permission line is static text.
     assert_eq!(body.matches("name=\"email_read\"").count(), 1, "{body}");
-    assert!(
-        body.contains("checked"),
-        "email.read defaults checked: {body}"
-    );
+    assert!(checked(&body, "email_read", None));
+    assert!(!body.contains("Nothing was approved."));
     assert!(
         body.contains("take control of where your snake runs"),
         "{body}"
@@ -838,6 +836,134 @@ async fn email_read_checked_grants_email(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     let me: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(me["email"], "dev1766@example.com", "{me}");
+}
+
+fn consent_input<'a>(body: &'a str, name: &str, value: Option<&str>) -> &'a str {
+    let name = format!("name=\"{name}\"");
+    let value = value.map(|v| format!("value=\"{v}\""));
+    body.split("<input ")
+        .skip(1)
+        .map(|rest| rest.split_once('>').unwrap().0)
+        .find(|tag| tag.contains(&name) && value.as_ref().is_none_or(|v| tag.contains(v)))
+        .expect("missing consent input")
+}
+
+fn checked(body: &str, name: &str, value: Option<&str>) -> bool {
+    consent_input(body, name, value)
+        .split_ascii_whitespace()
+        .any(|attr| attr == "checked" || attr.starts_with("checked="))
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn decision_rejects_all_with_checked_snakes(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let (verifier, challenge) = make_verifier_pair();
+    let scope = "snakes.read snake.url.read email.read";
+    let csrf = fx.consent_csrf(&challenge, scope);
+    let request = [
+        ("client_id", fx.client.public_client_id.as_str()),
+        ("redirect_uri", REDIRECT_URI),
+        ("state", "xyz"),
+        ("code_challenge", &challenge),
+        ("scope", scope),
+        ("csrf", &csrf),
+    ];
+    let ids = fx.snakes.map(|id| id.to_string());
+    let mut fields = request.to_vec();
+    fields.extend([("snake_access", "all"), ("decision", "approve")]);
+    let mut retry = String::new();
+    for (index, id) in ids[..2].iter().enumerate() {
+        fields.push(("snake_ids", id));
+        let (status, location, body) = fx.post_decision(&fields).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(location.is_none());
+        assert!(body.contains("Nothing was approved. You checked snakes while All was selected."));
+        assert!(body.contains("/oauth-consent."));
+        assert!(checked(&body, "snake_access", Some("selected")));
+        assert!(!checked(&body, "snake_access", Some("all")));
+        assert!(!checked(&body, "email_read", None));
+        for (i, snake) in ids.iter().enumerate() {
+            assert_eq!(checked(&body, "snake_ids", Some(snake)), i <= index);
+        }
+        for (name, value) in request {
+            consent_input(&body, name, Some(value));
+        }
+        retry = body;
+    }
+
+    fields.retain(|(key, _)| *key != "decision");
+    fields.push(("decision", "deny"));
+    let (status, location, _) = fx.post_decision(&fields).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert_eq!(
+        query_param(&location, "error").as_deref(),
+        Some("access_denied")
+    );
+    assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
+    assert!(query_param(&location, "code").is_none());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM oauth_authorization_codes")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        list_user_tokens(&pool, fx.user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut corrected = request
+        .map(|(key, _)| {
+            let tag = consent_input(&retry, key, None);
+            (
+                key,
+                tag.split_once("value=\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap(),
+            )
+        })
+        .to_vec();
+    corrected.extend([
+        ("decision", "approve"),
+        ("snake_access", "selected"),
+        ("snake_ids", &ids[0]),
+        ("snake_ids", &ids[1]),
+    ]);
+    let (status, location, _) = fx.post_decision(&corrected).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let code = query_param(&location.unwrap(), "code").unwrap();
+    fx.exchange(&code, &verifier).await;
+    let tokens = list_user_tokens(&pool, fx.user_id).await.unwrap();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].token.snake_access, SnakeAccess::Selected);
+    assert_eq!(
+        tokens[0].snake_ids,
+        fx.snakes[..2].iter().copied().collect()
+    );
+    assert!(!tokens[0].permissions.contains(&Permission::EmailRead));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn decision_preserves_valid_snake_modes(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    for (mode, ids, expected) in [
+        ("all", &fx.snakes[..0], SnakeAccess::All),
+        ("selected", &fx.snakes[..1], SnakeAccess::Selected),
+        ("selected", &fx.snakes[..0], SnakeAccess::Selected),
+    ] {
+        fx.full_flow("snakes.read snake.url.read", mode, ids).await;
+        let tokens = list_user_tokens(&pool, fx.user_id).await.unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].token.snake_access, expected);
+        assert_eq!(tokens[0].snake_ids, ids.iter().copied().collect());
+    }
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
@@ -3866,6 +3992,13 @@ async fn native_exchange_requires_pkce_and_no_credentials(pool: PgPool) {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("name=\"csrf\""));
+    assert!(checked(&body, "snake_access", Some("all")));
+    assert!(!checked(&body, "snake_access", Some("selected")));
+    for id in fx.snakes {
+        assert!(!checked(&body, "snake_ids", Some(&id.to_string())));
+    }
+    assert!(body.contains("/oauth-consent."));
+    assert!(!body.contains("Nothing was approved."));
     let code = query_param(&native_decision(&fx, scope, &challenge).await, "code").unwrap();
     let id = fx.client.public_client_id.as_str();
     let fields = [
