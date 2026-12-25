@@ -104,6 +104,22 @@ impl Permission {
         Permission::SnakeCompete,
     ];
 
+    /// Permissions a public OAuth client (the native app, which has no
+    /// secret) may request: `OAUTH_REQUESTABLE` minus `email.read` and
+    /// `snake.delete`, which the app has no use for. New permissions are
+    /// refused for public clients until added here.
+    pub const OAUTH_PUBLIC_REQUESTABLE: [Permission; 9] = [
+        Permission::ProfileRead,
+        Permission::SnakesRead,
+        Permission::SnakesCreate,
+        Permission::GamesRead,
+        Permission::GamesCreate,
+        Permission::SnakeUrlRead,
+        Permission::SnakeUrlWrite,
+        Permission::SnakeEdit,
+        Permission::SnakeCompete,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Permission::ProfileRead => "profile.read",
@@ -312,6 +328,30 @@ mod tests {
             assert_eq!(
                 permission.as_str().parse::<Permission>().unwrap(),
                 permission
+            );
+        }
+    }
+
+    #[test]
+    fn oauth_public_requestable_exactly_excludes_email_and_delete() {
+        let requestable: std::collections::BTreeSet<Permission> =
+            Permission::OAUTH_REQUESTABLE.into_iter().collect();
+        let public: std::collections::BTreeSet<Permission> =
+            Permission::OAUTH_PUBLIC_REQUESTABLE.into_iter().collect();
+        let refused: std::collections::BTreeSet<Permission> =
+            [Permission::EmailRead, Permission::SnakeDelete]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            public,
+            requestable.difference(&refused).copied().collect(),
+            "OAUTH_PUBLIC_REQUESTABLE = OAUTH_REQUESTABLE minus email.read/snake.delete, exactly"
+        );
+        for permission in Permission::OAUTH_PUBLIC_REQUESTABLE {
+            assert!(
+                Permission::OAUTH_REQUESTABLE.contains(&permission),
+                "{} is public-requestable but not OAuth-requestable",
+                permission.as_str()
             );
         }
     }

@@ -154,8 +154,15 @@ async fn validate_authorize_request(
             error: "invalid_scope",
         });
     };
-    // Parse strictly; dedupe silently; every permission must be one an OAuth
-    // client may request (this covers tokens.manage and admin).
+    // Parse strictly; dedupe silently; every permission must be one this
+    // kind of client may request — `OAUTH_REQUESTABLE` for confidential
+    // clients, `OAUTH_PUBLIC_REQUESTABLE` for public ones. Both lists
+    // exclude `tokens.manage` and `admin`.
+    let requestable: &[Permission] = if public {
+        &Permission::OAUTH_PUBLIC_REQUESTABLE
+    } else {
+        &Permission::OAUTH_REQUESTABLE
+    };
     let mut permissions = BTreeSet::new();
     let mut names: Vec<&str> = Vec::new();
     for token in scope_raw.split_whitespace() {
@@ -169,13 +176,7 @@ async fn validate_authorize_request(
                 error: "invalid_scope",
             });
         };
-        if !Permission::OAUTH_REQUESTABLE.contains(&permission)
-            || (public
-                && !matches!(
-                    permission,
-                    Permission::ProfileRead | Permission::SnakesRead | Permission::GamesRead
-                ))
-        {
+        if !requestable.contains(&permission) {
             return Err(AuthorizeFailure::Redirect {
                 error: "invalid_scope",
             });

@@ -3694,25 +3694,69 @@ async fn native_fixture(pool: &PgPool) -> Fixture {
     fx
 }
 
-async fn native_decision(fx: &Fixture, scope: &str, challenge: &str) -> String {
+/// POST the native client's consent decision with an explicit choice
+/// (approve/deny, all/selected, optional snake ids); returns the redirect
+/// location. Denials land here too: the location carries `error=…`
+/// instead of a `code`.
+async fn native_decision_with(
+    fx: &Fixture,
+    scope: &str,
+    challenge: &str,
+    decision: &str,
+    snake_access: &str,
+    snake_ids: &[Uuid],
+) -> String {
     let csrf = fx.consent_csrf_for(NATIVE, challenge, scope, "xyz");
-    let (status, location, body) = fx
-        .post_decision(&[
-            ("client_id", &fx.client.public_client_id),
-            ("redirect_uri", NATIVE),
-            ("code_challenge", challenge),
-            ("state", "xyz"),
-            ("scope", scope),
-            ("csrf", &csrf),
-            ("decision", "approve"),
-            ("snake_access", "all"),
-        ])
-        .await;
+    // The id strings must outlive `fields`, which borrows them.
+    let ids: Vec<String> = snake_ids.iter().map(Uuid::to_string).collect();
+    let mut fields = vec![
+        ("client_id", fx.client.public_client_id.as_str()),
+        ("redirect_uri", NATIVE),
+        ("code_challenge", challenge),
+        ("state", "xyz"),
+        ("scope", scope),
+        ("csrf", csrf.as_str()),
+        ("decision", decision),
+        ("snake_access", snake_access),
+    ];
+    for id in &ids {
+        fields.push(("snake_ids", id.as_str()));
+    }
+    let (status, location, body) = fx.post_decision(&fields).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
     let location = location.unwrap();
     assert!(location.starts_with(&format!("{NATIVE}?")));
     assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
     location
+}
+
+async fn native_decision(fx: &Fixture, scope: &str, challenge: &str) -> String {
+    native_decision_with(fx, scope, challenge, "approve", "all", &[]).await
+}
+
+/// authorize → approve → exchange for the native client; returns the access
+/// token. `scope` must be in canonical `Permission::ALL` order — the token
+/// response's `scope` is asserted to equal it.
+async fn native_token(fx: &Fixture, scope: &str, snake_access: &str, snake_ids: &[Uuid]) -> String {
+    let (verifier, challenge) = make_verifier_pair();
+    let location =
+        native_decision_with(fx, scope, &challenge, "approve", snake_access, snake_ids).await;
+    let code = query_param(&location, "code").expect("code in redirect");
+    let (status, json, _) = fx
+        .post_token(
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", NATIVE),
+                ("code_verifier", verifier.as_str()),
+                ("client_id", fx.client.public_client_id.as_str()),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["scope"], scope);
+    json["access_token"].as_str().unwrap().to_string()
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
@@ -3748,8 +3792,10 @@ async fn native_authorization_limits(pool: PgPool) {
         assert!(location.is_none());
         assert!(body.contains("Authorization error"));
     }
-    for extra in ["games.create", "email.read", "snake.edit"] {
-        let scope = format!("profile.read {extra}");
+    // A public client may now request several write scopes; an allowed one
+    // must not rescue a refused one in the same request.
+    for extra in ["email.read", "snake.delete", "tokens.manage", "admin"] {
+        let scope = format!("profile.read games.create {extra}");
         let (status, location, _, _) = fx
             .get_authorize(&authorize_uri(
                 &fx.client, NATIVE, &scope, "xyz", &challenge,
@@ -3952,6 +3998,315 @@ async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
             revoke
         );
     }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_consent_lists_write_permissions(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let (_, challenge) = make_verifier_pair();
+    let scope = Permission::OAUTH_PUBLIC_REQUESTABLE
+        .iter()
+        .map(|permission| permission.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (status, location, body, _) = fx
+        .get_authorize(&authorize_uri(
+            &fx.client, NATIVE, &scope, "xyz", &challenge,
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(location.is_none());
+    for permission in Permission::OAUTH_PUBLIC_REQUESTABLE {
+        assert!(
+            body.contains(permission.description()),
+            "missing consent line for {}: {body}",
+            permission.as_str()
+        );
+    }
+    // The snake picker is always rendered: both access modes, one checkbox
+    // per fixture snake.
+    assert!(
+        body.contains(r#"name="snake_access" value="all""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"name="snake_access" value="selected""#),
+        "{body}"
+    );
+    assert_eq!(body.matches(r#"name="snake_ids""#).count(), 3, "{body}");
+    // email.read and snake.delete stay refused for public clients: their
+    // lines (and the email checkbox) must not appear on the screen.
+    assert!(
+        !body.contains(Permission::EmailRead.description()),
+        "{body}"
+    );
+    assert!(
+        !body.contains(Permission::SnakeDelete.description()),
+        "{body}"
+    );
+    assert!(!body.contains(r#"name="email_read""#), "{body}");
+}
+
+async fn assert_native_game_created(fx: &Fixture, token: &str) {
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        "/api/games",
+        Some(token),
+        Some(serde_json::json!({ "snakes": [fx.snakes[0]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let game: serde_json::Value = serde_json::from_str(&body).unwrap();
+    Uuid::parse_str(game["id"].as_str().expect("game id")).expect("valid game UUID");
+}
+
+async fn assert_native_profile(fx: &Fixture, token: &str) {
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let profile: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(profile["id"], fx.user_id.to_string());
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+
+    // Each token is revoked by the next exchange, so each is used before
+    // the next one is minted. Only the listed scope is requested, proving
+    // each permission alone.
+
+    // games.create: any of the player's snakes (the picker never narrows
+    // game creation).
+    let token = native_token(&fx, "games.create", "all", &[]).await;
+    assert_native_game_created(&fx, &token).await;
+
+    // snakes.create: the app registers a snake for the player.
+    let token = native_token(&fx, "snakes.create", "all", &[]).await;
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        "/api/snakes",
+        Some(&token),
+        Some(serde_json::json!({
+            "name": "app-made",
+            "url": "https://app-made.example"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["name"], "app-made");
+    assert!(created.get("url").is_none(), "{created}");
+
+    // snake.url.read (with the snakes.read the list endpoint requires):
+    // every snake's url is present, the created one included.
+    let token = native_token(&fx, "snakes.read snake.url.read", "all", &[]).await;
+    let (status, body) = send_api(&fx.app, "GET", "/api/snakes", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.len(), 4, "three fixture snakes plus app-made: {body}");
+    let mut urls = std::collections::BTreeMap::new();
+    for snake in &list {
+        assert!(snake["url"].is_string(), "url missing: {snake}");
+        urls.insert(
+            snake["name"].as_str().unwrap().to_string(),
+            snake["url"].as_str().unwrap().to_string(),
+        );
+    }
+    assert_eq!(
+        urls.get("app-made").map(String::as_str),
+        Some("https://app-made.example")
+    );
+    assert_eq!(
+        urls.get("oauth-a").map(String::as_str),
+        Some("https://snake.example")
+    );
+
+    // snake.url.write: move where a snake runs.
+    let token = native_token(&fx, "snake.url.write", "all", &[]).await;
+    let (status, body) = send_api(
+        &fx.app,
+        "PUT",
+        &format!("/api/snakes/{}", fx.snakes[0]),
+        Some(&token),
+        Some(serde_json::json!({ "url": "https://moved.example" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let snake_id = fx.snakes[0].to_string();
+    assert_eq!(updated["id"], snake_id);
+    assert!(updated.get("url").is_none(), "{updated}");
+
+    // The write-only token cannot see the URL. Read it back with a fresh grant.
+    let token = native_token(&fx, "snakes.read snake.url.read", "all", &[]).await;
+    let (status, body) = send_api(&fx.app, "GET", "/api/snakes", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    let moved = list
+        .iter()
+        .find(|snake| snake["id"] == snake_id)
+        .expect("updated snake");
+    assert_eq!(moved["url"], "https://moved.example");
+
+    // snake.edit: rename a snake (url untouched).
+    let token = native_token(&fx, "snake.edit", "all", &[]).await;
+    let (status, body) = send_api(
+        &fx.app,
+        "PUT",
+        &format!("/api/snakes/{}", fx.snakes[0]),
+        Some(&token),
+        Some(serde_json::json!({ "name": "renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let renamed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(renamed["id"], snake_id);
+    assert_eq!(renamed["name"], "renamed");
+
+    // snake.compete: enter a leaderboard.
+    let leaderboard_id: Uuid =
+        sqlx::query_scalar("SELECT leaderboard_id FROM leaderboards WHERE name = 'Standard 11x11'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let token = native_token(&fx, "snake.compete", "all", &[]).await;
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        &format!("/api/leaderboards/{leaderboard_id}/entries"),
+        Some(&token),
+        Some(serde_json::json!({ "battlesnake_id": fx.snakes[0] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(entry["battlesnake_id"], snake_id);
+    assert!(
+        entry["active"].as_bool().expect("entry active flag"),
+        "{entry}"
+    );
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let read_only = "profile.read snakes.read games.read";
+    let upgrade = "profile.read snakes.read games.read games.create";
+    let old_token = native_token(&fx, read_only, "all", &[]).await;
+
+    assert_native_profile(&fx, &old_token).await;
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        "/api/games",
+        Some(&old_token),
+        Some(serde_json::json!({ "snakes": [fx.snakes[0]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+    assert_eq!(body, "missing permission: games.create");
+
+    // Denying the upgrade: access_denied, no code, and the old token (a
+    // second device) keeps working.
+    let (_, challenge) = make_verifier_pair();
+    let denied = native_decision_with(&fx, upgrade, &challenge, "deny", "all", &[]).await;
+    assert_eq!(
+        query_param(&denied, "error").as_deref(),
+        Some("access_denied")
+    );
+    assert!(query_param(&denied, "code").is_none());
+    assert_native_profile(&fx, &old_token).await;
+
+    // Approving without exchanging: the old token is still the live one —
+    // replacement happens at the exchange, not at approval.
+    let (verifier, challenge) = make_verifier_pair();
+    let approved = native_decision_with(&fx, upgrade, &challenge, "approve", "all", &[]).await;
+    let code = query_param(&approved, "code").expect("code in redirect");
+    assert_native_profile(&fx, &old_token).await;
+
+    // Exchanging: the new token gains games.create; the old one 401s.
+    let (status, json, _) = fx
+        .post_token(
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", NATIVE),
+                ("code_verifier", verifier.as_str()),
+                ("client_id", fx.client.public_client_id.as_str()),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["scope"], upgrade);
+    let new_token = json["access_token"].as_str().unwrap();
+    assert_native_profile(&fx, new_token).await;
+    assert_native_game_created(&fx, new_token).await;
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&old_token), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
+    assert_eq!(body, "Invalid or revoked token");
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_selected_token_covers_snakes_it_creates(pool: PgPool) {
+    let fx = native_fixture(&pool).await;
+    let token = native_token(
+        &fx,
+        "snakes.create snake.url.read snake.edit",
+        "selected",
+        &[fx.snakes[0]],
+    )
+    .await;
+
+    // A snake created by a selected token joins that token's selection:
+    // assert on the 201 itself (the scope was loaded before the snake
+    // existed, so a regression here would redact `url`).
+    let (status, body) = send_api(
+        &fx.app,
+        "POST",
+        "/api/snakes",
+        Some(&token),
+        Some(serde_json::json!({
+            "name": "app-made",
+            "url": "https://app-made.example"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["url"], "https://app-made.example", "body: {body}");
+    let created_id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+
+    // The created snake is in the selection: editing it succeeds.
+    let (status, body) = send_api(
+        &fx.app,
+        "PUT",
+        &format!("/api/snakes/{created_id}"),
+        Some(&token),
+        Some(serde_json::json!({ "name": "app-renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let renamed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(renamed["id"], created_id.to_string());
+    assert_eq!(renamed["name"], "app-renamed");
+
+    // snakes[1] was neither picked nor created through this token.
+    let (status, body) = send_api(
+        &fx.app,
+        "PUT",
+        &format!("/api/snakes/{}", fx.snakes[1]),
+        Some(&token),
+        Some(serde_json::json!({ "name": "outside" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+    assert_eq!(
+        body,
+        format!("battlesnake {} is not in this token's access", fx.snakes[1])
+    );
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
