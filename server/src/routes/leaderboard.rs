@@ -1036,27 +1036,7 @@ pub async fn show_leaderboard_entry(
                 .map(|i| format!("{:.0}", 10.0 + (i as f64 / grid_count as f64) * 200.0))
                 .collect();
 
-            // Tick precision follows the visible span: a ladder that only moved
-            // half a point would otherwise render every gridline as the same
-            // integer (five ticks all reading "49").
-            // Integer ticks need span >= grid_count so adjacent gridlines can't
-            // round to the same value (step = span/4 must be >= 1.0).
-            let span = y_max - y_min;
-            let tick_decimals: usize = if span < 0.5 {
-                2
-            } else if span < 4.0 {
-                1
-            } else {
-                0
-            };
-            let labels: Vec<(String, String)> = (0..=grid_count)
-                .map(|i| {
-                    let score = y_max - (i as f64 / grid_count as f64) * (y_max - y_min);
-                    let y_pos =
-                        format!("{:.0}", 10.0 + (i as f64 / grid_count as f64) * 200.0 + 4.0);
-                    (format!("{score:.tick_decimals$}"), y_pos)
-                })
-                .collect();
+            let labels = rating_axis_labels(y_min, y_max, grid_count);
 
             // The chart only covers the most recent games (the query is
             // capped), so label the x axis with the span it actually shows.
@@ -1694,6 +1674,25 @@ fn season_notice(
             }
         }
     }
+}
+
+/// Y-axis labels (top to bottom) and their viewBox y for the trajectory chart.
+///
+/// Gridlines split the range evenly, so they rarely land on whole numbers.
+/// Always keep a decimal: rounding 46.6 to "47" draws a 46.9 rating above the
+/// "47" line, contradicting the Rating stat. Ranges under half a point need a
+/// second decimal so adjacent gridlines don't share a label.
+fn rating_axis_labels(y_min: f64, y_max: f64, grid_count: usize) -> Vec<(String, String)> {
+    let span = y_max - y_min;
+    let decimals: usize = if span < 0.5 { 2 } else { 1 };
+    (0..=grid_count)
+        .map(|i| {
+            let fraction = i as f64 / grid_count as f64;
+            let score = y_max - fraction * span;
+            let y_pos = format!("{:.0}", 10.0 + fraction * 200.0 + 4.0);
+            (format!("{score:.decimals$}"), y_pos)
+        })
+        .collect()
 }
 
 /// Date range and game count for the plotted rating updates.
@@ -2967,7 +2966,7 @@ mod tombstone_route_tests {
 
 #[cfg(test)]
 mod column_route_tests {
-    use super::{BoostAction, boost_key, mint_consent_csrf};
+    use super::{BoostAction, boost_key, mint_consent_csrf, rating_axis_labels};
     use crate::models::session::SESSION_COOKIE_NAME;
     use crate::routes::test_support::{
         create_user_session, session_user_id, signed_session_cookie,
@@ -3468,6 +3467,26 @@ mod column_route_tests {
             assert!(!body.contains("777.7"), "{path}: {body}");
             assert!(body.contains("41.2"), "{path}: {body}");
         }
+    }
+
+    /// A 5-point range puts gridlines 1.25 apart. Whole-number labels read
+    /// 49, 48, 47, 45, 44 and put a 46.9 rating above the "47" line.
+    #[test]
+    fn rating_axis_labels_keep_fractional_gridlines() {
+        let labels = |y_min, y_max| -> Vec<String> {
+            rating_axis_labels(y_min, y_max, 4)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert_eq!(
+            labels(44.08, 49.08),
+            ["49.1", "47.8", "46.6", "45.3", "44.1"]
+        );
+        assert_eq!(
+            labels(48.9, 49.3),
+            ["49.30", "49.20", "49.10", "49.00", "48.90"]
+        );
     }
 
     /// The trajectory chart covers only the most recent games, so its x axis
