@@ -14,6 +14,10 @@
       status.textContent = 'Only the snakes I pick selected.';
     });
   });
+  // The radio announces itself; drop any message about an earlier choice.
+  selected.addEventListener('change', () => {
+    if (selected.checked) status.textContent = '';
+  });
   all.addEventListener('change', () => {
     if (!all.checked) return;
     picks.forEach((pick) => { pick.checked = false; });

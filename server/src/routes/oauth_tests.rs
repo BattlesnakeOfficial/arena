@@ -891,6 +891,14 @@ async fn decision_rejects_all_with_checked_snakes(pool: PgPool) {
         retry = body;
     }
 
+    // The retry keeps email checked when the player left it checked.
+    let mut with_email = fields.clone();
+    with_email.push(("email_read", "on"));
+    let (status, location, body) = fx.post_decision(&with_email).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(location.is_none());
+    assert!(checked(&body, "email_read", None));
+
     fields.retain(|(key, _)| *key != "decision");
     fields.push(("decision", "deny"));
     let (status, location, _) = fx.post_decision(&fields).await;
