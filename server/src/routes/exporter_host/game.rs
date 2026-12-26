@@ -185,32 +185,49 @@ fn not_rendered(game_id: Uuid) -> Response {
     )
 }
 
-/// Logs the one result of an exporter-host GIF pool attempt when dropped.
-/// A request dropped while it waits counts as failed.
-struct PoolResult(&'static str);
-impl Default for PoolResult {
-    fn default() -> Self {
-        Self("failed")
+/// How one exporter-host GIF request that reached the pool ended.
+#[derive(Default, Clone, Copy)]
+enum PoolResult {
+    Cached,
+    Rendered,
+    Shared,
+    Busy,
+    /// Any other error, or a request dropped while it waited.
+    #[default]
+    Failed,
+}
+impl PoolResult {
+    fn of(output: &Result<(Bytes, Delivery), Failure>) -> Self {
+        match output {
+            Ok((_, Delivery::Cached)) => Self::Cached,
+            Ok((_, Delivery::Rendered)) => Self::Rendered,
+            Ok((_, Delivery::Shared)) => Self::Shared,
+            Err(Failure::Busy) => Self::Busy,
+            Err(Failure::Missing | Failure::Invalid(_) | Failure::Unavailable) => Self::Failed,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cached => "cached",
+            Self::Rendered => "rendered",
+            Self::Shared => "shared",
+            Self::Busy => "busy",
+            Self::Failed => "failed",
+        }
     }
 }
-impl Drop for PoolResult {
+/// Logs its result once, when dropped.
+#[derive(Default)]
+struct PoolAttempt(PoolResult);
+impl Drop for PoolAttempt {
     fn drop(&mut self) {
         // The declarations match this message exactly.
         tracing::info!(
             legacy_host = LEGACY_EXPORTER,
             legacy_kind = LEGACY_GIF,
-            legacy_result = self.0,
+            legacy_result = self.0.label(),
             "legacy GIF pool result"
         );
-    }
-}
-fn pool_result(output: &Result<(Bytes, Delivery), Failure>) -> &'static str {
-    match output {
-        Ok((_, Delivery::Cached)) => "cached",
-        Ok((_, Delivery::Rendered)) => "rendered",
-        Ok((_, Delivery::Shared)) => "shared",
-        Err(Failure::Busy) => "busy",
-        Err(Failure::Missing | Failure::Invalid(_) | Failure::Unavailable) => "failed",
     }
 }
 
@@ -313,10 +330,10 @@ async fn handle(state: AppState, req: Request, mode: Mode) -> Response {
     };
     let pool = job.state.exports.clone();
     let output = {
-        let mut result = (mode == Mode::Exporter && gif).then(PoolResult::default);
+        let mut attempt = (mode == Mode::Exporter && gif).then(PoolAttempt::default);
         let output = pool.run(key, job, finished, gif).await;
-        if let Some(result) = &mut result {
-            result.0 = pool_result(&output);
+        if let Some(attempt) = &mut attempt {
+            attempt.0 = PoolResult::of(&output);
         }
         output.map(|(bytes, _)| bytes)
     };
