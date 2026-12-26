@@ -1319,6 +1319,7 @@ struct ProfileView<'a> {
     /// Total history rows for the current view: filtered count when a filter
     /// is active, else stats.total_games. Drives the pager's "of N games".
     history_total: i64,
+    ladder_records: &'a std::collections::HashMap<Uuid, leaderboard::EntryRecord>,
     leaderboard_entries: &'a [leaderboard::BattlesnakeLeaderboardSummary],
     /// Entries the health sweeper pulled; only ever shown to the owner.
     health_paused: &'a [leaderboard_registration::HealthPausedLeague],
@@ -1590,6 +1591,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                     th { "Leaderboard" }
                                     th class="r" { "Rating" }
                                     th class="r" { "Games" }
+                                    th class="r" { "W / D / L" }
                                     th class="r" { "Win %" }
                                     th class="r" { "Status" }
                                 }
@@ -1621,6 +1623,14 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                                             }
                                         }
                                         td class="r num" { (games_played) }
+                                        td class="r num" {
+                                            @if let Some(entry_id) = entry.leaderboard_entry_id {
+                                                @let rec = view.ladder_records.get(&entry_id).copied().unwrap_or_default();
+                                                (rec.wins()) " · " (rec.draws) " · " (rec.losses())
+                                            } @else {
+                                                "—"
+                                            }
+                                        }
                                         td class="r num" {
                                             @if games_played > 0 {
                                                 (format!("{:.0}%", f64::from(entry.first_place_finishes.unwrap_or(0)) / f64::from(games_played) * 100.0))
@@ -1810,6 +1820,19 @@ pub async fn view_battlesnake_profile(
             .await
             .wrap_err("Failed to get leaderboard entries")?;
 
+    // Only query visible entries, skipping registrations without an active entry.
+    let entry_ids: Vec<_> = leaderboard_entries
+        .iter()
+        .filter_map(|e| e.leaderboard_entry_id)
+        .collect();
+    let ladder_records = if entry_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        leaderboard::get_entry_records(&state.db, &entry_ids)
+            .await
+            .wrap_err("Failed to get ladder records")?
+    };
+
     let stats = game_battlesnake::get_game_stats_for_battlesnake(&state.db, battlesnake_id)
         .await
         .wrap_err("Failed to get game stats")?;
@@ -1937,6 +1960,7 @@ pub async fn view_battlesnake_profile(
         total_pages,
         history_filter,
         history_total,
+        ladder_records: &ladder_records,
         leaderboard_entries: &leaderboard_entries,
         health_paused: &health_paused,
         tags: &snake_tags,
@@ -3921,6 +3945,91 @@ mod profile_page_tests {
         .await
         .unwrap();
         game_id
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn profile_leaderboards_table_shows_wins_draws_losses(pool: PgPool) -> cja::Result<()> {
+        use crate::leaderboard_ratings::{
+            tests::{create_snake, finished_game},
+            update_ratings,
+        };
+        use crate::models::private_leaderboard::{CreatePrivateLeaderboard, create};
+        let fx = Fixture::new(pool.clone(), "public").await;
+        let owner = session_user_id(&pool, fx.owner_session).await;
+        let ladders: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE visibility='public' ORDER BY created_at, leaderboard_id LIMIT 3",
+        ).fetch_all(&pool).await?;
+        let (played, empty, ended) = (ladders[0], ladders[1], ladders[2]);
+        crate::scoring::win_rate::tests::seed_record(&pool, played, fx.snake_id, owner).await?;
+        leaderboard::get_or_create_entry(&pool, empty, fx.snake_id)
+            .await?
+            .unwrap();
+        let rival = create_snake(&pool, owner, "Opponent").await?;
+        let private = create(
+            &pool,
+            &CreatePrivateLeaderboard {
+                name: "Hidden results".into(),
+                game_type: "Standard".into(),
+                board_size: "11x11".into(),
+                match_size: 2,
+            },
+        )
+        .await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        state.scoring = std::sync::Arc::new(crate::scoring::default_registry());
+        for (id, games) in [(ended, vec![(1, 2), (2, 1)]), (private, vec![(1, 1)])] {
+            let a = leaderboard::get_or_create_entry(&pool, id, fx.snake_id)
+                .await?
+                .unwrap()
+                .leaderboard_entry_id;
+            let b = leaderboard::get_or_create_entry(&pool, id, rival)
+                .await?
+                .unwrap()
+                .leaderboard_entry_id;
+            for (x, y) in games {
+                let game = finished_game(&pool, id, &[(a, x), (b, y)]).await?;
+                update_ratings(&state, game).await?;
+            }
+        }
+        sqlx::query(
+            "UPDATE leaderboard_seasons SET starts_at = now() - interval '2 days', ends_at = now() - interval '1 day' WHERE leaderboard_id = $1",
+        ).bind(ended).execute(&pool).await?;
+        sqlx::query(
+            "INSERT INTO leaderboard_seasons (leaderboard_id, name, starts_at) VALUES ($1,'Season 2',now())",
+        ).bind(ended).execute(&pool).await?;
+
+        let (status, body) = fx.get_page(Some(fx.owner_session), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let table = body
+            .split_once("<h2>Leaderboards</h2>")
+            .unwrap()
+            .1
+            .split_once("</table>")
+            .unwrap()
+            .0;
+        assert!(table.contains(">W / D / L</th>"));
+        let cells = |id: Uuid| {
+            let link = format!("/leaderboards/{id}");
+            let row = table.split("</tr>").find(|r| r.contains(&link)).unwrap();
+            row.split(r#"<td class="r num">"#)
+                .skip(1)
+                .map(|v| v.split_once("</td>").unwrap().0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(&cells(played)[1..], ["4", "1 · 1 · 2", "25%"]);
+        assert_eq!(&cells(empty)[1..], ["0", "0 · 0 · 0", "—"]);
+        assert_eq!(&cells(ended)[1..], ["0", "—", "—"]);
+        assert!(!body.contains("1 · 0 · 1"));
+        assert!(table.contains("Hidden results"));
+        assert_eq!(&cells(private)[1..], ["1", "0 · 1 · 0", "0%"]);
+        for session in [Some(fx.visitor_session), None] {
+            let (status, body) = fx.get_page(session, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("1 · 1 · 2"));
+            assert!(!body.contains("Hidden results"));
+            assert!(!body.contains("0 · 1 · 0"));
+        }
+        Ok(())
     }
 
     /// Duel history on the snake profile reads as win/lose — Win for sole

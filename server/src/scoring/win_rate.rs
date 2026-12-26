@@ -116,6 +116,7 @@ impl ScoringAlgorithm for WinRateScoring {
         Ok(true)
     }
 
+    // Rankings and the API only use scores. Keep the placement scan on the entry page.
     async fn get_scores(&self, pool: &PgPool, entry_ids: &[Uuid]) -> cja::Result<Vec<EntryScore>> {
         let rows = sqlx::query!(
             "SELECT leaderboard_entry_id, score, wins, losses, games_played \
@@ -146,10 +147,30 @@ impl ScoringAlgorithm for WinRateScoring {
         pool: &PgPool,
         leaderboard_entry_id: Uuid,
     ) -> cja::Result<Option<EntryScore>> {
+        // Read the stored score and placement details in the same snapshot.
         let row = sqlx::query!(
-            "SELECT leaderboard_entry_id, score, wins, losses, games_played \
-             FROM win_rate_stats \
-             WHERE leaderboard_entry_id = $1",
+            r#"WITH recs AS (
+                SELECT lgr.leaderboard_entry_id,
+                       COUNT(*)::int AS games,
+                       COUNT(*) FILTER (WHERE lgr.placement = 1)::int AS firsts,
+                       COUNT(*) FILTER (WHERE lgr.placement = 1 AND EXISTS (
+                           SELECT 1 FROM leaderboard_game_results tied
+                           WHERE tied.leaderboard_game_id = lgr.leaderboard_game_id
+                             AND tied.placement = 1
+                             AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id
+                       ))::int AS shared_firsts
+                FROM leaderboard_game_results lgr
+                WHERE lgr.leaderboard_entry_id = $1
+                GROUP BY lgr.leaderboard_entry_id
+            )
+            SELECT wrs.leaderboard_entry_id, wrs.score,
+                   COALESCE(recs.firsts, 0) - COALESCE(recs.shared_firsts, 0) AS "wins!",
+                   COALESCE(recs.shared_firsts, 0) AS "draws!",
+                   COALESCE(recs.games, 0) - COALESCE(recs.firsts, 0) AS "losses!",
+                   COALESCE(recs.games, 0) AS "games_played!"
+            FROM win_rate_stats wrs
+            LEFT JOIN recs ON recs.leaderboard_entry_id = wrs.leaderboard_entry_id
+            WHERE wrs.leaderboard_entry_id = $1"#,
             leaderboard_entry_id,
         )
         .fetch_optional(pool)
@@ -161,6 +182,7 @@ impl ScoringAlgorithm for WinRateScoring {
             score: r.score,
             details: vec![
                 ("wins".to_string(), r.wins.to_string()),
+                ("draws".to_string(), r.draws.to_string()),
                 ("losses".to_string(), r.losses.to_string()),
                 ("games_played".to_string(), r.games_played.to_string()),
             ],
@@ -169,7 +191,7 @@ impl ScoringAlgorithm for WinRateScoring {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::scoring::ScoringAlgorithm;
     use uuid::Uuid;
@@ -340,27 +362,88 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_win_rate_entry_score_details() {
-        use crate::scoring::EntryScore;
-
-        let score = EntryScore {
-            leaderboard_entry_id: Uuid::new_v4(),
-            score: 50.0,
-            details: vec![
-                ("wins".to_string(), "5".to_string()),
-                ("losses".to_string(), "5".to_string()),
-                ("games_played".to_string(), "10".to_string()),
-            ],
+    /// Returns the snake's entry (1 win, 1 draw, 2 losses) and its rival's (3, 2, 1).
+    pub(crate) async fn seed_record(
+        pool: &PgPool,
+        ladder: Uuid,
+        snake: Uuid,
+        owner: Uuid,
+    ) -> cja::Result<(Uuid, Uuid)> {
+        use crate::leaderboard_ratings::{
+            tests::{create_snake, finished_game},
+            update_ratings,
         };
+        let rival = create_snake(pool, owner, "Rival").await?;
+        let third = create_snake(pool, owner, "Third").await?;
+        let mut ids = Vec::new();
+        for id in [snake, rival, third] {
+            ids.push(
+                crate::models::leaderboard::get_or_create_entry(pool, ladder, id)
+                    .await?
+                    .unwrap()
+                    .leaderboard_entry_id,
+            );
+        }
+        let mut state = crate::state::AppState::test_from_pool(pool.clone());
+        state.scoring = std::sync::Arc::new(crate::scoring::default_registry());
+        for places in [[1, 2, 3], [1, 1, 3], [2, 1, 3], [3, 1, 1]] {
+            let seats: Vec<_> = ids.iter().copied().zip(places).collect();
+            let game = finished_game(pool, ladder, &seats).await?;
+            update_ratings(&state, game).await?;
+        }
+        // Give the rival distinct counts without changing the snake's four games.
+        for _ in 0..2 {
+            let game = finished_game(pool, ladder, &[(ids[1], 1), (ids[2], 2)]).await?;
+            update_ratings(&state, game).await?;
+        }
+        Ok((ids[0], ids[1]))
+    }
 
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn get_entry_score_derives_draws_and_get_scores_stays_stored(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        use crate::leaderboard_ratings::tests::{create_snake, create_user};
+        let owner = create_user(&pool, 3398).await?;
+        let snake = create_snake(&pool, owner, "Snake").await?;
+        let ladder = sqlx::query_scalar(
+            "SELECT leaderboard_id FROM leaderboards WHERE name='Standard 11x11'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let (entry, rival) = seed_record(&pool, ladder, snake, owner).await?;
+        let score = WinRateScoring.get_entry_score(&pool, entry).await?.unwrap();
+        assert!((score.score - 25.0).abs() < f64::EPSILON);
+        let detail = |key: &str, value: &str| (key.to_owned(), value.to_owned());
         assert_eq!(
-            score.details.len(),
-            3,
-            "WinRate should provide wins, losses, games_played"
+            score.details,
+            vec![
+                detail("wins", "1"),
+                detail("draws", "1"),
+                detail("losses", "2"),
+                detail("games_played", "4")
+            ]
         );
-        assert_eq!(score.details[0].0, "wins");
-        assert_eq!(score.details[1].0, "losses");
-        assert_eq!(score.details[2].0, "games_played");
+        let rival_score = WinRateScoring.get_entry_score(&pool, rival).await?.unwrap();
+        assert!((rival_score.score - 50.0).abs() < f64::EPSILON);
+        assert_eq!(
+            rival_score.details,
+            vec![
+                detail("wins", "3"),
+                detail("draws", "2"),
+                detail("losses", "1"),
+                detail("games_played", "6")
+            ]
+        );
+        let batch = WinRateScoring.get_scores(&pool, &[entry]).await?;
+        assert_eq!(
+            batch[0].details,
+            vec![
+                detail("wins", "1"),
+                detail("losses", "3"),
+                detail("games_played", "4")
+            ]
+        );
+        Ok(())
     }
 }

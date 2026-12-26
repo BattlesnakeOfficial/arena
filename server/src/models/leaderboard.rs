@@ -1711,6 +1711,72 @@ pub async fn get_entries_for_battlesnake(
     Ok(entries)
 }
 
+/// Season-specific finishes read together so wins, draws and losses sum to games.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryRecord {
+    pub games: i32,
+    pub firsts: i32,
+    /// First places shared with another entry.
+    pub draws: i32,
+}
+
+impl EntryRecord {
+    pub fn wins(&self) -> i32 {
+        self.firsts - self.draws
+    }
+
+    pub fn losses(&self) -> i32 {
+        self.games - self.firsts
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct EntryRecordRow {
+    leaderboard_entry_id: Uuid,
+    games: i32,
+    firsts: i32,
+    shared_firsts: i32,
+}
+
+/// Entries without results are absent. Callers can render the default record.
+pub async fn get_entry_records(
+    pool: &PgPool,
+    entry_ids: &[Uuid],
+) -> cja::Result<std::collections::HashMap<Uuid, EntryRecord>> {
+    let rows = sqlx::query_as!(
+        EntryRecordRow,
+        r#"SELECT lgr.leaderboard_entry_id,
+               COUNT(*)::int AS "games!",
+               COUNT(*) FILTER (WHERE lgr.placement = 1)::int AS "firsts!",
+               COUNT(*) FILTER (WHERE lgr.placement = 1 AND EXISTS (
+                   SELECT 1 FROM leaderboard_game_results tied
+                   WHERE tied.leaderboard_game_id = lgr.leaderboard_game_id
+                     AND tied.placement = 1
+                     AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id
+               ))::int AS "shared_firsts!"
+        FROM leaderboard_game_results lgr
+        WHERE lgr.leaderboard_entry_id = ANY($1)
+        GROUP BY lgr.leaderboard_entry_id"#,
+        entry_ids,
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch entry records")?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            (
+                r.leaderboard_entry_id,
+                EntryRecord {
+                    games: r.games,
+                    firsts: r.firsts,
+                    draws: r.shared_firsts,
+                },
+            )
+        })
+        .collect())
+}
+
 /// The public-ladder ordinal of one entry: `None` unless the entry itself is
 /// in its season's eligible population (registration live, or the season
 /// ended, and at least `MIN_GAMES_FOR_RANKING` games). Otherwise one plus the
@@ -1874,6 +1940,62 @@ pub async fn load_home_feed(pool: &sqlx::PgPool) -> cja::Result<HomeFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn get_entry_records_counts_outright_wins_draws_and_losses(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        use crate::leaderboard_ratings::tests::{create_snake, create_user, finished_game};
+        let owner = create_user(&pool, 3398).await?;
+        let ladder: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('Records') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let mut ids = Vec::new();
+        for name in ["Snake", "Rival", "Third", "Empty"] {
+            let snake = create_snake(&pool, owner, name).await?;
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+                SELECT leaderboard_id, season_id, $2 FROM leaderboard_seasons WHERE leaderboard_id = $1
+                RETURNING leaderboard_entry_id",
+            ).bind(ladder).bind(snake).fetch_one(&pool).await?;
+            ids.push(id);
+        }
+        for places in [[1, 2, 3], [1, 1, 3], [3, 1, 1], [2, 1, 3]] {
+            let seats: Vec<_> = ids.iter().copied().zip(places).collect();
+            let game = finished_game(&pool, ladder, &seats).await?;
+            for (entry, place) in seats {
+                sqlx::query(
+                    "INSERT INTO leaderboard_game_results
+                    (leaderboard_game_id, leaderboard_entry_id, placement, mu_before, mu_after,
+                     sigma_before, sigma_after, display_score_change)
+                    VALUES ($1,$2,$3,25,25,8,8,0)",
+                )
+                .bind(game)
+                .bind(entry)
+                .bind(place)
+                .execute(&pool)
+                .await?;
+            }
+        }
+        let records = get_entry_records(&pool, &ids).await?;
+        assert_eq!(records.len(), 3);
+        assert!(!records.contains_key(&ids[3]));
+        for (id, (firsts, draws)) in ids.iter().zip([(2, 1), (3, 2), (1, 1)]) {
+            assert_eq!(
+                records[id],
+                EntryRecord {
+                    games: 4,
+                    firsts,
+                    draws
+                }
+            );
+        }
+        assert_eq!(records[&ids[0]].wins(), 1);
+        assert_eq!(records[&ids[0]].losses(), 2);
+        Ok(())
+    }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn active_season_initializes_all_scores_once(pool: PgPool) -> cja::Result<()> {
