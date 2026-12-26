@@ -2,6 +2,13 @@ import { test, expect, createMockUser } from '../fixtures/test';
 import { query, registerFixtureEntries } from '../fixtures/db';
 
 test.describe('Leaderboard Pages', () => {
+  test('one score determines rank and matchmaking', async ({ page }) => {
+    await page.goto('/leaderboards/scoring');
+    const boosts = page.locator('#rating-boosts');
+    await expect(boosts).toContainText('One score determines both rank and matchmaking');
+    await expect(boosts).toContainText('0.03 for the next 25 rated games');
+    await expect(page.locator('#live-and-public')).toHaveCount(0);
+  });
   test('live standings refresh when an in-progress game finishes', async ({ authenticatedPage }, testInfo) => {
     testInfo.setTimeout(50_000);
     const name = `Live Refresh LB ${testInfo.workerIndex} ${Date.now()}`;
@@ -681,7 +688,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
   // snake (visibility defaults to 'public' and a public seed snake
   // strict-mode-breaks other specs' locators), raw entry,
   // registerFixtureEntries(), then 3 games mirroring the server test —
-  // Store public snapshots in application order alongside the live scores.
+  // Store public snapshots in application order with stale legacy scores.
   async function seedTrajectoryEntry(extra: [string, number][] = []) {
     const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const [board] = await query<{ leaderboard_id: string }>(

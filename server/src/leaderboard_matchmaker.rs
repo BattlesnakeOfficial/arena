@@ -539,7 +539,13 @@ where
     let board_size = GameBoardSize::from_str(&lb.board_size)
         .wrap_err_with(|| format!("Invalid board size for leaderboard {}", lb.name))?;
 
-    let selection = select_round(&mut rand::thread_rng(), &entries, lb.match_size as usize);
+    let selection = {
+        #[cfg(not(test))]
+        let mut rng = rand::thread_rng();
+        #[cfg(test)]
+        let mut rng = tests::round_rng();
+        select_round(&mut rng, &entries, lb.match_size as usize)
+    };
     let deferred_snakes = selection.deferred.len();
     let distinct_owners = entries
         .iter()
@@ -956,8 +962,8 @@ fn select_round(
     let mut sorted: Vec<MatchmakingEntry> = pool.to_vec();
     sorted.sort_by(|a, b| {
         b.entry
-            .display_score
-            .total_cmp(&a.entry.display_score)
+            .public_score
+            .total_cmp(&a.entry.public_score)
             .then_with(|| {
                 a.entry
                     .leaderboard_entry_id
@@ -1189,9 +1195,11 @@ mod tests {
         let update = async {
             barrier.reached.notified().await;
             tokio::join!(
-                sqlx::query("UPDATE leaderboard_entries SET mu=mu WHERE leaderboard_id=$1")
-                    .bind(id)
-                    .execute(&pool),
+                sqlx::query(
+                    "UPDATE leaderboard_entries SET public_mu=public_mu WHERE leaderboard_id=$1"
+                )
+                .bind(id)
+                .execute(&pool),
                 barrier.observe(
                     &mut observer,
                     "%UPDATE leaderboard_entries%",
@@ -2283,21 +2291,16 @@ mod tests {
         assert_eq!(game_sizes(&pool, id).await?, [3]);
         Ok(())
     }
-    fn make_owned_entry(display_score: f64, owner_id: Uuid) -> MatchmakingEntry {
+    fn make_owned_entry(public_score: f64, owner_id: Uuid) -> MatchmakingEntry {
         MatchmakingEntry {
             entry: LeaderboardEntry {
-                public_mu: 25.,
+                public_mu: public_score + 3. * 8.333,
                 public_sigma: 8.333,
                 leaderboard_entry_id: Uuid::new_v4(),
                 leaderboard_id: Uuid::new_v4(),
                 season_id: Uuid::new_v4(),
                 battlesnake_id: Uuid::new_v4(),
-                mu: 25.0,
-                sigma: 8.333,
-                display_score,
-                // Not read by select_round (matchmaking sorts raw); keeps
-                // the struct literal compiling.
-                public_score: 25.0 - 3.0 * 8.333,
+                public_score,
                 games_played: 0,
                 first_place_finishes: 0,
                 non_first_finishes: 0,
@@ -2310,8 +2313,8 @@ mod tests {
         }
     }
 
-    fn make_entry(display_score: f64) -> MatchmakingEntry {
-        make_owned_entry(display_score, Uuid::new_v4())
+    fn make_entry(public_score: f64) -> MatchmakingEntry {
+        make_owned_entry(public_score, Uuid::new_v4())
     }
 
     /// Build a pool whose entry i has score 100 − 0.5·i (so index = rank)
@@ -2531,14 +2534,14 @@ mod tests {
         assert_eq!(selection.games.len(), 1);
         let game = &selection.games[0];
         assert_eq!(game.len(), 2);
-        let scores: Vec<f64> = game.iter().map(|p| p.entry.display_score).collect();
+        let scores: Vec<f64> = game.iter().map(|p| p.entry.public_score).collect();
         assert_eq!(
             scores,
             vec![30.0, 20.0],
             "strongest snake per owner, sorted"
         );
         assert_eq!(selection.deferred.len(), 1);
-        assert_eq!(selection.deferred[0].entry.display_score, 10.0);
+        assert_eq!(selection.deferred[0].entry.public_score, 10.0);
     }
 
     /// Two same-owner snakes on a match-size-2 league defer — the ladder
@@ -2747,6 +2750,173 @@ mod tests {
         Ok(leaderboard_id)
     }
 
+    // Scope the seed to one scheduled call, including across transaction awaits.
+    tokio::task_local! {
+        static ROUND_SEED: u64;
+    }
+
+    pub(super) fn round_rng() -> rand::rngs::StdRng {
+        ROUND_SEED
+            .try_with(|&seed| rand::rngs::StdRng::seed_from_u64(seed))
+            .unwrap_or_else(|_| rand::rngs::StdRng::from_entropy())
+    }
+
+    fn roster_ids(selection: &RoundSelection, map_id: impl Fn(Uuid) -> Uuid) -> Vec<Vec<Uuid>> {
+        selection
+            .games
+            .iter()
+            .map(|game| {
+                game.iter()
+                    .map(|p| map_id(p.entry.leaderboard_entry_id))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn scheduled_public_order_preserves_bottom_cluster(
+        pool: sqlx::PgPool,
+    ) -> cja::Result<()> {
+        use rand::rngs::StdRng;
+        use std::collections::HashMap;
+
+        let (app, id) = setup(&pool, 19).await?;
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT leaderboard_entry_id FROM leaderboard_entries
+             WHERE leaderboard_id = $1 ORDER BY leaderboard_entry_id",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(ids.len(), 19);
+        // A permutation of UUID order. As n increases, both μ and the retired
+        // score increase, but μ − 3σ = 22 − n/2 decreases.
+        let by_rank: Vec<_> = (0..ids.len())
+            .map(|i| ids[(7 * i + 5) % ids.len()])
+            .collect();
+        sqlx::query(
+            "UPDATE leaderboard_entries e
+             SET public_mu = 25 + n * 0.25, public_sigma = 1 + n * 0.25, display_score = n
+             FROM unnest($1::uuid[]) WITH ORDINALITY AS ranks(entry_id, n)
+             WHERE e.leaderboard_entry_id = ranks.entry_id",
+        )
+        .bind(&by_rank)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE battlesnakes SET user_id = (
+                 SELECT b.user_id FROM leaderboard_entries e JOIN battlesnakes b USING (battlesnake_id)
+                 WHERE e.leaderboard_entry_id = $1
+             ) WHERE battlesnake_id IN (
+                 SELECT battlesnake_id FROM leaderboard_entries WHERE leaderboard_entry_id = ANY($2)
+             )",
+        )
+        .bind(by_rank[15])
+        .bind(&by_rank[15..])
+        .execute(&pool)
+        .await?;
+        let mut entries = leaderboard::get_active_entries_with_owners(&pool, id).await?;
+        assert_eq!(
+            entries
+                .iter()
+                .map(|p| p.entry.leaderboard_entry_id)
+                .collect::<Vec<_>>(),
+            by_rank
+        );
+        // The scheduled query supplies sorted input. Also exercise the selector
+        // directly with a different order so it must perform its own sort.
+        entries.sort_by_key(|p| p.entry.leaderboard_entry_id);
+
+        // In the reference pool, score, μ and ascending UUID all agree on rank.
+        // Translate to fixture IDs only after selecting the expected games.
+        let owners: Vec<_> = (0..19).map(|i| i.min(15)).collect();
+        let mut reference = ranked_pool(&owners);
+        for (p, &entry_id) in reference.iter_mut().zip(&ids) {
+            p.entry.leaderboard_entry_id = entry_id;
+        }
+        let fixture_ids: HashMap<_, _> = ids.into_iter().zip(by_rank.iter().copied()).collect();
+        let mut previous_games = Vec::new();
+        let mut misses = [0; 19];
+        for generation in 0..32 {
+            let seed = generation as u64;
+            let expected = select_round(&mut StdRng::seed_from_u64(seed), &reference, 4);
+            assert!(expected.deferred.is_empty());
+            let mut groups = roster_ids(&expected, |id| fixture_ids[&id]);
+            let selected = select_round(&mut StdRng::seed_from_u64(seed), &entries, 4);
+            assert_owner_exclusion_invariants(&selected, 4);
+            assert!(selected.deferred.is_empty());
+            assert_eq!(
+                roster_ids(&selected, |id| id),
+                groups,
+                "permuted input, seed {seed}"
+            );
+
+            // The remainder game starts with three reserved seats, then one filler.
+            // Save those roles before normalizing unordered database rosters.
+            let remainder = groups.last().unwrap().clone();
+            for group in &mut groups {
+                group.sort_unstable();
+            }
+            groups.sort_unstable();
+
+            age(&pool).await?;
+            sqlx::query(
+                "UPDATE leaderboards SET matchmaker_last_round_at = now() - interval '1 hour'
+                 WHERE leaderboard_id = $1",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await?;
+            ROUND_SEED
+                .scope(seed, run_scheduled_round(&app, generation))
+                .await?;
+            let games = sqlx::query_as::<_, (Uuid, Vec<Uuid>, i64)>(
+                "SELECT lg.game_id, array_agg(gb.leaderboard_entry_id ORDER BY gb.leaderboard_entry_id),
+                        count(DISTINCT b.user_id)
+                 FROM leaderboard_games lg
+                 LEFT JOIN game_battlesnakes gb ON gb.game_id = lg.game_id
+                 LEFT JOIN leaderboard_entries e ON e.leaderboard_entry_id = gb.leaderboard_entry_id
+                 LEFT JOIN battlesnakes b ON b.battlesnake_id = e.battlesnake_id
+                 WHERE lg.leaderboard_id = $1 AND NOT (lg.game_id = ANY($2))
+                 GROUP BY lg.game_id",
+            )
+            .bind(id)
+            .bind(&previous_games)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(games.len(), 5, "generation {generation}");
+            let mut persisted = Vec::new();
+            let mut appearances = HashMap::new();
+            for (game, roster, owner_count) in games {
+                previous_games.push(game);
+                assert_eq!(roster.len(), 4);
+                assert_eq!(owner_count, 4, "duplicate owner in {game}");
+                for &entry in &roster {
+                    *appearances.entry(entry).or_insert(0) += 1;
+                }
+                persisted.push(roster);
+            }
+            persisted.sort_unstable();
+            assert_eq!(persisted, groups, "scheduled generation {generation}");
+            assert_eq!(appearances.len(), 19);
+            for reserved in &remainder[..3] {
+                assert_eq!(appearances[reserved], 1);
+            }
+            assert_eq!(appearances[&remainder[3]], 2, "expected repeated filler");
+            for (rank, entry) in by_rank.iter().enumerate() {
+                if !appearances.contains_key(entry) {
+                    misses[rank] += 1;
+                }
+            }
+        }
+        assert_eq!(
+            misses.iter().max(),
+            Some(&0),
+            "missed rounds by rank: {misses:?}"
+        );
+        Ok(())
+    }
+
     async fn game_sizes(pool: &sqlx::PgPool, leaderboard_id: Uuid) -> cja::Result<Vec<i64>> {
         // Matchmaker rows carry leaderboard_entry_id only (battlesnake_id
         // stays NULL and is resolved via JOIN), so count rows, not that column.
@@ -2831,12 +3001,10 @@ mod tests {
                 let entry = leaderboard::get_or_create_entry(pool, leaderboard_id, battlesnake_id)
                     .await?
                     .expect("live snake joins");
-                sqlx::query!(
-                    "UPDATE leaderboard_entries SET display_score = $2
+                sqlx::query(
+                    "UPDATE leaderboard_entries SET public_mu = $2::float8 + 3 * public_sigma, display_score = -$2
                      WHERE leaderboard_entry_id = $1",
-                    entry.leaderboard_entry_id,
-                    100.0 - (o * per_owner + i) as f64,
-                )
+                ).bind(entry.leaderboard_entry_id).bind(100.0 - (o * per_owner + i) as f64)
                 .execute(pool)
                 .await?;
                 ids.insert(entry.leaderboard_entry_id);
@@ -3898,7 +4066,7 @@ mod tests {
 
     async fn season_entries(pool: &sqlx::PgPool, season_id: Uuid) -> cja::Result<Vec<EntryValues>> {
         Ok(sqlx::query_as(
-            "SELECT battlesnake_id, mu, sigma, display_score, games_played
+            "SELECT battlesnake_id, public_mu, public_sigma, public_score, games_played
              FROM leaderboard_entries WHERE season_id = $1 ORDER BY battlesnake_id",
         )
         .bind(season_id)
@@ -3944,7 +4112,7 @@ mod tests {
         for (i, id) in preseason_ids.iter().enumerate() {
             sqlx::query(
                 "UPDATE leaderboard_entries
-                 SET mu = 30.5 + $2, sigma = 5.25, display_score = 14.5 + $2, games_played = 6 + $3
+                 SET public_mu = 30.5 + $2::float8, public_sigma = 5.25, games_played = 6 + $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(id)
@@ -3964,10 +4132,10 @@ mod tests {
         assert_eq!(fresh.len(), 4, "one Season 1 entry per registered snake");
         let snakes: Vec<Uuid> = preseason_before.iter().map(|e| e.0).collect();
         assert_eq!(fresh.iter().map(|e| e.0).collect::<Vec<_>>(), snakes);
-        for (_, mu, sigma, display_score, games_played) in &fresh {
+        for (_, mu, sigma, public_score, games_played) in &fresh {
             assert_eq!(*mu, 25.0);
             assert!((sigma - 8.333).abs() < 1e-9, "{sigma}");
-            assert_eq!(*display_score, 0.0);
+            assert!((*public_score - 0.001).abs() < 1e-9);
             assert_eq!(*games_played, 0);
         }
         for table in ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"] {
@@ -3979,7 +4147,11 @@ mod tests {
             .bind(season_one)
             .fetch_one(&pool)
             .await?;
-            assert_eq!(rows, 4, "{table} row per Season 1 entry");
+            assert_eq!(
+                rows,
+                if table == "weng_lin_ratings" { 0 } else { 4 },
+                "{table}"
+            );
         }
         assert_eq!(
             season_entries(&pool, preseason).await?,

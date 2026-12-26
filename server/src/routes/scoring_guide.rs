@@ -1,14 +1,11 @@
 //! `GET /leaderboards/scoring`: the player-facing explanation of arena
-//! scoring — the Weng-Lin rating model, the live score μ - 3σ, the public
+//! scoring — the Weng-Lin rating model, the conservative μ - 3σ
 //! score every leaderboard ranks by, how τ keeps ratings moving, how the
 //! matchmaker pairs snakes, and how seasons and the global player rankings
 //! work. Every number is interpolated from the code constant it describes,
 //! and the season schedule is read from `leaderboard_seasons` at request
 //! time (DEV-3051, rendered by the `seasons` module), so the copy cannot
 //! drift from the implementation (DEV-3021).
-//! Describes the two-track split (DEV-3111): public ranking (leaderboards,
-//! /rankings grades, the Rating Trajectory chart) follows the public
-//! τ=0.01 score; the matchmaker follows the live τ=0.05 score.
 
 use arena::rating_math::{PEAK_TAU, WINDOW_GAMES};
 use axum::response::IntoResponse;
@@ -19,7 +16,7 @@ use crate::components::page_factory::PageFactory;
 use crate::cron::{GAMES_PER_SNAKE_PER_DAY, MATCHMAKER_INTERVAL_SECS};
 use crate::leaderboard_matchmaker::{DUEL_RANK_JITTER, RANK_JITTER};
 use crate::models::leaderboard::MIN_GAMES_FOR_RANKING;
-use crate::scoring::weng_lin::{DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR};
+use crate::scoring::weng_lin::PUBLIC_DYNAMICS_FACTOR;
 
 /// This page. A static segment, so matchit resolves it before
 /// `/leaderboards/{id}` (same as `/games/new` vs `/games/{id}`).
@@ -55,7 +52,6 @@ pub async fn scoring_guide_page(
 }
 
 fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
-    let tau = format!("{DYNAMICS_FACTOR:.2}");
     let initial = WengLinRating::default();
     let initial_mu = format!("{:.0}", initial.rating);
     let initial_sigma = format!("{:.2}", initial.uncertainty);
@@ -83,7 +79,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 ul {
                     li { a href="#rating-model" { "The rating model" } }
                     li { a href="#ratings-move" { "Why ratings keep moving" } }
-                    li { a href="#live-and-public" { "Live score and public score" } }
+                    li { a href="#rating-boosts" { "Rating boosts" } }
                     li { a href="#leaderboard-pages" { "Leaderboard pages" } }
                     li { a href="#snake-page" { "A snake's ladder page" } }
                     li { a href="#matchmaking" { "Matchmaking" } }
@@ -97,7 +93,7 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 p {
                     "Battlesnake uses Weng-Lin, a Bayesian rating model related to "
                     "TrueSkill. Each ladder (leaderboard) rates its snakes separately, so a "
-                    "snake has a live and a public rating on each ladder."
+                    "snake has one rating on each ladder."
                 }
                 p {
                     "Each rating tracks μ (mu), the snake’s "
@@ -109,15 +105,15 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 }
                 p {
                     "A new snake on a ladder starts at μ = " (initial_mu) " and σ = "
-                    (initial_sigma) ". Each track calculates its "
+                    (initial_sigma) ". We calculate its "
                     "score using the formula μ - 3σ. For a new snake, that works out to "
                     "about 0 (" (initial_mu) " - 3 × " (initial_sigma) "). The starting "
                     "score is low because σ is high when there is little data, not because "
                     "the system judges the snake to be weak. Subtracting 3σ produces a "
                     "conservative estimate that counts only the skill the system is "
                     "confident of. Once a snake has played many games, its σ is small and "
-                    "its live score sits close to its μ. A new snake that keeps winning sees "
-                    "its live score rise fast, because μ goes up while σ drops at the same "
+                    "its score sits close to its μ. A new snake that keeps winning sees "
+                    "its score rise fast, because μ goes up while σ drops at the same "
                     "time."
                 }
             }
@@ -125,47 +121,28 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
             section #ratings-move class="guide-section" aria-labelledby="guide-ratings-move" {
                 h2 #guide-ratings-move { "Why ratings keep moving" }
                 p {
-                    "Before each game, σ becomes √(σ² + τ²). We use τ = " (public_tau) " for public ranking and τ = " (tau) " for live matchmaking. Without τ, after thousands of games σ would approach 0 "
+                    "Before each game, σ becomes √(σ² + τ²). We use τ = " (public_tau) " for ranking and matchmaking. Without τ, after thousands of games σ would approach 0 "
                     "and the rating would almost stop changing, even if the snake's code got "
                     "much better or much worse."
                 }
                 p {
                     "With τ in place, an active snake's σ levels off at a steady value "
-                    "instead of shrinking toward 0. As a result, a snake's live score keeps "
-                    "moving a little even when its code does not change, and a snake whose "
-                    "code genuinely got better or broke moves to its new level within a "
-                    "handful of games."
+                    "instead of shrinking toward 0. As a result, a snake's score keeps "
+                    "moving a little even when its code does not change. When a snake's "
+                    "code genuinely gets better or breaks, its score moves to the new level "
+                    "over hundreds of games. At about " (games_per_day) " games per day, "
+                    "a big change can take about a week to show in full."
                 }
             }
 
-            section #live-and-public class="guide-section" aria-labelledby="guide-live-and-public" {
-                h2 #guide-live-and-public { "Live score and public score" }
+            section #rating-boosts class="guide-section" aria-labelledby="guide-rating-boosts" {
+                h2 #guide-rating-boosts { "Rating boosts" }
                 p {
-                    "Each game updates two estimates of skill. Both use μ - 3σ. The smaller public τ allows less movement per game, while the live rating responds faster to changes in play."
+                    "One score determines both rank and matchmaking on each ladder. A boost helps the rating adapt when your snake changes. It raises τ to " (peak_tau)
+                    " for the next " (boost_games) " rated games on each active ladder. Then τ returns to " (public_tau) ". Higher uncertainty can briefly lower your score even if your code improved."
                 }
                 p {
-                    "The site splits the two scores so that standings change gradually while "
-                    "games are matched on current strength:"
-                }
-                ul {
-                    li {
-                        "The public score is used for leaderboard rank order, the Rating "
-                        "column on a leaderboard, the big rating number on a snake's page, "
-                        "the snake's rating chart, and the grades on the "
-                        a href="/rankings" { "global player rankings" }
-                        "."
-                    }
-                    li {
-                        "The live score is used for matchmaking. It is not shown on the site."
-                    }
-                }
-                p {
-                    "When a snake's version changes, its public τ rises to " (peak_tau)
-                    " for its next " (boost_games) " games so the public score can catch "
-                    "up with the new code, then returns to " (public_tau) ". For now the "
-                    "matchmaker still pairs on the live score, so a boosted public score "
-                    "can sit away from the snakes it is matched against until pairing "
-                    "switches to the public score too."
+                    "A version change starts a boost automatically unless you turn that off. You can also start one manually. Each snake can start one boost every 24 hours. A new boost restarts the window."
                 }
             }
 
@@ -209,8 +186,8 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 h2 #guide-matchmaking { "Matchmaking" }
                 p {
                     "The matchmaker runs about every " (matchmaker_minutes) " minutes for "
-                    "each ladder and uses the live score rather than the public score. On "
-                    "each run, it sorts the ladder's snakes by live score, moves each "
+                    "each ladder. On "
+                    "each run, it sorts the ladder's snakes by score, moves each "
                     "snake's position by a random amount of up to ±" (rank_band) " places "
                     "(±" (duel_rank_band) " on Duels), and splits the shuffled list into "
                     "games of the ladder's size (2 to 4 snakes, depending on the ladder). "
@@ -243,10 +220,9 @@ fn scoring_guide_content(charts: Markup, schedule: Markup) -> Markup {
                 ul {
                     li {
                         "Each snake gets a new entry at μ = " (initial_mu) ", σ = "
-                        (initial_sigma) ", so its live score starts at about 0."
+                        (initial_sigma) ", so its score starts at about 0."
                     }
                     li { "Games played, wins, Win %, and food eaten count from zero." }
-                    li { "Both ratings reset at the start of each season." }
                     li {
                         "Every snake is \"In Placement\" until it plays " (min_games) " "
                         "games in the new season."
@@ -301,7 +277,6 @@ mod tests {
         // Same bindings the content function interpolates from, so a number
         // hardcoded in the copy drifts off the page the moment its constant
         // changes, and a dropped interpolation fails here.
-        let tau = format!("{DYNAMICS_FACTOR:.2}");
         let initial = WengLinRating::default();
         let initial_mu = format!("{:.0}", initial.rating);
         let initial_sigma = format!("{:.2}", initial.uncertainty);
@@ -322,12 +297,12 @@ mod tests {
         // they are server-rendered by the `seasons` module (DEV-3051).
         for needle in [
             format!("μ = {initial_mu} and σ = {initial_sigma}"),
-            format!("τ = {tau} for live matchmaking"),
-            format!("τ = {PUBLIC_DYNAMICS_FACTOR:.2} for public ranking"),
+            format!("τ = {PUBLIC_DYNAMICS_FACTOR:.2} for ranking and matchmaking"),
             format!("every {matchmaker_minutes} minutes"),
             format!("up to ±{rank_band} places"),
             format!("(±{duel_rank_band} on Duels)"),
-            format!("about {games_per_day} games per day"),
+            format!("At about {games_per_day} games per day, a big change"),
+            format!("in rotation plays about {games_per_day} games per day"),
             format!("fewer than {min_games} games"),
         ] {
             assert!(html.contains(needle.as_str()), "missing {needle:?}");
@@ -340,7 +315,8 @@ mod tests {
             "μ - 3σ",
             "The rating model",
             "Why ratings keep moving",
-            "Live score and public score",
+            "over hundreds of games",
+            "Rating boosts",
             "Leaderboard pages",
             "A snake's ladder page",
             "Matchmaking",
@@ -355,13 +331,14 @@ mod tests {
             "covers the current season only",
             "Rating Trajectory",
             "returns automatically once it passes health checks again",
-            "The live score is used for matchmaking",
+            "One score determines both rank and matchmaking",
             "Public rating after each game (ranks by this)",
             "√(σ² + τ²)",
             "plots one line",
         ] {
             assert!(html.contains(needle), "missing {needle:?}");
         }
+        assert!(!html.contains("handful of games"));
         // Red-first (DEV-3051): the Seasons section must render dates from
         // `leaderboard_seasons` at request time, so no literal Season 1
         // dates or names may survive in the served copy.
@@ -403,7 +380,7 @@ mod tests {
         for id in [
             "rating-model",
             "ratings-move",
-            "live-and-public",
+            "rating-boosts",
             "leaderboard-pages",
             "snake-page",
             "matchmaking",

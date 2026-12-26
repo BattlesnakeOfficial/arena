@@ -29,11 +29,6 @@ pub struct GameResultEntry {
     pub leaderboard_entry_id: Uuid,
     pub battlesnake_id: Uuid,
     pub placement: i32,
-    /// Current mu from the locked leaderboard_entries row.
-    /// Algorithms can use this as a fallback instead of re-querying.
-    pub mu: f64,
-    /// Current sigma from the locked leaderboard_entries row.
-    pub sigma: f64,
     /// The game_battlesnake_id for this entry's participation in the game.
     /// Matches the "ID" field in frame data (as a UUID string).
     pub game_battlesnake_id: Uuid,
@@ -296,8 +291,6 @@ mod tests {
                     leaderboard_entry_id: Uuid::new_v4(),
                     battlesnake_id: Uuid::new_v4(),
                     placement: 1,
-                    mu: 25.0,
-                    sigma: 8.333,
                     game_battlesnake_id: Uuid::new_v4(),
                 },
                 GameResultEntry {
@@ -307,8 +300,6 @@ mod tests {
                     leaderboard_entry_id: Uuid::new_v4(),
                     battlesnake_id: Uuid::new_v4(),
                     placement: 2,
-                    mu: 25.0,
-                    sigma: 8.333,
                     game_battlesnake_id: Uuid::new_v4(),
                 },
             ],
@@ -348,7 +339,7 @@ pub(crate) mod batch_tests {
     use super::*;
 
     // Only these literal identifiers are interpolated into the fixture SQL.
-    const TABLES: [&str; 3] = ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"];
+    const TABLES: [&str; 2] = ["win_rate_stats", "food_eaten_stats"];
 
     pub(crate) async fn fixture(pool: &PgPool) -> cja::Result<(Uuid, Vec<Uuid>)> {
         let lb: Uuid =
@@ -376,6 +367,7 @@ pub(crate) mod batch_tests {
             ids.push(entry.leaderboard_entry_id);
         }
         ids.sort_unstable();
+        assert_scores(pool, &ids).await?;
         // Joining initializes scores. Start both tests with the rows missing.
         for table in TABLES {
             let deleted = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -390,6 +382,15 @@ pub(crate) mod batch_tests {
     }
 
     pub(crate) async fn assert_scores(pool: &PgPool, ids: &[Uuid]) -> cja::Result<()> {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM weng_lin_ratings WHERE leaderboard_entry_id=ANY($1)"
+            )
+            .bind(ids)
+            .fetch_one(pool)
+            .await?,
+            0
+        );
         for table in TABLES {
             let actual: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT leaderboard_entry_id FROM {table} ORDER BY leaderboard_entry_id"

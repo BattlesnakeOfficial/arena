@@ -1,6 +1,6 @@
 # Public rating cutover
 
-Byte owns rollout outside the hourly :20–:45 game window. Keep smoothing active through expansion and verification. The single-track cutover requires a real-history backtest and Corey’s approval.
+Byte owns rollout outside the hourly :20–:45 game window. The single-track cutover requires a real-history backtest and Corey’s approval.
 
 ## Inventory and rehearsal
 
@@ -39,10 +39,10 @@ If rehearsal approaches nine minutes, profile the replay page query first. Run `
 
 ## Expansion and replay
 
-Before Corey decides on DEV-3135, review the DEV-3163 split simulation and rerun
+For historical reproduction, use the Dec 22 report’s original binary revision. Review the DEV-3163 split simulation and rerun
 `backtest-ratings` on a read-only snapshot. Compare improvers and regressors
 separately on μ and raw μ−3σ. Increased uncertainty can lower the conservative
-score even when μ improves. Distinguish this from seven-day smoothed ranks.
+score even when μ improves.
 Check for ten distinct snakes and ten versions at 50 games and again among
 improvers completing 200 with held-out pairs. Below either threshold, flag thin
 evidence and treat the enabled choice as provisional. Review disabled alongside
@@ -50,12 +50,11 @@ eligible enabled policies and record both snapshot exposure counts.
 
 Keep every stored `public_tau` and absolute `boost_until_sequence` through replay.
 The new peak applies to future games including unexpired boosts. Only subsequent
-activations use the new duration. Until Corey approves cutover, matchmaking,
-smoothing and displayed scores stay on τ=0.05.
+activations use the new duration. Pairing and rankings now use the public pair.
 
 The arena-public-rank-track coordinator merges under its merge grant. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with `DATABASE_URL` injected at runtime from `byte/arena/neon-readonly/url` with its `-pooler` host swapped for the direct host (the `byte_readonly` role has write grants; there is no separate writer secret). Never route the replay through the pooler. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
 
-On failure keep PR 1 and smoothing active. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.
+On failure hold the next release. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.
 
 Drain old rating writers outside the hourly game window before enabling the new writer. New games take public_apply_order after acquiring sorted entry locks, so overlapping games replay in application order. Sequence gaps are harmless. Each result stores public_tau (0.01 for legacy rows). Replay uses that input independently of current boost windows, toggles and version history. Fix forward after activation because rollback drops these inputs. History and terminals are rebuilt together.
 
@@ -77,7 +76,7 @@ public_mu_after − 3·public_sigma_after`, an entry's first row starts at
 and the highest-sequence row's after pair equals the entry's
 `public_mu`/`public_sigma`. Since DEV-3111 the entry game history, the
 activity feed and the highlights digest read these columns and fail rather than
-fall back when a value is missing; matchmaking stays on τ=0.05 until DEV-3135.
+fall back when a value is missing.
 
 Deploy order:
 
@@ -175,3 +174,16 @@ WHERE NOT coalesce(abs(public_mu_before)    < 'Infinity'::float8, false)
    OR (n = total AND (abs(entry_mu - public_mu_after) > 1e-9 OR abs(entry_sigma - public_sigma_after) > 1e-9));
 COMMIT;
 ```
+
+## Public-only writer boundary
+
+Migration 20261222000102 permits null legacy audit fields. A running 70b8460
+writer can still supply them during revision overlap. Verify migration records,
+startup, traffic and job ownership. A cold start with an older migration set
+can fail with VersionMissing. Keep all applied migrations in recovery builds.
+
+From the first public-only write, recover forward with public readers and
+writers. Legacy entry ratings freeze, so 70b8460 would pair on stale scores.
+Never restore smoothing or run the down migration in production. Reserve it
+for unused disposable schemas. Retain all columns, tables and indexes until
+DEV-3112 confirms that old revisions, workers and rollback targets have retired.
