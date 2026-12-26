@@ -1,3 +1,4 @@
+mod analysis;
 mod metrics;
 mod report;
 mod sweep;
@@ -85,6 +86,20 @@ pub(crate) async fn run(pool: &PgPool) -> cja::Result<String> {
     tx.rollback().await?;
     report.render()
 }
+/// Read-only per-ordinal boost analysis (DEV-3208): the same snapshot and
+/// replay as `run`, observed by the analysis and rendered from this branch
+/// for the DEV-3135 go/no-go. Explicit rollback precedes rendering.
+pub(crate) async fn analyze(pool: &PgPool) -> cja::Result<String> {
+    let mut tx = begin_snapshot(pool).await?;
+    let mut report = simulate_with(&mut tx, 2000, Some(analysis::Analysis::new()?)).await?;
+    tx.rollback().await?;
+    let observer = report
+        .dispatch
+        .analysis
+        .take()
+        .ok_or_else(|| eyre!("missing rating analysis observer"))?;
+    observer.render(&report)
+}
 struct EntryState {
     sweep: sweep::State,
     snake: Uuid,
@@ -148,6 +163,7 @@ struct Dispatch {
     missing: u64,
     linked: u64,
     fallback: u64,
+    analysis: Option<analysis::Analysis>,
 }
 struct Report {
     sweep: sweep::Totals,
@@ -301,13 +317,11 @@ impl Dispatch {
             e.until = activation_end(played, last, at)
                 .ok_or_else(|| eyre!("inconsistent activation {id}"))?;
         }
-        e.sweep.change(
-            id,
-            e.snake,
-            e.ordinal,
-            e.ratings,
-            eligible && matches!(c.decision, Decision::Accepted(_)),
-        );
+        let accepted = eligible && matches!(c.decision, Decision::Accepted(_));
+        if let Some(a) = self.analysis.as_mut() {
+            a.change(id, entry, season.board, e, accepted)?;
+        }
+        e.sweep.change(id, e.snake, e.ordinal, e.ratings, accepted);
         // Every change follows the first observation, so both cuts start a window.
         let scores = e.scores();
         for windows in &mut e.windows {
@@ -328,6 +342,9 @@ impl Report {
         if let Some(prev) = s.clock {
             let mut day = prev.date_naive();
             while day < now.date_naive() {
+                if let Some(a) = self.dispatch.analysis.as_mut() {
+                    a.daily_close(day, &s.entries, s.board, first.season_id, false)?;
+                }
                 s.daily.close(
                     day,
                     &s.entries,
@@ -390,6 +407,11 @@ impl Report {
                 input.push((mu, sigma, r.placement, t));
             }
         }
+        if rows.len() > 1
+            && let Some(a) = self.dispatch.analysis.as_mut()
+        {
+            a.pre_game(s, rows, &inputs[1])?;
+        }
         for stats in [&mut s.stats, &mut self.overall] {
             for cut in &mut stats.cuts[..cuts] {
                 if rows.len() == 1 {
@@ -401,6 +423,9 @@ impl Report {
             }
         }
         if rows.len() == 1 {
+            if let Some(a) = self.dispatch.analysis.as_mut() {
+                a.singleton(s, &rows[0])?;
+            }
             return Ok(());
         }
         self.sweep.game(s, rows, &inputs[0], &inputs[1])?;
@@ -443,6 +468,9 @@ impl Report {
                 );
             }
         }
+        if let Some(a) = self.dispatch.analysis.as_mut() {
+            a.post_game(s, rows)?;
+        }
         Ok(())
     }
     fn finish(&mut self, id: Uuid, mut s: Season) -> cja::Result<()> {
@@ -452,6 +480,9 @@ impl Report {
             self.dispatch.apply(ev, &mut s)?
         }
         if let Some(clock) = s.clock {
+            if let Some(a) = self.dispatch.analysis.as_mut() {
+                a.daily_close(clock.date_naive(), &s.entries, s.board, id, true)?;
+            }
             s.daily.close(
                 clock.date_naive(),
                 &s.entries,
@@ -459,6 +490,9 @@ impl Report {
                 &mut s.stats,
                 &mut self.overall,
             )
+        }
+        if let Some(a) = self.dispatch.analysis.as_mut() {
+            a.finish(id, s.board);
         }
         for e in s.entries.values_mut() {
             self.sweep.finish(&mut e.sweep);
@@ -478,6 +512,13 @@ impl Report {
     }
 }
 async fn simulate(conn: &mut PgConnection, page_size: i64) -> cja::Result<Report> {
+    simulate_with(conn, page_size, None).await
+}
+async fn simulate_with(
+    conn: &mut PgConnection,
+    page_size: i64,
+    analysis: Option<analysis::Analysis>,
+) -> cja::Result<Report> {
     replay::validate_participants(conn).await?;
     let stored =
         sqlx::query_scalar("SELECT count(*) FROM leaderboard_game_results WHERE public_tau > 0.01")
@@ -497,7 +538,10 @@ async fn simulate(conn: &mut PgConnection, page_size: i64) -> cja::Result<Report
             .await?,
         range: None,
         regressions: 0,
-        dispatch: Default::default(),
+        dispatch: Dispatch {
+            analysis,
+            ..Dispatch::default()
+        },
         overall: Default::default(),
         boards: BTreeMap::new(),
         follow: Default::default(),

@@ -126,7 +126,11 @@ fn main() -> color_eyre::Result<()> {
         std::process::exit(arena::studio_worker::worker_main(args));
     }
 
-    if std::env::args().nth(1).as_deref() == Some("backtest-ratings") {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("backtest-ratings") | Some("analyze-rating-boost")
+    ) {
+        let analyze = std::env::args().nth(1).as_deref() == Some("analyze-rating-boost");
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -134,7 +138,12 @@ fn main() -> color_eyre::Result<()> {
                 let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?)
                     .await
                     .map_err(|_| color_eyre::eyre::eyre!("backtest database connection failed"))?;
-                print!("{}", rating_backtest::run(&pool).await?);
+                let report = if analyze {
+                    rating_backtest::analyze(&pool).await?
+                } else {
+                    rating_backtest::run(&pool).await?
+                };
+                print!("{report}");
                 Ok(())
             });
     }
