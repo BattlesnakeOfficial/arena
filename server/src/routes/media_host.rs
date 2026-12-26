@@ -60,13 +60,16 @@ pub(super) fn build_media_router(config: &AppConfig, slots: Arc<Semaphore>) -> c
         .connect_timeout(Duration::from_secs(3))
         .read_timeout(Duration::from_secs(30))
         .build()?;
-    Ok(Router::new().fallback(dispatch).with_state(MediaState {
-        origin,
-        client,
-        slots,
-        send_idle: Duration::from_secs(config.media_send_idle_secs),
-        modified: SystemTime::now(),
-    }))
+    Ok(Router::new()
+        .fallback(dispatch)
+        .with_state(MediaState {
+            origin,
+            client,
+            slots,
+            send_idle: Duration::from_secs(config.media_send_idle_secs),
+            modified: SystemTime::now(),
+        })
+        .layer(axum::middleware::from_fn(super::legacy_usage::media)))
 }
 
 async fn dispatch(State(state): State<MediaState>, request: Request) -> Response {

@@ -1,4 +1,4 @@
-use super::game::{Failure, Job, Output};
+use super::game::{Failure, Job};
 use crate::object_store::ObjectStore;
 use axum::body::Bytes;
 use chrono::Utc;
@@ -71,7 +71,35 @@ pub(super) async fn cached(store: &dyn ObjectStore, key: &str, finished: bool) -
     read(store, key).await
 }
 
-type Flights = HashMap<(String, bool), watch::Sender<Option<Output>>>;
+/// Where a flight's bytes came from.
+#[derive(Clone, Copy)]
+enum Source {
+    Saved,
+    Fresh,
+}
+type FlightOutput = Result<(Bytes, Source), Failure>;
+
+/// How one caller got its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    /// The saved copy, whether this caller read it or joined the read.
+    Cached,
+    /// A new render this caller started.
+    Rendered,
+    /// A new render another caller had already started.
+    Shared,
+}
+impl Delivery {
+    fn new(source: Source, joined: bool) -> Self {
+        match (source, joined) {
+            (Source::Saved, _) => Self::Cached,
+            (Source::Fresh, false) => Self::Rendered,
+            (Source::Fresh, true) => Self::Shared,
+        }
+    }
+}
+
+type Flights = HashMap<(String, bool), watch::Sender<Option<FlightOutput>>>;
 pub(crate) struct ExportPool {
     admission: Arc<Semaphore>,
     active: Arc<Semaphore>,
@@ -120,12 +148,12 @@ impl ExportPool {
         job: Job,
         finished: bool,
         gif: bool,
-    ) -> Output {
-        let mut rx = {
+    ) -> Result<(Bytes, Delivery), Failure> {
+        let (mut rx, joined) = {
             let mut map = self.flights.lock().unwrap();
             let identity = (key, finished);
             if let Some(tx) = map.get(&identity) {
-                tx.subscribe()
+                (tx.subscribe(), true)
             } else {
                 let (tx, rx) = watch::channel(None);
                 map.insert(identity.clone(), tx.clone());
@@ -138,18 +166,22 @@ impl ExportPool {
                     drop(leader);
                     tx.send_replace(Some(result));
                 });
-                rx
+                (rx, false)
             }
         };
         rx.changed().await.map_err(|_| Failure::Unavailable)?;
-        rx.borrow_and_update().clone().ok_or(Failure::Unavailable)?
+        let (bytes, source) = rx
+            .borrow_and_update()
+            .clone()
+            .ok_or(Failure::Unavailable)??;
+        Ok((bytes, Delivery::new(source, joined)))
     }
-    async fn produce(&self, key: &str, job: Job, finished: bool, gif: bool) -> Output {
+    async fn produce(&self, key: &str, job: Job, finished: bool, gif: bool) -> FlightOutput {
         let store = job.state.object_store.clone();
         let persist = finished && store.is_configured();
         let ttl = job.state.config.exporter_cache_ttl_secs;
         if persist && let Some(bytes) = read(store.as_ref(), key).await {
-            return Ok(bytes);
+            return Ok((bytes, Source::Saved));
         }
         let permits = if gif {
             let admitted = self
@@ -203,7 +235,18 @@ impl ExportPool {
                 Ok(Err(e)) => tracing::warn!("export cache write failed for {key}: {e:#}"),
             }
         }
-        Ok(bytes)
+        Ok((bytes, Source::Fresh))
+    }
+}
+#[test]
+fn delivery_depends_on_source_then_membership() {
+    for (source, joined, expected) in [
+        (Source::Saved, false, Delivery::Cached),
+        (Source::Saved, true, Delivery::Cached),
+        (Source::Fresh, false, Delivery::Rendered),
+        (Source::Fresh, true, Delivery::Shared),
+    ] {
+        assert_eq!(Delivery::new(source, joined), expected);
     }
 }
 #[test]
