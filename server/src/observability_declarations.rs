@@ -11,9 +11,19 @@ pub const FOUR_WEEKS: u64 = 2_419_200;
 pub const NINETY_DAYS: u64 = 7_776_000;
 pub const THREE_HUNDRED_SIXTY_FOUR_DAYS: u64 = 31_449_600;
 
+/// Exact `message` of the event the legacy hosts emit once per response.
+pub const LEGACY_RESPONSE: &str = "legacy host response";
+/// Exact `message` of the event for each exporter GIF that reaches the pool.
+pub const LEGACY_GIF_RESULT: &str = "legacy GIF pool result";
+/// `legacy_host` values.
+pub const LEGACY_MEDIA: &str = "media";
+pub const LEGACY_EXPORTER: &str = "exporter";
+/// The `legacy_kind` of a game GIF.
+pub const LEGACY_GIF: &str = "gif";
+
 pub fn declarations() -> Result<Declarations, String> {
     let mut declarations = Declarations::new();
-    for metric in metrics()? {
+    for metric in metrics()?.into_iter().chain(legacy_host_metrics()?) {
         declarations = declarations.metric(metric);
     }
     for (id, metric, description, warning, critical) in [
@@ -48,7 +58,8 @@ pub fn declarations() -> Result<Declarations, String> {
     declarations = declarations
         .dashboard(dashboard()?)
         .dashboard(product_dashboard()?)
-        .dashboard(product_history_dashboard()?);
+        .dashboard(product_history_dashboard()?)
+        .dashboard(media_dashboard()?);
     declarations.validate()?;
     Ok(declarations)
 }
@@ -597,6 +608,76 @@ fn metrics() -> Result<Vec<NamedMetric>, String> {
     ])
 }
 
+/// Requests to one legacy host, counted once per response.
+fn legacy_requests(id: &str, title: &str, host: &str) -> Result<Metric, String> {
+    Ok(count(id, title, "message", LEGACY_RESPONSE)?
+        .filter_eq("fields.legacy_host", host)?
+        .unit("requests"))
+}
+
+/// Exporter GIF events with the given message.
+fn legacy_gifs(id: &str, title: &str, message: &str) -> Result<Metric, String> {
+    Ok(count(id, title, "message", message)?
+        .filter_eq("fields.legacy_host", LEGACY_EXPORTER)?
+        .filter_eq("fields.legacy_kind", LEGACY_GIF)?
+        .unit("requests"))
+}
+
+fn legacy_host_metrics() -> Result<Vec<NamedMetric>, String> {
+    Ok(vec![
+        legacy_requests("legacy.media.series", "Media host requests", LEGACY_MEDIA)?
+            .time_bucket(300)
+            .build()?,
+        legacy_requests(
+            "legacy.exporter.series",
+            "Exporter host requests",
+            LEGACY_EXPORTER,
+        )?
+        .time_bucket(300)
+        .build()?,
+        legacy_requests("legacy.media.kinds", "Media requests by kind", LEGACY_MEDIA)?
+            .group_by("fields.legacy_kind")?
+            .build()?,
+        legacy_requests(
+            "legacy.exporter.kinds",
+            "Exporter requests by kind",
+            LEGACY_EXPORTER,
+        )?
+        .group_by("fields.legacy_kind")?
+        .build()?,
+        legacy_gifs(
+            "legacy.gif.status",
+            "GIF requests by status",
+            LEGACY_RESPONSE,
+        )?
+        .group_by("fields.legacy_status")?
+        .build()?,
+        legacy_gifs(
+            "legacy.gif.crawlers",
+            "GIF requests by crawler",
+            LEGACY_RESPONSE,
+        )?
+        .group_by("fields.legacy_crawler")?
+        .build()?,
+        Metric::new(
+            "legacy.gif.latency",
+            Agg::P95,
+            Some("fields.legacy_elapsed_ms"),
+        )?
+        .filter_eq("message", LEGACY_RESPONSE)?
+        .filter_eq("fields.legacy_host", LEGACY_EXPORTER)?
+        .filter_eq("fields.legacy_kind", LEGACY_GIF)?
+        .filter_numeric("fields.legacy_elapsed_ms")?
+        .display_name("GIF response time · p95")
+        .unit("ms")
+        .time_bucket(300)
+        .build()?,
+        legacy_gifs("legacy.gif.results", "GIF results", LEGACY_GIF_RESULT)?
+            .group_by("fields.legacy_result")?
+            .build()?,
+    ])
+}
+
 fn dashboard() -> Result<NamedDashboard, String> {
     Ok(NamedDashboard::new("arena-operations", "Arena operations")?
         .description("Requests, games, workers, and the database work between turns.")
@@ -826,5 +907,32 @@ fn product_history_dashboard() -> Result<NamedDashboard, String> {
                     Item::time_series("product.new_snakes.weekly")
                         .window_seconds(THREE_HUNDRED_SIXTY_FOUR_DAYS),
                 ),
+        ))
+}
+
+/// The two legacy hosts Arena serves for outside embeds (DEV-3490).
+fn media_dashboard() -> Result<NamedDashboard, String> {
+    Ok(NamedDashboard::new("arena-media-exporter", "Arena media and exporter")?
+        .description("Requests to the media and exporter hosts that reached Arena, and how GIF requests were served.")
+        .default_range_seconds(DAY)
+        .section(
+            Section::new()
+                .title("Requests by host")
+                .item(Item::time_series("legacy.media.series"))
+                .item(Item::time_series("legacy.exporter.series")),
+        )
+        .section(
+            Section::new()
+                .title("Requests by kind")
+                .item(Item::table("legacy.media.kinds"))
+                .item(Item::table("legacy.exporter.kinds")),
+        )
+        .section(
+            Section::new()
+                .title("GIFs")
+                .item(Item::table("legacy.gif.status"))
+                .item(Item::time_series("legacy.gif.latency"))
+                .item(Item::table("legacy.gif.results"))
+                .item(Item::table("legacy.gif.crawlers")),
         ))
 }

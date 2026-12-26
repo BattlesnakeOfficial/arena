@@ -52,6 +52,8 @@ pub(super) fn exporter_router(state: AppState) -> Router {
             super::inject_trace_context,
         ))
         .with_state(state)
+        // Outermost, so it also counts limiter rejections and fallbacks.
+        .layer(middleware::from_fn(super::legacy_usage::exporter))
 }
 
 async fn strip_credentials(mut req: Request, next: Next) -> Response {

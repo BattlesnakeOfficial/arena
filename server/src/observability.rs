@@ -228,7 +228,12 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec!["arena-operations", "arena-product", "arena-product-history"]
+            vec![
+                "arena-operations",
+                "arena-product",
+                "arena-product-history",
+                "arena-media-exporter",
+            ]
         );
         for dashboard in manifest.dashboards.as_ref().unwrap() {
             for section in &dashboard.sections {
@@ -261,6 +266,158 @@ mod tests {
                 manifest.jobs.contains(name),
                 "{name} must be a registered job"
             );
+        }
+    }
+
+    #[test]
+    fn legacy_host_metrics_declare_filters_groups_and_window() {
+        let manifest = manifest(
+            &crate::cron::cron_registry(&AppConfig::test_default()),
+            ProcessIdentity::new(ROLE),
+            FeatureFlags {
+                server: true,
+                jobs: true,
+                cron: true,
+            },
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&manifest).unwrap();
+        let path = |root: &str, key: Option<&str>| {
+            let segments: Vec<_> = key
+                .iter()
+                .map(|key| serde_json::json!({"type": "key", "value": key}))
+                .collect();
+            serde_json::json!({"type": "path", "path": {"root": root, "segments": segments}})
+        };
+        let equals = |left: serde_json::Value, value: &str| {
+            serde_json::json!({"stage": "where", "predicate": {
+                "type": "binary",
+                "op": "eq",
+                "left": left,
+                "right": {"type": "literal", "value": {"type": "string", "value": value}},
+            }})
+        };
+        // Written out rather than taken from the shared constants: these are
+        // the strings PostHog and Eyes match.
+        let response = "legacy host response";
+        let result = "legacy GIF pool result";
+        // (id, message, host, kind filter, grouping field; None is a 5-minute series)
+        let expected = [
+            ("legacy.media.series", response, "media", None, None),
+            ("legacy.exporter.series", response, "exporter", None, None),
+            (
+                "legacy.media.kinds",
+                response,
+                "media",
+                None,
+                Some("legacy_kind"),
+            ),
+            (
+                "legacy.exporter.kinds",
+                response,
+                "exporter",
+                None,
+                Some("legacy_kind"),
+            ),
+            (
+                "legacy.gif.status",
+                response,
+                "exporter",
+                Some("gif"),
+                Some("legacy_status"),
+            ),
+            (
+                "legacy.gif.crawlers",
+                response,
+                "exporter",
+                Some("gif"),
+                Some("legacy_crawler"),
+            ),
+            (
+                "legacy.gif.latency",
+                response,
+                "exporter",
+                Some("gif"),
+                None,
+            ),
+            (
+                "legacy.gif.results",
+                result,
+                "exporter",
+                Some("gif"),
+                Some("legacy_result"),
+            ),
+        ];
+        let legacy: Vec<_> = wire["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|metric| metric["id"].as_str().unwrap().starts_with("legacy."))
+            .collect();
+        assert_eq!(legacy.len(), expected.len());
+        for (metric, (id, message, host, kind, group)) in legacy.into_iter().zip(expected) {
+            assert_eq!(metric["id"], id);
+            let latency = id == "legacy.gif.latency";
+            let stages = metric["query"]["query"]["stages"].as_array().unwrap();
+            let (aggregate, filters) = stages.split_last().unwrap();
+            let mut wanted = vec![
+                equals(path("message", None), message),
+                equals(path("fields", Some("legacy_host")), host),
+            ];
+            if let Some(kind) = kind {
+                wanted.push(equals(path("fields", Some("legacy_kind")), kind));
+            }
+            let elapsed = path("fields", Some("legacy_elapsed_ms"));
+            if latency {
+                let (numeric, equalities) = filters.split_last().unwrap();
+                assert_eq!(numeric["predicate"]["op"], "gte", "{id}");
+                assert_eq!(numeric["predicate"]["left"], elapsed, "{id}");
+                assert_eq!(equalities, wanted, "{id}");
+            } else {
+                assert_eq!(filters, wanted, "{id}");
+            }
+            let argument = if latency {
+                elapsed
+            } else {
+                serde_json::Value::Null
+            };
+            assert_eq!(
+                aggregate["aggregates"],
+                serde_json::json!([{
+                    "alias": "value",
+                    "function": if latency { "p95" } else { "count" },
+                    "argument": argument,
+                }]),
+                "{id}"
+            );
+            let groups = aggregate["groups"].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{id}");
+            if let Some(field) = group {
+                assert_eq!(groups[0]["expr"], path("fields", Some(field)), "{id}");
+                assert!(metric["preferred_bucket_seconds"].is_null(), "{id}");
+            } else {
+                assert_eq!(groups[0]["alias"], "bucket", "{id}");
+                assert_eq!(metric["preferred_bucket_seconds"], 300, "{id}");
+            }
+            assert_eq!(
+                metric["unit"],
+                if latency { "ms" } else { "requests" },
+                "{id}"
+            );
+        }
+
+        let dashboard = wire["dashboards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dashboard| dashboard["id"] == "arena-media-exporter")
+            .unwrap();
+        assert_eq!(dashboard["title"], "Arena media and exporter");
+        assert_eq!(dashboard["default_range_seconds"], DAY);
+        for section in dashboard["sections"].as_array().unwrap() {
+            for item in section["items"].as_array().unwrap() {
+                assert!(item["window_seconds"].is_null(), "{item}");
+            }
         }
     }
 
