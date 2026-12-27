@@ -912,8 +912,18 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 /* snakes list table (/battlesnakes) */
 .head-actions { margin-left: auto; padding-bottom: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
 .url-cell { font-family: var(--mono); font-size: 13px; color: var(--muted); max-width: 340px; }
-.url-cell a { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.url-cell a { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; color: inherit; }
 .url-cell a:hover { color: var(--pink); }
+
+/* Owner-only snake URLs are masked by default so screenshots and screen
+   shares don't leak self-hosted IPs. Clicking the mask swaps it for the URL. */
+.secret-url { display: inline; }
+.secret-url-mask { appearance: none; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.secret-url-mask:hover { color: var(--pink); }
+.secret-url [hidden] { display: none; }
+@media (max-width: 640px) {
+  .secret-url-mask { min-width: 44px; min-height: 44px; }
+}
 .row-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 .row-actions form { display: inline; margin: 0; }
 /* The URL rides under the name and never sets the column's width, so the

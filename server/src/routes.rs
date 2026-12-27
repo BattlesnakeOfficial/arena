@@ -17,6 +17,7 @@ use crate::{
     components::{
         avatar::user_avatar,
         page_factory::PageFactory,
+        secret_url::secret_url_inline,
         snake_board::{Direction, snake_geometry},
     },
     errors::ServerResult,
@@ -1198,7 +1199,7 @@ async fn root_page(
                                         @if snake.retired_at.is_some() {
                                             span class="badge retired" { "Retired" }
                                         }
-                                        span class="surl hide-sm" { (snake.url) }
+                                        span class="surl hide-sm" { (secret_url_inline(&snake.url)) }
                                         @if snake.visibility == battlesnake_model::Visibility::Public {
                                             span class="badge ok" { "Public" }
                                         } @else {

@@ -21,10 +21,55 @@ test.describe('Battlesnake List', () => {
     // Should be on the list page
     await expect(authenticatedPage).toHaveURL('/battlesnakes');
 
-    // Battlesnake should appear in the table
+    // Battlesnake should appear in the table with its URL masked until revealed
     await expect(authenticatedPage.getByText(uniqueName)).toBeVisible();
-    await expect(authenticatedPage.getByText('https://example.com/snake')).toBeVisible();
+    const row = authenticatedPage.locator('tr', { hasText: uniqueName });
+    await expect(row.getByText('https://example.com/snake')).toBeHidden();
+    await row.getByRole('button', { name: 'Show server URL' }).click();
+    await expect(row.getByRole('link', { name: 'https://example.com/snake' })).toBeVisible();
     await expect(authenticatedPage.getByText('Public')).toBeVisible();
+  });
+
+  test('reveals URLs in place and preserves original link/plain-text behavior', async ({ authenticatedPage }) => {
+    const uniqueName = `Reveal Test Snake ${Date.now()}`;
+    const snakeUrl = 'https://example.com/reveal-test';
+
+    await authenticatedPage.goto('/battlesnakes/new');
+    await authenticatedPage.getByLabel('Name').fill(uniqueName);
+    await authenticatedPage.getByLabel('URL').fill(snakeUrl);
+    await authenticatedPage.getByLabel('Visibility').selectOption('private');
+    await authenticatedPage.getByRole('button', { name: 'Create Battlesnake' }).click();
+    await expect(authenticatedPage).toHaveURL('/battlesnakes');
+
+    // /battlesnakes: main rendered an external link; reveal restores that.
+    const row = authenticatedPage.locator('tr', { hasText: uniqueName });
+    await expect(row.getByText(snakeUrl)).toBeHidden();
+    await row.getByRole('button', { name: 'Show server URL' }).click();
+    const link = row.getByRole('link', { name: snakeUrl });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', snakeUrl);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener');
+
+    // Game builder: main rendered plain text; reveal must not create a link.
+    await authenticatedPage.goto('/games/new');
+    const builderRow = authenticatedPage.locator('.gc-row', { hasText: uniqueName });
+    await builderRow.getByRole('button', { name: 'Show server URL' }).click();
+    const builderValue = builderRow.locator('.gc-url .secret-url-value');
+    await expect(builderValue).toHaveText(snakeUrl);
+    await expect(builderValue).toHaveJSProperty('tagName', 'SPAN');
+    await expect(builderRow.getByRole('link', { name: snakeUrl })).toHaveCount(0);
+
+    // Home: URL was plain text inside the row link to the snake profile.
+    await authenticatedPage.goto('/');
+    const homeRow = authenticatedPage.locator('a.srow', { hasText: uniqueName });
+    await homeRow.getByRole('button', { name: 'Show server URL' }).click();
+    await expect(authenticatedPage).toHaveURL('/');
+    const homeValue = homeRow.locator('.secret-url-value');
+    await expect(homeValue).toHaveText(snakeUrl);
+    await expect(homeValue).toHaveJSProperty('tagName', 'SPAN');
+    await homeValue.click();
+    await expect(authenticatedPage).toHaveURL(/\/battlesnakes\/[^/]+\/profile$/);
   });
 
   test('shows correct visibility badges', async ({ authenticatedPage }) => {

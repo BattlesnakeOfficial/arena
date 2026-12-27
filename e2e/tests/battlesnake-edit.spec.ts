@@ -98,9 +98,11 @@ test.describe('Battlesnake Edit', () => {
     await authenticatedPage.getByLabel('URL').fill(updatedUrl);
     await authenticatedPage.getByRole('button', { name: 'Update Battlesnake' }).click();
 
-    // Should redirect to list with updated URL
+    // Should redirect to list with updated URL masked until revealed
     await expect(authenticatedPage).toHaveURL('/battlesnakes');
-    await expect(authenticatedPage.getByText(updatedUrl)).toBeVisible();
+    const updatedRow = authenticatedPage.locator('tr', { hasText: uniqueName });
+    await updatedRow.getByRole('button', { name: 'Show server URL' }).click();
+    await expect(updatedRow.getByRole('link', { name: updatedUrl })).toBeVisible();
   });
 
   test('can change visibility from public to private', async ({ authenticatedPage }) => {

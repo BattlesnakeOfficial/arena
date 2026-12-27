@@ -111,6 +111,7 @@ mod components {
     pub mod local_time;
     pub mod page;
     pub mod page_factory;
+    pub mod secret_url;
     pub mod share;
     pub mod snake_avatar;
     pub mod snake_board;
