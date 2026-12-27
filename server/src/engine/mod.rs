@@ -1230,6 +1230,7 @@ mod tests {
                 color: String::new(),
                 owner_login: "test-owner".to_string(),
                 owner_name: "test-owner".to_string(),
+                engine_proxy_backend: None,
                 head: String::new(),
                 tail: String::new(),
             },
@@ -1248,6 +1249,7 @@ mod tests {
                 color: String::new(),
                 owner_login: "test-owner".to_string(),
                 owner_name: "test-owner".to_string(),
+                engine_proxy_backend: None,
                 head: String::new(),
                 tail: String::new(),
             },
@@ -1304,6 +1306,7 @@ mod tests {
                 tail: String::new(),
                 owner_login: String::new(),
                 owner_name: String::new(),
+                engine_proxy_backend: None,
             })
             .collect()
     }
