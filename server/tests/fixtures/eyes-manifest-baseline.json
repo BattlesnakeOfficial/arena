@@ -631,6 +631,91 @@
         }
       ],
       "title": "Arena product history"
+    },
+    {
+      "default_range_seconds": 86400,
+      "description": "Requests to the media and exporter hosts that reached Arena, and how GIF requests were served.",
+      "id": "arena-media-exporter",
+      "sections": [
+        {
+          "description": null,
+          "items": [
+            {
+              "kind": "time_series",
+              "label": null,
+              "preferred_bucket_seconds": null,
+              "query_id": "legacy.media.series",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "time_series",
+              "label": null,
+              "preferred_bucket_seconds": null,
+              "query_id": "legacy.exporter.series",
+              "unit": null,
+              "window_seconds": null
+            }
+          ],
+          "title": "Requests by host"
+        },
+        {
+          "description": null,
+          "items": [
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "legacy.media.kinds",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "legacy.exporter.kinds",
+              "unit": null,
+              "window_seconds": null
+            }
+          ],
+          "title": "Requests by kind"
+        },
+        {
+          "description": null,
+          "items": [
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "legacy.gif.status",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "time_series",
+              "label": null,
+              "preferred_bucket_seconds": null,
+              "query_id": "legacy.gif.latency",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "legacy.gif.results",
+              "unit": null,
+              "window_seconds": null
+            },
+            {
+              "kind": "table",
+              "label": null,
+              "query_id": "legacy.gif.crawlers",
+              "unit": null,
+              "window_seconds": null
+            }
+          ],
+          "title": "GIFs"
+        }
+      ],
+      "title": "Arena media and exporter"
     }
   ],
   "metrics": [
@@ -904,6 +989,38 @@
     },
     {
       "id": "product.shares.cta_clicks.by_source",
+      "result_shape": "table"
+    },
+    {
+      "id": "legacy.media.series",
+      "result_shape": "time_series"
+    },
+    {
+      "id": "legacy.exporter.series",
+      "result_shape": "time_series"
+    },
+    {
+      "id": "legacy.media.kinds",
+      "result_shape": "table"
+    },
+    {
+      "id": "legacy.exporter.kinds",
+      "result_shape": "table"
+    },
+    {
+      "id": "legacy.gif.status",
+      "result_shape": "table"
+    },
+    {
+      "id": "legacy.gif.crawlers",
+      "result_shape": "table"
+    },
+    {
+      "id": "legacy.gif.latency",
+      "result_shape": "time_series"
+    },
+    {
+      "id": "legacy.gif.results",
       "result_shape": "table"
     }
   ],

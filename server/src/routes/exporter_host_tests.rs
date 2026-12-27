@@ -1378,3 +1378,221 @@ async fn cold_play_reads_archive_once(pool: PgPool) {
     assert_eq!(metadata(&bytes)["frames"], 78);
     assert_eq!(archive.get_count(), 1);
 }
+
+use super::legacy_usage::capture::UsageCapture;
+
+/// The response event an exporter GIF request without a User-Agent records.
+fn gif_response(status: &str) -> (String, String, String, Option<String>) {
+    (
+        "exporter".into(),
+        "gif".into(),
+        status.into(),
+        Some("yes".into()),
+    )
+}
+/// Send one request with its own capture. The router is owned so the future
+/// can also be spawned.
+async fn observe(router: Router, req: Request<Body>) -> (Reply, UsageCapture) {
+    let usage = UsageCapture::default();
+    let reply = usage.attach(send(&router, req)).await;
+    (reply, usage)
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn usage_records_all_five_gif_results(pool: PgPool) {
+    let _ = crate::test_capture::Capture::shared();
+    let mut state = seed(&pool).await;
+    state.exports = Arc::new(super::ExportPool::new(1, 0));
+    let router = app(state.clone());
+    let gif = |turn: i32| {
+        let path = format!("/games/{NATIVE}/frames/{turn}/gif");
+        observe(router.clone(), request(HOST, &path, "GET"))
+    };
+    let (release, barrier) = std::sync::mpsc::channel();
+    *state.exports.probe.barrier.lock().unwrap() = Some(barrier);
+
+    let leader = tokio::spawn(gif(1));
+    wait_for(|| state.exports.probe.barrier.try_lock().is_err()).await;
+    let follower = tokio::spawn(gif(1));
+    wait_for(|| state.exports.occupancy().2 == 2).await;
+
+    let (reply, usage) = gif(2).await;
+    assert_eq!(reply.0, 429);
+    assert_eq!(usage.response(), gif_response("429"));
+    assert_eq!(usage.results(), ["busy"]);
+
+    release.send(()).unwrap();
+    let (rendered, usage) = leader.await.unwrap();
+    assert_eq!(rendered.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["rendered"]);
+    let (shared, usage) = follower.await.unwrap();
+    assert_eq!(shared.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["shared"]);
+    assert_eq!(shared.2, rendered.2);
+    assert_eq!(count(&state), 1);
+
+    let (cached, usage) = gif(1).await;
+    assert_eq!(cached.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["cached"]);
+    assert_eq!(cached.2, rendered.2);
+    assert_eq!(count(&state), 1);
+
+    let path = format!("/games/{NATIVE}/frames/1/gif");
+    let (head, usage) = observe(router.clone(), request(HOST, &path, "HEAD")).await;
+    assert_eq!(head.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["cached"]);
+
+    wait_for(|| state.exports.occupancy() == (1, 0, 0)).await;
+    let (missing, usage) = gif(i32::MAX).await;
+    assert_eq!(missing.0, 404);
+    assert_eq!(usage.response(), gif_response("404"));
+    assert_eq!(usage.results(), ["failed"]);
+    assert_eq!(count(&state), 1);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn usage_counts_a_dropped_waiter_once(pool: PgPool) {
+    let _ = crate::test_capture::Capture::shared();
+    let mut state = seed(&pool).await;
+    state.exports = Arc::new(super::ExportPool::new(1, 0));
+    let router = app(state.clone());
+    let path = format!("/games/{NATIVE}/frames/1/gif");
+    let (release, barrier) = std::sync::mpsc::channel();
+    *state.exports.probe.barrier.lock().unwrap() = Some(barrier);
+
+    // Cancel inside the scope. Aborting the task would drop the request while
+    // the scoped subscriber is not current.
+    let usage = UsageCapture::default();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let waiting = {
+        let router = router.clone();
+        let req = request(HOST, &path, "GET");
+        async move {
+            tokio::select! {
+                _ = send(&router, req) => panic!("the render is still held"),
+                result = cancelled => result.unwrap(),
+            }
+        }
+    };
+    let waiter = tokio::spawn(usage.attach(waiting));
+    wait_for(|| state.exports.probe.barrier.try_lock().is_err()).await;
+    assert!(usage.results().is_empty());
+    cancel.send(()).unwrap();
+    waiter.await.unwrap();
+    assert_eq!(usage.results(), ["failed"]);
+
+    // The detached render still finishes and saves, without a second result.
+    release.send(()).unwrap();
+    wait_for(|| state.exports.occupancy() == (1, 0, 0)).await;
+    assert_eq!(count(&state), 1);
+    assert_eq!(usage.results(), ["failed"]);
+    assert_eq!(usage.response_count(), 0);
+    let (_, usage) = observe(router, request(HOST, &path, "GET")).await;
+    assert_eq!(usage.results(), ["cached"]);
+
+    // The producer runs outside any scoped capture, so check the source too.
+    let message = arena::observability_declarations::LEGACY_GIF_RESULT;
+    assert!(!include_str!("exporter_host/pool.rs").contains(message));
+    let handler = include_str!("exporter_host/game.rs");
+    assert_eq!(handler.matches(message).count(), 1);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn usage_ignores_the_site_even_on_a_shared_render(pool: PgPool) {
+    let _ = crate::test_capture::Capture::shared();
+    let mut state = seed(&pool).await;
+    state.exports = Arc::new(super::ExportPool::new(1, 0));
+    let router = app(state.clone());
+    let path = format!("/games/{NATIVE}/gif?frames=0-1");
+    let (release, barrier) = std::sync::mpsc::channel();
+    *state.exports.probe.barrier.lock().unwrap() = Some(barrier);
+
+    let site = tokio::spawn(observe(router.clone(), request(SITE, &path, "POST")));
+    wait_for(|| state.exports.probe.barrier.try_lock().is_err()).await;
+    let legacy = tokio::spawn(observe(router.clone(), request(HOST, &path, "GET")));
+    wait_for(|| state.exports.occupancy().2 == 2).await;
+    release.send(()).unwrap();
+
+    let (reply, usage) = site.await.unwrap();
+    assert_eq!(reply.0, 200);
+    assert_eq!((usage.response_count(), usage.results().len()), (0, 0));
+    let (reply, usage) = legacy.await.unwrap();
+    assert_eq!(reply.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["shared"]);
+    assert_eq!(count(&state), 1);
+
+    let (reply, usage) = observe(router, request(SITE, &path, "GET")).await;
+    assert_eq!(reply.0, 200);
+    assert_eq!((usage.response_count(), usage.results().len()), (0, 0));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn usage_has_no_result_before_the_pool_or_for_other_kinds(pool: PgPool) {
+    let _ = crate::test_capture::Capture::shared();
+    let state = seed(&pool).await;
+    let router = app(state.clone());
+    for (path, status) in [
+        (format!("/games/{NATIVE}/1005x1005.gif"), "400"),
+        (format!("/games/{NATIVE}/gif?frames=2-1"), "400"),
+        (format!("/games/{}/gif", uuid::Uuid::nil()), "404"),
+    ] {
+        let (reply, usage) = observe(router.clone(), request(HOST, &path, "GET")).await;
+        assert_eq!(reply.0.as_str(), status, "{path}");
+        assert_eq!(usage.response(), gif_response(status), "{path}");
+        assert!(usage.results().is_empty(), "{path}");
+    }
+    for (path, kind) in [
+        (format!("/games/{NATIVE}/frames/1/ascii"), "ascii"),
+        ("/avatars/384x128.png".to_owned(), "avatar"),
+        (
+            "/customizations/tail/default.svg".to_owned(),
+            "customization",
+        ),
+    ] {
+        let (reply, usage) = observe(router.clone(), request(HOST, &path, "GET")).await;
+        assert_eq!(reply.0, 200, "{path}");
+        assert_eq!(
+            usage.response(),
+            ("exporter".into(), kind.into(), "200".into(), None),
+            "{path}"
+        );
+        assert!(usage.results().is_empty(), "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn usage_counts_limiter_rejections_without_a_result(pool: PgPool) {
+    let _ = crate::test_capture::Capture::shared();
+    let mut state = seed(&pool).await;
+    Arc::make_mut(&mut state.config).rate_limits_enabled = true;
+    let router = app(state.clone());
+    let from = |ip: &str, path: &str| {
+        let mut req = request(HOST, path, "GET");
+        req.headers_mut()
+            .insert("x-forwarded-for", ip.parse().unwrap());
+        req
+    };
+    let (limited, fresh) = ("192.0.2.10", "192.0.2.11");
+    for _ in 0..crate::rate_limit::POLICY.general_per_minute {
+        assert_eq!(send(&router, from(limited, "/version")).await.0, 200);
+    }
+    assert_eq!(send(&router, from(limited, "/version")).await.0, 429);
+
+    let path = format!("/games/{NATIVE}/frames/1/gif");
+    let (reply, usage) = observe(router.clone(), from(limited, &path)).await;
+    assert_eq!(reply.0, 429);
+    assert_eq!(usage.response(), gif_response("429"));
+    assert!(usage.results().is_empty());
+    assert_eq!(count(&state), 0);
+
+    let (reply, usage) = observe(router, from(fresh, &path)).await;
+    assert_eq!(reply.0, 200);
+    assert_eq!(usage.response(), gif_response("200"));
+    assert_eq!(usage.results(), ["rendered"]);
+    assert_eq!(count(&state), 1);
+}

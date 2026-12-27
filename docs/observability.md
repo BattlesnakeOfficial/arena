@@ -1,6 +1,6 @@
 # Eyes and PostHog observability
 
-Arena declares metrics, alerts, and all three dashboards once in
+Arena declares metrics, alerts, and all four dashboards once in
 `server/src/observability_declarations.rs`. `server/src/observability.rs` attaches
 them to the full Eyes boot manifest. The post-deploy `posthog-sync` job projects
 eligible product, telemetry, and ratio metrics and compatible dashboard items
@@ -41,7 +41,7 @@ Before rollout, confirm the Cloud Run revision has `GCP_LOGGING=true`,
 `RUST_LOG=info`, the Eyes IDs, and the `POSTHOG_PROJECT_TOKEN` env name. Check
 the boot log for `PostHog OTLP layer configured`, an arena log and trace in
 PostHog, a durable boot manifest event, all captured event families, the
-tagged PostHog dashboards created by the sync, and the three Eyes dashboards
+tagged PostHog dashboards created by the sync, and the four Eyes dashboards
 plus heartbeat.
 Run an unchanged second sync and require zero creates, updates, and deletes.
 Keep deployment outside every shutdown-email send window.
@@ -178,6 +178,68 @@ These are initial conservative boundaries. A read-only production check on
 hour. No-data periods are not outage alerts. Metric evaluations can be incomplete
 under query budgets; Eyes exposes that state instead of claiming an exact result.
 
+## Media and exporter hosts
+
+The `arena-media-exporter` dashboard ("Arena media and exporter", 24-hour
+range) covers the two legacy hosts Arena serves for outside embeds. PostHog is
+its main home, and all eight tiles work there. It reads two INFO log events,
+matched by their exact message:
+
+| Message | Emitted | Fields |
+| --- | --- | --- |
+| `legacy host response` | Once per response on either host | `legacy_host`, `legacy_kind`, `legacy_status`, `legacy_elapsed_ms`, and `legacy_crawler` on exporter GIFs |
+| `legacy GIF pool result` | Once per exporter GIF request that reaches the export pool | `legacy_host`, `legacy_kind`, `legacy_result` |
+
+- `legacy_host` is `media` or `exporter`, whichever router answered.
+- `legacy_kind` comes from the URL alone: `head`, `tail`, or `other` on the
+  media host, and `gif`, `avatar`, `customization`, `ascii`, or `other` on the
+  exporter host. It never says whether an item exists or is unreleased.
+- `legacy_status` is the exact status code.
+- `legacy_elapsed_ms` is the time until the response was ready, including time
+  queued for a render. It excludes sending the body.
+- `legacy_crawler` is `yes` or `no` from the User-Agent check that share page
+  views use. It is a heuristic: a missing User-Agent and prefetches count as
+  `yes`, and `no` does not prove a person was there.
+
+| `legacy_result` | Meaning |
+| --- | --- |
+| `cached` | Served from the saved copy |
+| `rendered` | This request started a new render |
+| `shared` | Waited on a new render that another request had started |
+| `busy` | Rejected with 429 because the pool was full |
+| `failed` | Any other error, or the client left while waiting |
+
+The site's own GIF routes share the pool but record neither event. An exporter
+request that joins a render the site started counts as `shared`.
+
+The two events do not add up exactly. Requests refused before the pool (bad
+dimensions, an unknown game, or Arena's own rate limit) have a status but no
+result. A client that leaves early has a `failed` result but no response, and
+its render still finishes and can be saved. So `rendered` counts requests that
+got a new render, not all the render work done.
+
+The new fields hold no personal data: no path, game ID, User-Agent, or IP
+address. The request's existing `finished processing request` line is unchanged.
+
+Limits to remember when reading the charts:
+
+- They count requests that reached Arena. Cloud Armor and Cloud Run refusals
+  never appear.
+- Logging is best effort, and history ends at PostHog's log retention.
+- The coverage guard only checks that Arena has some log row at least 24 hours
+  old, not that these fields existed then. On the first day the tiles show a
+  partial window. Treat hours before the rollout as unobserved, not as no
+  traffic.
+- Buckets and categories with no matching rows are absent, not zero. A missing
+  p95 bucket means no measurement.
+- Compare only intervals that start after the rollout and are fully ingested.
+
+After a rollout, confirm that the sync ran and created the dashboard. Over a
+window that starts after the new revision is ready, allow about five minutes
+for ingestion, then check that each host's kinds sum to its requests, that the
+crawler rows sum to the GIF status rows, and that the totals match the
+`finished processing request` logs for the same hosts.
+
 ## Release sequence
 
 1. Deploy the Eyes server carrying DEV-2058 (`count_distinct`), DEV-2059
@@ -189,7 +251,7 @@ under query budgets; Eyes exposes that state instead of claiming an exact result
    (confirm exactly one subscriber version with `cargo tree -i
    eyes-subscriber`), then deploy Arena and verify the process role,
    heartbeat, and run-health declarations, all named metrics, both
-   thresholds, and all three dashboards in production Eyes.
+   thresholds, and all four dashboards in production Eyes.
 
 Local validation before publication uses an uncommitted Cargo patch file for
 cja, eyes-query, and eyes-subscriber. Those path overrides must not ship. Live

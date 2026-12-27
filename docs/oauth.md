@@ -43,6 +43,14 @@ Configure both `applinks:arena.battlesnake.com` and
 Apple’s default CDN needs public HTTPS access. Router tests verify only the
 response contract. Let the OS browser session handle the return link.
 
+The app may request the nine permissions listed under
+[Permissions](#permissions) — everything an OAuth client may request except
+`email.read` and `snake.delete`, which it has no use for. To gain
+permissions it sends the player through authorize again: declining or
+abandoning that request leaves the current token working, but a completed
+exchange replaces it, and any other device signed in to the same account
+gets `401` and must sign in again.
+
 Keep a compatible revision running until public registrations are explicitly
 resolved. The down migration refuses any public row, even disabled ones.
 Older binaries cannot decode those rows.
@@ -122,8 +130,9 @@ redirects back to your `redirect_uri` with `error=` (and your `state`):
 
 - `unsupported_response_type` — `response_type` isn't `code`
 - `invalid_request` — missing/short PKCE challenge or method isn't `S256`
-- `invalid_scope` — an unknown permission name, or `tokens.manage`/`admin`
-  (those are personal-only forever)
+- `invalid_scope` — an unknown permission name, a permission this kind of
+  client may not request (see [Permissions](#permissions)), or
+  `tokens.manage`/`admin` (those are personal-only forever)
 - `access_denied` — the player denied the request
 
 An **unknown client or an unregistered `redirect_uri` never redirects** —
@@ -265,11 +274,12 @@ The token endpoint always answers JSON (`{"error": "…"}`):
 ## Permissions
 
 Permissions are granted exactly as requested (except a withheld
-`email.read`). Public clients may request only a nonempty subset of
-`profile.read`, `snakes.read` and `games.read`. All three are account-wide.
-The snake picker limits per-snake permissions and never narrows `games.read`.
-Any other scope, including `games.create`, rejects the entire public request
-with `invalid_scope`. Confidential clients can request the full list below.
+`email.read`). Public clients may request any nonempty subset of the table
+below except `email.read` and `snake.delete` — the official app has no use
+for either. One disallowed scope rejects the whole request with
+`invalid_scope`. The snake picker limits per-snake permissions and never
+narrows `games.read` or `games.create`. Confidential clients can request
+the full list below.
 
 | Name              | What it lets the app do                                        |
 |-------------------|----------------------------------------------------------------|
@@ -307,7 +317,11 @@ The player can change the selection later (or revoke the app entirely) on
 their **Authorized apps** page (`/settings/authorized-apps`), linked from
 their profile. Changing the selection takes effect immediately — the next
 request with your token sees the new scope. Re-authorizing replaces the old
-grant: your previous token stops working.
+grant: your previous token stops working — when the new code is exchanged,
+not when the player approves, so a request they deny or abandon leaves the
+current token working. The new token's snake selection is whatever the
+player picks that time: snakes that joined the old token's list (including
+ones it created) are not carried over.
 
 ## A complete curl walkthrough for confidential clients
 
