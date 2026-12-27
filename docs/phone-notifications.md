@@ -95,6 +95,11 @@ newer message about the same snake arrived first), `opted_out`, `transport_disab
 outcomes are `accepted`, `dead_token`, `rejected`, `failed`, `expired`, `superseded`, `opted_out`,
 `transport_disabled` and `no_phone`.
 
+If a worker dies on its last attempt, cja can move the job to `dead_letter_jobs` without
+running it again. Once no other copy of the job remains, the database marks pending
+deliveries `failed` and keeps the recorded answers. One recorded acceptance still makes
+the overall outcome `sent`.
+
 ```sql
 SELECT p.outcome, COUNT(*)
 FROM notification_pushes p

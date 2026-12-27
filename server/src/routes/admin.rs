@@ -699,8 +699,11 @@ async fn test_one_phone(
         Answer::Accepted { status } => format!("{environment}: {status} accepted"),
         Answer::DeadToken { status, reason } => {
             let mut connection = state.db.acquire().await?;
-            phone::remove_dead(&mut connection, &phone).await?;
-            format!("{environment}: {status} {reason}, phone removed")
+            if phone::remove_dead(&mut connection, &phone).await? {
+                format!("{environment}: {status} {reason}, phone removed")
+            } else {
+                format!("{environment}: {status} {reason}, registration changed or already gone")
+            }
         }
         Answer::Rejected { status, reason } => format!("{environment}: {status} {reason}"),
         Answer::Retry { status, reason } => match status {
@@ -3575,17 +3578,17 @@ mod phone_test_tests {
                 crate::models::session::SESSION_COOKIE_NAME,
                 signed_session_cookie(&self.state, session)
             );
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, cookie);
+            if method == "POST" {
+                request = request.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            }
             crate::routes::routes(self.state.clone())
                 .expect("asset router")
                 .into_router()
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .header(header::COOKIE, cookie)
-                        .body(Body::from(form))
-                        .unwrap(),
-                )
+                .oneshot(request.body(Body::from(form)).unwrap())
                 .await
                 .unwrap()
         }
@@ -3618,6 +3621,37 @@ mod phone_test_tests {
     async fn body(response: axum::response::Response) -> String {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn refreshed_phone_is_not_reported_removed(pool: PgPool) {
+        let f = Fixture::new(&pool).await;
+        let id = f.phone(1, Production).await;
+        Mock::given(path(format!("/3/device/{}", push_token(1))))
+            .respond_with(
+                ResponseTemplate::new(410)
+                    .set_body_json(serde_json::json!({"reason":"Unregistered"}))
+                    .set_delay(std::time::Duration::from_secs(3)),
+            )
+            .mount(&f.apple)
+            .await;
+        let refresh = async {
+            while f.requests().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(f.phone(1, Production).await, id);
+        };
+        let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(f.send_test(), refresh)
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = body(response).await;
+        assert!(phone_exists(&pool, id).await);
+        assert!(page.contains("410 Unregistered"));
+        assert!(!page.contains("phone removed"));
+        assert!(page.contains("Your phones: 1"));
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

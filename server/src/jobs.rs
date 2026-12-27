@@ -527,7 +527,8 @@ impl Job<AppState> for SendNotificationPhoneJob {
         // job waits here and then finds the outcome, and an older message
         // can't overtake a newer one. An advisory lock and not a row lock,
         // because every receipt has a foreign key to the notification_pushes
-        // row and would wait for our own lock.
+        // row and would wait for our own lock. The dead-letter trigger
+        // finish_dead_lettered_phone_push takes the same slot lock.
         let slot = match &push.collapse_id {
             Some(collapse_id) => format!("phone_push:{}:{collapse_id}", push.user_id),
             None => format!("phone_push:{}", self.notification_id),

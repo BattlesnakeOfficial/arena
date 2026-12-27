@@ -497,14 +497,20 @@ async fn public_api_routes_need_no_auth(db: PgPool) {
 async fn native_app_routes_accept_only_the_app(db: PgPool) {
     use crate::models::oauth::{self, CreateOauthClientInput, OauthClientKind};
     use crate::models::phone::test_support::{configure_app, public_client, sign_in};
+    use crate::routes::test_support::{
+        create_user_session, send_api_with_cookie, signed_session_cookie,
+    };
     use axum::http::StatusCode;
 
+    const FORBIDDEN_BODY: &str = "Only the Battlesnake app can use this endpoint";
     let unconfigured = AppState::test_from_pool(db.clone());
     let mut state = unconfigured.clone();
     let client = configure_app(&mut state).await;
     let app = api_app(&state);
     let unconfigured = api_app(&unconfigured);
     let s = setup(&db).await;
+    let session = create_user_session(&db, 9_930_003, false).await;
+    let cookie = signed_session_cookie(&state, session);
 
     let native_token = sign_in(&db, &client, s.regular_user).await.secret;
     let another_app = public_client(&db, "Another app").await;
@@ -552,6 +558,16 @@ async fn native_app_routes_accept_only_the_app(db: PgPool) {
     let rows: Vec<CoveredRoute> = routes().into_iter().filter(|r| r.native_app).collect();
     assert_eq!(rows.len(), 5);
     for row in &rows {
+        let path = concrete_path(row, &s);
+        let (status, body) =
+            send_api_with_cookie(&app, row.method, &path, &cookie, (row.body)(&s)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "session: {} {path}: {body}",
+            row.method
+        );
+        assert_eq!(body, FORBIDDEN_BODY, "session: {} {path}", row.method);
         for (who, app, token, expected) in [
             ("nobody", &app, None, StatusCode::UNAUTHORIZED),
             ("garbage", &app, Some("garbage"), StatusCode::UNAUTHORIZED),
@@ -580,15 +596,16 @@ async fn native_app_routes_accept_only_the_app(db: PgPool) {
                 StatusCode::FORBIDDEN,
             ),
         ] {
-            let path = concrete_path(row, &s);
             let (status, body) = send_api(app, row.method, &path, token, (row.body)(&s)).await;
             assert_eq!(
                 status, expected,
                 "{who}: {} {}: {body}",
                 row.method, row.route
             );
+            if expected == StatusCode::FORBIDDEN {
+                assert_eq!(body, FORBIDDEN_BODY, "{who}: {} {path}", row.method);
+            }
         }
-        let path = concrete_path(row, &s);
         let body = (row.body)(&s);
         let (status, body) = send_api(&app, row.method, &path, Some(&native_token), body).await;
         assert!(

@@ -63,6 +63,74 @@ CREATE TABLE notification_push_deliveries (
 CREATE INDEX notification_push_accepted_phone_idx
     ON notification_push_deliveries (phone_id, notification_id) WHERE outcome = 'accepted';
 
+-- Normal completion and lease recovery use the same precedence. A pending
+-- receipt prevents completion even if another phone has already accepted.
+CREATE FUNCTION phone_push_outcome(deliveries text[]) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN array_position(deliveries, NULL) IS NOT NULL THEN NULL
+        WHEN 'accepted' = ANY(deliveries) THEN 'sent'
+        WHEN deliveries && ARRAY['failed', 'dead_token', 'rejected'] THEN 'failed'
+        WHEN 'expired' = ANY(deliveries) THEN 'expired'
+        WHEN 'superseded' = ANY(deliveries) THEN 'superseded'
+        WHEN 'opted_out' = ANY(deliveries) THEN 'opted_out'
+        WHEN 'transport_disabled' = ANY(deliveries) THEN 'transport_disabled'
+        ELSE 'no_phone'
+    END
+$$;
+
+-- cja can dead-letter an expired final lease without dispatching the job.
+-- Finish the push in that same transaction, without another request to Apple.
+CREATE FUNCTION finish_dead_lettered_phone_push() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    push_id uuid;
+    slot text;
+BEGIN
+    -- A malformed payload must still be allowed into the dead-letter table.
+    IF NOT pg_input_is_valid(NEW.payload->>'notification_id', 'uuid') THEN
+        RETURN NULL;
+    END IF;
+    push_id := (NEW.payload->>'notification_id')::uuid;
+
+    -- Match SendNotificationPhoneJob's advisory lock, including messages
+    -- without a collapse id. Recheck completion after waiting for the lock.
+    SELECT CASE WHEN p.collapse_id IS NULL THEN 'phone_push:' || push_id
+                ELSE 'phone_push:' || n.user_id || ':' || p.collapse_id END
+    INTO slot
+    FROM notification_pushes p JOIN notifications n USING (notification_id)
+    WHERE p.notification_id = push_id AND p.outcome IS NULL;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(slot, 0));
+
+    -- cja inserts the dead letter before deleting the original queue row.
+    -- A duplicate still in the queue owns the remaining attempts.
+    IF NOT EXISTS (SELECT FROM notification_pushes
+                   WHERE notification_id = push_id AND outcome IS NULL)
+       OR EXISTS (SELECT FROM jobs WHERE name = NEW.name AND job_id <> NEW.original_job_id
+                  AND payload->>'notification_id' = push_id::text) THEN
+        RETURN NULL;
+    END IF;
+
+    UPDATE notification_push_deliveries
+    SET outcome = 'failed', finished_at = clock_timestamp()
+    WHERE notification_id = push_id AND outcome IS NULL;
+
+    UPDATE notification_pushes
+    SET outcome = phone_push_outcome(ARRAY(
+            SELECT outcome FROM notification_push_deliveries WHERE notification_id = push_id
+        )), finished_at = clock_timestamp()
+    WHERE notification_id = push_id AND outcome IS NULL;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER finish_dead_lettered_phone_push
+    AFTER INSERT ON dead_letter_jobs
+    FOR EACH ROW WHEN (NEW.name = 'SendNotificationPhoneJob')
+    EXECUTE FUNCTION finish_dead_lettered_phone_push();
+
 ALTER TABLE notification_preferences
     DROP CONSTRAINT notification_preferences_channel_check,
     ADD CONSTRAINT notification_preferences_channel_values

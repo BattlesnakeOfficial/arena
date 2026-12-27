@@ -540,6 +540,128 @@ async fn the_last_attempt_ends_as_failed_not_as_a_dead_letter(pool: PgPool) -> c
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn expired_final_lease_preserves_accepted_push_outcome(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let phone_id = f.phone(1, Production).await;
+    let id = f.record("snake:final-lease").await?;
+    let mut conn = pool.acquire().await?;
+    phone::finish_delivery(
+        &mut conn,
+        id,
+        phone_id,
+        phone::DeliveryOutcome::Accepted,
+        Some(200),
+        None,
+    )
+    .await?;
+    drop(conn);
+    let claimed = sqlx::query(
+        "UPDATE jobs SET locked_by = 'lost-worker', locked_at = now() - interval '1 day',
+         error_count = 1 WHERE name = 'SendNotificationPhoneJob'
+         AND payload->>'notification_id' = $1",
+    )
+    .bind(id.to_string())
+    .execute(&pool)
+    .await?;
+    assert_eq!(claimed.rows_affected(), 1);
+    f.work_off_jobs(1).await?;
+    let outcome = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT outcome FROM notification_pushes WHERE notification_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(outcome.as_deref(), Some("sent"));
+    assert!(f.production.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        f.delivery(id, phone_id).await?,
+        (some("accepted"), Some(200), None)
+    );
+    let dead = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM dead_letter_jobs WHERE name = 'SendNotificationPhoneJob'
+         AND payload->>'notification_id' = $1",
+    )
+    .bind(id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dead, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn expired_final_lease_fails_only_pending_phones(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let first = f.phone(1, Production).await;
+    let second = f.phone(2, Sandbox).await;
+    let mixed = f.record("snake:partial").await?;
+    let pending = notifications::record(&pool, paused_event(f.user_id))
+        .await?
+        .notification_id;
+    let mut conn = pool.acquire().await?;
+    phone::finish_delivery(
+        &mut conn,
+        mixed,
+        first,
+        phone::DeliveryOutcome::Accepted,
+        Some(200),
+        None,
+    )
+    .await?;
+    drop(conn);
+    let claimed = sqlx::query(
+        "UPDATE jobs SET locked_by = 'lost-worker', locked_at = now() - interval '1 day',
+         error_count = 1 WHERE name = 'SendNotificationPhoneJob'",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(claimed.rows_affected(), 2);
+    f.work_off_jobs(1).await?;
+    assert_eq!(
+        f.delivery(mixed, first).await?,
+        (some("accepted"), Some(200), None)
+    );
+    assert_eq!(
+        f.delivery(mixed, second).await?,
+        (some("failed"), None, None)
+    );
+    assert_eq!(f.outcome(mixed).await?, some("sent"));
+    for phone in [first, second] {
+        assert_eq!(f.delivery_outcome(pending, phone).await?, some("failed"));
+    }
+    assert_eq!(f.outcome(pending).await?, some("failed"));
+    assert!(requests(&f.production).await.is_empty());
+    assert!(requests(&f.sandbox).await.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn expired_final_lease_leaves_a_live_duplicate_to_send(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let phone = f.phone(1, Production).await;
+    always(&f.production, &push_token(1), 200, "").await;
+    let id = f.record("snake:duplicate").await?;
+    // The expired copy is claimed first. The original still has its full budget.
+    let duplicate = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO jobs (job_id, name, payload, context, priority, locked_by, locked_at, error_count)
+         SELECT gen_random_uuid(), name, payload, context, priority + 1, 'lost-worker',
+                now() - interval '1 day', 1 FROM jobs
+         WHERE name = 'SendNotificationPhoneJob' AND payload->>'notification_id' = $1
+         RETURNING job_id",
+    ).bind(id.to_string()).fetch_one(&pool).await?;
+    f.work_off_jobs(1).await?;
+    let dead = sqlx::query_scalar::<_, Uuid>(
+        "SELECT original_job_id FROM dead_letter_jobs WHERE name = 'SendNotificationPhoneJob'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dead, duplicate);
+    assert_eq!(f.outcome(id).await?, some("sent"));
+    assert_eq!(f.delivery_outcome(id, phone).await?, some("accepted"));
+    assert_eq!(requests(&f.production).await.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn an_older_message_never_follows_a_newer_one(pool: PgPool) -> cja::Result<()> {
     let f = Fixture::new(&pool).await;
     let phone_id = f.phone(1, Production).await;
@@ -922,6 +1044,67 @@ async fn switches_are_read_when_sending(pool: PgPool) -> cja::Result<()> {
     f.run(id).await?;
     assert!(!visible(id).await?);
     assert_eq!(f.outcome(id).await?, some("sent"));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn default_off_kinds_honor_their_own_switch_at_dispatch(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let phone = f.phone(1, Production).await;
+    let switch = async |kind, enabled| -> cja::Result<()> {
+        let mut conn = pool.acquire().await?;
+        notification::set_preference(
+            &mut conn,
+            f.user_id,
+            kind,
+            NotificationChannel::Phone,
+            enabled,
+        )
+        .await
+    };
+    switch(NotificationKind::SnakeMatchmakingPaused, false).await?;
+    for (kind, link) in [
+        (
+            NotificationKind::SnakeMatchmakingResumed,
+            "/battlesnakes/one/profile",
+        ),
+        (
+            NotificationKind::AchievementEarned,
+            "/customizations/achievements",
+        ),
+    ] {
+        always(&f.production, &push_token(1), 200, "").await;
+        let record = async || {
+            notifications::record(
+                &pool,
+                NewNotification {
+                    kind,
+                    link: Some(link.into()),
+                    ..paused_event(f.user_id)
+                },
+            )
+            .await
+        };
+        let off = record().await?.notification_id;
+        f.run(off).await?;
+        assert_eq!(f.outcome(off).await?, some("opted_out"));
+        assert_eq!(f.delivery_outcome(off, phone).await?, some("opted_out"));
+        assert!(requests(&f.production).await.is_empty());
+
+        let on = record().await?.notification_id;
+        switch(kind, true).await?;
+        f.run(on).await?;
+        assert_eq!(f.outcome(on).await?, some("sent"));
+        assert_eq!(f.delivery_outcome(on, phone).await?, some("accepted"));
+        let sent = requests(&f.production).await;
+        assert_eq!(sent.len(), 1);
+        let payload: serde_json::Value = serde_json::from_slice(&sent[0].body)?;
+        assert_eq!(payload["kind"], kind.key());
+        assert_eq!(payload["link"], link);
+        assert_eq!(payload["notification_id"], on.to_string());
+        assert!(requests(&f.sandbox).await.is_empty());
+        f.production.reset().await;
+    }
     Ok(())
 }
 

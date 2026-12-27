@@ -350,8 +350,8 @@ pub async fn eligibility(
 
 /// Remove a phone whose push token Apple called dead. If it registered again
 /// while Apple was answering, it stays.
-pub async fn remove_dead(conn: &mut PgConnection, phone: &Phone) -> cja::Result<()> {
-    sqlx::query!(
+pub async fn remove_dead(conn: &mut PgConnection, phone: &Phone) -> cja::Result<bool> {
+    let result = sqlx::query!(
         "DELETE FROM phones
          WHERE phone_id = $1 AND registered_at = $2 AND registration_version = $3",
         phone.phone_id,
@@ -361,7 +361,7 @@ pub async fn remove_dead(conn: &mut PgConnection, phone: &Phone) -> cja::Result<
     .execute(conn)
     .await
     .wrap_err("Failed to remove a dead phone")?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 /// Freeze a notification's recipients: only these registrations can ever get
@@ -510,23 +510,19 @@ pub async fn finish_pending(
     Ok(())
 }
 
-/// Give the message its overall outcome from its deliveries: the first one
-/// present in the order below. Errors while a delivery is still pending.
-pub async fn finish_push(
-    conn: &mut PgConnection,
-    notification_id: Uuid,
-) -> cja::Result<&'static str> {
-    let outcomes = sqlx::query_scalar!(
-        "SELECT outcome FROM notification_push_deliveries WHERE notification_id = $1",
+/// Use the same precedence as dead-letter recovery. A pending delivery
+/// prevents finalization.
+pub async fn finish_push(conn: &mut PgConnection, notification_id: Uuid) -> cja::Result<String> {
+    let overall = sqlx::query_scalar!(
+        "SELECT phone_push_outcome(ARRAY(
+            SELECT outcome FROM notification_push_deliveries WHERE notification_id = $1
+         ))",
         notification_id
     )
-    .fetch_all(&mut *conn)
+    .fetch_one(&mut *conn)
     .await
     .wrap_err("Failed to load phone deliveries")?
-    .into_iter()
-    .collect::<Option<Vec<String>>>()
     .ok_or_else(|| eyre!("A phone delivery is still pending"))?;
-    let overall = overall_outcome(&outcomes);
     sqlx::query!(
         "UPDATE notification_pushes SET outcome = $2, finished_at = clock_timestamp()
          WHERE notification_id = $1 AND outcome IS NULL",
@@ -537,27 +533,6 @@ pub async fn finish_push(
     .await
     .wrap_err("Failed to record the phone message outcome")?;
     Ok(overall)
-}
-
-fn overall_outcome(deliveries: &[String]) -> &'static str {
-    use DeliveryOutcome::{
-        Accepted, DeadToken, Expired, Failed, OptedOut, Rejected, Superseded, TransportDisabled,
-    };
-    let any = |outcomes: &[DeliveryOutcome]| {
-        deliveries
-            .iter()
-            .any(|delivery| outcomes.iter().any(|outcome| outcome.key() == delivery))
-    };
-    if any(&[Accepted]) {
-        return "sent";
-    }
-    if any(&[Failed, DeadToken, Rejected]) {
-        return "failed";
-    }
-    [Expired, Superseded, OptedOut, TransportDisabled]
-        .into_iter()
-        .find(|outcome| any(&[*outcome]))
-        .map_or("no_phone", DeliveryOutcome::key)
 }
 
 #[cfg(test)]
@@ -582,17 +557,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overall_outcome_takes_the_first_present() {
-        let overall = |outcomes: &[&str]| {
-            overall_outcome(
-                &outcomes
-                    .iter()
-                    .map(|outcome| (*outcome).to_owned())
-                    .collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(overall(&[]), "no_phone");
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn overall_outcome_takes_the_first_present(pool: PgPool) {
+        async fn overall(pool: &PgPool, outcomes: &[&str]) -> String {
+            sqlx::query_scalar("SELECT phone_push_outcome($1)")
+                .bind(outcomes)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+        let pending = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT phone_push_outcome(ARRAY['accepted', NULL])",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, None);
+        assert_eq!(overall(&pool, &[]).await, "no_phone");
         // Dropping the strongest outcome each time reveals the next one.
         let ranked = [
             ("accepted", "sent"),
@@ -608,7 +589,7 @@ mod tests {
         for first in 0..ranked.len() {
             let mut rest: Vec<&str> = ranked[first..].iter().map(|(key, _)| *key).collect();
             rest.reverse();
-            assert_eq!(overall(&rest), ranked[first].1, "{rest:?}");
+            assert_eq!(overall(&pool, &rest).await, ranked[first].1, "{rest:?}");
         }
     }
 }
