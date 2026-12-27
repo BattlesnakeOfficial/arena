@@ -502,6 +502,45 @@ impl FromRequestParts<AppState> for AdminApiUser {
     }
 }
 
+/// Extractor for endpoints only the Battlesnake app may use: a Bearer token
+/// of the OAuth client configured as the app (`BATTLESNAKE_APP_CLIENT_ID`).
+///
+/// Returns 401 without valid credentials, and 403 for a browser session, a
+/// personal token and every other OAuth client, public ones included. With no
+/// client configured it refuses everyone. As an extractor it runs before the
+/// body is read.
+pub struct NativeAppUser {
+    pub user_id: Uuid,
+    /// The grant the app is signed in through.
+    pub grant_id: Uuid,
+}
+
+impl FromRequestParts<AppState> for NativeAppUser {
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let ApiUser(auth) = ApiUser::from_request_parts(parts, state).await?;
+        let app_client_id = state.config.app_oauth_client_id.as_deref();
+        auth.token_scope()
+            .and_then(|scope| scope.public_grant.as_ref())
+            .filter(|grant| app_client_id == Some(grant.client_id.as_str()))
+            .map(|grant| Self {
+                user_id: auth.user_id,
+                grant_id: grant.grant_id,
+            })
+            .ok_or_else(|| {
+                (
+                    StatusCode::FORBIDDEN,
+                    "Only the Battlesnake app can use this endpoint",
+                )
+                    .into_response()
+            })
+    }
+}
+
 impl FromRequestParts<AppState> for ApiUser {
     type Rejection = axum::response::Response;
 

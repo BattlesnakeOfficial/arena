@@ -1,0 +1,92 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH tok AS (\n            UPDATE api_tokens SET last_used_at = NOW()\n            WHERE token_hash = $1 AND revoked_at IS NULL\n              AND (\n                  oauth_grant_id IS NULL\n                  OR EXISTS (\n                      SELECT 1 FROM oauth_grants g\n                      JOIN oauth_clients c ON c.id = g.oauth_client_id\n                      WHERE g.id = api_tokens.oauth_grant_id\n                        AND g.revoked_at IS NULL AND c.disabled_at IS NULL\n                  )\n              )\n            RETURNING id, user_id, snake_access, oauth_grant_id\n        )\n        SELECT tok.id AS \"token_id!: Uuid\", tok.user_id AS \"user_id!: Uuid\",\n               tok.snake_access AS \"snake_access!: SnakeAccess\",\n               c.id AS \"oauth_client_id?: Uuid\",\n               CASE WHEN c.kind = 'public' THEN g.id END AS \"public_grant_id?: Uuid\",\n               CASE WHEN c.kind = 'public' THEN c.public_client_id END AS \"public_client_id?: String\",\n               ARRAY(SELECT p.permission FROM api_token_permissions p WHERE p.api_token_id = tok.id) AS \"permissions!: Vec<String>\",\n               ARRAY(SELECT s.battlesnake_id FROM api_token_snakes s WHERE s.api_token_id = tok.id) AS \"snake_ids!: Vec<Uuid>\"\n        FROM tok\n        LEFT JOIN oauth_grants g ON g.id = tok.oauth_grant_id\n        LEFT JOIN oauth_clients c ON c.id = g.oauth_client_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id!: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "snake_access!: SnakeAccess",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "api_tokens",
+            "name": "snake_access"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "oauth_client_id?: Uuid",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_clients",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "public_grant_id?: Uuid",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "public_client_id?: String",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "permissions!: Vec<String>",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "snake_ids!: Vec<Uuid>",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a6ccc959efa05192e7b9a38db2c31c03857005a8a847b237472653230d72d0ac"
+}

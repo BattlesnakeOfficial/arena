@@ -16,11 +16,12 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 4] = [
+const POST: [i64; 5] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
     20_261_222_000_102,
+    20_261_228_120_000,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
@@ -522,6 +523,41 @@ async fn effects(pool: &PgPool, prefix: usize) {
         let events = [
             "ddl_command_start ALTER TABLE",
             "ddl_command_end ALTER TABLE public.leaderboard_game_results",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3536: phones and their messages.
+        let sql = std::fs::read_to_string(&FILES[&(POST[4], false)]).unwrap();
+        let events = [
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.phones",
+            "ddl_command_end CREATE INDEX public.phones_pkey",
+            "ddl_command_end CREATE INDEX public.phones_push_token_key",
+            "ddl_command_end ALTER TABLE public.phones",
+            "ddl_command_start CREATE INDEX",
+            "ddl_command_end CREATE INDEX public.phones_user_id_idx",
+            "ddl_command_start CREATE INDEX",
+            "ddl_command_end CREATE INDEX public.phones_oauth_grant_id_idx",
+            "ddl_command_start CREATE FUNCTION",
+            "ddl_command_end CREATE FUNCTION public.delete_phones_of_revoked_grant()",
+            "ddl_command_start CREATE TRIGGER",
+            "ddl_command_end CREATE TRIGGER delete_phones_of_revoked_grant on public.oauth_grants",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.notification_pushes",
+            "ddl_command_end CREATE INDEX public.notification_pushes_pkey",
+            "ddl_command_end ALTER TABLE public.notification_pushes",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.notification_push_deliveries",
+            "ddl_command_end CREATE INDEX public.notification_push_deliveries_pkey",
+            "ddl_command_end ALTER TABLE public.notification_push_deliveries",
+            "ddl_command_start CREATE INDEX",
+            "ddl_command_end CREATE INDEX public.notification_push_accepted_phone_idx",
+            "ddl_command_start ALTER TABLE",
+            "sql_drop ALTER TABLE notification_preferences_channel_check on public.notification_preferences",
+            "ddl_command_end ALTER TABLE public.notification_preferences",
         ];
         wanted.extend(
             events

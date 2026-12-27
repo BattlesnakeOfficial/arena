@@ -126,6 +126,20 @@ pub async fn mark_one_read(
     Ok(row.map(|row| row.link))
 }
 
+/// Mark one of the player's notifications read, whether or not the web panel
+/// shows it. `false` when it isn't theirs.
+pub async fn mark_own_read(pool: &PgPool, user_id: Uuid, id: Uuid) -> cja::Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE notification_id = $1 AND user_id = $2",
+        id,
+        user_id
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to mark own notification read")?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn mark_all_read(pool: &PgPool, user_id: Uuid) -> cja::Result<()> {
     sqlx::query!(
         "UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL",
@@ -182,6 +196,18 @@ pub async fn set_preference(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+/// The state of one switch, from the list [`preferences`] returns.
+pub fn enabled_in(
+    preferences: &[(String, String, bool)],
+    kind: NotificationKind,
+    channel: NotificationChannel,
+) -> bool {
+    preferences
+        .iter()
+        .find(|(k, c, _)| k == kind.key() && c == channel.key())
+        .map_or(kind.default_enabled(channel), |(_, _, enabled)| *enabled)
 }
 
 pub async fn preferences(

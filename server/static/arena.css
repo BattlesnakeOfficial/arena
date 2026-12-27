@@ -2016,6 +2016,50 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .guide-figure .guide-legend { color: var(--ink); font-size: 15px; padding-left: 1.4em; display: grid; gap: 4px; }
 
 /* Notifications */
+.notification-grid { width: 100%; margin-top: 16px; border-collapse: collapse; table-layout: fixed; font-size: 16px; }
+.notification-grid th, .notification-grid td { padding: 12px 0; border-bottom: 1px solid var(--hairline); text-align: center; }
+.notification-grid th { font-weight: 600; }
+.notification-grid thead th { color: var(--muted); }
+.notification-grid tr > :first-child { padding-right: 8px; text-align: left; overflow-wrap: anywhere; }
+.notification-grid thead th:not(:first-child) { width: 60px; }
+/* Keeps the hidden "Not available" inside its cell. */
+.notification-grid td { position: relative; }
+.notification-name, .notification-description { display: block; }
+.notification-description { margin-top: 2px; color: var(--muted); font-weight: 400; }
+.switch {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 16px/1.2 var(--body);
+  cursor: pointer;
+}
+.switch:focus-visible { outline: 2px solid var(--pink); outline-offset: 1px; }
+.switch-track {
+  box-sizing: border-box;
+  display: block;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--muted);
+  border-radius: 99px;
+  background: var(--card);
+}
+.switch-track::before { content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); }
+.switch[aria-checked="true"] .switch-track { border-color: var(--pink); background: var(--pink); }
+.switch[aria-checked="true"] .switch-track::before { margin-left: 18px; background: var(--card); }
+.notification-required { margin-top: 12px; font-size: 16px; }
+.notification-required summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
+.notification-required dt { margin-top: 8px; font-weight: 600; }
+.notification-required dd { margin: 0; color: var(--muted); }
 .visually-hidden {
   position: absolute;
   width: 1px;

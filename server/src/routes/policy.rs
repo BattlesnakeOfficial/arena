@@ -19,7 +19,7 @@ const NO_EVASION_RULE: &str = "Spreading requests across multiple IP addresses, 
 const CONTACT_UA_RULE: &str = "Automated or scripted clients that are not signed in \
      (scrapers, bots, dataset collectors) must include a contact email or URL in their \
      User-Agent, for example mytool/1.0 (+you@example.com). Clients that don't may be blocked.";
-const PRIVACY_EFFECTIVE_DATE: &str = "November 2026";
+const PRIVACY_EFFECTIVE_DATE: &str = "January 2027";
 /// Links the Battlesnake brand to its legal operator for business-verification
 /// reviewers. Stated once, in the Terms; the site footer carries only the
 /// "© <year> COREYJA LLC" line.
@@ -126,6 +126,12 @@ fn privacy_content() -> Markup {
                 "and the UTC date of activity."
             }
             p {
+                "If you turn on notifications in the Battlesnake app, we store the "
+                "push token of that phone, a code Apple issues so that messages "
+                "reach it. We delete it when you sign out of the app, revoke the "
+                "app's access, or Apple tells us it is no longer valid."
+            }
+            p {
                 "We keep operational logs, traces, and product analytics in an "
                 "observability system we run ourselves and in PostHog (US cloud), "
                 "our analytics processor. This data can include account identifiers, "
@@ -174,12 +180,14 @@ fn privacy_content() -> Markup {
                 li { "Analyze product events and server telemetry using PostHog." }
                 li { "Send transactional email (via Mailgun) when your play account is claimed, as a security notice." }
                 li { "Notify you by email if your snake is removed from leaderboard matchmaking because its server keeps failing." }
+                li { "Send notifications to your phone through Apple's push service, if you turn them on in the app." }
             }
             p {
                 "We do not send marketing emails. We do not show "
                 "advertisements. We do not sell your data. We share it only "
                 "with the service providers that run Battlesnake on our behalf — "
-                "Mailgun for transactional email, Google Cloud for hosting and "
+                "Mailgun for transactional email, Apple for delivering "
+                "notifications to the Battlesnake app, Google Cloud for hosting and "
                 "storage, TypeSafe for automated moderation of snake names, "
                 "tournament names and descriptions, saved game titles, and snake "
                 "shouts, the providers that host our observability system, and "
@@ -413,7 +421,7 @@ mod tests {
         assert!(html.contains("Cookies"));
         assert!(html.contains("Contact"));
         assert!(html.contains(PRIVACY_EFFECTIVE_DATE));
-        assert_eq!(PRIVACY_EFFECTIVE_DATE, "November 2026");
+        assert_eq!(PRIVACY_EFFECTIVE_DATE, "January 2027");
         assert!(
             !html.contains("COREYJA"),
             "operator is named only in the Terms"

@@ -75,6 +75,8 @@ export default defineConfig({
         // Disable the homepage feed cache so seeded data is visible immediately
         HOME_FEED_CACHE_SECS: '0',
         STATS_CACHE_SECS: '0',
+        // The OAuth client whose phones profile.spec.ts seeds
+        BATTLESNAKE_APP_CLIENT_ID: 'e2e-battlesnake-app',
       },
     },
   ],

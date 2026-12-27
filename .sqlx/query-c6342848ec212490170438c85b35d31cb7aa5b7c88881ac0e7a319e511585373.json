@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO phones (user_id, oauth_grant_id, push_token, environment)\n        VALUES ($1, $2, $3, $4)\n        ON CONFLICT (push_token) DO UPDATE SET\n            user_id = EXCLUDED.user_id,\n            oauth_grant_id = EXCLUDED.oauth_grant_id,\n            environment = EXCLUDED.environment,\n            registration_version = CASE\n                WHEN (phones.user_id, phones.oauth_grant_id, phones.environment)\n                    IS DISTINCT FROM (EXCLUDED.user_id, EXCLUDED.oauth_grant_id, EXCLUDED.environment)\n                THEN gen_random_uuid()\n                ELSE phones.registration_version\n            END,\n            registered_at = clock_timestamp()\n        RETURNING phone_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "phone_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "phones",
+            "name": "phone_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c6342848ec212490170438c85b35d31cb7aa5b7c88881ac0e7a319e511585373"
+}

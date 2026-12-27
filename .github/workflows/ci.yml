@@ -97,7 +97,9 @@ jobs:
         run: |
           # --update-env-vars *merges*; --set-env-vars would wipe DATABASE_URL,
           # GCP_LOGGING and friends off the service.
-          update_env_vars="BASE_URL=https://arena.battlesnake.com"
+          # BATTLESNAKE_APP_CLIENT_ID is public: the OAuth client id the iOS app
+          # ships with. Only that client may register phones.
+          update_env_vars="BASE_URL=https://arena.battlesnake.com,BATTLESNAKE_APP_CLIENT_ID=1d9915bf97d90f7f667349125da103cc"
 
           if [ -n "$ENGINE_PROXY_AUTH_TOKEN" ]; then
             update_env_vars="$update_env_vars,ENGINE_PROXY_AUTH_TOKEN=$ENGINE_PROXY_AUTH_TOKEN"

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT d.phone_id\n         FROM notification_push_deliveries d\n         JOIN notification_pushes newer_push ON newer_push.notification_id = d.notification_id\n         JOIN notifications newer ON newer.notification_id = d.notification_id\n         JOIN notifications old ON old.notification_id = $1\n         JOIN notification_pushes old_push ON old_push.notification_id = old.notification_id\n         WHERE d.phone_id = ANY($2::uuid[]) AND d.outcome = 'accepted'\n           AND newer.user_id = old.user_id AND newer_push.collapse_id = old_push.collapse_id\n           AND (newer.created_at, newer.notification_id) > (old.created_at, old.notification_id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "phone_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "notification_push_deliveries",
+            "name": "phone_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "22553c7d2beedf459973e3730280320f750391d2ea4c8a49ee9da1f5e423f04a"
+}
