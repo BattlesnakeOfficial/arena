@@ -626,8 +626,8 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
         .unwrap()
         .expect("entry survives leave");
     assert_eq!(
-        (kept.mu, kept.public_score, kept.games_played),
-        (31.5, 12.25, 7)
+        (kept.public_mu, kept.public_score, kept.games_played),
+        (12.25, 12.25, 7)
     );
     assert!(
         leaderboard_registration::get_registration(&pool, lb, p.snakes[0])
@@ -690,7 +690,7 @@ async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
         .unwrap()
         .unwrap();
     sqlx::query(
-        "UPDATE leaderboard_entries SET mu = 31.5, sigma = 6.5, display_score = 12.25, games_played = 7 WHERE leaderboard_entry_id = $1",
+        "UPDATE leaderboard_entries SET public_mu = 31.75, public_sigma = 6.5, games_played = 7 WHERE leaderboard_entry_id = $1",
     )
     .bind(old.leaderboard_entry_id)
     .execute(&pool)
@@ -731,7 +731,7 @@ async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((fresh.mu, fresh.games_played), (25.0, 0));
+    assert_eq!((fresh.public_mu, fresh.games_played), (25.0, 0));
     let fresh_season: Uuid = sqlx::query_scalar(
         "SELECT season_id FROM leaderboard_entries WHERE leaderboard_entry_id = $1",
     )
@@ -754,8 +754,13 @@ async fn later_season_rejoin_starts_a_fresh_entry(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (kept.mu, kept.sigma, kept.display_score, kept.games_played),
-        (31.5, 6.5, 12.25, 7)
+        (
+            kept.public_mu,
+            kept.public_sigma,
+            kept.public_score,
+            kept.games_played
+        ),
+        (31.75, 6.5, 12.25, 7)
     );
     assert!(
         leaderboard_registration::get_registration(&pool, lb, p.snakes[0])
@@ -949,7 +954,7 @@ async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
         .unwrap();
     assert_eq!(registration.health_consecutive_failures, 2);
     assert_eq!(registration.health_last_failure.as_deref(), Some("timeout"));
-    // Every algorithm's row exists for the new entry.
+    // Only ancillary rows exist for the new entry.
     for table in ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"] {
         let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE leaderboard_entry_id = $1"
@@ -958,7 +963,7 @@ async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(rows, 1, "{table}");
+        assert_eq!(rows, i64::from(table != "weng_lin_ratings"), "{table}");
     }
     // Idempotent: a second ensure creates nothing new.
     leaderboard::ensure_active_season_entries(&pool, &scoring, lb)

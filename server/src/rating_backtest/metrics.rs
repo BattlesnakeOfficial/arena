@@ -39,15 +39,15 @@ impl Mean {
 }
 #[derive(Default)]
 pub(super) struct Drift {
-    pub errors: [Mean; 4],
-    pub max: [f64; 4],
+    pub errors: [Mean; 2],
+    pub max: [f64; 2],
     pub mismatches: u64,
 }
 impl Drift {
     pub fn record(&mut self, e: &EntryState) {
         self.mismatches += u64::from(e.ordinal != i64::from(e.played));
-        let [(a, b), (c, d), _] = e.ratings;
-        for (i, v) in [a, b, c, d].into_iter().enumerate() {
+        let (a, b) = e.ratings[0];
+        for (i, v) in [a, b].into_iter().enumerate() {
             let error = (v - e.live[i]).abs();
             self.errors[i].add(error);
             self.max[i] = self.max[i].max(error);

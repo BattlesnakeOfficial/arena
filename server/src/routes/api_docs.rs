@@ -881,8 +881,7 @@ fn leaderboards_section() -> Markup {
                         ", " code { "owner" } ", and " code { "owner_name" }
                         " are " code { "null" } " for soft-deleted snakes. "
                         code { "ranked" } " orders by " code { "public_score" }
-                        " (μ−3σ on the τ=0.01 public track), equal scores in a
-                         fixed per-entry order; " code { "display_score" } " and "
+                        " (μ−3σ), with ties ordered by ascending entry UUID. Matchmaking uses the same score. Version changes and manual boosts raise τ from " (arena::rating_math::PUBLIC_DYNAMICS_FACTOR) " to " (arena::rating_math::PEAK_TAU) " for " (arena::rating_math::WINDOW_GAMES) " rated games. " code { "display_score" } " and "
                         code { "scores.weng_lin" } " repeat it."
                     }
                     (params_table(&[
@@ -1043,7 +1042,7 @@ fn leaderboards_section() -> Markup {
                         "One entry's rating trajectory: the same data the entry
                          page's rating chart plots, one point per rated game,
                          in rating application order. " code { "public_score" }
-                        " is μ−3σ on the τ=0.01 public track after each game ("
+                        " is μ−3σ after each game ("
                         code { "display_score" } " repeats it), so the newest
                          point matches the entry's " code { "rankings[].public_score" }
                         " for the same season. " code { "points" } " is capped

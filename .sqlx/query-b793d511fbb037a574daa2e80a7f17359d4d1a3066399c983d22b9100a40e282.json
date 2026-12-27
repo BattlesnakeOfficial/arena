@@ -1,0 +1,97 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO leaderboard_game_results (\n            leaderboard_game_id, leaderboard_entry_id, placement,\n            public_score_after, public_sequence, public_tau,\n            public_mu_before, public_sigma_before, public_mu_after, public_sigma_after\n         )\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n         ON CONFLICT (leaderboard_game_id, leaderboard_entry_id) DO NOTHING\n         RETURNING\n            leaderboard_game_result_id, leaderboard_game_id, leaderboard_entry_id,\n            placement, food_eaten, created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_game_result_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "leaderboard_game_result_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "leaderboard_game_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "leaderboard_game_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "leaderboard_entry_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "placement",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "placement"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "food_eaten",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "food_eaten"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "leaderboard_game_results",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Float8",
+        "Int8",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b793d511fbb037a574daa2e80a7f17359d4d1a3066399c983d22b9100a40e282"
+}

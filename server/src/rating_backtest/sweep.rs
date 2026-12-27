@@ -62,7 +62,7 @@ impl State {
             self.cold += 1;
             return;
         }
-        let mut before = ratings[..2].to_vec();
+        let mut before = vec![ratings[1]];
         before.extend_from_slice(&self.ratings);
         self.current = Some(Sample {
             version,
@@ -128,7 +128,6 @@ impl Totals {
         &mut self,
         s: &mut Season,
         rows: &[SeatRow],
-        a: &[Input],
         b: &[Input],
     ) -> cja::Result<()> {
         if self.grid.is_empty() {
@@ -148,7 +147,7 @@ impl Totals {
             if let Some(x) = &mut state.current {
                 x.games += 1;
                 if x.games <= 25 {
-                    x.residual += residual(x.before[1], i, b);
+                    x.residual += residual(x.before[0], i, b);
                     ensure!(x.residual.is_finite(), "invalid placement residual")
                 } else {
                     late = true
@@ -167,18 +166,17 @@ impl Totals {
             }
         }
         let mut inputs = Vec::with_capacity(rows.len());
-        for k in 0..self.grid.len() + 2 {
+        for k in 0..self.grid.len() + 1 {
             let input = match k {
-                0 => a,
-                1 => b,
+                0 => b,
                 _ => {
                     inputs.clear();
-                    let (window, peak) = self.grid[k - 2];
+                    let (window, peak) = self.grid[k - 1];
                     for r in rows {
                         let e = s.entries.get(&r.leaderboard_entry_id).ok_or_else(|| {
                             eyre!("unknown sweep entry {}", r.leaderboard_entry_id)
                         })?;
-                        let (m, sigma) = e.sweep.ratings[k - 2];
+                        let (m, sigma) = e.sweep.ratings[k - 1];
                         let end = match e.sweep.activated {
                             None => 0,
                             Some(start) => start
@@ -203,8 +201,8 @@ impl Totals {
                     .get_mut(&r.leaderboard_entry_id)
                     .ok_or_else(|| eyre!("unknown sweep entry {}", r.leaderboard_entry_id))?
                     .sweep;
-                if k >= 2 {
-                    state.ratings[k - 2] = (u.rating, u.uncertainty)
+                if k >= 1 {
+                    state.ratings[k - 1] = (u.rating, u.uncertainty)
                 }
                 let Some(x) = &mut state.current else {
                     continue;
@@ -225,7 +223,7 @@ impl Totals {
                     arm.loss.sum += x.loss[k].sum;
                     arm.loss.n += x.loss[k].n;
                 }
-                if x.games == 200 && k == self.grid.len() + 1 {
+                if x.games == 200 && k == self.grid.len() {
                     state.current = None
                 }
             }
@@ -252,7 +250,7 @@ impl Totals {
         );
         out.push_str("Direction uses first 25 multiplayer placement residuals against frozen pre-change B and evolving opponents. Game 25 movement is in-sample (label window). Later cumulative movement overlaps classification. Positive movement favors improvers and negative favors regressors. Held-out natural log-loss uses sequential pre-game predictions from 26 through each checkpoint, lower is better. Each entry-change weighs equally for movement. Incident pairs weight loss and count both changed perspectives. Pairs are correlated, boards overlap, opponents are fixed and cohorts shrink at version changes. Outcome selection and opponent drift limit inference. Δ means arm minus B.\n\n");
         if let Some(group) = self.supported() {
-            let losses: Vec<_> = group.arms[2..]
+            let losses: Vec<_> = group.arms[1..]
                 .iter()
                 .map(|a| {
                     a.loss
@@ -281,10 +279,10 @@ impl Totals {
                     continue;
                 };
                 ensure!(
-                    g.arms.len() == self.grid.len() + 2,
+                    g.arms.len() == self.grid.len() + 1,
                     "incomplete sweep checkpoint"
                 );
-                let b = &g.arms[1];
+                let b = &g.arms[0];
                 writeln!(
                     out,
                     "\n### {label} {n} — {} samples, {} snakes, {} versions, {} focal pairs\n\n\
@@ -298,10 +296,9 @@ impl Totals {
                 let count = g.samples as f64;
                 for (k, a) in g.arms.iter().enumerate() {
                     let name = match k {
-                        0 => "A".to_owned(),
-                        1 => "B".to_owned(),
+                        0 => "B".to_owned(),
                         _ => {
-                            let (w, p) = self.grid[k - 2];
+                            let (w, p) = self.grid[k - 1];
                             format!("{p}/{w}")
                         }
                     };
@@ -329,16 +326,16 @@ impl Totals {
 impl Totals {
     pub(super) fn assert_jump(&self) {
         let g = &self.groups[&("Improver", 50)];
-        assert_eq!((g.samples, g.arms[1].loss.n), (1, 25));
-        assert_eq!(self.groups[&("Improver", 25)].arms[1].loss.n, 0);
-        for (arm, &policy) in g.arms[2..].iter().zip(&self.grid) {
+        assert_eq!((g.samples, g.arms[0].loss.n), (1, 25));
+        assert_eq!(self.groups[&("Improver", 25)].arms[0].loss.n, 0);
+        for (arm, &policy) in g.arms[1..].iter().zip(&self.grid) {
             if policy == (50, 0.07) {
-                assert!(arm.score < g.arms[1].score)
+                assert!(arm.score < g.arms[0].score)
             }
             if policy.1 == 0. {
                 assert_eq!(
                     (arm.score, arm.mu, arm.loss.sum),
-                    (g.arms[1].score, g.arms[1].mu, g.arms[1].loss.sum)
+                    (g.arms[0].score, g.arms[0].mu, g.arms[0].loss.sum)
                 )
             }
         }
@@ -456,7 +453,7 @@ mod follow_up {
         assert!(report.sweep.groups.contains_key(&("Improver", 25)));
         report.game(&mut season, &rows)?;
         let group = &report.sweep.groups[&("Improver", 50)];
-        assert_eq!((group.samples, group.arms[1].loss.n), (1, 25));
+        assert_eq!((group.samples, group.arms[0].loss.n), (1, 25));
         Ok(())
     }
 
@@ -465,8 +462,7 @@ mod follow_up {
         let mut season = Season::default();
         let mut totals = Totals::default();
         let rows = duel(&mut season);
-        let a = [(25., 8.333, 1, 0.05), (25., 8.333, 2, 0.05)];
-        let b = a.map(|(m, s, r, _)| (m, s, r, 0.01));
+        let b = [(25., 8.333, 1, 0.01), (25., 8.333, 2, 0.01)];
         for n in 0..=201 {
             for e in season.entries.values_mut() {
                 if n == 1 {
@@ -474,7 +470,7 @@ mod follow_up {
                 }
                 e.ordinal += 1;
             }
-            totals.game(&mut season, &rows, &a, &b)?;
+            totals.game(&mut season, &rows, &b)?;
             if n == 24 {
                 assert!(totals.groups.is_empty())
             }
@@ -483,12 +479,12 @@ mod follow_up {
             for n in CHECKS {
                 let g = &totals.groups[&(label, n)];
                 assert_eq!(g.samples, 1);
-                let loss = g.arms[1].loss;
+                let loss = g.arms[0].loss;
                 assert_eq!(loss.n, (n - 25) as u64);
                 assert!((loss.sum - (n - 25) as f64 * std::f64::consts::LN_2).abs() < 1e-10);
                 let post = rate_game(&b)[usize::from(label == "Regressor")];
                 assert!(
-                    (g.arms[1].score - (post.rating - 25. - 3. * (post.uncertainty - 8.333))).abs()
+                    (g.arms[0].score - (post.rating - 25. - 3. * (post.uncertainty - 8.333))).abs()
                         < 1e-12
                 );
             }
@@ -515,7 +511,7 @@ mod follow_up {
         // Same peak and identical losses through 50. Only later predictions
         // distinguish these windows, before any exclusion of grid edges.
         let arm = |window| {
-            2 + totals
+            1 + totals
                 .grid
                 .iter()
                 .position(|&p| p == (window, 0.03))
@@ -530,7 +526,7 @@ mod follow_up {
         assert!(
             before.find("- (100, 0.03) loss").unwrap() < before.find("- (50, 0.03) loss").unwrap()
         );
-        totals.groups.get_mut(&("Improver", 25)).unwrap().arms[2].score += 100.;
+        totals.groups.get_mut(&("Improver", 25)).unwrap().arms[1].score += 100.;
         let after = totals.render((0, 0))?;
         assert_eq!(before.split("###").next(), after.split("###").next());
         assert_ne!(before, after);

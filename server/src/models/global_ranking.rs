@@ -558,26 +558,10 @@ mod tests {
         let mut tx = pool.begin().await?;
         // Public scores (8, 25) must win over the reversed live display
         // scores (15, 12): the second player tops the field.
-        super::super::leaderboard::update_rating(
-            &mut *tx,
-            first_entry,
-            30.0,
-            5.0,
-            15.0,
-            true,
-            (23.0, 5.0),
-        )
-        .await?;
-        super::super::leaderboard::update_rating(
-            &mut *tx,
-            second_entry,
-            27.0,
-            5.0,
-            12.0,
-            false,
-            (40.0, 5.0),
-        )
-        .await?;
+        sqlx::query("UPDATE leaderboard_entries SET display_score=CASE WHEN leaderboard_entry_id=$1 THEN 15 ELSE 12 END WHERE leaderboard_entry_id IN ($1,$2)").bind(first_entry).bind(second_entry).execute(&mut *tx).await?;
+        super::super::leaderboard::update_rating(&mut *tx, first_entry, true, (23.0, 5.0)).await?;
+        super::super::leaderboard::update_rating(&mut *tx, second_entry, false, (40.0, 5.0))
+            .await?;
         tx.commit().await?;
         assert!(
             (get_global_player_score(&pool, first)

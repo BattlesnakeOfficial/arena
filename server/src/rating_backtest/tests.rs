@@ -122,7 +122,11 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
         .zip(deltas(full))
         .zip(deltas(recent))
     {
-        assert_ne!(all, since);
+        if label == "B−A" {
+            assert_eq!((all.as_str(), since.as_str()), ("0.000000", "0.000000"));
+        } else {
+            assert_ne!(all, since);
+        }
         assert!(text.contains(&format!("| {label} log-loss | {all} | {since} |")));
     }
     // Overall and the populated season both report the complete window.
@@ -163,6 +167,8 @@ async fn strength_jump(pool: PgPool) -> cja::Result<()> {
     );
     let before = &baseline.overall.cuts[0].predictions;
     let after = &changed.overall.cuts[0].predictions;
+    assert_eq!(before[0].loss.sum, before[1].loss.sum);
+    assert_ne!(after[0].loss.sum, before[0].loss.sum);
     assert_eq!(before[1].loss.sum, after[1].loss.sum);
     assert!(after[2].loss.sum > before[2].loss.sum);
     Ok(())
@@ -275,7 +281,7 @@ pub(super) fn entry(snake: Uuid, ordinal: i64) -> EntryState {
         start: t0(),
         end: None,
         played: 0,
-        live: [0.; 4],
+        live: [0.; 2],
         ratings: [(25., 8.333); 3],
         until: 0,
         sweep: Default::default(),

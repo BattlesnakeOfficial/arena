@@ -5,9 +5,7 @@ mod sweep;
 mod tests;
 
 use crate::public_rating_replay as replay;
-use arena::rating_math::{
-    DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, activation_end, rate_game, tau_for,
-};
+use arena::rating_math::{PUBLIC_DYNAMICS_FACTOR, activation_end, rate_game, tau_for};
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{ensure, eyre};
 use metrics::*;
@@ -90,7 +88,7 @@ struct EntryState {
     snake: Uuid,
     start: Time,
     end: Option<Time>,
-    live: [f64; 4],
+    live: [f64; 2],
     played: i32,
     ratings: [(f64, f64); 3],
     ordinal: i64,
@@ -181,7 +179,7 @@ async fn load(
     }
     let entries = sqlx::query!(
         r#"SELECT e.leaderboard_entry_id,e.leaderboard_id,e.season_id,e.battlesnake_id,e.created_at,e.games_played,
- e.mu,e.sigma,e.public_mu,e.public_sigma,s.starts_at AS "starts_at?",s.ends_at
+ e.public_mu,e.public_sigma,s.starts_at AS "starts_at?",s.ends_at
  FROM leaderboard_entries e LEFT JOIN leaderboard_seasons s ON s.season_id=e.season_id ORDER BY e.leaderboard_entry_id"#
     )
     .fetch_all(&mut *conn)
@@ -195,7 +193,7 @@ async fn load(
             .get_mut(&id)
             .filter(|s| s.board == e.leaderboard_id)
             .ok_or_else(|| eyre!("invalid season {id} for entry {entry}"))?;
-        let live = [e.mu, e.sigma, e.public_mu, e.public_sigma];
+        let live = [e.public_mu, e.public_sigma];
         ensure!(live.iter().all(|n| n.is_finite()), "invalid anchor {entry}");
         season.entries.insert(
             entry,
@@ -376,7 +374,7 @@ impl Report {
                 PUBLIC_DYNAMICS_FACTOR
             };
             ensure!(
-                tau.is_finite(),
+                tau.is_finite() && r.public_tau.is_finite(),
                 "invalid tau {}",
                 r.leaderboard_game_result_id
             );
@@ -385,7 +383,7 @@ impl Report {
                 inputs
                     .iter_mut()
                     .zip(e.ratings)
-                    .zip([DYNAMICS_FACTOR, PUBLIC_DYNAMICS_FACTOR, tau])
+                    .zip([r.public_tau, PUBLIC_DYNAMICS_FACTOR, tau])
             {
                 input.push((mu, sigma, r.placement, t));
             }
@@ -403,7 +401,7 @@ impl Report {
         if rows.len() == 1 {
             return Ok(());
         }
-        self.sweep.game(s, rows, &inputs[0], &inputs[1])?;
+        self.sweep.game(s, rows, &inputs[1])?;
         let mut focal = vec![[Mean::default(); 2]; rows.len()];
         for (policy, input) in inputs.iter().enumerate() {
             let (prediction, incident) = predict(input)?;

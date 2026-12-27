@@ -107,6 +107,9 @@ async fn scoring_guide_route_resolves_as_itself(pool: PgPool) {
     let (status, body) = get(&pool, "/leaderboards/scoring").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("How scoring works"));
+    assert!(body.contains("href=\"#rating-boosts\""));
+    assert!(!body.contains("live-and-public"));
+    assert!(!body.contains("Both ratings"));
     assert!(body.contains("μ - 3σ"));
 
     let (status, _body) = get(&pool, "/leaderboards/not-a-uuid").await;

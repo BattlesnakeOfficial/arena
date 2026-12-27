@@ -1,18 +1,13 @@
 use chrono::{DateTime, Duration, Utc};
 use skillratings::MultiTeamOutcome;
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, weng_lin_multi_team};
-/// TrueSkill's per-game dynamics factor τ, applied once to each participant
-/// immediately before rating a game, independently of inactivity.
-/// The 2026-10-11 production replay selected 0.05: Standard pairwise log-loss
-/// improved from 0.5606 to 0.5520, with improvements on Duels and Royale too.
-/// Recurring four-snake play approaches an equilibrium σ of about 0.96.
-pub const DYNAMICS_FACTOR: f64 = 0.05;
 
 /// The Weng-Lin configuration (including β) every rating update uses.
 pub fn rating_config() -> WengLinConfig {
     WengLinConfig::new()
 }
 
+/// Base uncertainty added in quadrature before each game.
 pub const PUBLIC_DYNAMICS_FACTOR: f64 = 0.01;
 pub fn inflate(sigma: f64, tau: f64) -> f64 {
     (sigma.powi(2) + tau.powi(2)).sqrt()
@@ -301,8 +296,7 @@ mod tests {
     #[ignore]
     fn boost_simulation() {
         let mut rng = StdRng::seed_from_u64(3132);
-        // The second arm uses 0.05 for every seat and is report-only.
-        let mut arms = vec![(0, 0.01), (0, 0.05)];
+        let mut arms = vec![(0, PUBLIC_DYNAMICS_FACTOR)];
         let grid = boost_grid();
         arms.extend_from_slice(&grid);
         let mut candidates = vec![Candidate::default(); arms.len()];
@@ -332,12 +326,11 @@ mod tests {
                         wins += (3 - rank) as f64 / 600000.;
                     }
                     for (a, &(n, p)) in arms.iter().enumerate() {
-                        let other = if a == 1 { 0.05 } else { 0.01 };
                         play(
                             &mut fields[a],
                             &ids,
-                            if a == 1 { other } else { step(count, n, p) },
-                            other,
+                            step(count, n, p),
+                            PUBLIC_DYNAMICS_FACTOR,
                             &mut moves[a],
                         );
                     }
@@ -385,7 +378,7 @@ mod tests {
 
         let expanded = grid.len() > 15;
         let baseline = candidates[0].improver_error;
-        let policies = &candidates[2..];
+        let policies = &candidates[1..];
         let errors: Vec<_> = policies.iter().map(|c| c.improver_error).collect();
         for i in ranked(&grid, &errors).unwrap() {
             println!(

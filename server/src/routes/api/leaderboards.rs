@@ -51,7 +51,7 @@ pub struct RankingEntry {
     pub deleted: bool,
     /// Kept by API contract: the same value as `public_score`.
     pub display_score: f64,
-    /// Ranking score, μ−3σ on the τ=0.01 public track.
+    /// Ranking score, μ−3σ used for ranking and matchmaking.
     pub public_score: f64,
     pub games_played: i32,
     pub first_place_finishes: i32,
@@ -99,7 +99,7 @@ pub struct EntryResponse {
     /// (the snake is registered and plays once the next season starts).
     pub leaderboard_entry_id: Option<Uuid>,
     pub battlesnake_id: Uuid,
-    /// The entry's public score (μ−3σ on the τ=0.01 public track); 0
+    /// The entry's public score (μ−3σ used for ranking and matchmaking); 0
     /// without an entry.
     pub display_score: f64,
     pub games_played: i32,
