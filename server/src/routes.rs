@@ -72,6 +72,7 @@ mod github_auth_tests;
 pub mod health;
 pub mod highlights;
 pub mod leaderboard;
+mod legacy_usage;
 pub mod login;
 #[cfg(test)]
 mod login_tests;

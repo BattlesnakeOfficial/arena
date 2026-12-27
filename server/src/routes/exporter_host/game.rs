@@ -1,12 +1,13 @@
 use super::{
     AppState, AssetKind, Method, Request, Response, Status, Utc, exporter_miss, header, live_svg,
-    no_store, public,
+    no_store, pool::Delivery, public,
 };
 use crate::{
     engine_models::EngineGameFrame,
     models::game::{GameRow, GameStatus, get_game_row_by_any_id},
     routes::og,
 };
+use arena::observability_declarations::{LEGACY_EXPORTER, LEGACY_GIF};
 use axum::{body::Bytes, extract::State, response::IntoResponse};
 use chrono::DateTime;
 use uuid::Uuid;
@@ -184,6 +185,52 @@ fn not_rendered(game_id: Uuid) -> Response {
     )
 }
 
+/// How one exporter-host GIF request that reached the pool ended.
+#[derive(Default, Clone, Copy)]
+enum PoolResult {
+    Cached,
+    Rendered,
+    Shared,
+    Busy,
+    /// Any other error, or a request dropped while it waited.
+    #[default]
+    Failed,
+}
+impl PoolResult {
+    fn of(output: &Result<(Bytes, Delivery), Failure>) -> Self {
+        match output {
+            Ok((_, Delivery::Cached)) => Self::Cached,
+            Ok((_, Delivery::Rendered)) => Self::Rendered,
+            Ok((_, Delivery::Shared)) => Self::Shared,
+            Err(Failure::Busy) => Self::Busy,
+            Err(Failure::Missing | Failure::Invalid(_) | Failure::Unavailable) => Self::Failed,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cached => "cached",
+            Self::Rendered => "rendered",
+            Self::Shared => "shared",
+            Self::Busy => "busy",
+            Self::Failed => "failed",
+        }
+    }
+}
+/// Logs its result once, when dropped.
+#[derive(Default)]
+struct PoolAttempt(PoolResult);
+impl Drop for PoolAttempt {
+    fn drop(&mut self) {
+        // The declarations match this message exactly.
+        tracing::info!(
+            legacy_host = LEGACY_EXPORTER,
+            legacy_kind = LEGACY_GIF,
+            legacy_result = self.0.label(),
+            "legacy GIF pool result"
+        );
+    }
+}
+
 async fn handle(state: AppState, req: Request, mode: Mode) -> Response {
     let uri = req.uri();
     let Ok(path) = urlencoding::decode(uri.path()) else {
@@ -282,7 +329,15 @@ async fn handle(state: AppState, req: Request, mode: Mode) -> Response {
         now,
     };
     let pool = job.state.exports.clone();
-    match pool.run(key, job, finished, gif).await {
+    let output = {
+        let mut attempt = (mode == Mode::Exporter && gif).then(PoolAttempt::default);
+        let output = pool.run(key, job, finished, gif).await;
+        if let Some(attempt) = &mut attempt {
+            attempt.0 = PoolResult::of(&output);
+        }
+        output.map(|(bytes, _)| bytes)
+    };
+    match output {
         Err(Failure::Busy) if mode == Mode::SiteRender => no_store(
             (
                 Status::TOO_MANY_REQUESTS,

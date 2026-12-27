@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lgr.leaderboard_entry_id,\n               COUNT(*)::int AS \"games!\",\n               COUNT(*) FILTER (WHERE lgr.placement = 1)::int AS \"firsts!\",\n               COUNT(*) FILTER (WHERE lgr.placement = 1 AND EXISTS (\n                   SELECT 1 FROM leaderboard_game_results tied\n                   WHERE tied.leaderboard_game_id = lgr.leaderboard_game_id\n                     AND tied.placement = 1\n                     AND tied.leaderboard_entry_id <> lgr.leaderboard_entry_id\n               ))::int AS \"shared_firsts!\"\n        FROM leaderboard_game_results lgr\n        WHERE lgr.leaderboard_entry_id = ANY($1)\n        GROUP BY lgr.leaderboard_entry_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "leaderboard_entry_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "games!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "firsts!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "shared_firsts!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3c202495faabb3332b393cd675e07e4932b80071d27dd59d05878838e79cf701"
+}
