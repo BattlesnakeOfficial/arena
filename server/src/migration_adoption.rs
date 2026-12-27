@@ -16,11 +16,12 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 4] = [
+const POST: [i64; 5] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
     20_261_222_000_102,
+    20_261_227_000_000,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
