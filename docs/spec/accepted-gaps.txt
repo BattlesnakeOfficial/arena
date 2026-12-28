@@ -1,0 +1,4 @@
+# Rules with no code or no test, on purpose. One per line: <rule id>  <why>
+# The spec check fails for any other gap, and for a line here that is no longer a gap.
+rate-limit.conduct.contact     Published rule. Nothing detects or blocks clients that break it.
+rate-limit.conduct.no-evasion  Published rule. Nothing detects or blocks clients that break it.
