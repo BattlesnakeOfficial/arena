@@ -192,7 +192,7 @@ pub struct EngineProxyConfig {
     pub europe_west4_url: String,
     /// AWS backends (DEV-3550). Unset means the backend is never used.
     pub aws_us_east_1_url: Option<String>,
-    pub aws_eu_west_1_url: Option<String>,
+    pub aws_eu_central_1_url: Option<String>,
 }
 
 impl EngineProxyConfig {
@@ -203,7 +203,7 @@ impl EngineProxyConfig {
             ProxyBackend::CloudRunUsEast4 => Some(&self.us_east4_url),
             ProxyBackend::CloudRunEuropeWest4 => Some(&self.europe_west4_url),
             ProxyBackend::AwsUsEast1 => self.aws_us_east_1_url.as_deref(),
-            ProxyBackend::AwsEuWest1 => self.aws_eu_west_1_url.as_deref(),
+            ProxyBackend::AwsEuCentral1 => self.aws_eu_central_1_url.as_deref(),
         }
     }
 }
@@ -215,7 +215,7 @@ impl std::fmt::Debug for EngineProxyConfig {
             .field("us_east4_url", &self.us_east4_url)
             .field("europe_west4_url", &self.europe_west4_url)
             .field("aws_us_east_1_url", &self.aws_us_east_1_url)
-            .field("aws_eu_west_1_url", &self.aws_eu_west_1_url)
+            .field("aws_eu_central_1_url", &self.aws_eu_central_1_url)
             .finish()
     }
 }
@@ -227,7 +227,7 @@ impl Default for EngineProxyConfig {
             us_east4_url: US_EAST_PROXY_URL.to_string(),
             europe_west4_url: EUROPE_PROXY_URL.to_string(),
             aws_us_east_1_url: None,
-            aws_eu_west_1_url: None,
+            aws_eu_central_1_url: None,
         }
     }
 }
@@ -245,7 +245,7 @@ fn proxy_config_from_env() -> cja::Result<EngineProxyConfig> {
         europe_west4_url: url("ENGINE_PROXY_EUROPE_WEST4_URL")?
             .unwrap_or_else(|| EUROPE_PROXY_URL.to_string()),
         aws_us_east_1_url: url("ENGINE_PROXY_AWS_US_EAST_1_URL")?,
-        aws_eu_west_1_url: url("ENGINE_PROXY_AWS_EU_WEST_1_URL")?,
+        aws_eu_central_1_url: url("ENGINE_PROXY_AWS_EU_CENTRAL_1_URL")?,
     })
 }
 
@@ -1048,7 +1048,7 @@ mod tests {
             us_east4_url: "https://run-east.example".to_string(),
             europe_west4_url: "https://run-europe.example".to_string(),
             aws_us_east_1_url: Some("https://aws-east.example".to_string()),
-            aws_eu_west_1_url: Some("https://aws-europe.example".to_string()),
+            aws_eu_central_1_url: Some("https://aws-europe.example".to_string()),
         };
         for (backend, url) in [
             (ProxyBackend::CloudRunUsEast4, "https://run-east.example"),
@@ -1057,7 +1057,7 @@ mod tests {
                 "https://run-europe.example",
             ),
             (ProxyBackend::AwsUsEast1, "https://aws-east.example"),
-            (ProxyBackend::AwsEuWest1, "https://aws-europe.example"),
+            (ProxyBackend::AwsEuCentral1, "https://aws-europe.example"),
         ] {
             assert_eq!(config.url_for(backend), Some(url));
         }
@@ -1072,7 +1072,7 @@ mod tests {
             Some(EUROPE_PROXY_URL)
         );
         assert_eq!(defaults.url_for(ProxyBackend::AwsUsEast1), None);
-        assert_eq!(defaults.url_for(ProxyBackend::AwsEuWest1), None);
+        assert_eq!(defaults.url_for(ProxyBackend::AwsEuCentral1), None);
     }
 
     #[test]

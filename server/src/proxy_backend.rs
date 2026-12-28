@@ -22,7 +22,7 @@ pub enum ProxyBackend {
     CloudRunUsEast4,
     AwsUsEast1,
     CloudRunEuropeWest4,
-    AwsEuWest1,
+    AwsEuCentral1,
 }
 
 impl ProxyBackend {
@@ -30,7 +30,7 @@ impl ProxyBackend {
         Self::CloudRunUsEast4,
         Self::AwsUsEast1,
         Self::CloudRunEuropeWest4,
-        Self::AwsEuWest1,
+        Self::AwsEuCentral1,
     ];
 
     /// The name in the database and logs. It is also hash input: renaming a
@@ -40,7 +40,7 @@ impl ProxyBackend {
             Self::CloudRunUsEast4 => "cloud-run-us-east4",
             Self::AwsUsEast1 => "aws-us-east-1",
             Self::CloudRunEuropeWest4 => "cloud-run-europe-west4",
-            Self::AwsEuWest1 => "aws-eu-west-1",
+            Self::AwsEuCentral1 => "aws-eu-central-1",
         }
     }
 
@@ -48,7 +48,7 @@ impl ProxyBackend {
     pub const fn region(self) -> EngineRegion {
         match self {
             Self::CloudRunUsEast4 | Self::AwsUsEast1 => EngineRegion::UsEast4,
-            Self::CloudRunEuropeWest4 | Self::AwsEuWest1 => EngineRegion::EuropeWest4,
+            Self::CloudRunEuropeWest4 | Self::AwsEuCentral1 => EngineRegion::EuropeWest4,
         }
     }
 
@@ -278,7 +278,7 @@ pub fn resumed_backend(
 
 #[cfg(test)]
 mod tests {
-    use super::ProxyBackend::{AwsEuWest1, AwsUsEast1, CloudRunEuropeWest4, CloudRunUsEast4};
+    use super::ProxyBackend::{AwsEuCentral1, AwsUsEast1, CloudRunEuropeWest4, CloudRunUsEast4};
     use super::*;
     use proptest::prelude::*;
 
@@ -292,7 +292,7 @@ mod tests {
         EngineProxyConfig {
             token: Some("test-token".to_string()),
             aws_us_east_1_url: Some("https://aws-east.example".to_string()),
-            aws_eu_west_1_url: Some("https://aws-europe.example".to_string()),
+            aws_eu_central_1_url: Some("https://aws-europe.example".to_string()),
             ..Default::default()
         }
     }
@@ -312,7 +312,7 @@ mod tests {
                 (CloudRunUsEast4, 100 - aws),
                 (AwsUsEast1, aws),
                 (CloudRunEuropeWest4, 100 - aws),
-                (AwsEuWest1, aws),
+                (AwsEuCentral1, aws),
             ],
             swapped: if swapped { vec![EAST, EUROPE] } else { vec![] },
             pins: HashMap::new(),
@@ -323,7 +323,7 @@ mod tests {
         if region == EAST {
             AwsUsEast1
         } else {
-            AwsEuWest1
+            AwsEuCentral1
         }
     }
 
@@ -442,7 +442,7 @@ mod tests {
         fn an_unconfigured_backend_does_not_affect_the_other_region(
             id in snake_id(), aws in 0u32..=100, swapped: bool,
         ) {
-            let east_only = EngineProxyConfig { aws_eu_west_1_url: None, ..configured() };
+            let east_only = EngineProxyConfig { aws_eu_central_1_url: None, ..configured() };
             let routing = split(aws, swapped);
             prop_assert_eq!(
                 routing.assign(&east_only, id, EAST),
@@ -652,6 +652,26 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fresh_database_has_the_seeded_backends(pool: PgPool) {
+        // The collation keeps the order the same on every Postgres.
+        let rows: Vec<(String, String, i32)> = sqlx::query_as(
+            r#"SELECT backend, region, weight FROM engine_proxy_backends
+               ORDER BY backend COLLATE "C""#,
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected = [
+            ("aws-eu-central-1", "europe-west4", 0),
+            ("aws-us-east-1", "us-east4", 0),
+            ("cloud-run-europe-west4", "europe-west4", 100),
+            ("cloud-run-us-east4", "us-east4", 100),
+        ]
+        .map(|(backend, region, weight)| (backend.to_string(), region.to_string(), weight));
+        assert_eq!(rows, expected);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn sql_changes_apply_to_the_next_call(pool: PgPool) {
         let config = configured();
         let pinned = insert_snake(&pool).await;
@@ -707,7 +727,7 @@ mod tests {
             "INSERT INTO engine_proxy_backends (backend, region, weight)
                  VALUES ('gcp-moon-1', 'us-east4', 100);
              UPDATE engine_proxy_backends SET region = 'us-east4', weight = 100
-                 WHERE backend = 'aws-eu-west-1'",
+                 WHERE backend = 'aws-eu-central-1'",
         )
         .await;
         sqlx::query("INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ($1, $2)")
