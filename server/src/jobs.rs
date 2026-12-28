@@ -1346,6 +1346,21 @@ impl Job<AppState> for StuckGameSweeperJob {
     }
 }
 
+/// Cron job that records every public rank and tells players about a new best
+/// (DEV-3537). A repeated or overlapping run never sends the same news twice;
+/// see [`crate::best_rank`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BestRankJob;
+
+#[async_trait::async_trait]
+impl Job<AppState> for BestRankJob {
+    const NAME: &'static str = "BestRankJob";
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::best_rank::run_check(&app_state).await
+    }
+}
+
 /// Post-completion job: screen a finished game's distinct shouts with one
 /// Jev call and record suppressions (DEV-1297). Fail-open: never retries on
 /// Jev errors (the `shout_screenings` marker row makes re-runs no-ops).
@@ -1396,6 +1411,7 @@ cja::impl_job_registry!(
     SnakeHealthSweeperJob,
     RunSnakeTestJob,
     StuckGameSweeperJob,
+    BestRankJob,
     ScreenShoutsJob,
     PlayShutdownNoticeJob,
     crate::highlights::WeeklyHighlightsJob

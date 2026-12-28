@@ -59,6 +59,11 @@ pub(crate) struct Capture {
     /// module while Blink loses every worker outcome. Never cleared;
     /// each test filters on its own unique `job_id`.
     worker_outcome_lines: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    /// (probe id, statement summary) of every SQL statement that sqlx logged
+    /// inside a `test.query_probe` span. Statements outside a probe aren't
+    /// stored. Keyed on the span's own `probe` UUID, not on its tracing id,
+    /// for the reason given at `request_seq`. Never cleared.
+    probed_queries: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 /// Modules whose log lines are captured into `log_lines`.
@@ -75,6 +80,10 @@ const LOG_LINE_TARGETS: &[&str] = &[
 /// Extension payload tying a `server.request` span to its capture sequence.
 #[derive(Debug)]
 struct RequestSeq(u64);
+
+/// Extension payload: the `probe` field of a `test.query_probe` span.
+#[derive(Debug)]
+struct QueryProbe(String);
 
 type Record = (bool, BTreeMap<String, String>);
 type RequestCloseEvent = (u64, BTreeMap<String, String>);
@@ -117,6 +126,11 @@ where
                     self.request_uris.lock().unwrap().insert(seq, uri.clone());
                 }
             }
+            "test.query_probe" => {
+                if let (Some(span), Some(probe)) = (ctx.span(id), fields.0.remove("probe")) {
+                    span.extensions_mut().insert(QueryProbe(probe));
+                }
+            }
             _ => {}
         }
     }
@@ -139,6 +153,19 @@ where
             let mut record = fields.0.clone();
             record.insert("target".into(), target.into());
             self.worker_outcome_lines.lock().unwrap().push(record);
+        }
+        if target == "sqlx::query"
+            && let Some(scope) = ctx.event_scope(event)
+        {
+            let summary = fields.0.get("summary").cloned().unwrap_or_default();
+            for span in scope {
+                if let Some(QueryProbe(probe)) = span.extensions().get::<QueryProbe>() {
+                    self.probed_queries
+                        .lock()
+                        .unwrap()
+                        .push((probe.clone(), summary.clone()));
+                }
+            }
         }
         match fields.0.get("event_type").map(String::as_str) {
             Some("game_phase") => self.phases.lock().unwrap().push((false, fields.0)),
@@ -278,6 +305,20 @@ impl Capture {
     /// the buffer — filter on your own unique `job_id`.
     pub(crate) fn worker_outcome_lines(&self) -> Vec<BTreeMap<String, String>> {
         self.worker_outcome_lines.lock().unwrap().clone()
+    }
+
+    /// Summaries of the SQL statements inside the `test.query_probe` span
+    /// with this `probe` field, in emission order. sqlx logs `COMMIT` but not
+    /// `BEGIN`.
+    pub(crate) fn probed_queries(&self, probe: Uuid) -> Vec<String> {
+        let probe = probe.to_string();
+        self.probed_queries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| *id == probe)
+            .map(|(_, summary)| summary.clone())
+            .collect()
     }
 
     /// Captured log lines with `needle` in any field value or the message.

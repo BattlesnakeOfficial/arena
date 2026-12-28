@@ -16,12 +16,13 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 5] = [
+const POST: [i64; 6] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
     20_261_222_000_102,
     20_261_228_120_000,
+    20_270_103_120_000,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
@@ -564,6 +565,18 @@ async fn effects(pool: &PgPool, prefix: usize) {
             "ddl_command_start ALTER TABLE",
             "sql_drop ALTER TABLE notification_preferences_channel_check on public.notification_preferences",
             "ddl_command_end ALTER TABLE public.notification_preferences",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3537: recorded ranks. No ALTER TABLE event: it has no foreign key.
+        let sql = std::fs::read_to_string(&FILES[&(POST[5], false)]).unwrap();
+        let events = [
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.leaderboard_entry_ranks",
+            "ddl_command_end CREATE INDEX public.leaderboard_entry_ranks_pkey",
         ];
         wanted.extend(
             events

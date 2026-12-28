@@ -504,8 +504,7 @@ fn phone_collapse_id(snake: &Battlesnake) -> String {
 fn paused_phone_text(snake: &Battlesnake, pulled: &[(String, String)]) -> PhoneText {
     let ladders: Vec<&str> = pulled
         .iter()
-        // The usual board size says nothing; any other one stays visible.
-        .map(|(ladder, _)| ladder.strip_suffix(" 11x11").unwrap_or(ladder))
+        .map(|(ladder, _)| crate::models::leaderboard::ladder_short_name(ladder))
         .collect();
     PhoneText {
         title: format!("{} is out", snake.name),

@@ -1,11 +1,12 @@
 use color_eyre::eyre::Context as _;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool, Postgres};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::models::{
     battlesnake::Visibility, leaderboard_registration, leaderboard_season, user::User,
 };
+use crate::notifications::NotificationKind;
 
 /// Application constants for leaderboard configuration
 /// Smallest game the matchmaker will create when fewer than a leaderboard's match size
@@ -553,6 +554,7 @@ pub struct OwnedStandingRow {
     pub is_public: Option<bool>,
     pub score: Option<f64>,
     pub games_played: Option<i32>,
+    pub leaderboard_entry_id: Option<Uuid>,
     pub rank: Option<i64>,
 }
 
@@ -645,7 +647,8 @@ pub async fn get_owned_standings(
                 l.disabled_at IS NULL AS "active!", false AS "season_active!",
                 lr.disabled_at IS NOT NULL AS "registration_disabled!",
                 l.visibility = 'public' AS "is_public?", le.score AS "score?",
-                le.games_played AS "games_played?", ranked.ordinal AS "rank?"
+                le.games_played AS "games_played?",
+                le.leaderboard_entry_id AS "leaderboard_entry_id?", ranked.ordinal AS "rank?"
             FROM battlesnakes b
             LEFT JOIN leaderboard_registrations lr ON lr.battlesnake_id=b.battlesnake_id
             LEFT JOIN leaderboards l ON l.leaderboard_id=lr.leaderboard_id
@@ -673,6 +676,85 @@ pub async fn get_owned_standings(
         }
     }
     color_eyre::eyre::bail!("Inconsistent standings after retry");
+}
+
+/// "Standard 11x11" is "Standard": the usual board size says nothing. Any
+/// other size stays visible.
+pub fn ladder_short_name(name: &str) -> &str {
+    name.strip_suffix(" 11x11").unwrap_or(name)
+}
+
+/// A snake that just beat every rank recorded for it in the window.
+pub struct NewBestRank {
+    pub user_id: Uuid,
+    pub snake_name: String,
+    pub ladder_name: String,
+    pub leaderboard_id: Uuid,
+    pub leaderboard_entry_id: Uuid,
+    pub rank: i32,
+    pub previous_best: i32,
+}
+
+/// Record the current public rank of every ranked snake and return at most one
+/// new best per player. The caller holds the check's lock.
+///
+/// One statement on purpose: all its parts see the same snapshot, so `history`
+/// doesn't contain the ranks that `recorded` is adding. Paused snakes aren't
+/// ranked. Deleted and retired ones are, like on the public page, but aren't
+/// news. Without a rank inside the window `best` is null and nothing is news.
+pub async fn record_ranks_and_find_best(
+    conn: &mut PgConnection,
+    window_hours: i32,
+    quiet_hours: i32,
+) -> cja::Result<Vec<NewBestRank>> {
+    rating_query!(
+        owned,
+        "SELECT l.leaderboard_id, s.season_id
+         FROM leaderboards l JOIN leaderboard_seasons s USING (leaderboard_id)
+         WHERE l.visibility = 'public' AND l.disabled_at IS NULL
+           AND s.starts_at <= statement_timestamp()
+           AND (s.ends_at IS NULL OR statement_timestamp() < s.ends_at)",
+        NewBestRank,
+        r#", recorded AS (
+            INSERT INTO leaderboard_entry_ranks (leaderboard_entry_id, recorded_at, rank)
+            SELECT leaderboard_entry_id, statement_timestamp(), ordinal::int FROM ranked
+        ), history AS (
+            SELECT leaderboard_entry_id,
+                   min(rank) FILTER (WHERE recorded_at
+                       > statement_timestamp() - make_interval(hours => $2)) AS best
+            FROM leaderboard_entry_ranks
+            GROUP BY leaderboard_entry_id
+            HAVING min(recorded_at) <= statement_timestamp() - make_interval(hours => $2)
+        ), told_lately AS MATERIALIZED (
+            SELECT DISTINCT user_id FROM notifications
+            WHERE kind = $1 AND created_at > statement_timestamp() - make_interval(hours => $4)
+        ), sizes AS (
+            SELECT le.leaderboard_id, count(*) AS snakes
+            FROM ranked JOIN measurements le USING (leaderboard_entry_id) GROUP BY 1
+        )
+        SELECT DISTINCT ON (b.user_id)
+               b.user_id AS "user_id!", b.name AS "snake_name!", l.name AS "ladder_name!",
+               l.leaderboard_id AS "leaderboard_id!",
+               le.leaderboard_entry_id AS "leaderboard_entry_id!",
+               ranked.ordinal::int AS "rank!", h.best AS "previous_best!"
+        FROM ranked
+        JOIN history h USING (leaderboard_entry_id)
+        JOIN measurements le USING (leaderboard_entry_id)
+        JOIN sizes ON sizes.leaderboard_id = le.leaderboard_id
+        JOIN leaderboards l ON l.leaderboard_id = le.leaderboard_id
+        JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
+        WHERE ranked.ordinal < h.best
+          AND b.deleted_at IS NULL AND b.retired_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM told_lately t WHERE t.user_id = b.user_id)
+        ORDER BY b.user_id, ranked.ordinal, sizes.snakes DESC, le.leaderboard_entry_id"#,
+        NotificationKind::NewBestRank.key(),
+        window_hours,
+        MIN_GAMES_FOR_RANKING,
+        quiet_hours
+    )
+    .fetch_all(conn)
+    .await
+    .wrap_err("Failed to record ranks and find new bests")
 }
 
 /// Get ranked entries (only snakes with enough games) with snake/owner info

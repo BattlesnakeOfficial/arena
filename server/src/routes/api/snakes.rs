@@ -136,6 +136,8 @@ struct SnakeStandings {
 struct Standing {
     leaderboard: StandingBoard,
     season_id: Option<Uuid>,
+    /// `null` when the snake has no entry in that season.
+    leaderboard_entry_id: Option<Uuid>,
     score: Option<f64>,
     games_played: i32,
     #[serde(flatten)]
@@ -206,6 +208,7 @@ fn group_standings(
                     is_public: row.is_public.wrap_err("Missing visibility")?,
                 },
                 season_id: row.season_id,
+                leaderboard_entry_id: row.leaderboard_entry_id,
                 score: row.score,
                 games_played,
                 status,

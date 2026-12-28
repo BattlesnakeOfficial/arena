@@ -5,6 +5,8 @@
 //! trigger deletes a grant's phones when the grant is revoked, and every send
 //! checks the grant, its token and its client again.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::{Context as _, eyre};
 use sha2::{Digest as _, Sha256};
@@ -212,15 +214,19 @@ pub async fn remove(pool: &PgPool, user_id: Uuid, phone_id: Uuid) -> cja::Result
     Ok(result.rows_affected() > 0)
 }
 
-/// Does this player have a phone? One indexed lookup.
-pub async fn has_any(conn: &mut PgConnection, user_id: Uuid) -> cja::Result<bool> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM phones WHERE user_id = $1) AS "exists!""#,
-        user_id
+/// Which of these players have a phone? One indexed lookup.
+pub async fn users_with_phones(
+    conn: &mut PgConnection,
+    user_ids: &[Uuid],
+) -> cja::Result<HashSet<Uuid>> {
+    let users = sqlx::query_scalar!(
+        "SELECT DISTINCT user_id FROM phones WHERE user_id = ANY($1)",
+        user_ids
     )
-    .fetch_one(conn)
+    .fetch_all(conn)
     .await
-    .wrap_err("Failed to check for phones")
+    .wrap_err("Failed to check for phones")?;
+    Ok(users.into_iter().collect())
 }
 
 /// The player's phones that are still signed in to the app `app_client_id`
@@ -364,20 +370,16 @@ pub async fn remove_dead(conn: &mut PgConnection, phone: &Phone) -> cja::Result<
     Ok(result.rows_affected() == 1)
 }
 
-/// Freeze a notification's recipients: only these registrations can ever get
-/// it, also on a retry.
-pub async fn freeze_targets(
-    conn: &mut PgConnection,
-    notification_id: Uuid,
-    user_id: Uuid,
-) -> cja::Result<()> {
+/// Freeze the recipients of these notifications: only these registrations can
+/// ever get them, also on a retry.
+pub async fn freeze_targets(conn: &mut PgConnection, notification_ids: &[Uuid]) -> cja::Result<()> {
     sqlx::query!(
         "INSERT INTO notification_push_deliveries
              (notification_id, phone_id, registration_version, environment)
-         SELECT $1, phone_id, registration_version, environment
-         FROM phones WHERE user_id = $2",
-        notification_id,
-        user_id
+         SELECT n.notification_id, p.phone_id, p.registration_version, p.environment
+         FROM notifications n JOIN phones p ON p.user_id = n.user_id
+         WHERE n.notification_id = ANY($1)",
+        notification_ids
     )
     .execute(conn)
     .await

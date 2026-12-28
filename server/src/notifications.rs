@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use cja::jobs::Job;
+use color_eyre::eyre::{Context as _, eyre};
 use ring::hmac;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -61,6 +64,7 @@ notification_kinds!(
     ClaimVerification,
     NotificationEmailConfirmation,
     AchievementEarned,
+    NewBestRank,
     PasskeyRecovery,
     SecurityPasskeyAdded,
     SecurityPasskeyRemoved,
@@ -79,6 +83,7 @@ impl NotificationKind {
             Self::ClaimVerification => "claim_verification",
             Self::NotificationEmailConfirmation => "notification_email_confirmation",
             Self::AchievementEarned => "achievement_earned",
+            Self::NewBestRank => "new_best_rank",
             Self::PasskeyRecovery => "passkey_recovery",
             Self::SecurityPasskeyAdded => "security_passkey_added",
             Self::SecurityPasskeyRemoved => "security_passkey_removed",
@@ -99,6 +104,7 @@ impl NotificationKind {
             Self::ClaimVerification => "Claim verification",
             Self::NotificationEmailConfirmation => "Notification email confirmation",
             Self::AchievementEarned => "Achievement earned",
+            Self::NewBestRank => "New best rank",
             Self::PasskeyRecovery => "Passkey recovery",
             Self::SecurityPasskeyAdded => "Passkey added",
             Self::SecurityPasskeyRemoved => "Passkey removed",
@@ -120,6 +126,9 @@ impl NotificationKind {
                 "A link to confirm an address for optional notification emails."
             }
             Self::AchievementEarned => "Cosmetics unlocked by finishing a game.",
+            Self::NewBestRank => {
+                "A snake reaches its best rank in 7 days on a ladder. At most one message a day."
+            }
             Self::PasskeyRecovery => "A single-use link to recover your account.",
             Self::SecurityPasskeyAdded => {
                 "Security notice when a passkey is added to your account."
@@ -137,8 +146,10 @@ impl NotificationKind {
             Self::SecurityEmailChanged => "Security notice when your notification email changes.",
         }
     }
-    pub fn email_reason(self) -> &'static str {
-        match self {
+    /// `None` for a kind that sends no email.
+    pub fn email_reason(self) -> Option<&'static str> {
+        let reason = match self {
+            Self::NewBestRank => return None,
             Self::SnakeMatchmakingPaused | Self::SnakeMatchmakingResumed => {
                 "A snake associated with your Battlesnake account changed matchmaking state."
             }
@@ -163,20 +174,29 @@ impl NotificationKind {
             Self::SecurityEmailChanged => {
                 "Your Battlesnake notification email was changed or removed."
             }
-        }
+        };
+        Some(reason)
     }
     pub fn toggleable(self) -> bool {
         matches!(
             self,
-            Self::SnakeMatchmakingPaused | Self::SnakeMatchmakingResumed | Self::AchievementEarned
+            Self::SnakeMatchmakingPaused
+                | Self::SnakeMatchmakingResumed
+                | Self::AchievementEarned
+                | Self::NewBestRank
         )
     }
     pub fn supports(self, channel: NotificationChannel) -> bool {
-        self.toggleable() || channel == NotificationChannel::Email
+        if self == Self::NewBestRank {
+            channel != NotificationChannel::Email
+        } else {
+            self.toggleable() || channel == NotificationChannel::Email
+        }
     }
     pub fn default_enabled(self, channel: NotificationChannel) -> bool {
         self.supports(channel)
-            && (channel != NotificationChannel::Phone || self == Self::SnakeMatchmakingPaused)
+            && (channel != NotificationChannel::Phone
+                || matches!(self, Self::SnakeMatchmakingPaused | Self::NewBestRank))
     }
 }
 
@@ -265,6 +285,72 @@ pub fn phone_title(text: &str) -> String {
     shortened(text, MAX_PHONE_TITLE_CHARS)
 }
 
+struct PhoneMessage {
+    notification_id: Uuid,
+    user_id: Uuid,
+    text: PhoneText,
+}
+
+/// Outbox rows and jobs for the players who have a phone. The number of
+/// statements doesn't depend on the number of messages.
+/// Returns job ids by notification id.
+async fn record_phone_messages(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: NotificationKind,
+    messages: Vec<PhoneMessage>,
+) -> cja::Result<HashMap<Uuid, Uuid>> {
+    let user_ids: Vec<Uuid> = messages.iter().map(|message| message.user_id).collect();
+    let with_phone = phone::users_with_phones(tx, &user_ids).await?;
+    let mut notification_ids = Vec::new();
+    let mut titles = Vec::new();
+    let mut bodies = Vec::new();
+    let mut collapse_ids = Vec::new();
+    let mut job_ids = Vec::new();
+    let mut payloads = Vec::new();
+    for message in messages {
+        if !with_phone.contains(&message.user_id) {
+            continue;
+        }
+        let notification_id = message.notification_id;
+        notification_ids.push(notification_id);
+        titles.push(phone_title(&message.text.title));
+        bodies.push(shortened(&message.text.body, MAX_PHONE_BODY_CHARS));
+        collapse_ids.push(message.text.collapse_id);
+        job_ids.push(Uuid::new_v4());
+        payloads.push(serde_json::to_value(SendNotificationPhoneJob {
+            notification_id,
+        })?);
+    }
+    if notification_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    sqlx::query!(
+        "INSERT INTO notification_pushes (notification_id, title, body, collapse_id)
+         SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[])",
+        &notification_ids,
+        &titles,
+        &bodies,
+        &collapse_ids as &[Option<String>]
+    )
+    .execute(&mut **tx)
+    .await
+    .wrap_err("Failed to record phone messages")?;
+    phone::freeze_targets(tx, &notification_ids).await?;
+    sqlx::query!(
+        "INSERT INTO jobs (job_id, name, payload, priority, run_at, created_at, context)
+         SELECT m.job_id, $3, m.payload, 0, NOW(), NOW(), $4
+         FROM unnest($1::uuid[], $2::jsonb[]) AS m(job_id, payload)",
+        &job_ids,
+        &payloads,
+        SendNotificationPhoneJob::NAME,
+        format!("notification:{}", kind.key())
+    )
+    .execute(&mut **tx)
+    .await
+    .wrap_err("Failed to enqueue phone messages")?;
+    Ok(notification_ids.into_iter().zip(job_ids).collect())
+}
+
 pub async fn record_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     event: NewNotification,
@@ -279,7 +365,6 @@ pub async fn record_with_phone_text_in_tx(
     event: NewNotification,
     phone_text: Option<PhoneText>,
 ) -> cja::Result<RecordResult> {
-    use color_eyre::eyre::eyre;
     if phone_text.is_some() && !event.kind.supports(NotificationChannel::Phone) {
         return Err(eyre!("Phone text does not match notification kind"));
     }
@@ -347,26 +432,20 @@ pub async fn record_with_phone_text_in_tx(
     // The player's switch is checked when the message is sent. Players
     // without a phone cost this one lookup and nothing else.
     let mut phone_job_id = None;
-    if event.kind.supports(NotificationChannel::Phone) && phone::has_any(tx, event.user_id).await? {
+    if event.kind.supports(NotificationChannel::Phone) {
         let text = phone_text.unwrap_or(PhoneText {
             title: event.title,
             body: event.body,
             collapse_id: None,
         });
-        sqlx::query!(
-            "INSERT INTO notification_pushes (notification_id, title, body, collapse_id) VALUES ($1, $2, $3, $4)",
+        let message = PhoneMessage {
             notification_id,
-            phone_title(&text.title),
-            shortened(&text.body, MAX_PHONE_BODY_CHARS),
-            text.collapse_id
-        )
-        .execute(&mut **tx)
-        .await?;
-        phone::freeze_targets(tx, notification_id, event.user_id).await?;
-        let id = Uuid::new_v4();
-        let payload = serde_json::to_value(SendNotificationPhoneJob { notification_id })?;
-        sqlx::query!("INSERT INTO jobs (job_id, name, payload, priority, run_at, created_at, context) VALUES ($1, $2, $3, 0, NOW(), NOW(), $4)", id, SendNotificationPhoneJob::NAME, payload, format!("notification:{}", event.kind.key())).execute(&mut **tx).await?;
-        phone_job_id = Some(id);
+            user_id: event.user_id,
+            text,
+        };
+        phone_job_id = record_phone_messages(tx, event.kind, vec![message])
+            .await?
+            .remove(&notification_id);
     }
     Ok(RecordResult {
         notification_id,
@@ -374,6 +453,95 @@ pub async fn record_with_phone_text_in_tx(
         phone_job_id,
         kind: event.kind,
     })
+}
+
+/// A message for the web panel and the phone, with the same text on both.
+pub struct BatchNotification {
+    pub user_id: Uuid,
+    pub title: String,
+    pub body: String,
+    pub link: String,
+    /// See [`PhoneText::collapse_id`].
+    pub collapse_id: Option<String>,
+}
+
+/// Record any number of messages of one kind with a fixed number of
+/// statements. Only for switchable kinds without email.
+/// Callers call `log_enqueued()` on each result after their commit.
+pub async fn record_batch_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: NotificationKind,
+    messages: Vec<BatchNotification>,
+) -> cja::Result<Vec<RecordResult>> {
+    if !kind.toggleable()
+        || kind.supports(NotificationChannel::Email)
+        || !kind.supports(NotificationChannel::Phone)
+    {
+        return Err(eyre!(
+            "Only switchable kinds without email can be recorded in a batch"
+        ));
+    }
+    if messages
+        .iter()
+        .any(|message| !valid_local_link(&message.link))
+    {
+        return Err(eyre!("Notification link must be a local path"));
+    }
+    if messages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let notification_ids: Vec<Uuid> = messages.iter().map(|_| Uuid::new_v4()).collect();
+    let mut user_ids = Vec::with_capacity(messages.len());
+    let mut titles = Vec::with_capacity(messages.len());
+    let mut bodies = Vec::with_capacity(messages.len());
+    let mut links = Vec::with_capacity(messages.len());
+    for message in &messages {
+        user_ids.push(message.user_id);
+        titles.push(message.title.clone());
+        bodies.push(message.body.clone());
+        links.push(message.link.clone());
+    }
+    sqlx::query!(
+        "INSERT INTO notifications (notification_id, user_id, kind, title, body, link, in_app_visible)
+         SELECT m.notification_id, m.user_id, $6, m.title, m.body, m.link, COALESCE(p.enabled, $7)
+         FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[])
+              AS m(notification_id, user_id, title, body, link)
+         LEFT JOIN notification_preferences p
+           ON p.user_id = m.user_id AND p.kind = $6 AND p.channel = 'in_app'",
+        &notification_ids,
+        &user_ids,
+        &titles,
+        &bodies,
+        &links,
+        kind.key(),
+        kind.default_enabled(NotificationChannel::InApp)
+    )
+    .execute(&mut **tx)
+    .await
+    .wrap_err("Failed to record notifications")?;
+    let phone_messages = notification_ids
+        .iter()
+        .zip(messages)
+        .map(|(&notification_id, message)| PhoneMessage {
+            notification_id,
+            user_id: message.user_id,
+            text: PhoneText {
+                title: message.title,
+                body: message.body,
+                collapse_id: message.collapse_id,
+            },
+        })
+        .collect();
+    let phone_jobs = record_phone_messages(tx, kind, phone_messages).await?;
+    Ok(notification_ids
+        .into_iter()
+        .map(|notification_id| RecordResult {
+            notification_id,
+            job_id: None,
+            phone_job_id: phone_jobs.get(&notification_id).copied(),
+            kind,
+        })
+        .collect())
 }
 
 pub async fn record(pool: &PgPool, event: NewNotification) -> cja::Result<RecordResult> {
@@ -447,7 +615,7 @@ pub fn verify_unsubscribe_token(
         return None;
     }
     let kind = NotificationKind::parse(parts.next()?)?;
-    if !kind.toggleable() {
+    if !kind.toggleable() || !kind.supports(NotificationChannel::Email) {
         return None;
     }
     let mac = hex::decode(parts.next()?).ok()?;
@@ -482,8 +650,16 @@ mod tests {
             assert_eq!(NotificationKind::parse(kind.key()), Some(kind));
             assert!(!kind.name().is_empty());
             assert!(!kind.description().is_empty());
-            assert!(kind.supports(NotificationChannel::Email));
-            assert!(kind.default_enabled(NotificationChannel::Email));
+            let has_email = kind != NotificationKind::NewBestRank;
+            assert_eq!(kind.supports(NotificationChannel::Email), has_email);
+            assert_eq!(kind.default_enabled(NotificationChannel::Email), has_email);
+            assert_eq!(kind.email_reason().is_some(), has_email);
+        }
+        let best_rank = NotificationKind::NewBestRank;
+        assert_eq!(best_rank.key(), "new_best_rank");
+        assert!(best_rank.toggleable());
+        for channel in [NotificationChannel::InApp, NotificationChannel::Phone] {
+            assert!(best_rank.supports(channel) && best_rank.default_enabled(channel));
         }
         assert!(NotificationKind::parse("unknown").is_none());
         let earned = NotificationKind::AchievementEarned;
@@ -515,6 +691,9 @@ mod tests {
         assert!(
             verify_unsubscribe_token(&cookie_key, &token.replace("paused", "resumed")).is_none()
         );
+        // A correctly signed token, but there is no email to unsubscribe from.
+        let token = unsubscribe_token(&cookie_key, id, best_rank);
+        assert!(verify_unsubscribe_token(&cookie_key, &token).is_none());
         let message = format!("v1.{id}.snake_matchmaking_paused");
         let raw_key = hmac::Key::new(hmac::HMAC_SHA256, cookie_key.0.signing());
         let raw_token = format!(
@@ -893,6 +1072,125 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(text, ("Panel title".into(), "Panel body".into(), None));
+
+        // The same for a batch: only one of these two has a phone.
+        let mut tx = pool.begin().await?;
+        let receipts = record_batch_in_tx(
+            &mut tx,
+            NotificationKind::NewBestRank,
+            vec![best_rank(stranger), best_rank(user_id)],
+        )
+        .await?;
+        tx.commit().await?;
+        assert_eq!(receipts.len(), 2);
+        assert!(receipts[0].phone_job_id.is_none());
+        let job_id = receipts[1].phone_job_id.expect("a phone job");
+        assert_eq!(phone_rows(&pool).await?, (2, 2, 2));
+        let push: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT title, body, collapse_id FROM notification_pushes WHERE notification_id = $1",
+        )
+        .bind(receipts[1].notification_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            push,
+            (
+                "Best title".into(),
+                "Best body".into(),
+                Some("best_rank".into())
+            )
+        );
+        let job: (serde_json::Value, String, i32) =
+            sqlx::query_as("SELECT payload, context, priority FROM jobs WHERE job_id = $1")
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            job,
+            (
+                serde_json::json!({ "notification_id": receipts[1].notification_id }),
+                "notification:new_best_rank".into(),
+                0
+            )
+        );
+        Ok(())
+    }
+
+    fn best_rank(user_id: Uuid) -> BatchNotification {
+        BatchNotification {
+            user_id,
+            title: "Best title".into(),
+            body: "Best body".into(),
+            link: "/leaderboards/one/entries/two".into(),
+            collapse_id: Some("best_rank".into()),
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_batch_reads_each_players_panel_switch(pool: PgPool) -> cja::Result<()> {
+        let kind = NotificationKind::NewBestRank;
+        let off = user(&pool, "off").await?;
+        let on = user(&pool, "on").await?;
+        let other_channel_off = user(&pool, "other").await?;
+        let mut tx = pool.begin().await?;
+        notification::set_preference(&mut tx, off, kind, NotificationChannel::InApp, false).await?;
+        notification::set_preference(
+            &mut tx,
+            other_channel_off,
+            kind,
+            NotificationChannel::Phone,
+            false,
+        )
+        .await?;
+        let messages = [off, on, other_channel_off].map(best_rank).into();
+        let receipts = record_batch_in_tx(&mut tx, kind, messages).await?;
+        tx.commit().await?;
+        for (receipt, visible) in receipts.iter().zip([false, true, true]) {
+            let row: (String, String, String, Option<String>, bool) = sqlx::query_as(
+                "SELECT kind, title, body, link, in_app_visible FROM notifications
+                 WHERE notification_id = $1",
+            )
+            .bind(receipt.notification_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                row,
+                (
+                    "new_best_rank".into(),
+                    "Best title".into(),
+                    "Best body".into(),
+                    Some("/leaderboards/one/entries/two".into()),
+                    visible
+                )
+            );
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_batch_refuses_other_kinds_and_foreign_links(pool: PgPool) -> cja::Result<()> {
+        let user_id = user(&pool, "batch").await?;
+        let mut tx = pool.begin().await?;
+        for kind in [
+            NotificationKind::AchievementEarned,
+            NotificationKind::SecurityPasskeyAdded,
+        ] {
+            let result = record_batch_in_tx(&mut tx, kind, vec![best_rank(user_id)]).await;
+            assert!(result.is_err(), "{}", kind.key());
+        }
+        let foreign = BatchNotification {
+            link: "//evil.example".into(),
+            ..best_rank(user_id)
+        };
+        let kind = NotificationKind::NewBestRank;
+        let result = record_batch_in_tx(&mut tx, kind, vec![best_rank(user_id), foreign]).await;
+        assert!(result.is_err());
+        let none = record_batch_in_tx(&mut tx, kind, Vec::new()).await?;
+        assert!(none.is_empty());
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(stored, 0);
         Ok(())
     }
 
