@@ -325,6 +325,7 @@ impl ApiAuth {
     /// May this credential touch `snake_id`? Sessions and `all`-access
     /// tokens may touch any of the user's snakes; `selected` tokens only
     /// the snakes in their list.
+    // r[impl oauth.access.selected]
     pub fn can_access_snake(&self, snake_id: Uuid) -> bool {
         match &self.scope {
             AuthScope::Session => true,
@@ -338,6 +339,7 @@ impl ApiAuth {
     }
 
     /// Require an account-wide permission, else 403 naming it.
+    // r[impl oauth.access.permissions]
     pub fn require(&self, permission: Permission) -> Result<(), (StatusCode, String)> {
         if self.has(permission) {
             Ok(())

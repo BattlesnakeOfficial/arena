@@ -1935,6 +1935,7 @@ fn loopback_host(url: &url::Url) -> bool {
 /// A valid registered redirect URI: parses, absolute, no fragment (RFC 6749
 /// §3.1.2), and https — or http only on a loopback host, for local
 /// development.
+// r[impl oauth.app.redirect-uris]
 fn valid_redirect_uri(uri: &str) -> bool {
     let Ok(parsed) = url::Url::parse(uri) else {
         return false;
@@ -2135,6 +2136,7 @@ pub async fn list_oauth_clients(
 /// POST /admin/oauth-clients — create a client. On success the list page is
 /// rendered directly as this response with the secret panel for confidential clients (never
 /// a redirect: the secret must not travel in a URL).
+// r[impl oauth.app.admin-only]
 pub async fn create_oauth_client(
     State(state): State<AppState>,
     AdminUser(_user): AdminUser,

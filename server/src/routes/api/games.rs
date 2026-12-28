@@ -157,6 +157,7 @@ pub async fn create_game(
     // Account-wide permission first: unauthorized 403s must not burn the
     // account's game-creation budget. Snake selection is account-wide —
     // any of the user's snakes, whatever the token's access.
+    // r[impl oauth.access.account-wide]
     auth.require(Permission::GamesCreate)?;
     if crate::models::user::needs_email_verification(&state.db, auth.user_id)
         .await
@@ -736,6 +737,7 @@ mod scoped_token_tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.access.account-wide]
     async fn selected_token_creates_game_with_outside_snake(db: PgPool) {
         // games.create is account-wide: a `selected` token may use any of the
         // user's snakes, whatever the selection.
