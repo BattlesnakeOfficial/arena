@@ -5,6 +5,7 @@ use std::str::FromStr;
 use uuid::Uuid;
 
 use super::game::{Game, GameBoardSize, GameStatus, GameType};
+use crate::proxy_backend::ProxyBackend;
 
 // GameBattlesnake model for our application
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,6 +46,10 @@ pub struct GameBattlesnakeWithDetails {
     pub owner_login: String,
     /// Owner's public name: `display_name` when set, else the GitHub login.
     pub owner_name: String,
+    /// The engine proxy backend saved when this game started. A plain string,
+    /// so a name this binary doesn't know can't make the game unreadable.
+    /// Read it through [`crate::proxy_backend::resumed_backend`].
+    pub engine_proxy_backend: Option<String>,
 }
 
 /// Sort key for the order snakes joined a game. Anything shown before the
@@ -83,7 +88,8 @@ pub async fn get_battlesnakes_by_game_id(
             b.head,
             b.tail,
             u.username AS owner_login,
-            COALESCE(NULLIF(u.display_name, ''), u.username) AS owner_name
+            COALESCE(NULLIF(u.display_name, ''), u.username) AS owner_name,
+            gb.engine_proxy_backend
         FROM game_battlesnakes gb
         LEFT JOIN leaderboard_entries le ON gb.leaderboard_entry_id = le.leaderboard_entry_id
         JOIN battlesnakes b
@@ -99,6 +105,38 @@ pub async fn get_battlesnakes_by_game_id(
     .wrap_err("Failed to fetch battlesnakes for game from database")?;
 
     Ok(game_battlesnakes)
+}
+
+/// Save the backend resolved for each snake at the start of a game, keyed by
+/// `game_battlesnake_id`. Rows that already hold the right value aren't
+/// written, so an all-direct game costs no row updates.
+pub async fn save_proxy_backends(
+    pool: &PgPool,
+    game_id: Uuid,
+    backends: &[(Uuid, Option<ProxyBackend>)],
+) -> cja::Result<()> {
+    let ids: Vec<Uuid> = backends.iter().map(|(id, _)| *id).collect();
+    let names: Vec<Option<String>> = backends
+        .iter()
+        .map(|(_, backend)| backend.map(|b| b.as_str().to_string()))
+        .collect();
+    sqlx::query!(
+        r#"
+        UPDATE game_battlesnakes gb
+        SET engine_proxy_backend = v.backend
+        FROM UNNEST($2::uuid[], $3::text[]) AS v(game_battlesnake_id, backend)
+        WHERE gb.game_id = $1
+          AND gb.game_battlesnake_id = v.game_battlesnake_id
+          AND gb.engine_proxy_backend IS DISTINCT FROM v.backend
+        "#,
+        game_id,
+        &ids,
+        &names as &[Option<String>],
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to save engine proxy backends for game")?;
+    Ok(())
 }
 
 // Get all games for a battlesnake

@@ -10,6 +10,8 @@ use crate::game_progress::{Phase, phase};
 use crate::models::game::{
     GameStatus, StartClaim, claim_game_start, get_game_by_id, get_game_source,
 };
+use crate::models::game_battlesnake::save_proxy_backends;
+use crate::proxy_backend::{ProxyBackend, current_backends, resumed_backend};
 use crate::snake_client::{
     ProxyClients, SnakeEndpoint, request_end_routed_parallel, request_info_routed_parallel,
     request_moves_routed_parallel, request_start_routed_parallel,
@@ -223,14 +225,45 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                 return Err(cja::color_eyre::eyre::eyre!("No battlesnakes in the game"));
             }
 
+            // Pick each snake's engine proxy once per game. A resumed game
+            // keeps the saved choice, whatever weights, pins or the snake's
+            // region say now.
+            let proxy_config = &app_state.config.engine_proxy;
+            let proxy_backends: Vec<(Uuid, Option<ProxyBackend>)> = if is_fresh_start {
+                let snakes: Vec<_> = battlesnakes
+                    .iter()
+                    .map(|bs| (bs.battlesnake_id, bs.engine_region))
+                    .collect();
+                let current = current_backends(pool, proxy_config, &snakes).await?;
+                let backends: Vec<_> = battlesnakes
+                    .iter()
+                    .map(|bs| {
+                        let backend = current.get(&bs.battlesnake_id).copied();
+                        (bs.game_battlesnake_id, backend)
+                    })
+                    .collect();
+                save_proxy_backends(pool, game_id, &backends).await?;
+                backends
+            } else {
+                battlesnakes
+                    .iter()
+                    .map(|bs| {
+                        let saved = bs.engine_proxy_backend.as_deref();
+                        let backend = resumed_backend(proxy_config, saved, bs.engine_region);
+                        (bs.game_battlesnake_id, backend)
+                    })
+                    .collect()
+            };
+
             // Build snake_id -> url mapping using game_battlesnake_id as the key
             // This ensures uniqueness when the same battlesnake appears multiple times
             let snake_urls: Vec<SnakeEndpoint> = battlesnakes
                 .iter()
-                .map(|bs| SnakeEndpoint {
+                .zip(&proxy_backends)
+                .map(|(bs, (_, proxy_backend))| SnakeEndpoint {
                     snake_id: bs.game_battlesnake_id.to_string(),
                     url: bs.url.clone(),
-                    engine_region: bs.engine_region,
+                    proxy_backend: *proxy_backend,
                     battlesnake_id: bs.battlesnake_id,
                     user_id: bs.user_id,
                 })
@@ -2773,6 +2806,277 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert_eq!(status, "finished");
+        Ok(())
+    }
+
+    // --- DEV-3550: engine proxy backends ---
+
+    /// Answers like an engine proxy fronting a snake that always moves left.
+    struct FakeProxy;
+
+    impl wiremock::Respond for FakeProxy {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body = if request.headers["X-Request-URI"]
+                .as_bytes()
+                .ends_with(b"/move")
+            {
+                serde_json::json!({ "move": "left" })
+            } else {
+                serde_json::json!({ "apiversion": "1" })
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("X-Battlesnake-Latency-Ms", "5")
+                .set_body_json(body)
+        }
+    }
+
+    /// A two-snake `running` game with both us-east4 backends configured.
+    struct ProxyFixture {
+        app_state: AppState,
+        pool: PgPool,
+        game_id: Uuid,
+        snakes: Vec<wiremock::MockServer>,
+        cloud_run: wiremock::MockServer,
+        aws: wiremock::MockServer,
+    }
+
+    impl ProxyFixture {
+        async fn new(pool: PgPool) -> cja::Result<Self> {
+            let wall_left = ScriptedSnake {
+                suicide_from_turn: 0,
+                timeout_on_turn: None,
+                seek_food: false,
+            };
+            let (game_id, snakes) = resume_fixture(&pool, &[wall_left.clone(), wall_left]).await?;
+            let (cloud_run, aws) = (
+                wiremock::MockServer::start().await,
+                wiremock::MockServer::start().await,
+            );
+            for proxy in [&cloud_run, &aws] {
+                wiremock::Mock::given(wiremock::matchers::any())
+                    .respond_with(FakeProxy)
+                    .mount(proxy)
+                    .await;
+            }
+            let mut app_state = AppState::test_from_pool(pool.clone());
+            Arc::get_mut(&mut app_state.config)
+                .expect("config is not shared yet")
+                .engine_proxy = crate::config::EngineProxyConfig {
+                token: Some("test-token".to_string()),
+                us_east4_url: cloud_run.uri(),
+                aws_us_east_1_url: Some(aws.uri()),
+                ..Default::default()
+            };
+            let fixture = Self {
+                app_state,
+                pool,
+                game_id,
+                snakes,
+                cloud_run,
+                aws,
+            };
+            for i in 0..2 {
+                fixture.set_region(i, "us-east4").await?;
+            }
+            Ok(fixture)
+        }
+
+        async fn set_region(&self, snake: usize, region: &str) -> cja::Result<()> {
+            sqlx::query("UPDATE battlesnakes SET engine_region = $1 WHERE url = $2")
+                .bind(region)
+                .bind(self.snakes[snake].uri())
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        }
+
+        async fn pin_to_aws(&self, snake: usize) -> cja::Result<()> {
+            sqlx::query(
+                "INSERT INTO engine_proxy_pins (battlesnake_id, backend)
+                 SELECT battlesnake_id, 'aws-us-east-1' FROM battlesnakes WHERE url = $1",
+            )
+            .bind(self.snakes[snake].uri())
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        }
+
+        /// Make the game one nobody has started yet.
+        async fn set_waiting(&self) -> cja::Result<()> {
+            sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
+                .bind(self.game_id)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        }
+
+        async fn save(&self, backend: &str) -> cja::Result<()> {
+            sqlx::query(
+                "UPDATE game_battlesnakes SET engine_proxy_backend = $1 WHERE game_id = $2",
+            )
+            .bind(backend)
+            .bind(self.game_id)
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        }
+
+        /// The saved backend of each snake.
+        async fn saved(&self) -> cja::Result<[Option<String>; 2]> {
+            let mut saved = [None, None];
+            for (server, slot) in self.snakes.iter().zip(&mut saved) {
+                *slot = sqlx::query_scalar(
+                    "SELECT gb.engine_proxy_backend
+                     FROM game_battlesnakes gb JOIN battlesnakes b USING (battlesnake_id)
+                     WHERE gb.game_id = $1 AND b.url = $2",
+                )
+                .bind(self.game_id)
+                .bind(server.uri())
+                .fetch_one(&self.pool)
+                .await?;
+            }
+            Ok(saved)
+        }
+
+        /// The distinct calls a proxy carried for one snake, sorted.
+        async fn proxied(&self, proxy: &wiremock::MockServer, snake: usize) -> Vec<String> {
+            let origin = self.snakes[snake].uri();
+            let calls: std::collections::BTreeSet<String> = proxy
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|request| {
+                    let target = request.headers["X-Request-URI"].to_str().unwrap();
+                    let path = target.strip_prefix(&origin)?;
+                    Some(format!("{} {path}", request.method))
+                })
+                .collect();
+            calls.into_iter().collect()
+        }
+
+        /// The distinct calls a snake received directly, sorted.
+        async fn direct(&self, snake: usize) -> Vec<String> {
+            let calls: std::collections::BTreeSet<String> = self.snakes[snake]
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|request| format!("{} {}", request.method, request.url.path()))
+                .collect();
+            calls.into_iter().collect()
+        }
+    }
+
+    const NO_CALLS: [&str; 0] = [];
+    const FRESH_CALLS: [&str; 4] = ["GET ", "POST /end", "POST /move", "POST /start"];
+    const RESUMED_CALLS: [&str; 3] = ["GET ", "POST /end", "POST /move"];
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fresh_game_sends_each_snakes_calls_to_its_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.pin_to_aws(0).await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.aws, 0).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.cloud_run, 0).await, NO_CALLS);
+        // The other snake is unpinned, and the seeded weights mean Cloud Run.
+        assert_eq!(f.proxied(&f.cloud_run, 1).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.aws, 1).await, NO_CALLS);
+        for snake in 0..2 {
+            assert_eq!(f.direct(snake).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [
+                Some("aws-us-east-1".to_string()),
+                Some("cloud-run-us-east4".to_string())
+            ]
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn us_west1_snakes_are_direct_and_save_no_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(
+            f.direct(0).await,
+            ["GET /", "POST /end", "POST /move", "POST /start"]
+        );
+        for proxy in [&f.aws, &f.cloud_run] {
+            assert_eq!(f.proxied(proxy, 0).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [None, Some("cloud-run-us-east4".to_string())]
+        );
+        Ok(())
+    }
+
+    /// Weights are at their defaults, there are no pins, and one snake has
+    /// left the region: the saved backend still carries the whole game.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_game_keeps_its_saved_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        f.save("aws-us-east-1").await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.aws, snake).await, RESUMED_CALLS);
+            assert_eq!(f.proxied(&f.cloud_run, snake).await, NO_CALLS);
+            assert_eq!(f.direct(snake).await, NO_CALLS);
+        }
+        let aws = Some("aws-us-east-1".to_string());
+        assert_eq!(f.saved().await?, [aws.clone(), aws]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_game_without_a_saved_backend_uses_cloud_run(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        for snake in 0..2 {
+            f.pin_to_aws(snake).await?;
+        }
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.cloud_run, snake).await, RESUMED_CALLS);
+            assert_eq!(f.proxied(&f.aws, snake).await, NO_CALLS);
+        }
+        assert_eq!(f.saved().await?, [None, None]);
+        Ok(())
+    }
+
+    /// A running game with no resume state replays from turn 0, so it picks
+    /// again and overwrites what the dead attempt saved, NULL included.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn reset_game_picks_its_backends_again(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.save("aws-us-east-1").await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.cloud_run, 1).await, FRESH_CALLS);
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.aws, snake).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [None, Some("cloud-run-us-east4".to_string())]
+        );
         Ok(())
     }
 

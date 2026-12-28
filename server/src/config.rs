@@ -20,6 +20,7 @@ use cja::jobs::worker::{
 use crate::email::MailgunConfig;
 use crate::github::auth::GitHubOAuthConfig;
 use crate::moderation::Thresholds;
+use crate::proxy_backend::ProxyBackend;
 
 pub const LOCAL_BASE_URL: &str = "http://localhost:3000";
 pub const ARENA_PUBLIC_BASE_URL: &str = "https://arena.battlesnake.com";
@@ -189,6 +190,22 @@ pub struct EngineProxyConfig {
     pub token: Option<String>,
     pub us_east4_url: String,
     pub europe_west4_url: String,
+    /// AWS backends (DEV-3550). Unset means the backend is never used.
+    pub aws_us_east_1_url: Option<String>,
+    pub aws_eu_west_1_url: Option<String>,
+}
+
+impl EngineProxyConfig {
+    /// Where to send a backend's requests. Only the Cloud Run backends always
+    /// have a URL.
+    pub fn url_for(&self, backend: ProxyBackend) -> Option<&str> {
+        match backend {
+            ProxyBackend::CloudRunUsEast4 => Some(&self.us_east4_url),
+            ProxyBackend::CloudRunEuropeWest4 => Some(&self.europe_west4_url),
+            ProxyBackend::AwsUsEast1 => self.aws_us_east_1_url.as_deref(),
+            ProxyBackend::AwsEuWest1 => self.aws_eu_west_1_url.as_deref(),
+        }
+    }
 }
 
 impl std::fmt::Debug for EngineProxyConfig {
@@ -197,6 +214,8 @@ impl std::fmt::Debug for EngineProxyConfig {
             .field("token", &self.token.as_ref().map(|_| "[redacted]"))
             .field("us_east4_url", &self.us_east4_url)
             .field("europe_west4_url", &self.europe_west4_url)
+            .field("aws_us_east_1_url", &self.aws_us_east_1_url)
+            .field("aws_eu_west_1_url", &self.aws_eu_west_1_url)
             .finish()
     }
 }
@@ -207,33 +226,36 @@ impl Default for EngineProxyConfig {
             token: None,
             us_east4_url: US_EAST_PROXY_URL.to_string(),
             europe_west4_url: EUROPE_PROXY_URL.to_string(),
+            aws_us_east_1_url: None,
+            aws_eu_west_1_url: None,
         }
     }
 }
 
 fn proxy_config_from_env() -> cja::Result<EngineProxyConfig> {
-    let mut config = EngineProxyConfig {
-        token: optional_env("ENGINE_PROXY_AUTH_TOKEN"),
-        us_east4_url: optional_env("ENGINE_PROXY_US_EAST4_URL")
-            .unwrap_or_else(|| US_EAST_PROXY_URL.to_string()),
-        europe_west4_url: optional_env("ENGINE_PROXY_EUROPE_WEST4_URL")
-            .unwrap_or_else(|| EUROPE_PROXY_URL.to_string()),
+    let url = |name: &str| {
+        optional_env(name)
+            .map(|value| normalize_proxy_url(name, &value))
+            .transpose()
     };
-    for (name, value) in [
-        ("ENGINE_PROXY_US_EAST4_URL", &mut config.us_east4_url),
-        (
-            "ENGINE_PROXY_EUROPE_WEST4_URL",
-            &mut config.europe_west4_url,
-        ),
-    ] {
-        let url =
-            url::Url::parse(value).map_err(|_| cja::color_eyre::eyre::eyre!("Invalid {name}"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(cja::color_eyre::eyre::eyre!("Invalid {name}"));
-        }
-        *value = value.trim_end_matches('/').to_string();
+    Ok(EngineProxyConfig {
+        token: optional_env("ENGINE_PROXY_AUTH_TOKEN"),
+        us_east4_url: url("ENGINE_PROXY_US_EAST4_URL")?
+            .unwrap_or_else(|| US_EAST_PROXY_URL.to_string()),
+        europe_west4_url: url("ENGINE_PROXY_EUROPE_WEST4_URL")?
+            .unwrap_or_else(|| EUROPE_PROXY_URL.to_string()),
+        aws_us_east_1_url: url("ENGINE_PROXY_AWS_US_EAST_1_URL")?,
+        aws_eu_west_1_url: url("ENGINE_PROXY_AWS_EU_WEST_1_URL")?,
+    })
+}
+
+/// Reject anything but an http(s) URL, and drop trailing slashes.
+fn normalize_proxy_url(name: &str, value: &str) -> cja::Result<String> {
+    let url = url::Url::parse(value).map_err(|_| cja::color_eyre::eyre::eyre!("Invalid {name}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(cja::color_eyre::eyre::eyre!("Invalid {name}"));
     }
-    Ok(config)
+    Ok(value.trim_end_matches('/').to_string())
 }
 
 /// All resolved configuration, read once at boot.
@@ -1017,6 +1039,55 @@ mod tests {
         assert_eq!(ladder_start_deadline(Some("600")), 600);
         assert_eq!(ladder_start_deadline(Some("0")), 1);
         assert_eq!(ladder_start_deadline(Some("-5")), 1);
+    }
+
+    #[test]
+    fn proxy_url_for_each_backend() {
+        let config = EngineProxyConfig {
+            token: None,
+            us_east4_url: "https://run-east.example".to_string(),
+            europe_west4_url: "https://run-europe.example".to_string(),
+            aws_us_east_1_url: Some("https://aws-east.example".to_string()),
+            aws_eu_west_1_url: Some("https://aws-europe.example".to_string()),
+        };
+        for (backend, url) in [
+            (ProxyBackend::CloudRunUsEast4, "https://run-east.example"),
+            (
+                ProxyBackend::CloudRunEuropeWest4,
+                "https://run-europe.example",
+            ),
+            (ProxyBackend::AwsUsEast1, "https://aws-east.example"),
+            (ProxyBackend::AwsEuWest1, "https://aws-europe.example"),
+        ] {
+            assert_eq!(config.url_for(backend), Some(url));
+        }
+
+        let defaults = EngineProxyConfig::default();
+        assert_eq!(
+            defaults.url_for(ProxyBackend::CloudRunUsEast4),
+            Some(US_EAST_PROXY_URL)
+        );
+        assert_eq!(
+            defaults.url_for(ProxyBackend::CloudRunEuropeWest4),
+            Some(EUROPE_PROXY_URL)
+        );
+        assert_eq!(defaults.url_for(ProxyBackend::AwsUsEast1), None);
+        assert_eq!(defaults.url_for(ProxyBackend::AwsEuWest1), None);
+    }
+
+    #[test]
+    fn proxy_urls_are_validated_and_trimmed() {
+        let name = "ENGINE_PROXY_AWS_US_EAST_1_URL";
+        for (value, expected) in [
+            ("https://proxy.example/", "https://proxy.example"),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+        ] {
+            assert_eq!(normalize_proxy_url(name, value).unwrap(), expected);
+        }
+        for value in ["proxy.example", "ftp://proxy.example", "https://"] {
+            let error = normalize_proxy_url(name, value).unwrap_err();
+            assert_eq!(error.to_string(), format!("Invalid {name}"));
+        }
     }
 
     #[test]

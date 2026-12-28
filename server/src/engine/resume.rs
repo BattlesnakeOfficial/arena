@@ -376,6 +376,7 @@ mod tests {
                 color: String::new(),
                 owner_login: String::new(),
                 owner_name: String::new(),
+                engine_proxy_backend: None,
                 head: String::new(),
                 tail: String::new(),
             })

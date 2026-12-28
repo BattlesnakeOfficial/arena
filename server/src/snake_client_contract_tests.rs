@@ -31,6 +31,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::config::EngineProxyConfig;
 use crate::models::battlesnake::EngineRegion;
+use crate::proxy_backend::ProxyBackend;
 use crate::snake_client::{ProxyClients, SnakeEndpoint};
 use rules::Direction;
 use uuid::Uuid;
@@ -272,6 +273,7 @@ async fn arena_clients(token_override: Option<&str>) -> (Client, EngineProxyConf
         token: Some(token),
         us_east4_url: proxy.base_url().to_string(),
         europe_west4_url: proxy.base_url().to_string(),
+        ..Default::default()
     };
     (test_client(), config)
 }
@@ -363,7 +365,7 @@ fn endpoint_for(url: String) -> SnakeEndpoint {
     SnakeEndpoint {
         snake_id: "snake-1".to_string(),
         url,
-        engine_region: EngineRegion::UsEast4,
+        proxy_backend: ProxyBackend::cloud_run(EngineRegion::UsEast4),
         battlesnake_id: Uuid::new_v4(),
         user_id: Uuid::new_v4(),
     }

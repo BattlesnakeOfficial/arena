@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE game_battlesnakes gb\n        SET engine_proxy_backend = v.backend\n        FROM UNNEST($2::uuid[], $3::text[]) AS v(game_battlesnake_id, backend)\n        WHERE gb.game_id = $1\n          AND gb.game_battlesnake_id = v.game_battlesnake_id\n          AND gb.engine_proxy_backend IS DISTINCT FROM v.backend\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e55bf7bba971cb66d02ad6c520a2d37eeb901500f9e4450cc0f6a784c4221ec"
+}
