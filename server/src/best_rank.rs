@@ -348,12 +348,16 @@ mod tests {
         Ok(())
     }
 
-    /// Pretend that every message so far was sent `hours` ago.
-    async fn told_hours_ago(pool: &PgPool, hours: i32) -> cja::Result<()> {
-        sqlx::query("UPDATE notifications SET created_at = now() - make_interval(hours => $1)")
-            .bind(hours)
-            .execute(pool)
-            .await?;
+    /// Pretend that every message so far was sent this long ago.
+    async fn told_ago(pool: &PgPool, hours: i32, minutes: i32) -> cja::Result<()> {
+        sqlx::query(
+            "UPDATE notifications
+             SET created_at = now() - make_interval(hours => $1, mins => $2)",
+        )
+        .bind(hours)
+        .bind(minutes)
+        .execute(pool)
+        .await?;
         Ok(())
     }
 
@@ -509,7 +513,7 @@ mod tests {
 
         // The others were dropped, not saved: their ranks are on record now.
         assert_eq!(told(&pool).await?, 0);
-        told_hours_ago(&pool, 25).await?;
+        told_ago(&pool, 25, 0).await?;
         assert_eq!(told(&pool).await?, 0);
         assert_eq!(recorded(&pool, first).await?, [9, 9, 4, 4, 4]);
         assert_eq!(recorded(&pool, third).await?, [9, 9, 5, 5, 5]);
@@ -547,11 +551,11 @@ mod tests {
         remember(&pool, entry_id, &[(200, 9), (1, 9)]).await?;
         assert_eq!(told(&pool).await?, 1);
 
-        told_hours_ago(&pool, 23).await?;
+        told_ago(&pool, 23, 0).await?;
         set_score(&pool, entry_id, 95.0).await?;
         assert_eq!(told(&pool).await?, 0);
 
-        told_hours_ago(&pool, 25).await?;
+        told_ago(&pool, 25, 0).await?;
         set_score(&pool, entry_id, 105.0).await?;
         assert_eq!(told(&pool).await?, 1);
         assert_eq!(
@@ -562,6 +566,41 @@ mod tests {
             body(&pool, user_id).await?,
             "Its best rank in 7 days. Its best before that was #2.",
             "the rank nobody was told about is on record too"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn the_24_hours_count_for_all_snakes_of_a_player(pool: PgPool) -> cja::Result<()> {
+        let user_id = player(&pool).await?;
+        let (_, first) = at_rank(&pool, user_id, "First", "One", 2).await?;
+        remember(&pool, first, &[(200, 9), (1, 9)]).await?;
+        // At #3 on another ladder, as before: not news yet.
+        let two = ladder(&pool, "Two").await?;
+        for score in [100.0, 90.0] {
+            crowd(&pool, &two, 1, score).await?;
+        }
+        let snake = create_snake(&pool, user_id, "Second").await?;
+        let second = enroll(&pool, &two, snake, 50.0).await?;
+        remember(&pool, second, &[(200, 9), (1, 3)]).await?;
+        assert_eq!(told(&pool).await?, 1);
+        assert_eq!(titles(&pool, user_id).await?, ["First is #2 on One"]);
+
+        told_ago(&pool, 23, 59).await?;
+        set_score(&pool, second, 95.0).await?;
+        assert_eq!(told(&pool).await?, 0);
+        assert_eq!(recorded(&pool, second).await?, [9, 3, 3, 2]);
+
+        told_ago(&pool, 24, 0).await?;
+        set_score(&pool, second, 105.0).await?;
+        assert_eq!(told(&pool).await?, 1);
+        assert_eq!(
+            titles(&pool, user_id).await?,
+            ["First is #2 on One", "Second is #1 on Two"]
+        );
+        assert_eq!(
+            body(&pool, user_id).await?,
+            "Its best rank in 7 days. Its best before that was #2."
         );
         Ok(())
     }
@@ -643,6 +682,38 @@ mod tests {
             let ranks = recorded(&pool, snake.entry_id).await?;
             assert_eq!(ranks.contains(&2), still_ranked, "{case}: {ranks:?}");
         }
+        Ok(())
+    }
+
+    /// The season is active when the check's statement starts and over by the
+    /// wall clock while it runs.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn paused_at_the_last_instant_of_a_season(pool: PgPool) -> cja::Result<()> {
+        let paused = promising(&pool, player(&pool).await?).await?;
+        let active = promising(&pool, player(&pool).await?).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "UPDATE leaderboard_registrations SET disabled_at = now()
+             WHERE leaderboard_id = $1 AND battlesnake_id = $2",
+        )
+        .bind(paused.ladder.id)
+        .bind(paused.snake_id)
+        .execute(&mut *tx)
+        .await?;
+        // Temporary relations are found before the ones in `public`.
+        sqlx::query(
+            "CREATE TEMP VIEW leaderboard_seasons AS
+             SELECT leaderboard_id, season_id, starts_at,
+                    statement_timestamp() + interval '1 microsecond' AS ends_at
+             FROM public.leaderboard_seasons",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let news =
+            leaderboard::record_ranks_and_find_best(&mut tx, WINDOW_HOURS, QUIET_HOURS).await?;
+        assert_eq!(news.len(), 1);
+        assert_eq!(news[0].leaderboard_entry_id, active.entry_id);
+        tx.rollback().await?;
         Ok(())
     }
 

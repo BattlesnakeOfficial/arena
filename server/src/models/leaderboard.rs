@@ -501,6 +501,9 @@ pub async fn get_active_entries_with_owners(
 
 // Keep SQLx's literal query checking. The public list can stop at LIMIT,
 // while the account query needs the same ordering inside a window.
+// A season's end is judged at the start of the statement. The best rank check
+// selects its seasons at that same moment, so a season that ends while it runs
+// can't let paused snakes into the ranking.
 macro_rules! rating_query {
     (@public $from:literal, $order:literal, $prefix:literal, $pairs:literal, $measure:literal,
         $ty:ident, $projection:literal, $($args:tt)*) => {
@@ -521,7 +524,7 @@ macro_rules! rating_query {
                   AND lr.battlesnake_id = le.battlesnake_id
               JOIN battlesnakes b ON b.battlesnake_id = le.battlesnake_id
               JOIN users u ON u.user_id = b.user_id
-              WHERE ((s.ends_at IS NOT NULL AND clock_timestamp() >= s.ends_at)
+              WHERE ((s.ends_at IS NOT NULL AND statement_timestamp() >= s.ends_at)
                      OR lr.disabled_at IS NULL)
                 AND le.games_played >= $3 ",
             " ORDER BY le.score DESC, le.leaderboard_entry_id",
