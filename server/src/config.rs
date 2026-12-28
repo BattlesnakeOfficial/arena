@@ -232,14 +232,15 @@ impl Default for EngineProxyConfig {
     }
 }
 
-fn proxy_config_from_env() -> cja::Result<EngineProxyConfig> {
+/// `env` looks up a variable by name: [`optional_env`], except in tests.
+fn proxy_config(env: impl Fn(&str) -> Option<String>) -> cja::Result<EngineProxyConfig> {
     let url = |name: &str| {
-        optional_env(name)
+        env(name)
             .map(|value| normalize_proxy_url(name, &value))
             .transpose()
     };
     Ok(EngineProxyConfig {
-        token: optional_env("ENGINE_PROXY_AUTH_TOKEN"),
+        token: env("ENGINE_PROXY_AUTH_TOKEN"),
         us_east4_url: url("ENGINE_PROXY_US_EAST4_URL")?
             .unwrap_or_else(|| US_EAST_PROXY_URL.to_string()),
         europe_west4_url: url("ENGINE_PROXY_EUROPE_WEST4_URL")?
@@ -556,7 +557,7 @@ impl AppConfig {
             github: github_config_from_env(),
             mailgun: mailgun_config_from_env(),
             moderation: moderation_config_from_env(),
-            engine_proxy: proxy_config_from_env()?,
+            engine_proxy: proxy_config(optional_env)?,
 
             // Limit 0 is a deliberate "block all game creation" switch; a
             // zero or negative WINDOW, though, would silently disable the
@@ -1073,6 +1074,38 @@ mod tests {
         );
         assert_eq!(defaults.url_for(ProxyBackend::AwsUsEast1), None);
         assert_eq!(defaults.url_for(ProxyBackend::AwsEuCentral1), None);
+    }
+
+    #[test]
+    fn aws_proxy_urls_are_read_from_their_own_variables() {
+        const EAST_VAR: &str = "ENGINE_PROXY_AWS_US_EAST_1_URL";
+        const EUROPE_VAR: &str = "ENGINE_PROXY_AWS_EU_CENTRAL_1_URL";
+        let east = "https://aws-east.example";
+        let europe = "https://aws-europe.example";
+        for (vars, east_url, europe_url) in [
+            (
+                vec![(EAST_VAR, east), (EUROPE_VAR, europe)],
+                Some(east),
+                Some(europe),
+            ),
+            (vec![(EAST_VAR, east)], Some(east), None),
+            (vec![(EUROPE_VAR, europe)], None, Some(europe)),
+        ] {
+            let config = proxy_config(|name| {
+                vars.iter()
+                    .find(|(var, _)| *var == name)
+                    .map(|(_, url)| (*url).to_string())
+            })
+            .unwrap();
+            for (backend, url) in [
+                (ProxyBackend::AwsUsEast1, east_url),
+                (ProxyBackend::AwsEuCentral1, europe_url),
+                (ProxyBackend::CloudRunUsEast4, Some(US_EAST_PROXY_URL)),
+                (ProxyBackend::CloudRunEuropeWest4, Some(EUROPE_PROXY_URL)),
+            ] {
+                assert_eq!(config.url_for(backend), url, "{backend:?} with {vars:?}");
+            }
+        }
     }
 
     #[test]

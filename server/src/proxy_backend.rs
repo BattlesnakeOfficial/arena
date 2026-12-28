@@ -720,14 +720,11 @@ mod tests {
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn unusable_backend_rows_are_skipped(pool: PgPool) {
         let snake = insert_snake(&pool).await;
-        // One name this binary doesn't know, and one known name filed under
-        // the wrong region with all of the weight.
+        // A name this binary doesn't know, with a snake pinned to it.
         execute(
             &pool,
             "INSERT INTO engine_proxy_backends (backend, region, weight)
-                 VALUES ('gcp-moon-1', 'us-east4', 100);
-             UPDATE engine_proxy_backends SET region = 'us-east4', weight = 100
-                 WHERE backend = 'aws-eu-central-1'",
+                 VALUES ('gcp-moon-1', 'us-east4', 100)",
         )
         .await;
         sqlx::query("INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ($1, $2)")
@@ -744,5 +741,34 @@ mod tests {
             .unwrap();
         assert_eq!(backends.len(), 51);
         assert!(backends.values().all(|b| *b == CloudRunUsEast4));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_backend_filed_under_the_wrong_region_is_skipped(pool: PgPool) {
+        let config = configured();
+        let (east, europe) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let snakes = [(east, EAST), (europe, EUROPE)];
+        let assigned = async || {
+            let backends = current_backends(&pool, &config, &snakes).await.unwrap();
+            [east, europe].map(|id| backends[&id])
+        };
+
+        // Filed correctly, it has all of Europe's weight.
+        execute(
+            &pool,
+            "UPDATE engine_proxy_backends SET weight = 100 - weight
+                 WHERE region = 'europe-west4'",
+        )
+        .await;
+        assert_eq!(assigned().await, [CloudRunUsEast4, AwsEuCentral1]);
+
+        // Misfiled, its weight counts in neither region.
+        execute(
+            &pool,
+            "UPDATE engine_proxy_backends SET region = 'us-east4'
+                 WHERE backend = 'aws-eu-central-1'",
+        )
+        .await;
+        assert_eq!(assigned().await, [CloudRunUsEast4, CloudRunEuropeWest4]);
     }
 }
