@@ -16,13 +16,15 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 5] = [
+const POST: [i64; 6] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
     20_261_222_000_102,
-    20_261_227_000_000,
+    20_261_228_000_100,
+    20_261_228_000_101,
 ];
+const LANGUAGE_TAGS: i64 = 20_261_227_000_000;
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
 
@@ -113,6 +115,7 @@ fn expected(prefix: usize) -> Vec<Identity> {
 fn expected_final() -> Vec<Identity> {
     let mut rows = expected(3);
     rows.extend(POST.into_iter().map(identity));
+    rows.push(identity(LANGUAGE_TAGS));
     rows.sort_by_key(|r| r.0);
     rows
 }
@@ -474,8 +477,9 @@ async fn effects(pool: &PgPool, prefix: usize) {
                 .map(|e| ((*e).to_owned(), sql.trim().to_owned())),
         );
     }
-    // Upgrades also apply Test Snake, the public result audit expansion and
-    // the public board points. A full bridge prefix denotes a no-op replay.
+    // Upgrades also apply Test Snake, the public result audit expansion, the
+    // public board points and the engine proxy backends. A full bridge prefix
+    // denotes a no-op replay.
     if prefix < BRIDGE.len() {
         let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
         let events = [
@@ -523,6 +527,36 @@ async fn effects(pool: &PgPool, prefix: usize) {
         let events = [
             "ddl_command_start ALTER TABLE",
             "ddl_command_end ALTER TABLE public.leaderboard_game_results",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3550: engine proxy backends, then the per-game backend column.
+        let sql = std::fs::read_to_string(&FILES[&(POST[4], false)]).unwrap();
+        let events = [
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.engine_proxy_regions",
+            "ddl_command_end CREATE INDEX public.engine_proxy_regions_pkey",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.engine_proxy_backends",
+            "ddl_command_end CREATE INDEX public.engine_proxy_backends_pkey",
+            "ddl_command_end ALTER TABLE public.engine_proxy_backends",
+            "ddl_command_start CREATE TABLE",
+            "ddl_command_end CREATE TABLE public.engine_proxy_pins",
+            "ddl_command_end CREATE INDEX public.engine_proxy_pins_pkey",
+            "ddl_command_end ALTER TABLE public.engine_proxy_pins",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        let sql = std::fs::read_to_string(&FILES[&(POST[5], false)]).unwrap();
+        let events = [
+            "ddl_command_start ALTER TABLE",
+            "ddl_command_end ALTER TABLE public.game_battlesnakes",
         ];
         wanted.extend(
             events
