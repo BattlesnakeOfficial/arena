@@ -258,49 +258,41 @@ ruleset-protected, and PNG churn stays out of its history). Detail pages (leader
 game theater) are discovered from the live site at run time: leaderboard list → detail →
 first entry → a recent game, since those IDs aren't stable across seasons.
 
-### Spec-to-Code Tracing with Tracey
+### Specs
 
-This project uses [Tracey](https://github.com/bearcove/tracey) for spec-to-code tracing, linking technical specifications to both implementations and tests.
+`docs/spec/` describes how Arena behaves, one file per area. So far that is
+[rate limits](docs/spec/rate-limits.md). [Tracey](https://github.com/bearcove/tracey) links each rule to
+the code and tests behind it, and CI fails when they stop matching.
 
-#### Specifications
+A rule is an ID and a sentence:
 
-Specifications are written in Markdown and located in `specs/web_app/`:
-
-- `auth.md` - Authentication (GitHub OAuth, sessions, logout)
-- `battlesnakes.md` - Battlesnake CRUD operations and validation
-- `games.md` - Game creation, listing, and viewing
-- `profiles.md` - User profiles and homepage
-
-Each spec uses the `r[rule.id]` syntax to define requirements, for example:
 ```markdown
-r[auth.oauth.initiation]
-The system provides a `/auth/github` route that initiates the OAuth flow.
+r[rate-limit.limit.general]
+A client MUST be limited to 120 requests per minute for everything else.
 ```
 
-#### Markers
+Code and tests point at it with a comment above the item:
 
-- **Implementation markers** (`[impl rule.id]`) are placed in Rust source code doc comments
-- **Verification markers** (`[verify rule.id]`) are placed in E2E test comments
+```rust
+// r[impl rate-limit.limit.general]
+// r[verify rate-limit.limit.general]
+```
 
-#### Running Tracey Locally
+When you change behavior a spec covers:
 
-Install Tracey:
+1. Edit the rule in the same PR, and add a version to its ID (`r[rate-limit.limit.general+2]`).
+   `tracey bump` does this for staged files.
+2. Update the code and tests, then the version in their comments.
+3. Use `verify` only on a test that fails if the rule is broken. Tracey can't check that.
+
+A rule with no code or no test needs a line in `docs/spec/accepted-gaps.txt` saying why. Write rules a
+player or API user would notice, and leave implementation details in the other `docs/` files.
+
+To check locally, install [Tracey 1.4.0](https://github.com/bearcove/tracey/releases/tag/v1.4.0) from its
+prebuilt binaries. Nothing is compiled:
+
 ```bash
-cargo install tracey
+scripts/check-spec.py                      # rules, code and tests match
+scripts/check-spec.py --base origin/main   # also: changed rules have a new version (commit first)
+tracey web --open                          # browse the specs with their code and tests
 ```
-
-Run the report:
-```bash
-tracey --config .config/tracey/config.kdl
-```
-
-If Tracey is not installed, the CI workflow will still pass (with a warning) and report generation will be skipped.
-
-#### CI Integration
-
-Tracey runs automatically in CI on every push and pull request. The workflow:
-1. Installs Tracey if not cached
-2. Generates a coverage report
-3. Uploads the report as an artifact
-
-Note: The Tracey job is configured to not fail the build, it only generates reports.

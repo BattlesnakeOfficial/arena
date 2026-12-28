@@ -7,31 +7,21 @@ the single 1-vCPU instance on 2026-12-07/08.
 
 ## Policy
 
-| | Anonymous (per IP) | Signed in / API token (per account) |
-|---|---|---|
-| Replay routes, per minute | 60 | 300 |
-| Concurrent replay WebSockets | 20 | 100 |
-| Leaderboard entry pages, per minute | 20 | 100 |
-| Everything else, per minute | 120 | 600 |
+The rules are in the [rate limits spec](spec/rate-limits.md). Change them there first: CI checks that
+each rule has code and a test (see "Specs" in the [README](../README.md)).
 
-- Replay routes: `/games/{id}/events` (the replay WebSocket) and `/games/{id}/frames`, both with
-  and without the `/api` prefix and on the engine host.
-- Leaderboard entry pages: the site page `/leaderboards/{id}/entries/{entry_id}` (~1.4s each).
+Background that isn't part of the policy:
+
+- Leaderboard entry pages take ~1.4s each, which is why their limit is the lowest.
 - History: replays started at 20/min (100 per account) and 10 sockets (50 per account). They
   were raised on 2026-12-09 after DEV-3002 moved finished-game replays to the GCS archive. A prod
   load test that day ran 300/min clean and 600/min at ≲25% CPU, i.e. ≲25ms CPU per replay
   (numbers on DEV-2972). Leaderboard entry pages stayed at 20/min.
-- Exempt routes: `/health`, `/healthz/*`, `/assets/*`, `/brand/*`, `/favicon.ico`, `/robots.txt`, `/.well-known/apple-app-site-association`.
-- Exempt accounts: admins (`users.is_admin`) signed in or on a personal API token are not limited,
-  so the operators can load-test and bulk-export. A token an admin granted to an OAuth client is
-  still limited. Admin status is cached with the identity for up to 60s.
-- Each limit is a token bucket: a client can burst up to the per-minute number, and the bucket
-  refills steadily over the minute. A refused request spends no token.
-- A client over a limit gets `429` with `Retry-After` in seconds. The replay-socket cap answers
-  `Retry-After: 10`.
-- The page also states two rules that nothing in code enforces: no IP or user-agent rotation to
-  dodge limits, and unsigned automated clients must put a contact in their User-Agent. The Terms
-  page carries both rules too.
+- Admins are exempt so the operators can load-test and bulk-export. Admin status is cached with the
+  identity for up to 60s.
+- The replay-socket cap answers `Retry-After: 10`, because there's no exact time a socket will free up.
+- Two published rules have no enforcement in code: the User-Agent contact and no IP or user-agent
+  rotation. The Terms page carries both rules too.
 
 ## How it works
 

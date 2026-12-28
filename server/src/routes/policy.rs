@@ -282,6 +282,7 @@ fn terms_content() -> Markup {
     }
 }
 
+// r[impl rate-limit.policy.page]
 fn rate_limits_content() -> Markup {
     let m = POLICY.signed_in_multiplier;
     html! {
@@ -444,6 +445,7 @@ mod tests {
     }
 
     #[test]
+    // r[verify rate-limit.policy.page]
     fn rate_limits_content_publishes_the_enforced_policy() {
         assert_eq!(
             POLICY,
