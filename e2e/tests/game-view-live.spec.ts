@@ -77,7 +77,7 @@ test.describe('live game viewer', () => {
     const postResize = async (width: number, height: number) => {
       posted += 1;
       await frameBody.evaluate(
-        ({ width, height }) => parent.postMessage({ event: 'RESIZE', data: { width, height } }, '*'),
+        (_body, { width, height }) => parent.postMessage({ event: 'RESIZE', data: { width, height } }, '*'),
         { width, height },
       );
       await expect.poll(
