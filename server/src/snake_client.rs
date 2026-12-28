@@ -12,6 +12,7 @@ use crate::config::EngineProxyConfig;
 use crate::engine::EngineGame;
 use crate::engine::frame::SnakeCustomizations;
 use crate::models::battlesnake::EngineRegion;
+use crate::proxy_backend::ProxyBackend;
 use crate::wire;
 use uuid::Uuid;
 
@@ -69,7 +70,9 @@ pub(crate) fn log_safe_url(raw: &str) -> String {
 pub struct SnakeEndpoint {
     pub snake_id: String,
     pub url: String,
-    pub engine_region: EngineRegion,
+    /// The engine proxy that carries this snake's calls. `None` calls it
+    /// directly.
+    pub proxy_backend: Option<ProxyBackend>,
     /// The real `battlesnakes` row behind this endpoint (resolved through
     /// `leaderboard_entries` for ladder games).
     pub battlesnake_id: Uuid,
@@ -96,34 +99,32 @@ impl ProxyClients<'_> {
 
 pub(crate) enum SnakeRequestRoute {
     Direct(reqwest::RequestBuilder),
-    Proxied(reqwest::RequestBuilder),
+    Proxied {
+        builder: reqwest::RequestBuilder,
+        backend: ProxyBackend,
+    },
 }
 
 pub(crate) fn build_routed_request(
     clients: &ProxyClients<'_>,
-    region: EngineRegion,
+    backend: Option<ProxyBackend>,
     method: Method,
     target: &str,
     timeout: Duration,
 ) -> SnakeRequestRoute {
-    let Some(token) = clients.config.token.as_ref() else {
+    let (Some(token), Some(backend)) = (clients.config.token.as_ref(), backend) else {
         return SnakeRequestRoute::Direct(clients.direct.request(method, target));
     };
-    let proxy_url = match region {
-        EngineRegion::UsWest1 => {
-            return SnakeRequestRoute::Direct(clients.direct.request(method, target));
-        }
-        EngineRegion::UsEast4 => &clients.config.us_east4_url,
-        EngineRegion::EuropeWest4 => &clients.config.europe_west4_url,
+    let Some(proxy_url) = clients.config.url_for(backend) else {
+        return SnakeRequestRoute::Direct(clients.direct.request(method, target));
     };
-    SnakeRequestRoute::Proxied(
-        clients
-            .client_for(region)
-            .request(method, proxy_url)
-            .header("X-Request-URI", target)
-            .header("X-Battlesnake-Timeout-Ms", timeout.as_millis().to_string())
-            .header("X-Proxy-Authorization", format!("token {token}")),
-    )
+    let builder = clients
+        .client_for(backend.region())
+        .request(method, proxy_url)
+        .header("X-Request-URI", target)
+        .header("X-Battlesnake-Timeout-Ms", timeout.as_millis().to_string())
+        .header("X-Proxy-Authorization", format!("token {token}"));
+    SnakeRequestRoute::Proxied { builder, backend }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -161,16 +162,16 @@ pub(crate) fn classify_proxy_response(
 /// (move/start/end/info/health); `kind` is how the proxy failed.
 pub(crate) fn log_proxy_fault(
     snake_id: &str,
-    region: EngineRegion,
+    backend: ProxyBackend,
     call: &str,
     kind: &str,
     status: Option<StatusCode>,
 ) {
-    tracing::warn!(snake_id, region = region.as_str(), call, kind, status = ?status,
+    tracing::warn!(snake_id, region = backend.region().as_str(), backend = backend.as_str(), call, kind, status = ?status,
         "Engine proxy fault, using fallback");
 }
 
-pub(crate) fn log_proxy_auth_failure(region: EngineRegion) {
+pub(crate) fn log_proxy_auth_failure(backend: ProxyBackend) {
     use std::sync::{Mutex, OnceLock};
     static LAST: OnceLock<Mutex<HashMap<&'static str, (Instant, u64)>>> = OnceLock::new();
     let now = Instant::now();
@@ -179,11 +180,12 @@ pub(crate) fn log_proxy_auth_failure(region: EngineRegion) {
         .lock()
         .unwrap();
     let entry = entries
-        .entry(region.as_str())
+        .entry(backend.as_str())
         .or_insert((now - Duration::from_secs(61), 0));
     if now.duration_since(entry.0) >= Duration::from_secs(60) {
         tracing::error!(
-            region = region.as_str(),
+            region = backend.region().as_str(),
+            backend = backend.as_str(),
             suppressed = entry.1,
             "Engine proxy rejected authorization; retrying snake directly"
         );
@@ -530,14 +532,15 @@ fn retry_outcome(result: &MoveResult) -> &'static str {
 /// the proxy's HTTP status when it answered (None for Fault kinds).
 fn log_proxy_fault_retry(
     snake_id: &str,
-    region: EngineRegion,
+    backend: ProxyBackend,
     kind: &str,
     proxy_status: Option<StatusCode>,
     result: &MoveResult,
 ) {
     tracing::warn!(
         snake_id,
-        region = region.as_str(),
+        region = backend.region().as_str(),
+        backend = backend.as_str(),
         call = "move",
         kind,
         status = proxy_status.map(|s| s.as_u16()),
@@ -560,12 +563,12 @@ pub async fn request_move_routed(
     let target = build_endpoint_url(&endpoint.url, "move");
     let route = build_routed_request(
         clients,
-        endpoint.engine_region,
+        endpoint.proxy_backend,
         Method::POST,
         &target,
         timeout,
     );
-    let SnakeRequestRoute::Proxied(builder) = route else {
+    let SnakeRequestRoute::Proxied { builder, backend } = route else {
         return request_move(
             clients.direct,
             &endpoint.url,
@@ -617,13 +620,15 @@ pub async fn request_move_routed(
                 tracing::warn!(
                     snake_id = %endpoint.snake_id,
                     timeout_ms = timeout.as_millis(),
-                    region = endpoint.engine_region.as_str(),
+                    region = backend.region().as_str(),
+                    backend = backend.as_str(),
                     "Snake timed out, using fallback"
                 );
             } else {
                 tracing::warn!(
                     snake_id = %endpoint.snake_id,
-                    region = endpoint.engine_region.as_str(),
+                    region = backend.region().as_str(),
+                    backend = backend.as_str(),
                     %status,
                     "Network error calling snake, using fallback"
                 );
@@ -642,7 +647,7 @@ pub async fn request_move_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(endpoint.engine_region);
+            log_proxy_auth_failure(backend);
             retry_move_direct(
                 clients,
                 endpoint,
@@ -671,7 +676,7 @@ pub async fn request_move_routed(
             .await;
             log_proxy_fault_retry(
                 &endpoint.snake_id,
-                endpoint.engine_region,
+                backend,
                 "response",
                 Some(status),
                 &result,
@@ -689,13 +694,7 @@ pub async fn request_move_routed(
                 customizations,
             )
             .await;
-            log_proxy_fault_retry(
-                &endpoint.snake_id,
-                endpoint.engine_region,
-                kind,
-                None,
-                &result,
-            );
+            log_proxy_fault_retry(&endpoint.snake_id, backend, kind, None, &result);
             result
         }
     }
@@ -724,12 +723,12 @@ async fn request_lifecycle_routed(
     let target = build_endpoint_url(&endpoint.url, path);
     let route = build_routed_request(
         clients,
-        endpoint.engine_region,
+        endpoint.proxy_backend,
         Method::POST,
         &target,
         timeout,
     );
-    let SnakeRequestRoute::Proxied(builder) = route else {
+    let SnakeRequestRoute::Proxied { builder, backend } = route else {
         if path == "start" {
             request_start(
                 clients.direct,
@@ -762,7 +761,7 @@ async fn request_lifecycle_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(endpoint.engine_region);
+            log_proxy_auth_failure(backend);
             if path == "start" {
                 request_start(
                     clients.direct,
@@ -792,17 +791,9 @@ async fn request_lifecycle_routed(
             status,
             ..
         } => {
-            log_proxy_fault(
-                &endpoint.snake_id,
-                endpoint.engine_region,
-                path,
-                "response",
-                Some(status),
-            );
+            log_proxy_fault(&endpoint.snake_id, backend, path, "response", Some(status));
         }
-        ProxyCall::Fault { kind } => {
-            log_proxy_fault(&endpoint.snake_id, endpoint.engine_region, path, kind, None)
-        }
+        ProxyCall::Fault { kind } => log_proxy_fault(&endpoint.snake_id, backend, path, kind, None),
         ProxyCall::Response { .. } => {}
     }
 }
@@ -814,12 +805,12 @@ pub async fn request_info_routed(
 ) -> Option<SnakeInfoResponse> {
     let route = build_routed_request(
         clients,
-        endpoint.engine_region,
+        endpoint.proxy_backend,
         Method::GET,
         &endpoint.url,
         timeout,
     );
-    let SnakeRequestRoute::Proxied(builder) = route else {
+    let SnakeRequestRoute::Proxied { builder, backend } = route else {
         return request_info(clients.direct, endpoint, timeout).await;
     };
     match execute_proxy(builder, timeout).await {
@@ -834,7 +825,8 @@ pub async fn request_info_routed(
                     snake_id = %endpoint.snake_id,
                     battlesnake_id = %endpoint.battlesnake_id,
                     url = %log_safe_url(&endpoint.url),
-                    region = endpoint.engine_region.as_str(),
+                    region = backend.region().as_str(),
+                    backend = backend.as_str(),
                     %error,
                     "Failed to parse snake info response"
                 );
@@ -846,7 +838,7 @@ pub async fn request_info_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(endpoint.engine_region);
+            log_proxy_auth_failure(backend);
             request_info(clients.direct, endpoint, timeout).await
         }
         ProxyCall::Response {
@@ -856,7 +848,7 @@ pub async fn request_info_routed(
         } => {
             log_proxy_fault(
                 &endpoint.snake_id,
-                endpoint.engine_region,
+                backend,
                 "info",
                 "response",
                 Some(status),
@@ -864,13 +856,7 @@ pub async fn request_info_routed(
             None
         }
         ProxyCall::Fault { kind } => {
-            log_proxy_fault(
-                &endpoint.snake_id,
-                endpoint.engine_region,
-                "info",
-                kind,
-                None,
-            );
+            log_proxy_fault(&endpoint.snake_id, backend, "info", kind, None);
             None
         }
         ProxyCall::Response {
@@ -883,7 +869,8 @@ pub async fn request_info_routed(
                     snake_id = %endpoint.snake_id,
                     battlesnake_id = %endpoint.battlesnake_id,
                     url = %log_safe_url(&endpoint.url),
-                    region = endpoint.engine_region.as_str(),
+                    region = backend.region().as_str(),
+                    backend = backend.as_str(),
                     "Timeout fetching snake info"
                 );
             } else {
@@ -891,7 +878,8 @@ pub async fn request_info_routed(
                     snake_id = %endpoint.snake_id,
                     battlesnake_id = %endpoint.battlesnake_id,
                     url = %log_safe_url(&endpoint.url),
-                    region = endpoint.engine_region.as_str(),
+                    region = backend.region().as_str(),
+                    backend = backend.as_str(),
                     %status,
                     "Network error fetching snake info"
                 );
@@ -1080,6 +1068,7 @@ mod tests {
             token: Some("sample-secret".to_string()),
             us_east4_url: proxy.uri(),
             europe_west4_url: proxy.uri(),
+            ..Default::default()
         };
         let client = Client::new();
         let clients = ProxyClients {
@@ -1091,7 +1080,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1110,6 +1099,104 @@ mod tests {
         assert_eq!(result.latency_ms, Some(28));
         assert!(!result.outcome.timed_out());
         assert!(!result.outcome.errored());
+    }
+
+    /// Each backend's calls go to its own URL, and its logs carry its own
+    /// name next to the region. An AWS backend without a URL is called
+    /// directly, never through another proxy.
+    #[tokio::test]
+    async fn aws_backend_uses_its_own_proxy_and_name() {
+        let capture = crate::test_capture::Capture::shared();
+        let answer = |direction: &str| {
+            ResponseTemplate::new(200)
+                .insert_header(LATENCY_HEADER, "28")
+                .set_body_string(format!(r#"{{"move":"{direction}"}}"#))
+        };
+        let (cloud_run, aws, snake) = (
+            MockServer::start().await,
+            MockServer::start().await,
+            MockServer::start().await,
+        );
+        for (server, direction) in [(&cloud_run, "left"), (&aws, "right"), (&snake, "down")] {
+            Mock::given(method("POST"))
+                .respond_with(answer(direction))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+        let configured = EngineProxyConfig {
+            token: Some("sample-secret".to_string()),
+            us_east4_url: cloud_run.uri(),
+            aws_us_east_1_url: Some(aws.uri()),
+            ..Default::default()
+        };
+        let unconfigured = EngineProxyConfig {
+            aws_us_east_1_url: None,
+            ..configured.clone()
+        };
+        let client = Client::new();
+        let clients = |config| ProxyClients {
+            direct: &client,
+            east: &client,
+            europe: &client,
+            config,
+        };
+        let snake_id = format!("snake-{}", uuid::Uuid::new_v4().simple());
+        let mut endpoint = test_endpoint(&snake_id, snake.uri(), EngineRegion::UsEast4);
+        let game = create_test_engine_game_with_snakes(vec![&snake_id]);
+        for (config, backend, direction) in [
+            (&configured, ProxyBackend::CloudRunUsEast4, Direction::Left),
+            (&configured, ProxyBackend::AwsUsEast1, Direction::Right),
+            (&unconfigured, ProxyBackend::AwsUsEast1, Direction::Down),
+        ] {
+            endpoint.proxy_backend = Some(backend);
+            let result = request_move_routed(
+                &clients(config),
+                &endpoint,
+                &game,
+                Duration::from_millis(500),
+                None,
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .await;
+            assert_eq!(result.direction, direction, "{backend:?}");
+        }
+
+        // A lifecycle fault names the AWS backend too.
+        let broken = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(502))
+            .expect(1)
+            .mount(&broken)
+            .await;
+        let config = EngineProxyConfig {
+            aws_us_east_1_url: Some(broken.uri()),
+            ..configured.clone()
+        };
+        request_start_routed_parallel(
+            &clients(&config),
+            &game,
+            std::slice::from_ref(&endpoint),
+            Duration::from_millis(500),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .await;
+        let lines = capture.log_lines();
+        let fault = lines
+            .iter()
+            .find(|fields| {
+                fields.get("snake_id") == Some(&snake_id)
+                    && fields.get("message").map(String::as_str)
+                        == Some("Engine proxy fault, using fallback")
+            })
+            .expect("fault log");
+        assert_eq!(fault.get("region").map(String::as_str), Some("us-east4"));
+        assert_eq!(
+            fault.get("backend").map(String::as_str),
+            Some("aws-us-east-1")
+        );
     }
 
     #[tokio::test]
@@ -1147,6 +1234,7 @@ mod tests {
                 token: Some("sample-secret".to_string()),
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let client = Client::new();
             let clients = ProxyClients {
@@ -1158,7 +1246,7 @@ mod tests {
             let endpoint = SnakeEndpoint {
                 snake_id: "snake-1".to_string(),
                 url: snake.uri(),
-                engine_region: EngineRegion::UsEast4,
+                proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
                 battlesnake_id: uuid::Uuid::new_v4(),
                 user_id: uuid::Uuid::new_v4(),
             };
@@ -1201,6 +1289,7 @@ mod tests {
                 token: Some("secret".to_string()),
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let client = Client::new();
             let clients = ProxyClients {
@@ -1212,7 +1301,7 @@ mod tests {
             let endpoint = SnakeEndpoint {
                 snake_id: "snake-1".to_string(),
                 url: "https://unreachable.example".to_string(),
-                engine_region: EngineRegion::UsEast4,
+                proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
                 battlesnake_id: uuid::Uuid::new_v4(),
                 user_id: uuid::Uuid::new_v4(),
             };
@@ -1259,6 +1348,7 @@ mod tests {
                 token,
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let clients = ProxyClients {
                 direct: &client,
@@ -1269,7 +1359,7 @@ mod tests {
             let endpoint = SnakeEndpoint {
                 snake_id: "snake-1".to_string(),
                 url: snake.uri(),
-                engine_region: region,
+                proxy_backend: ProxyBackend::cloud_run(region),
                 battlesnake_id: uuid::Uuid::new_v4(),
                 user_id: uuid::Uuid::new_v4(),
             };
@@ -1315,6 +1405,7 @@ mod tests {
             token: Some("secret".to_string()),
             us_east4_url: proxy.uri(),
             europe_west4_url: proxy.uri(),
+            ..Default::default()
         };
         let client = Client::new();
         let clients = ProxyClients {
@@ -1326,7 +1417,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1380,6 +1471,7 @@ mod tests {
             token: Some("secret".to_string()),
             us_east4_url: proxy.uri(),
             europe_west4_url: proxy.uri(),
+            ..Default::default()
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(2))
@@ -1394,7 +1486,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: "https://snake.example".to_string(),
-            engine_region: EngineRegion::EuropeWest4,
+            proxy_backend: Some(ProxyBackend::CloudRunEuropeWest4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1469,6 +1561,7 @@ mod tests {
             token: Some("secret".to_string()),
             us_east4_url: format!("http://{address}"),
             europe_west4_url: format!("http://{address}"),
+            ..Default::default()
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(2))
@@ -1483,7 +1576,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1542,6 +1635,7 @@ mod tests {
             token: Some("bad-token".to_string()),
             us_east4_url: format!("http://{address}"),
             europe_west4_url: format!("http://{address}"),
+            ..Default::default()
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(2))
@@ -1556,7 +1650,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1598,6 +1692,7 @@ mod tests {
             token: Some("secret".to_string()),
             us_east4_url: format!("http://{address}"),
             europe_west4_url: format!("http://{address}"),
+            ..Default::default()
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(2))
@@ -1612,7 +1707,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1655,6 +1750,7 @@ mod tests {
             token: Some("secret".to_string()),
             us_east4_url: proxy.uri(),
             europe_west4_url: proxy.uri(),
+            ..Default::default()
         };
         let client = Client::new();
         let clients = ProxyClients {
@@ -1666,7 +1762,7 @@ mod tests {
         let endpoint = SnakeEndpoint {
             snake_id: "snake-1".to_string(),
             url: snake.uri(),
-            engine_region: EngineRegion::UsEast4,
+            proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         };
@@ -1715,6 +1811,7 @@ mod tests {
                 token: Some("secret".to_string()),
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let client = Client::new();
             let clients = ProxyClients {
@@ -1726,7 +1823,7 @@ mod tests {
             let endpoint = SnakeEndpoint {
                 snake_id: "snake-1".to_string(),
                 url: snake.uri(),
-                engine_region: EngineRegion::UsEast4,
+                proxy_backend: Some(ProxyBackend::CloudRunUsEast4),
                 battlesnake_id: uuid::Uuid::new_v4(),
                 user_id: uuid::Uuid::new_v4(),
             };
@@ -1781,7 +1878,7 @@ mod tests {
         SnakeEndpoint {
             snake_id: snake_id.to_string(),
             url,
-            engine_region,
+            proxy_backend: ProxyBackend::cloud_run(engine_region),
             battlesnake_id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
         }
@@ -1956,6 +2053,7 @@ mod tests {
                 token: Some("secret".to_string()),
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let clients = ProxyClients {
                 direct: &client,
@@ -2034,6 +2132,7 @@ mod tests {
                 token: Some("pin-token-2139".to_string()),
                 us_east4_url: proxy.uri(),
                 europe_west4_url: proxy.uri(),
+                ..Default::default()
             };
             let clients = ProxyClients {
                 direct: &client,
@@ -2076,10 +2175,20 @@ mod tests {
                 let timeout = event("Snake timed out, using fallback");
                 assert!(!timeout.contains_key("url"));
                 assert_eq!(timeout.get("region").map(String::as_str), Some("us-east4"));
+                assert_eq!(
+                    timeout.get("backend").map(String::as_str),
+                    Some("cloud-run-us-east4")
+                );
             } else {
                 let network = event("Network error calling snake, using fallback");
                 assert_eq!(network.get("url"), Some(&safe_move));
-                assert!(!event("Engine proxy fault, retried directly").contains_key("url"));
+                let retried = event("Engine proxy fault, retried directly");
+                assert!(!retried.contains_key("url"));
+                assert_eq!(retried.get("region").map(String::as_str), Some("us-east4"));
+                assert_eq!(
+                    retried.get("backend").map(String::as_str),
+                    Some("cloud-run-us-east4")
+                );
             }
         }
     }

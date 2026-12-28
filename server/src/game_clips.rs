@@ -1609,6 +1609,7 @@ mod tests {
             tail: "default".to_string(),
             owner_login: "owner".to_string(),
             owner_name: "Owner".to_string(),
+            engine_proxy_backend: None,
         }
     }
 
