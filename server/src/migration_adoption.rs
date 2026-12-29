@@ -16,13 +16,14 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 6] = [
+const POST: [i64; 7] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
     20_261_222_000_102,
     20_261_228_000_100,
     20_261_228_000_101,
+    20_261_228_000_102,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
@@ -477,7 +478,8 @@ async fn effects(pool: &PgPool, prefix: usize) {
     }
     // Upgrades also apply Test Snake, the public result audit expansion, the
     // public board points and the engine proxy backends. A full bridge prefix
-    // denotes a no-op replay.
+    // denotes a no-op replay. The Frankfurt rename (DEV-3562) is an UPDATE, so it
+    // has no DDL events.
     if prefix < BRIDGE.len() {
         let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
         let events = [
