@@ -123,6 +123,7 @@ fn bare_resume(turn_number: i32) -> crate::engine::resume::ResumeStateData {
         turn_number,
         food: serde_json::json!([]),
         hazards: serde_json::json!([]),
+        royale_hazard_seed: None,
         snakes: vec![],
     }
 }
@@ -256,6 +257,7 @@ fn rich_resume(snake_a: Uuid, snake_b: Uuid, turn: i32) -> crate::engine::resume
         turn_number: turn,
         food: serde_json::json!([{"x": 3, "y": 4}]),
         hazards: serde_json::json!([{"x": 2, "y": 5}, {"x": 2, "y": 22}]),
+        royale_hazard_seed: None,
         snakes: vec![
             crate::engine::resume::ResumeSnakeRecord {
                 game_battlesnake_id: snake_a,
