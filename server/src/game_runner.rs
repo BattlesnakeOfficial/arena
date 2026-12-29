@@ -2770,6 +2770,50 @@ mod tests {
         Ok(())
     }
 
+    /// The same guarantee through `run_game`'s own fresh start. Finishing
+    /// deletes the resume row, so a trigger copies every version of it.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fresh_royale_run_stores_one_private_seed_from_turn_zero(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TABLE resume_history (game_id UUID, turn_number INTEGER, seed BIGINT);
+             CREATE FUNCTION record_resume() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               INSERT INTO resume_history
+               VALUES (NEW.game_id, NEW.turn_number, NEW.royale_hazard_seed);
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER record_resume AFTER INSERT OR UPDATE ON game_resume_states
+               FOR EACH ROW EXECUTE FUNCTION record_resume();",
+        )
+        .execute(&pool)
+        .await?;
+
+        run_game(&AppState::test_from_pool(pool.clone()), game_id).await?;
+
+        let history: Vec<(i32, Option<i64>)> = sqlx::query_as(
+            "SELECT turn_number, seed FROM resume_history
+             WHERE game_id = $1 ORDER BY turn_number",
+        )
+        .bind(game_id)
+        .fetch_all(&pool)
+        .await?;
+        assert!(history.len() > 1, "turn 0 and at least one played turn");
+        let seed = history[0].1;
+        assert!(seed.is_some(), "turn 0 stores a seed");
+        assert_ne!(seed, Some(game_id_seed(game_id) as i64));
+        for (i, row) in history.iter().enumerate() {
+            assert_eq!(*row, (i as i32, seed), "one row per turn, one seed");
+        }
+        Ok(())
+    }
+
     /// Resume a Royale game through `run_game`: its one `game_resumed` event
     /// carries `source`, and no event carries `seed`.
     async fn assert_resume_logs_only_the_source(
