@@ -187,11 +187,12 @@ pub struct InitialSnake {
     pub name: String,
 }
 
-/// Derive a deterministic RNG seed from the game's UUID.
+/// Derive the default Royale hazard seed from the game's UUID.
 ///
-/// Royale hazard placement must be reproducible from stored game data (see
-/// the determinism notes in `rules::royale`), so the seed is a pure function
-/// of the game ID rather than a fresh random value.
+/// The CLI relies on this: `-r` fixes the game ID, so a replay gets the same
+/// hazards (see the determinism notes in `rules::royale`). The game ID is
+/// public, so the arena server replaces this seed with a private random one
+/// that it stores while the game runs.
 fn game_seed(game_id: Uuid) -> u64 {
     let bytes = game_id.as_bytes();
     u64::from_le_bytes(bytes[..8].try_into().expect("uuid has 16 bytes"))
@@ -433,8 +434,9 @@ pub fn create_map_game(
 }
 
 /// Create the initial game state. `rng` drives spawn placement and initial
-/// food; `game_id` drives Royale's hazard seed (see `mode_rules`) and the
-/// wire `game.id`.
+/// food; `game_id` drives Royale's default hazard seed (see `mode_rules`) and
+/// the wire `game.id`. The CLI keeps that seed so replays match; the arena
+/// server replaces it with a private stored one.
 pub fn create_initial_game(
     rng: &mut impl Rng,
     game_id: Uuid,
@@ -487,7 +489,8 @@ pub fn create_initial_game(
 /// food, and the game ID (which drives Royale's hazard seed via `game_seed`
 /// and appears in the wire JSON as `game.id`). Drawing the ID from the same
 /// stream makes the whole game a pure function of the seed. The server does
-/// NOT use this — it passes its DB game ID and a fresh per-game OS RNG.
+/// NOT use this — it passes its DB game ID and a fresh per-game OS RNG, and
+/// replaces the game-ID hazard seed with a private stored one.
 pub fn seeded_game(seed: u64) -> (ChaCha8Rng, Uuid) {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut bytes = [0u8; 16];
@@ -723,7 +726,7 @@ pub fn is_game_over(game: &EngineGame) -> bool {
 /// `board.turn` internally -- the caller must do that (for compatibility with
 /// game_runner.rs which increments after recording frames).
 ///
-/// The royale arm draws its ring edges from the game-ID seed (the
+/// The royale arm draws its ring edges from `meta.royale.seed` (the
 /// documented divergence from Go's `GetRand(0)`; see `RoyaleHazardSource`).
 pub fn apply_turn(
     game: &mut EngineGame,
@@ -733,9 +736,10 @@ pub fn apply_turn(
 }
 
 /// Where the royale arm's ring-edge draws come from. Go draws from
-/// `settings.GetRand(0)`; prod games from the game-ID seed (documented
-/// divergence); map games from the map's source so Min/Max fixtures
-/// match Go.
+/// `settings.GetRand(0)`; engine games from `meta.royale.seed` (documented
+/// divergence): the game-ID seed by default, which CLI replays rely on, or
+/// the private stored seed the server replaces it with. Map games draw from
+/// the map's source so Min/Max fixtures match Go.
 enum RoyaleHazardSource<'a> {
     /// The engine path: `ChaCha8Rng::seed_from_u64(royale.seed)` —
     /// byte-identical to the pre-DEV-2814 construction.

@@ -47,6 +47,9 @@ pub fn game_mode(game_type: &GameType) -> engine_core::GameMode {
     }
 }
 
+/// The Royale seed in the result is the public game-ID one, which every snake
+/// can compute. Server code should read only the shrink cadence from it; the
+/// one exception is `resume::restore`'s fallback for rows with no stored seed.
 pub fn mode_rules(
     game_type: GameType,
     game_id: Uuid,
@@ -54,6 +57,9 @@ pub fn mode_rules(
     engine_core::mode_rules(game_mode(&game_type), game_id)
 }
 
+/// Create a server game. A Royale game gets a private random hazard seed, so two
+/// games with the same ID get different hazards. The seed must never reach a
+/// snake, a public response or a log.
 pub fn create_initial_game(
     game_id: Uuid,
     board_size: GameBoardSize,
@@ -68,7 +74,7 @@ pub fn create_initial_game(
             name: bs.name.clone(),
         })
         .collect();
-    engine_core::create_initial_game(
+    let mut game = engine_core::create_initial_game(
         &mut rand::thread_rng(),
         game_id,
         w as i32,
@@ -76,7 +82,13 @@ pub fn create_initial_game(
         game_mode(&game_type),
         &snakes,
     )
-    .expect("Failed to create initial board state")
+    .expect("Failed to create initial board state");
+    // Replace the game-ID seed, which every snake could compute, with a private
+    // one. `capture_resume_state` saves it so a resumed game keeps its hazards.
+    if let Some(royale) = game.meta.royale.as_mut() {
+        royale.seed = rand::RngCore::next_u64(&mut rand::thread_rng());
+    }
+    game
 }
 
 /// One full turn (moves, turn counter, food) with prod randomness.
@@ -1329,15 +1341,6 @@ mod tests {
         );
         let royale = game.meta.royale.as_ref().expect("royale settings set");
         assert_eq!(royale.shrink_every_n_turns, 25);
-
-        // Seed is derived from the game UUID: same game ID -> same seed.
-        let game2 = create_initial_game(
-            game_id,
-            GameBoardSize::Medium,
-            GameType::Royale,
-            &battlesnakes,
-        );
-        assert_eq!(game2.meta.royale.as_ref().unwrap().seed, royale.seed);
     }
 
     #[test]
@@ -1443,30 +1446,35 @@ mod tests {
         }
     }
 
-    /// Royale hazard placement is deterministic per game: replaying the same
-    /// game ID produces the same hazard sequence.
+    /// The game ID is public, so it must not decide a server game's hazards:
+    /// games created with one ID get different seeds and different rings.
     #[test]
-    fn test_royale_hazards_deterministic_per_game_id() {
+    fn royale_seed_and_ring_differ_for_one_game_id() {
+        const GAMES: usize = 64;
         let game_id = Uuid::new_v4();
         let battlesnakes = make_battlesnake_details(2);
 
-        let run = |game_id: Uuid| -> Vec<Vec<Point>> {
+        let mut seeds = std::collections::HashSet::new();
+        let mut rings: std::collections::HashSet<Vec<Point>> = std::collections::HashSet::new();
+        for _ in 0..GAMES {
             let mut game = create_initial_game(
                 game_id,
                 GameBoardSize::Medium,
                 GameType::Royale,
                 &battlesnakes,
             );
-            let mut hazard_history = Vec::new();
-            for _ in 0..120 {
+            seeds.insert(game.meta.royale.as_ref().expect("royale settings set").seed);
+            for _ in 0..25 {
                 apply_turn(&mut game, &[]).expect("apply_turn on a valid fixture");
                 game.board.turn += 1;
-                hazard_history.push(game.board.hazards.clone());
             }
-            hazard_history
-        };
+            assert_eq!(game.board.hazards.len(), 11, "one full edge at turn 25");
+            rings.insert(game.board.hazards);
+        }
 
-        assert_eq!(run(game_id), run(game_id));
+        assert_eq!(seeds.len(), GAMES, "every game draws its own seed");
+        // Only four first rings exist, so most games share one.
+        assert!(rings.len() >= 2, "one game ID must not fix the ring");
     }
 
     // === Constrictor wiring tests ===
