@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT turn_number, food, hazards FROM game_resume_states WHERE game_id = $1",
+  "query": "SELECT turn_number, food, hazards, royale_hazard_seed\n           FROM game_resume_states WHERE game_id = $1",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,11 @@
         "ordinal": 2,
         "name": "hazards",
         "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "royale_hazard_seed",
+        "type_info": "Int8"
       }
     ],
     "parameters": {
@@ -27,8 +32,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "3a6ef633c179b2ebe24a59db7c13bde151ecd6e796d70be6635c5a874564c8ed"
+  "hash": "90a5c485650583f0337ebaecb8c7821888389dae20abc2ade9bdf02a920aa2b1"
 }

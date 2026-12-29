@@ -142,6 +142,7 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                                 game_id = %game_id,
                                 resumed_from_turn = resume_turn,
                                 job_attempt,
+                                royale_seed_source = resumed.royale_seed_source.as_str(),
                                 "resuming game from last committed turn"
                             );
                             Ok(Some(resumed))
@@ -2433,6 +2434,11 @@ mod tests {
 
         let before = turn_rows(&pool, game_id).await?;
         assert_eq!(before.len(), 6, "fixture persisted turns 0..=5");
+        assert_eq!(
+            stored_seed(&pool, game_id).await?,
+            None,
+            "a Standard game stores no hazard seed"
+        );
 
         let capture = EventCapture::default();
         async { run_game(&app_state, game_id).await }
@@ -2456,6 +2462,10 @@ mod tests {
             assert_eq!(
                 resumed[0].get("job_attempt").map(String::as_str),
                 Some("-1")
+            );
+            assert_eq!(
+                resumed[0].get("royale_seed_source").map(String::as_str),
+                Some("not_applicable")
             );
             // (2) zero game_started events.
             assert!(
@@ -2529,6 +2539,359 @@ mod tests {
             );
         }
 
+        Ok(())
+    }
+
+    // --- DEV-3601: private Royale hazard seed ---
+
+    /// Above `i64::MAX`, so it is stored as a negative number.
+    const FIXED_SEED: u64 = 0xF3A1_5C27_9B40_D86E;
+
+    /// `resume_fixture` as a Royale game with two snakes that walk into the
+    /// wall from turn 15. Inserts a fixed username: call once per test.
+    async fn royale_fixture(pool: &PgPool) -> cja::Result<(Uuid, Vec<wiremock::MockServer>)> {
+        let snake = ScriptedSnake {
+            suicide_from_turn: 15,
+            timeout_on_turn: None,
+            seek_food: false,
+        };
+        let (game_id, servers) = resume_fixture(pool, &[snake.clone(), snake]).await?;
+        sqlx::query("UPDATE games SET game_type = 'Royale' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(pool)
+            .await?;
+        Ok((game_id, servers))
+    }
+
+    /// A new game for the fixture row, created the way `run_game` creates it.
+    async fn create_from_db(
+        pool: &PgPool,
+        game_id: Uuid,
+    ) -> cja::Result<crate::engine::EngineGame> {
+        let game = get_game_by_id(pool, game_id)
+            .await?
+            .expect("fixture game exists");
+        let battlesnakes =
+            crate::models::game_battlesnake::get_battlesnakes_by_game_id(pool, game_id).await?;
+        Ok(crate::engine::create_initial_game(
+            game_id,
+            game.board_size,
+            game.game_type,
+            &battlesnakes,
+        ))
+    }
+
+    /// Persist the game's current turn with its resume state.
+    async fn persist_current(
+        pool: &PgPool,
+        game_id: Uuid,
+        game: &crate::engine::EngineGame,
+    ) -> cja::Result<()> {
+        let resume = crate::engine::resume::capture_resume_state(
+            game,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )?;
+        crate::models::turn::persist_turn(
+            pool,
+            game_id,
+            game.board.turn,
+            serde_json::to_value(game_to_frame(game, &[], &HashMap::new()))?,
+            &resume,
+            &[],
+        )
+        .await
+    }
+
+    /// Advance to `to_turn`, persisting every turn. Moves are empty, so the
+    /// stacked starting snakes die on turn 1; the ring keeps growing, and the
+    /// ring is all these tests look at.
+    async fn advance_persisted(
+        pool: &PgPool,
+        game_id: Uuid,
+        game: &mut crate::engine::EngineGame,
+        to_turn: i32,
+    ) -> cja::Result<()> {
+        while game.board.turn < to_turn {
+            apply_turn_results(
+                game,
+                &[],
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+                &mut rand::thread_rng(),
+            )?;
+            persist_current(pool, game_id, game).await?;
+        }
+        Ok(())
+    }
+
+    /// Reload the game exactly as `run_game` does after a restart.
+    async fn resume_from_db(
+        pool: &PgPool,
+        game_id: Uuid,
+    ) -> cja::Result<crate::engine::resume::ResumedState> {
+        let state = crate::models::resume_state::load_resume_state(pool, game_id)
+            .await?
+            .expect("resume state stored");
+        let game = get_game_by_id(pool, game_id)
+            .await?
+            .expect("fixture game exists");
+        let source = get_game_source(pool, game_id).await?;
+        let battlesnakes =
+            crate::models::game_battlesnake::get_battlesnakes_by_game_id(pool, game_id).await?;
+        Ok(
+            crate::engine::resume::restore(state, &game, source, &battlesnakes)
+                .expect("stored state restores"),
+        )
+    }
+
+    fn royale_seed(game: &crate::engine::EngineGame) -> u64 {
+        game.meta.royale.as_ref().expect("royale settings").seed
+    }
+
+    fn set_royale_seed(game: &mut crate::engine::EngineGame, seed: u64) {
+        game.meta.royale.as_mut().expect("royale settings").seed = seed;
+    }
+
+    /// The seed `mode_rules` gives this game: what the old binary used.
+    fn game_id_seed(game_id: Uuid) -> u64 {
+        crate::engine::mode_rules(crate::models::game::GameType::Royale, game_id)
+            .1
+            .expect("royale settings")
+            .seed
+    }
+
+    /// The raw column value.
+    async fn stored_seed(pool: &PgPool, game_id: Uuid) -> cja::Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT royale_hazard_seed FROM game_resume_states WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .fetch_one(pool)
+        .await?)
+    }
+
+    /// Leave the row as a binary from before the column would.
+    async fn clear_stored_seed(pool: &PgPool, game_id: Uuid) -> cja::Result<()> {
+        sqlx::query("UPDATE game_resume_states SET royale_hazard_seed = NULL WHERE game_id = $1")
+            .bind(game_id)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A Royale game interrupted before the first shrink and after the first
+    /// and second keeps its ring and matches an uninterrupted game every turn.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_resume_continues_the_stored_sequence(pool: PgPool) -> cja::Result<()> {
+        use crate::engine::resume::RoyaleSeedSource;
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, FIXED_SEED);
+        let mut control = game.clone();
+        persist_current(&pool, game_id, &game).await?;
+
+        for turn in 1..=100 {
+            advance_persisted(&pool, game_id, &mut game, turn).await?;
+            crate::engine::advance_turn(&mut control, &[])?;
+            assert_eq!(game.board.hazards, control.board.hazards, "turn {turn}");
+
+            if [10, 30, 60].contains(&turn) {
+                let ring = game.board.hazards.clone();
+                match turn {
+                    10 => assert!(ring.is_empty(), "no ring before the first shrink"),
+                    30 => assert_eq!(ring.len(), 11, "one shrink by turn 30"),
+                    _ => assert!(ring.len() > 11, "two shrinks by turn 60"),
+                }
+                let resumed = resume_from_db(&pool, game_id).await?;
+                assert_eq!(resumed.resumed_from_turn, turn);
+                assert_eq!(resumed.royale_seed_source, RoyaleSeedSource::Stored);
+                game = resumed.engine_game;
+                assert_eq!(royale_seed(&game), FIXED_SEED);
+                assert_eq!(game.board.hazards, ring, "reload moved the ring");
+            }
+        }
+        Ok(())
+    }
+
+    /// A game in flight at the deploy has a ring from the game-ID seed and no
+    /// stored seed. Its ring stays, its sequence continues, and its next turn
+    /// stores the seed.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_game_from_the_old_binary_keeps_its_ring(pool: PgPool) -> cja::Result<()> {
+        use crate::engine::resume::RoyaleSeedSource;
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let old_seed = game_id_seed(game_id);
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, old_seed);
+        let mut control = game.clone();
+        persist_current(&pool, game_id, &game).await?;
+        advance_persisted(&pool, game_id, &mut game, 30).await?;
+        while control.board.turn < 30 {
+            crate::engine::advance_turn(&mut control, &[])?;
+        }
+        clear_stored_seed(&pool, game_id).await?;
+
+        let resumed = resume_from_db(&pool, game_id).await?;
+        assert_eq!(resumed.royale_seed_source, RoyaleSeedSource::GameId);
+        game = resumed.engine_game;
+        assert_eq!(game.board.hazards.len(), 11);
+        assert_eq!(game.board.hazards, control.board.hazards);
+
+        for turn in 31..=100 {
+            advance_persisted(&pool, game_id, &mut game, turn).await?;
+            crate::engine::advance_turn(&mut control, &[])?;
+            assert_eq!(game.board.hazards, control.board.hazards, "turn {turn}");
+            if turn == 31 {
+                assert_eq!(stored_seed(&pool, game_id).await?, Some(old_seed as i64));
+                let again = resume_from_db(&pool, game_id).await?;
+                assert_eq!(again.royale_seed_source, RoyaleSeedSource::Stored);
+                game = again.engine_game;
+            }
+        }
+        assert!(game.board.hazards.len() > 11, "later shrinks happened");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn new_royale_game_stores_its_seed_at_turn_zero(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let game = play_persisted_turns(&pool, game_id, 0, i64::MAX, false).await?;
+        let state = crate::models::resume_state::load_resume_state(&pool, game_id)
+            .await?
+            .expect("resume state stored");
+        assert_eq!(state.turn_number, 0);
+        assert_eq!(state.royale_hazard_seed, Some(royale_seed(&game)));
+        assert_ne!(state.royale_hazard_seed, Some(game_id_seed(game_id)));
+        Ok(())
+    }
+
+    /// Resume a Royale game through `run_game`: its one `game_resumed` event
+    /// carries `source`, and no event carries `seed`.
+    async fn assert_resume_logs_only_the_source(
+        pool: &PgPool,
+        game_id: Uuid,
+        seed: u64,
+        source: &str,
+    ) -> cja::Result<()> {
+        let app_state = AppState::test_from_pool(pool.clone());
+        let capture = EventCapture::default();
+        async { run_game(&app_state, game_id).await }
+            .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+            .await?;
+
+        let events = capture.0.lock().unwrap();
+        let resumed: Vec<_> = events
+            .iter()
+            .filter(|e| e.get("event_type").map(String::as_str) == Some("game_resumed"))
+            .collect();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(
+            resumed[0].get("royale_seed_source").map(String::as_str),
+            Some(source)
+        );
+        let (unsigned, signed) = (seed.to_string(), (seed as i64).to_string());
+        for (field, value) in events.iter().flatten() {
+            assert!(
+                !value.contains(&unsigned) && !value.contains(&signed),
+                "event field {field} contains the hazard seed"
+            );
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_royale_game_logs_only_the_seed_source(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let game = play_persisted_turns(&pool, game_id, 5, i64::MAX, false).await?;
+        assert_resume_logs_only_the_source(&pool, game_id, royale_seed(&game), "stored").await
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_old_royale_game_logs_the_game_id_source(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        play_persisted_turns(&pool, game_id, 5, i64::MAX, false).await?;
+        clear_stored_seed(&pool, game_id).await?;
+        assert_resume_logs_only_the_source(&pool, game_id, game_id_seed(game_id), "game_id").await
+    }
+
+    /// Whether `json` names a seed in any key, or holds `seed` as text or as a
+    /// signed or unsigned number.
+    fn leaks_seed(json: &serde_json::Value, seed: u64) -> bool {
+        fn names_a_seed(json: &serde_json::Value) -> bool {
+            match json {
+                serde_json::Value::Object(map) => map.iter().any(|(key, value)| {
+                    key.to_ascii_lowercase().contains("seed") || names_a_seed(value)
+                }),
+                serde_json::Value::Array(values) => values.iter().any(names_a_seed),
+                _ => false,
+            }
+        }
+        let text = json.to_string();
+        names_a_seed(json)
+            || text.contains(&seed.to_string())
+            || text.contains(&(seed as i64).to_string())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_seed_stays_out_of_public_json(pool: PgPool) -> cja::Result<()> {
+        use axum::{
+            extract::{Path, State},
+            response::IntoResponse as _,
+        };
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, FIXED_SEED);
+        persist_current(&pool, game_id, &game).await?;
+        advance_persisted(&pool, game_id, &mut game, 30).await?;
+        assert_eq!(stored_seed(&pool, game_id).await?, Some(FIXED_SEED as i64));
+
+        let request = serde_json::to_value(wire::Game::from_engine_game(
+            &game,
+            &game.board.snakes[0].id,
+            &HashMap::new(),
+            &HashMap::new(),
+        ))?;
+        let frame = serde_json::to_value(game_to_frame(&game, &[], &HashMap::new()))?;
+        let response = crate::routes::game::get_game_info(
+            State(AppState::test_from_pool(pool.clone())),
+            Path(game_id),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let api: serde_json::Value = serde_json::from_slice(&body)?;
+
+        // The three values are the real thing for this game.
+        assert_eq!(
+            request["game"]["ruleset"]["settings"]["royale"]["shrinkEveryNTurns"],
+            25
+        );
+        assert_eq!(frame["Turn"], 30);
+        assert_eq!(frame["Hazards"].as_array().map(Vec::len), Some(11));
+        assert_eq!(api["Game"]["ID"], game_id.to_string());
+        assert_eq!(api["Game"]["Ruleset"]["shrinkEveryNTurns"], "25");
+        assert_eq!(api["LastFrame"]["Turn"], 30);
+
+        for (name, json) in [("request", &request), ("frame", &frame), ("api", &api)] {
+            assert!(!leaks_seed(json, FIXED_SEED), "{name} leaks the seed");
+        }
+        assert!(!leaks_seed(&api, game_id_seed(game_id)));
+
+        // The helper finds each kind of leak.
+        for leak in [
+            serde_json::json!({"a": [{"hazardSeed": 1}]}),
+            serde_json::json!({"a": [FIXED_SEED]}),
+            serde_json::json!({"a": (FIXED_SEED as i64).to_string()}),
+        ] {
+            assert!(leaks_seed(&leak, FIXED_SEED), "{leak}");
+        }
         Ok(())
     }
 
