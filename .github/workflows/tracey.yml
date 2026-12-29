@@ -3,67 +3,33 @@ name: Tracey
 on:
   workflow_call:
 
+permissions:
+  contents: read
+
+env:
+  TRACEY_VERSION: 1.4.0
+  TRACEY_SHA256: 41d1360015f670b5d985b296aa7e727e3dcdb7ca04fc7834eb35d969a82ca9e5
+
 jobs:
   tracey:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: stable
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin
-          key: ${{ runner.os }}-cargo-tracey-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-tracey-
+          # The commit under test and its parent: the base branch for a pull
+          # request's merge commit, the previous commit for a push to main.
+          fetch-depth: 2
 
       - name: Install Tracey
         run: |
-          cargo install tracey
-          tracey --help | head -5
+          set -euo pipefail
+          name=tracey-x86_64-unknown-linux-gnu
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tracey.tar.xz" \
+            "https://github.com/bearcove/tracey/releases/download/v$TRACEY_VERSION/$name.tar.xz"
+          echo "$TRACEY_SHA256  $RUNNER_TEMP/tracey.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/tracey.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
 
-      - name: Generate Tracey Rules
-        run: |
-          echo "Extracting rules from specifications..."
-          tracey --config .config/tracey/config.kdl rules specs/web_app/*.md > specs/web_app/_rules.json || true
-          echo "Rules file generated at specs/web_app/_rules.json"
-
-      - name: Run Tracey Report
-        run: |
-          echo "Generating Tracey coverage report..."
-
-          # Generate traceability matrix reports
-          echo "Generating HTML and JSON reports..."
-          tracey matrix --config .config/tracey/config.kdl -f html > tracey-report.html
-          tracey matrix --config .config/tracey/config.kdl -f json > tracey-report.json
-
-          # Also generate text summary for console output
-          echo "Coverage Summary:"
-          tracey -v | grep -E 'Coverage|rules' | head -5 || true
-
-          # Check report sizes
-          HTML_SIZE=$(wc -c < tracey-report.html)
-          JSON_SIZE=$(wc -c < tracey-report.json)
-          echo "✓ Generated HTML report: $HTML_SIZE bytes"
-          echo "✓ Generated JSON report: $JSON_SIZE bytes"
-
-          ls -la tracey-report.*
-        continue-on-error: true
-
-      - name: Upload Tracey Full Report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tracey-report-complete
-          path: |
-            tracey-report.html
-            tracey-report.json
-          if-no-files-found: ignore
+      - name: Check specs against code and tests
+        run: scripts/check-spec.py --base HEAD^1

@@ -74,10 +74,15 @@ pub struct RateLimitPolicy {
 }
 
 pub const POLICY: RateLimitPolicy = RateLimitPolicy {
+    // r[impl rate-limit.limit.replay]
     replay_per_minute: 60,
+    // r[impl rate-limit.limit.leaderboard-entry]
     leaderboard_entry_per_minute: 20,
+    // r[impl rate-limit.limit.general]
     general_per_minute: 120,
+    // r[impl rate-limit.limit.replay-sockets]
     replay_sockets: 20,
+    // r[impl rate-limit.identity.multiplier]
     signed_in_multiplier: 5,
 };
 
@@ -116,6 +121,10 @@ pub enum RouteClass {
 /// Classify a request path. Path-based (not `MatchedPath`) so it reads the
 /// same on every host router and through the `/api` nest. Unknown paths
 /// (404s) count against the general tier.
+// r[impl rate-limit.limit.exempt]
+// r[impl rate-limit.limit.replay]
+// r[impl rate-limit.limit.leaderboard-entry]
+// r[impl rate-limit.limit.general]
 pub fn classify(path: &str) -> RouteClass {
     if path == "/health"
         || path.starts_with("/healthz/")
@@ -161,6 +170,7 @@ pub fn classify(path: &str) -> RouteClass {
 /// header lines are one list, in order. With fewer entries than expected
 /// the leftmost is used. `None` when there is no header or the chosen
 /// entry isn't an IP.
+// r[impl rate-limit.identity.forwarded-for]
 pub fn client_ip(headers: &HeaderMap, trusted_hops: usize) -> Option<IpAddr> {
     let mut entries = Vec::new();
     for value in headers.get_all("x-forwarded-for") {
@@ -180,6 +190,7 @@ pub enum ClientKey {
 }
 
 impl ClientKey {
+    // r[impl rate-limit.identity.multiplier]
     fn multiplier(self) -> u32 {
         match self {
             ClientKey::Ip(_) => 1,
@@ -198,6 +209,8 @@ impl Bucket {
     /// Refill at `per_minute / 60` tokens per second up to a burst of
     /// `per_minute`, then take one token or report how long until one is
     /// available. A refused request takes nothing.
+    // r[impl rate-limit.limit.burst]
+    // r[impl rate-limit.refused.free]
     fn take(&mut self, per_minute: u32, now: Instant) -> Result<(), Duration> {
         let capacity = f64::from(per_minute);
         let rate = capacity / 60.0;
@@ -215,6 +228,7 @@ impl Bucket {
 
 #[derive(Debug, Default)]
 struct Counters {
+    // r[impl rate-limit.limit.independent]
     buckets: HashMap<(ClientKey, Tier), Bucket>,
     sockets: HashMap<ClientKey, u32>,
     last_prune: Option<Instant>,
@@ -271,6 +285,7 @@ struct SlotGuard {
     key: ClientKey,
 }
 
+// r[impl rate-limit.limit.replay-sockets]
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         let mut counters = lock(&self.counters);
@@ -296,6 +311,8 @@ impl RateLimiter {
     /// For a replay socket the concurrency slot is checked before any
     /// token is spent, and the returned slot must be held for the
     /// socket's lifetime.
+    // r[impl rate-limit.limit.replay-sockets]
+    // r[impl rate-limit.refused.free]
     pub fn admit(
         &self,
         key: ClientKey,
@@ -362,6 +379,9 @@ impl RateLimiter {
 /// The account behind the request's API token or session cookie, if any.
 /// Lookups are cached for [`IDENTITY_TTL`]. Invalid credentials and lookup
 /// errors fall back to anonymous (IP-keyed) limits.
+// r[impl rate-limit.identity.account]
+// r[impl rate-limit.identity.invalid]
+// r[impl rate-limit.identity.admin]
 async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -> Option<Account> {
     let now = Instant::now();
     let limiter = &state.rate_limiter;
@@ -410,6 +430,7 @@ async fn account_for(state: &AppState, parts: &mut axum::http::request::Parts) -
 /// The account behind an API token. Only a personal token (no OAuth
 /// client) of an admin is exempt, which costs one user lookup per
 /// identity-cache miss.
+// r[impl rate-limit.identity.admin]
 async fn token_account(state: &AppState, token: &str) -> cja::Result<Option<Account>> {
     let Some(auth) = crate::models::api_token::authenticate_token(&state.db, token).await? else {
         return Ok(None);
@@ -425,6 +446,8 @@ async fn token_account(state: &AppState, token: &str) -> cja::Result<Option<Acco
 }
 
 /// The middleware. Layered onto every host router in `routes::routes`.
+// r[impl rate-limit.identity.anonymous]
+// r[impl rate-limit.limit.shared-hosts]
 pub async fn enforce(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if !state.config.rate_limits_enabled {
         return next.run(request).await;
@@ -475,6 +498,7 @@ pub async fn enforce(State(state): State<AppState>, request: Request, next: Next
 /// for the board viewer to read. The engine host's CORS layer wraps this
 /// middleware and adds the header itself (adding it here too would send a
 /// duplicate, which browsers reject).
+// r[impl rate-limit.refused.response]
 fn too_many_requests(base_url: &str, retry_after: Duration, api: bool) -> Response {
     let seconds = retry_after.as_secs_f64().ceil().max(1.0) as u64;
     let body = format!(

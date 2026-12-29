@@ -35,6 +35,7 @@ fn xff(values: &[&str]) -> HeaderMap {
 // ---------- X-Forwarded-For parsing ----------
 
 #[test]
+// r[verify rate-limit.identity.forwarded-for]
 fn client_ip_is_the_entry_the_load_balancer_appended() {
     // The shape every prod span has: `<client>, <LB>`.
     let headers = xff(&[&format!("160.79.106.150, {LB}")]);
@@ -42,6 +43,7 @@ fn client_ip_is_the_entry_the_load_balancer_appended() {
 }
 
 #[test]
+// r[verify rate-limit.identity.forwarded-for]
 fn client_supplied_entries_are_ignored() {
     // Verified on prod 2026-12-08: a client sending `X-Forwarded-For:
     // 9.9.9.9` arrives as `9.9.9.9, <real>, <LB>`.
@@ -101,6 +103,10 @@ fn missing_or_garbage_header_yields_none() {
 // ---------- route classification ----------
 
 #[test]
+// r[verify rate-limit.limit.exempt]
+// r[verify rate-limit.limit.replay]
+// r[verify rate-limit.limit.leaderboard-entry]
+// r[verify rate-limit.limit.general]
 fn classify_routes() {
     let replay = RouteClass::Limited {
         tier: Tier::Replay,
@@ -155,6 +161,9 @@ fn classify_routes() {
 // ---------- token buckets and socket slots ----------
 
 #[test]
+// r[verify rate-limit.limit.leaderboard-entry]
+// r[verify rate-limit.limit.burst]
+// r[verify rate-limit.refused.free]
 fn anonymous_leaderboard_entry_burst_then_refill() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Ip(ip("1.2.3.4"));
@@ -193,6 +202,8 @@ fn anonymous_leaderboard_entry_burst_then_refill() {
 }
 
 #[test]
+// r[verify rate-limit.limit.replay]
+// r[verify rate-limit.limit.burst]
 fn anonymous_replay_burst_then_refill() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Ip(ip("1.2.3.4"));
@@ -212,6 +223,8 @@ fn anonymous_replay_burst_then_refill() {
 }
 
 #[test]
+// r[verify rate-limit.limit.independent]
+// r[verify rate-limit.limit.general]
 fn tiers_and_clients_are_independent() {
     let limiter = RateLimiter::default();
     let a = ClientKey::Ip(ip("1.2.3.4"));
@@ -238,6 +251,7 @@ fn tiers_and_clients_are_independent() {
 }
 
 #[test]
+// r[verify rate-limit.identity.multiplier]
 fn accounts_get_five_times_the_limits() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Account(Uuid::new_v4());
@@ -261,6 +275,8 @@ fn accounts_get_five_times_the_limits() {
 }
 
 #[test]
+// r[verify rate-limit.limit.replay-sockets]
+// r[verify rate-limit.refused.free]
 fn replay_sockets_are_capped_while_open_and_freed_on_drop() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Ip(ip("1.2.3.4"));
@@ -299,6 +315,7 @@ fn replay_sockets_are_capped_while_open_and_freed_on_drop() {
 }
 
 #[test]
+// r[verify rate-limit.identity.multiplier]
 fn account_socket_cap_is_one_hundred() {
     let limiter = RateLimiter::default();
     let key = ClientKey::Account(Uuid::new_v4());
@@ -333,6 +350,7 @@ fn idle_buckets_are_pruned() {
 }
 
 #[test]
+// r[verify rate-limit.refused.response]
 fn too_many_requests_response_carries_retry_after_and_policy_link() {
     let response = too_many_requests("https://arena.example/", Duration::from_millis(2100), true);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -414,6 +432,9 @@ async fn send_until_429(
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.anonymous]
+// r[verify rate-limit.identity.forwarded-for]
+// r[verify rate-limit.refused.response]
 async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -460,6 +481,7 @@ async fn anonymous_clients_are_limited_per_client_ip_not_spoofed_entry(db: PgPoo
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.limit.shared-hosts]
 async fn engine_host_routes_share_the_same_limits(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let host = state.config.engine_api_hosts[0].clone();
@@ -529,6 +551,7 @@ async fn engine_host_routes_share_the_same_limits(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.limit.exempt]
 async fn health_and_static_assets_are_never_limited(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -594,6 +617,8 @@ async fn kill_switch_disables_limits(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.account]
+// r[verify rate-limit.identity.multiplier]
 async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -624,6 +649,7 @@ async fn signed_in_clients_are_keyed_per_account_at_five_times(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.account]
 async fn api_token_clients_are_keyed_per_account(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -654,6 +680,7 @@ async fn api_token_clients_are_keyed_per_account(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.invalid]
 async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -690,6 +717,7 @@ async fn invalid_tokens_and_anonymous_sessions_count_as_the_ip(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.limit.replay-sockets]
 async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
     // A stand-in replay route behind the real middleware that keeps every
     // slot it is handed, the way the upgrade task holds one per socket.
@@ -740,6 +768,7 @@ async fn replay_slot_reaches_the_handler_and_caps_concurrency(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.policy.page]
 async fn policy_page_is_public_and_linked_from_the_footer(db: PgPool) {
     let state = AppState::test_from_pool(db);
     let app = api_app(&state);
@@ -774,6 +803,7 @@ async fn count_limited(app: &Router, path: &str, n: usize, auth: (&'static str, 
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.admin]
 async fn admin_sessions_are_not_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -792,6 +822,7 @@ async fn admin_sessions_are_not_limited(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.admin]
 async fn admin_personal_tokens_are_not_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
@@ -815,6 +846,7 @@ async fn admin_personal_tokens_are_not_limited(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify rate-limit.identity.admin]
 async fn admin_tokens_held_by_oauth_clients_stay_limited(db: PgPool) {
     let state = AppState::test_from_pool(db.clone());
     let app = api_app(&state);
