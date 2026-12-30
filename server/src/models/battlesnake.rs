@@ -377,6 +377,7 @@ where
 }
 
 // Update an existing battlesnake
+// r[impl oauth.hosting.cleared]
 pub async fn update_battlesnake(
     pool: &PgPool,
     battlesnake_id: Uuid,
@@ -486,6 +487,7 @@ pub enum MarkHostingOutcome {
 /// Either interleaving is safe: mark-first ⇒ the later URL update goes
 /// through `update_battlesnake`, whose CASE clears it off-domain;
 /// update-first ⇒ `url <> checked_url` ⇒ 0 rows ⇒ `UrlChanged`.
+// r[impl oauth.hosting.conflict]
 pub async fn mark_hosted_by(
     pool: &PgPool,
     battlesnake_id: Uuid,

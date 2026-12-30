@@ -260,8 +260,8 @@ first entry → a recent game, since those IDs aren't stable across seasons.
 
 ### Specs
 
-`docs/spec/` describes how Arena behaves, one file per area. So far that is
-[rate limits](docs/spec/rate-limits.md). [Tracey](https://github.com/bearcove/tracey) links each rule to
+`docs/spec/` describes how Arena behaves, one file per area. So far those are
+[rate limits](docs/spec/rate-limits.md) and [OAuth](docs/spec/oauth.md). [Tracey](https://github.com/bearcove/tracey) links each rule to
 the code and tests behind it, and CI fails when they stop matching.
 
 A rule is an ID and a sentence:
