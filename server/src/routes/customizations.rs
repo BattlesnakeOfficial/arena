@@ -8,13 +8,13 @@ use chrono::Timelike as _;
 use color_eyre::eyre::Context as _;
 use maud::{Markup, html};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
-    components::{page::Page, page_factory::PageFactory},
+    components::{count_progress::count_progress, page::Page, page_factory::PageFactory},
     customizations::{
         self, Availability, CustomizationDef, Group, Head, Tail, UnlockOutcome, achievements,
-        achievements::Achievement,
+        achievements::{Achievement, AchievementDef},
         moments::{MomentDef, MomentTier},
         sets::{SetDef, SetFamily},
     },
@@ -75,22 +75,46 @@ fn ladder_reward(kind: &str, slug: &str, image_url: &str, def: &CustomizationDef
 }
 
 fn achievement_unlocked(achievement: Achievement, granted: &HashSet<(String, String)>) -> bool {
-    let def = achievement.def();
+    def_unlocked(&achievement.def(), granted)
+}
+
+fn def_unlocked(def: &AchievementDef, granted: &HashSet<(String, String)>) -> bool {
     item_unlocked(&def.head.def(), Head::KIND, def.head.slug(), granted)
         && def
             .tail
             .is_none_or(|tail| item_unlocked(&tail.def(), Tail::KIND, tail.slug(), granted))
 }
 
+/// The progress slot shared by both achievement cards. `None` unless the card
+/// is locked, count-based, and has a loaded count. A scheduled achievement
+/// shows nothing even after release: its count includes pre-release games,
+/// which the award does not honor.
+fn achievement_progress(
+    def: &AchievementDef,
+    unlocked: bool,
+    current: Option<i64>,
+) -> Option<Markup> {
+    if unlocked || def.release.is_scheduled() {
+        return None;
+    }
+    let rule = def.count?;
+    let current = current?;
+    Some(html! {
+        div class="cz-progress" { (count_progress(current, rule.target, rule.unit)) }
+    })
+}
+
 fn ladder_step(
     achievement: Achievement,
     index: usize,
     granted: &HashSet<(String, String)>,
+    counts: &HashMap<Achievement, i64>,
     next_up: bool,
     share_href: Option<&str>,
 ) -> Markup {
     let def = achievement.def();
-    let unlocked = achievement_unlocked(achievement, granted);
+    let unlocked = def_unlocked(&def, granted);
+    let progress = achievement_progress(&def, unlocked, counts.get(&achievement).copied());
     html! {
         li class=(if next_up { "cz-step next-up" } else { "cz-step" }) {
             div class="cz-step-marker" {
@@ -109,6 +133,7 @@ fn ladder_step(
                 }
                 @if next_up { span class="cz-next-up" { "Next up" } }
                 p class="cz-step-description" { (def.description) }
+                @if let Some(progress) = progress { (progress) }
                 div class="cz-step-rewards" {
                     (ladder_reward(Head::KIND, def.head.slug(), &def.head.image_url(), &def.head.def()))
                     @if let Some(tail) = def.tail {
@@ -176,12 +201,13 @@ pub async fn list_customizations(
 /// A released non-ladder achievement's card for the "More achievements"
 /// grid (DEV-2119): `ladder_step`'s card without the step marker/rail.
 fn released_card(
-    achievement: Achievement,
+    def: &AchievementDef,
     granted: &HashSet<(String, String)>,
+    current: Option<i64>,
     share_href: Option<&str>,
 ) -> Markup {
-    let def = achievement.def();
-    let unlocked = achievement_unlocked(achievement, granted);
+    let unlocked = def_unlocked(def, granted);
+    let progress = achievement_progress(def, unlocked, current);
     html! {
         div class="cz-item" {
             div class="cz-step-heading" {
@@ -194,10 +220,44 @@ fn released_card(
                 }
             }
             p class="cz-step-description" { (def.description) }
+            @if let Some(progress) = progress { (progress) }
             div class="cz-step-rewards" {
                 (ladder_reward(Head::KIND, def.head.slug(), &def.head.image_url(), &def.head.def()))
                 @if let Some(tail) = def.tail {
                     (ladder_reward(Tail::KIND, tail.slug(), &tail.image_url(), &tail.def()))
+                }
+            }
+        }
+    }
+}
+
+/// The "More achievements" section: a card per candidate that is live at
+/// `now`, or nothing when none are. An unreleased candidate leaves no trace.
+fn more_achievements_section(
+    candidates: &[(Achievement, AchievementDef)],
+    user: Option<&User>,
+    granted: &HashSet<(String, String)>,
+    earned: &HashSet<String>,
+    counts: &HashMap<Achievement, i64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Markup {
+    let live: Vec<&(Achievement, AchievementDef)> = candidates
+        .iter()
+        .filter(|(_, def)| def.release.live(now))
+        .collect();
+    html! {
+        @if !live.is_empty() {
+            section class="cz-ladder-section" {
+                h2 { "More achievements" }
+                div class="cz-grid cz-more-grid" {
+                    @for (achievement, def) in live {
+                        @let share_href = user.and_then(|u| {
+                            earned.contains(achievement.slug()).then(|| {
+                                format!("/achievements/{}/{}", achievement.slug(), u.user_id)
+                            })
+                        });
+                        (released_card(def, granted, counts.get(achievement).copied(), share_href.as_deref()))
+                    }
                 }
             }
         }
@@ -613,6 +673,7 @@ fn achievements_body(
     user: Option<&User>,
     granted: &HashSet<(String, String)>,
     earned: &HashSet<String>,
+    counts: &HashMap<Achievement, i64>,
     challenges: &[customizations::challenges::ChallengeDef],
     moments: &[MomentDef],
     sets: &[SetDef],
@@ -625,11 +686,12 @@ fn achievements_body(
             .iter()
             .position(|achievement| !achievement_unlocked(*achievement, granted))
     });
-    // Released non-ladder achievements (DEV-2742 fills this; empty today).
-    let more: Vec<Achievement> = Achievement::ALL
-        .iter()
-        .filter(|a| !Achievement::GETTING_STARTED.contains(a) && a.def().release.live(now))
-        .copied()
+    // Non-ladder achievements (DEV-2742 fills this; empty today). The
+    // section itself drops the unreleased ones.
+    let more: Vec<(Achievement, AchievementDef)> = Achievement::ALL
+        .into_iter()
+        .filter(|achievement| !Achievement::GETTING_STARTED.contains(achievement))
+        .map(|achievement| (achievement, achievement.def()))
         .collect();
     // Released moments (DEV-2819; DEV-2742 fills the registry — this list
     // is registry-driven, so new definitions need no change here).
@@ -686,7 +748,7 @@ fn achievements_body(
                             format!("/achievements/{}/{}", achievement.slug(), u.user_id)
                         })
                     });
-                    (ladder_step(achievement, index, granted, next_up == Some(index), share_href.as_deref()))
+                    (ladder_step(achievement, index, granted, counts, next_up == Some(index), share_href.as_deref()))
                 }
             }
             div class="cz-ladder-foot" {
@@ -694,21 +756,7 @@ fn achievements_body(
                 a class="cz-catalog-link" href="/customizations" { "Browse the full catalog" }
             }
         }
-        @if !more.is_empty() {
-            section class="cz-ladder-section" {
-                h2 { "More achievements" }
-                div class="cz-grid cz-more-grid" {
-                    @for achievement in more {
-                        @let share_href = user.and_then(|u| {
-                            earned.contains(achievement.slug()).then(|| {
-                                format!("/achievements/{}/{}", achievement.slug(), u.user_id)
-                            })
-                        });
-                        (released_card(achievement, granted, share_href.as_deref()))
-                    }
-                }
-            }
-        }
+        (more_achievements_section(&more, user, granted, earned, counts, now))
         @if !live_moments.is_empty() {
             section class="cz-ladder-section" {
                 h2 { "Moments" }
@@ -809,6 +857,15 @@ pub(crate) async fn achievements_page_response(
             .wrap_err("Failed to fetch customization grants")?,
         None => HashSet::new(),
     };
+    // Never fails the page: a count that errors is logged and left out.
+    let counts = achievements::load_progress_counts(
+        &state.db,
+        user.as_ref().map(|user| user.user_id),
+        |achievement| achievement_unlocked(achievement, &granted),
+        achievements::def_release,
+        achievements::PROGRESS_DB_BUDGET,
+    )
+    .await;
     // Share links key off earn rows, not grants: a token or code holder can
     // own the items without a shareable earned achievement.
     let earned: HashSet<String> = match &user {
@@ -836,6 +893,7 @@ pub(crate) async fn achievements_page_response(
                 user.as_ref(),
                 &granted,
                 &earned,
+                &counts,
                 challenges,
                 moments,
                 sets,
@@ -1956,6 +2014,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &HashMap::new(),
             &antelope_challenge(None, future),
             &[],
             &[],
@@ -2008,6 +2067,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &HashMap::new(),
             &registry,
             &[],
             &[],
@@ -2055,6 +2115,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &HashMap::new(),
             &registry,
             &[],
             &[],
@@ -2075,6 +2136,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &HashMap::new(),
             &registry,
             &[],
             &[],
@@ -2110,6 +2172,7 @@ mod tests {
             user,
             &HashSet::new(),
             &HashSet::new(),
+            &HashMap::new(),
             &[],
             moments,
             &[],
@@ -2812,6 +2875,7 @@ mod tests {
                 user,
                 &no_grants,
                 &no_earns,
+                &HashMap::new(),
                 challenges,
                 moments,
                 sets,
@@ -2852,6 +2916,7 @@ mod tests {
                 user,
                 &no_grants,
                 &no_earns,
+                &HashMap::new(),
                 challenges,
                 moments,
                 sets,
@@ -2924,6 +2989,7 @@ mod tests {
                     user,
                     &no_grants,
                     &no_earns,
+                    &HashMap::new(),
                     challenges,
                     moments,
                     sets,
@@ -2966,6 +3032,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             challenges,
             moments,
             sets,
@@ -3015,6 +3082,7 @@ mod tests {
                 user,
                 &no_grants,
                 &no_earns,
+                &HashMap::new(),
                 challenges,
                 moments,
                 sets,
@@ -3121,6 +3189,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &[],
@@ -3252,6 +3321,7 @@ mod tests {
             user,
             granted,
             &HashSet::new(),
+            &HashMap::new(),
             &challenges,
             &moments,
             sets,
@@ -3290,6 +3360,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3302,6 +3373,7 @@ mod tests {
             Some(&test_user()),
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3347,6 +3419,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3359,6 +3432,7 @@ mod tests {
             Some(&test_user()),
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3406,6 +3480,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3418,6 +3493,7 @@ mod tests {
             Some(&test_user()),
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &sets,
@@ -3460,6 +3536,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &[],
             &moments,
             &sets,
@@ -3486,6 +3563,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &[],
             &sets,
@@ -3567,6 +3645,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             std::slice::from_ref(&revealed),
@@ -3606,6 +3685,7 @@ mod tests {
             Some(&test_user()),
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             std::slice::from_ref(&revealed),
@@ -3627,6 +3707,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &[],
             &moments,
             std::slice::from_ref(&revealed),
@@ -3643,6 +3724,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &[],
             std::slice::from_ref(&revealed),
@@ -3660,6 +3742,7 @@ mod tests {
             None,
             &no_grants,
             &no_earns,
+            &HashMap::new(),
             &challenges,
             &moments,
             &[fixture_set(
@@ -3916,6 +3999,7 @@ mod tests {
                     user,
                     &HashSet::new(),
                     &HashSet::new(),
+                    &HashMap::new(),
                     challenges,
                     moments,
                     sets,
@@ -4284,6 +4368,7 @@ mod tests {
                 Some(&user),
                 &HashSet::new(),
                 &HashSet::new(),
+                &HashMap::new(),
                 season1_challenges(),
                 season1_moments(),
                 crate::customizations::sets::production_registry(),
@@ -4352,6 +4437,7 @@ mod tests {
                 None,
                 &HashSet::new(),
                 &HashSet::new(),
+                &HashMap::new(),
                 season1_challenges(),
                 season1_moments(),
                 crate::customizations::sets::production_registry(),
@@ -4571,5 +4657,379 @@ mod tests {
         assert!(!guest_section.contains("cz-set-progress"));
         assert!(member_row_html(guest_section, "Fixture Set Member").contains("badge\">Locked"));
         assert!(member_row_html(guest_section, "Fixture Set Moment").contains("badge\">Locked"));
+    }
+
+    fn render_ladder(
+        user: Option<&User>,
+        granted: &HashSet<(String, String)>,
+        counts: &HashMap<Achievement, i64>,
+    ) -> String {
+        achievements_body(
+            user,
+            granted,
+            &HashSet::new(),
+            counts,
+            &[],
+            &[],
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+            chrono::Utc::now(),
+        )
+        .into_string()
+    }
+
+    fn progress_counts(games: i64, wins: i64) -> HashMap<Achievement, i64> {
+        HashMap::from([
+            (Achievement::SlowAndSteady, games),
+            (Achievement::LadderRegular, wins),
+        ])
+    }
+
+    fn items(owned: &[(&str, &str)]) -> HashSet<(String, String)> {
+        owned
+            .iter()
+            .map(|(kind, slug)| ((*kind).to_string(), (*slug).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn locked_count_achievements_show_progress() {
+        let user = test_user();
+        for (games, wins, games_text, wins_text) in [
+            (0, 0, "0 / 3,000 ladder games", "0 / 1,000 ladder wins"),
+            (
+                1_240,
+                310,
+                "1,240 / 3,000 ladder games",
+                "310 / 1,000 ladder wins",
+            ),
+            (
+                2_999,
+                999,
+                "2,999 / 3,000 ladder games",
+                "999 / 1,000 ladder wins",
+            ),
+            (
+                3_001,
+                1_001,
+                "3,000 / 3,000 ladder games",
+                "1,000 / 1,000 ladder wins",
+            ),
+        ] {
+            let page = render_ladder(Some(&user), &HashSet::new(), &progress_counts(games, wins));
+            let steps = ladder_steps(&page);
+            for step in &steps[..3] {
+                assert!(!step.contains("count-progress"), "{step}");
+            }
+            for (step, text, value, max) in [
+                (steps[3], games_text, games.min(3_000), 3_000),
+                (steps[4], wins_text, wins.min(1_000), 1_000),
+            ] {
+                assert!(step.contains(&format!(">{text}<")), "{step}");
+                assert!(
+                    step.contains(&format!("max=\"{max}\" value=\"{value}\"")),
+                    "{step}"
+                );
+                assert_eq!(step.matches("<progress").count(), 1);
+                // Full progress alone never unlocks the card.
+                assert!(step.contains("badge\">Locked"), "{step}");
+            }
+        }
+    }
+
+    #[test]
+    fn unlocked_cards_show_no_progress_and_half_owned_ones_do() {
+        let user = test_user();
+        let counts = progress_counts(1_240, 310);
+        let page = render_ladder(Some(&user), &items(&[("head", "turtle")]), &counts);
+        assert!(ladder_steps(&page)[3].contains("1,240 / 3,000 ladder games"));
+
+        let both = items(&[("head", "turtle"), ("tail", "turtle")]);
+        let page = render_ladder(Some(&user), &both, &counts);
+        let steps = ladder_steps(&page);
+        assert!(steps[3].contains("badge ok\">Unlocked"));
+        assert!(!steps[3].contains("count-progress"));
+        assert!(steps[4].contains("310 / 1,000 ladder wins"));
+    }
+
+    #[test]
+    fn a_missing_count_leaves_out_only_that_progress() {
+        let page = render_ladder(
+            Some(&test_user()),
+            &HashSet::new(),
+            &HashMap::from([(Achievement::LadderRegular, 310)]),
+        );
+        let steps = ladder_steps(&page);
+        assert!(steps[3].contains("Slow and Steady"));
+        assert!(!steps[3].contains("count-progress"));
+        assert!(steps[4].contains("310 / 1,000 ladder wins"));
+    }
+
+    #[test]
+    fn released_card_and_ladder_step_share_the_progress_markup() {
+        let achievement = Achievement::SlowAndSteady;
+        let def = achievement.def();
+        let none = HashSet::new();
+        let slot = format!(
+            "<div class=\"cz-progress\">{}</div>",
+            count_progress(12, 3_000, "ladder games").into_string()
+        );
+        let step = ladder_step(
+            achievement,
+            3,
+            &none,
+            &HashMap::from([(achievement, 12)]),
+            false,
+            None,
+        )
+        .into_string();
+        assert!(step.contains(&slot), "{step}");
+        let card = released_card(&def, &none, Some(12), None).into_string();
+        assert!(card.contains(&slot), "{card}");
+
+        let uncounted = released_card(&def, &none, None, None).into_string();
+        assert!(uncounted.contains("badge\">Locked"));
+        assert!(!uncounted.contains("cz-progress"));
+        let owned = items(&[("head", "turtle"), ("tail", "turtle")]);
+        let unlocked = released_card(&def, &owned, Some(12), None).into_string();
+        assert!(unlocked.contains("badge ok\">Unlocked"));
+        assert!(!unlocked.contains("cz-progress"));
+    }
+
+    /// A count achievement added later: only its def says anything about
+    /// counting.
+    fn fixture_marathon(release: crate::customizations::release::Release) -> AchievementDef {
+        AchievementDef {
+            name: "Fixture Marathon",
+            description: "Play 4,321 fixture rounds.",
+            head: Head::Turtle,
+            tail: Some(Tail::Turtle),
+            release,
+            count: Some(achievements::CountRule {
+                target: 4_321,
+                unit: "fixture rounds",
+                source: achievements::CountSource::FinishedLadderGames,
+            }),
+        }
+    }
+
+    fn render_marathon(
+        release: crate::customizations::release::Release,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        more_achievements_section(
+            &[(Achievement::SlowAndSteady, fixture_marathon(release))],
+            Some(&test_user()),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashMap::from([(Achievement::SlowAndSteady, 12)]),
+            now,
+        )
+        .into_string()
+    }
+
+    #[test]
+    fn a_future_count_achievement_gets_progress_from_its_def() {
+        use crate::customizations::release::Release;
+        let section = render_marathon(Release::LIVE, chrono::Utc::now());
+        assert!(section.contains("<h2>More achievements</h2>"));
+        assert!(section.contains(&count_progress(12, 4_321, "fixture rounds").into_string()));
+        assert!(section.contains("12 / 4,321 fixture rounds"));
+    }
+
+    /// Before release nothing about it renders. After release the card
+    /// shows without progress: the shared count includes pre-release games,
+    /// which its award does not honor.
+    #[test]
+    fn a_scheduled_count_achievement_never_shows_progress() {
+        use crate::customizations::release::Release;
+        let release_at = chrono::Utc::now();
+        let release = || Release::scheduled(None, release_at);
+        let before = render_marathon(release(), release_at - chrono::Duration::seconds(1));
+        for forbidden in ["Fixture Marathon", "4,321", "fixture rounds"] {
+            assert!(!before.contains(forbidden), "leaked {forbidden:?}");
+        }
+        assert_eq!(before, "");
+
+        let after = render_marathon(release(), release_at);
+        assert!(after.contains("Fixture Marathon"));
+        assert!(!after.contains("count-progress"));
+        assert!(!after.contains("12 / 4,321"));
+    }
+
+    /// The counts the page would run for this viewer. Asserted on the calls
+    /// because the renderer hides unlocked progress by itself.
+    async fn counted(
+        user_id: Option<uuid::Uuid>,
+        granted: &HashSet<(String, String)>,
+    ) -> Vec<achievements::CountSource> {
+        let calls = std::cell::RefCell::new(Vec::new());
+        achievements::collect_progress_counts(
+            user_id,
+            |achievement| achievement_unlocked(achievement, granted),
+            achievements::def_release,
+            achievements::PROGRESS_DB_BUDGET,
+            |_, rule, _| {
+                calls.borrow_mut().push(rule.source);
+                async { Ok(1) }
+            },
+        )
+        .await;
+        calls.into_inner()
+    }
+
+    async fn grant_items(db: &sqlx::PgPool, user: uuid::Uuid, owned: &[(&str, &str)]) {
+        for (kind, slug) in owned {
+            sqlx::query(
+                "INSERT INTO customization_grants (user_id, customization_type, slug, source) VALUES ($1, $2, $3, 'code')",
+            )
+            .bind(user)
+            .bind(*kind)
+            .bind(*slug)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn only_locked_count_achievements_are_counted(db: sqlx::PgPool) {
+        use achievements::CountSource::{FinishedLadderGames, FinishedLadderWins};
+        assert!(counted(None, &HashSet::new()).await.is_empty());
+
+        let turtle = [("head", "turtle"), ("tail", "turtle")];
+        let judge = [("head", "judge"), ("tail", "judge")];
+        for (github_id, owned, expected) in [
+            (363_501, [turtle, judge].concat(), vec![]),
+            (363_502, turtle.to_vec(), vec![FinishedLadderWins]),
+            (
+                363_503,
+                vec![("head", "turtle")],
+                vec![FinishedLadderGames, FinishedLadderWins],
+            ),
+        ] {
+            let user = create_user(&db, github_id, false).await;
+            grant_items(&db, user, &owned).await;
+            let granted = customizations::get_granted_slugs(&db, user).await.unwrap();
+            assert_eq!(counted(Some(user), &granted).await, expected, "{owned:?}");
+        }
+
+        // An earn row without the items is not ownership: still locked.
+        let earner = create_user(&db, 363_504, false).await;
+        sqlx::query(
+            "INSERT INTO achievement_earns (user_id, achievement, live) VALUES ($1, 'slow_and_steady', false)",
+        )
+        .bind(earner)
+        .execute(&db)
+        .await
+        .unwrap();
+        let granted = customizations::get_granted_slugs(&db, earner)
+            .await
+            .unwrap();
+        assert_eq!(
+            counted(Some(earner), &granted).await,
+            [FinishedLadderGames, FinishedLadderWins]
+        );
+    }
+
+    /// Finished ladder games for `owner`: `wins` outright wins, then
+    /// `losses` losses, each against one rival.
+    async fn seed_ladder_games(db: &sqlx::PgPool, owner: uuid::Uuid, wins: i32, losses: i32) {
+        let rival_owner = create_user(db, 363_599, false).await;
+        let mut snakes = Vec::new();
+        for user in [owner, rival_owner] {
+            let snake: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url) VALUES ($1, 'progress', 'https://example.com') RETURNING battlesnake_id",
+            )
+            .bind(user)
+            .fetch_one(db)
+            .await
+            .unwrap();
+            snakes.push(snake);
+        }
+        let entry: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id) SELECT leaderboard_id, season_id, $1 FROM leaderboard_seasons LIMIT 1 RETURNING leaderboard_entry_id",
+        )
+        .bind(snakes[0])
+        .fetch_one(db)
+        .await
+        .unwrap();
+        for index in 0..wins + losses {
+            let (placement, rival_placement) = if index < wins { (1, 2) } else { (2, 1) };
+            sqlx::query(
+                "WITH g AS (INSERT INTO games (board_size, game_type, status, finished_at) VALUES ('11x11', 'Standard', 'finished', NOW() - INTERVAL '3 hours') RETURNING game_id) \
+                 INSERT INTO game_battlesnakes (game_id, battlesnake_id, leaderboard_entry_id, placement) \
+                 SELECT game_id, $1::uuid, $2::uuid, $3::int FROM g UNION ALL SELECT game_id, $4::uuid, NULL::uuid, $5::int FROM g",
+            )
+            .bind(snakes[0])
+            .bind(entry)
+            .bind(placement)
+            .bind(snakes[1])
+            .bind(rival_placement)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn get_achievements(app: &axum::Router, cookie: Option<&str>) -> (StatusCode, String) {
+        let response =
+            request_at(app, Method::GET, "/customizations/achievements", cookie, "").await;
+        (response.status(), html(response).await)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn achievements_page_loads_progress_for_locked_cards(db: sqlx::PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+        let session = create_user_session(&db, 363_511, false).await;
+        let user = session_user_id(&db, session).await;
+        let cookie = signed_session_cookie(&state, session);
+        seed_ladder_games(&db, user, 2, 3).await;
+
+        let (status, page) = get_achievements(&app, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let steps = ladder_steps(&page);
+        assert!(steps[3].contains("5 / 3,000 ladder games"), "{}", steps[3]);
+        assert!(steps[4].contains("2 / 1,000 ladder wins"), "{}", steps[4]);
+
+        let (status, guest) = get_achievements(&app, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ladder_steps(&guest).len(), 5);
+        assert!(!guest.contains("count-progress"));
+
+        grant_items(&db, user, &[("head", "turtle"), ("tail", "turtle")]).await;
+        let (_, owned) = get_achievements(&app, Some(&cookie)).await;
+        let steps = ladder_steps(&owned);
+        assert!(steps[3].contains("badge ok\">Unlocked"));
+        assert!(!steps[3].contains("count-progress"));
+        assert!(steps[4].contains("2 / 1,000 ladder wins"), "{}", steps[4]);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn achievements_page_survives_a_failed_count(db: sqlx::PgPool) {
+        let state = AppState::test_from_pool(db.clone());
+        let app = crate::routes::routes(state.clone())
+            .expect("asset router")
+            .into_router();
+        let session = create_user_session(&db, 363_521, false).await;
+        let cookie = signed_session_cookie(&state, session);
+        let (_, before) = get_achievements(&app, Some(&cookie)).await;
+        assert_eq!(before.matches("class=\"count-progress\"").count(), 2);
+
+        // Only the counts read this table.
+        sqlx::query("ALTER TABLE leaderboard_entries RENAME TO unavailable_entries")
+            .execute(&db)
+            .await
+            .unwrap();
+        let (status, page) = get_achievements(&app, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let steps = ladder_steps(&page);
+        assert!(steps[3].contains("Slow and Steady"));
+        assert!(steps[4].contains("Ladder Regular"));
+        assert!(!page.contains("count-progress"));
     }
 }

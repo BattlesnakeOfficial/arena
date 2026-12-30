@@ -682,6 +682,20 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
    must not edit outside it — keeps parallel slice PRs conflict-free.
    ========================================================================== */
 
+/* --- count progress: "current / target unit" over a bar -------------------- */
+/* Fits any container width. The track and fill each need their own rule: a
+   browser drops a whole selector list that names a pseudo-element it doesn't
+   know. */
+.count-progress { display: grid; gap: 6px; width: 100%; min-width: 0; }
+.count-progress-text { font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--ink); }
+.count-progress-bar { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; height: 10px; border: 1px solid var(--hairline-dark); border-radius: 999px; overflow: hidden; background: var(--pill); }
+.count-progress-bar::-webkit-progress-bar { background: var(--pill); }
+.count-progress-bar::-webkit-progress-value { background: var(--pink); }
+.count-progress-bar::-moz-progress-bar { background: var(--pink); }
+@media (forced-colors: active) {
+  .count-progress-bar { -webkit-appearance: auto; appearance: auto; }
+}
+
 /* --- page: home (slice 4) ------------------------------------------------ */
 /* hero (logged out) */
 .home .hero {
@@ -990,6 +1004,7 @@ table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-si
 .cz-next-up { display: inline-block; margin-top: 8px; color: var(--pink); font-size: 16px; font-weight: 700; }
 .cz-step-description, .cz-ladder-foot { font-size: 16px; line-height: 1.55; overflow-wrap: anywhere; }
 .cz-step-description { color: var(--muted); margin: 12px 0 18px; }
+.cz-progress { width: 100%; min-width: 0; margin: 0 0 18px; }
 .cz-step-rewards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; min-width: 0; }
 .cz-step-reward { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 16px; }
 .cz-step-reward .cz-swatch { width: 64px; height: 64px; flex: none; }
