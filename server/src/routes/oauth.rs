@@ -92,6 +92,7 @@ async fn validate_authorize_request(
         code_challenge_method,
         state: state_param,
     } = params;
+    // r[impl oauth.request.redirect]
     // 1. Unknown/missing client id or a disabled client: error page, never a
     //    redirect (an unknown application must not learn anything about
     //    redirect targets, and a disabled client has no standing).
@@ -112,6 +113,7 @@ async fn validate_authorize_request(
         return Err(AuthorizeFailure::ErrorPage);
     }
 
+    // r[impl oauth.request.redirect]
     // 2. redirect_uri must be a byte-exact member of the registered set:
     //    error page, never a redirect.
     let Some(redirect_uri) = redirect_uri.filter(|uri| !uri.is_empty()) else {
@@ -133,12 +135,14 @@ async fn validate_authorize_request(
         return Err(AuthorizeFailure::ErrorPage);
     }
 
+    // r[impl oauth.request.errors]
     // 3. Everything else redirects back with the standard error.
     if response_type != Some("code") {
         return Err(AuthorizeFailure::Redirect {
             error: "unsupported_response_type",
         });
     }
+    // r[impl oauth.request.pkce]
     let Some(code_challenge) = code_challenge.filter(|c| (43..=128).contains(&c.len())) else {
         return Err(AuthorizeFailure::Redirect {
             error: "invalid_request",
@@ -154,6 +158,7 @@ async fn validate_authorize_request(
             error: "invalid_scope",
         });
     };
+    // r[impl oauth.request.scopes]
     // Parse strictly; dedupe silently; every permission must be one this
     // kind of client may request — `OAUTH_REQUESTABLE` for confidential
     // clients, `OAUTH_PUBLIC_REQUESTABLE` for public ones. Both lists
@@ -206,6 +211,7 @@ fn anti_framing_headers() -> [(header::HeaderName, &'static str); 2] {
 
 /// The branded error page for failures that must never redirect to the
 /// client. Generic message: does not leak whether a client exists.
+// r[impl oauth.request.redirect]
 fn authorization_error_page(page_factory: PageFactory) -> Response {
     let page = page_factory.create_page(
         "Authorization error".to_string(),
@@ -231,6 +237,7 @@ fn authorization_error_page(page_factory: PageFactory) -> Response {
 
 /// Build `redirect_uri?error=...(&state=...)` — appending to whatever query
 /// the registered URI already carries.
+// r[impl oauth.request.errors]
 fn error_redirect(redirect_uri: &str, error: &str, state: Option<&str>) -> Response {
     match append_query_params(redirect_uri, &[("error", error)]) {
         Some(url) => {
@@ -365,6 +372,7 @@ pub async fn authorize(
 
     let redirect_uri = validated.redirect_uri.clone();
 
+    // r[impl oauth.request.login]
     // Not logged in: remember this exact authorize request, then run the
     // login (GitHub or passkey) and come back to it.
     let Some(user) = user else {
@@ -438,6 +446,7 @@ fn query_string_of(query: &AuthorizeQuery) -> String {
 /// The mobile-first approval screen: one plain-words line per requested
 /// permission (only `email.read` gets a checkbox), the snake-access radios
 /// with an honest explainer, and approve/deny at 44px tap targets.
+// r[impl oauth.approval.screen]
 fn consent_screen(
     validated: &ValidatedAuthorize,
     redirect_uri: &str,
@@ -605,6 +614,7 @@ pub async fn authorize_decision(
             .map(|(_, value)| value.as_str())
     };
 
+    // r[impl oauth.approval.explicit]
     // First check: the consent token, rebuilt from the form's own bound
     // fields plus this session's CURRENT user. A missing or forged token
     // (including a tampered hidden `scope`, or a token minted for another
@@ -652,10 +662,12 @@ pub async fn authorize_decision(
     };
     let redirect_uri = field("redirect_uri").unwrap_or_default().to_string();
 
+    // r[impl oauth.approval.explicit]
     // The decision must be explicit: `deny` → access_denied, `approve` →
     // grant, anything else (or missing) → the error page. Never treat an
     // unknown submit as approval.
     match field("decision") {
+        // r[impl oauth.approval.deny]
         Some("deny") => {
             return Ok(error_redirect(
                 &redirect_uri,
@@ -669,6 +681,7 @@ pub async fn authorize_decision(
         }
     }
 
+    // r[impl oauth.approval.email]
     // Approve. Granted = the re-validated requested scope, minus email.read
     // when its box is unchecked — the only subset input the screen offers
     // (stray `permissions=` keys are ignored outright).
@@ -824,6 +837,7 @@ pub async fn token(State(state): State<AppState>, headers: HeaderMap, body: Byte
         }
     };
 
+    // r[impl oauth.token.credentials]
     // Client authentication — exactly one method per request (RFC 6749
     // §2.3). Basic auth: base64, split at the first ':', then
     // form-urldecode each half (§2.3.1).
@@ -933,6 +947,7 @@ pub async fn token(State(state): State<AppState>, headers: HeaderMap, body: Byte
                 .into_response()
         }
         Ok(Err(oauth::ExchangeError::Replayed)) => {
+            // r[impl oauth.code.replay]
             // Replay revokes the token this code issued and its grant
             // (RFC 6749 §4.1.2). Best-effort: the response stays
             // invalid_grant even if this errors.

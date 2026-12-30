@@ -407,6 +407,7 @@ pub async fn get_client_with_uris(
 /// Authenticate a client's credentials at the token endpoint. `Some(client)`
 /// iff found, not disabled, and credentials match the kind — `None` for
 /// unknown/disabled/wrong-secret alike (callers emit `invalid_client`).
+// r[impl oauth.token.credentials]
 pub async fn authenticate_client(
     pool: &PgPool,
     public_client_id: &str,
@@ -510,6 +511,7 @@ pub fn url_host(url: &str) -> Option<String> {
 /// A snake URL matches a registered hosting domain when the URL's host
 /// equals the domain or is a subdomain of it (label-boundary match).
 /// `softmax.com.evil.io` and `evilsoftmax.com` do NOT match `softmax.com`.
+// r[impl oauth.hosting.mark]
 pub fn host_matches_domain(host: &str, domain: &str) -> bool {
     host == domain
         || host
@@ -792,6 +794,7 @@ pub async fn has_active_grants(pool: &PgPool, user_id: Uuid) -> cja::Result<bool
 /// exchange rotation) so a client holding an older code cannot resurrect
 /// or supersede the new state within the code lifetime. Callers take
 /// `lock_user_client` first.
+// r[impl oauth.code.superseded]
 pub(crate) async fn delete_outstanding_codes(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
@@ -858,6 +861,8 @@ pub(crate) fn user_client_advisory_key(user_id: Uuid, oauth_client_id: Uuid) -> 
 
 /// Revoke a grant and its live tokens in one transaction. `false` when the
 /// grant isn't found, already revoked, or not the user's.
+// r[impl oauth.revoke.player]
+// r[impl oauth.code.superseded]
 pub async fn revoke_grant(pool: &PgPool, grant_id: Uuid, user_id: Uuid) -> cja::Result<bool> {
     let mut tx = pool
         .begin()
@@ -922,6 +927,8 @@ pub async fn revoke_grant(pool: &PgPool, grant_id: Uuid, user_id: Uuid) -> cja::
 /// `authenticate_token` loads scope fresh. `snake_ids` must be empty when
 /// `snake_access` is `All`. `false` when the grant isn't found/active, isn't
 /// the user's, or has no live token.
+// r[impl oauth.revoke.selection]
+// r[impl oauth.code.superseded]
 pub async fn set_grant_snakes(
     pool: &PgPool,
     grant_id: Uuid,
@@ -1044,6 +1051,8 @@ pub struct NewAuthorizationCode<'a> {
     pub snake_ids: &'a [Uuid],
 }
 
+// r[impl oauth.code.lifetime]
+// r[impl oauth.code.superseded]
 pub async fn create_authorization_code(
     pool: &PgPool,
     input: NewAuthorizationCode<'_>,
@@ -1211,6 +1220,7 @@ pub async fn exchange_authorization_code(
         return Ok(Err(ExchangeError::UnknownCode));
     };
 
+    // r[impl oauth.code.binding]
     if row.oauth_client_id != client.id {
         return Ok(Err(ExchangeError::ClientMismatch));
     }
@@ -1220,9 +1230,11 @@ pub async fn exchange_authorization_code(
     if row.redirect_uri != redirect_uri {
         return Ok(Err(ExchangeError::RedirectMismatch));
     }
+    // r[impl oauth.code.lifetime]
     if row.consumed_at.is_none() && row.expires_at < chrono::Utc::now() {
         return Ok(Err(ExchangeError::Expired));
     }
+    // r[impl oauth.code.binding]
     // PKCE verify (lengths were checked at authorize; verify here too).
     let verifier_ok = (43..=128).contains(&code_verifier.len())
         && (43..=128).contains(&row.code_challenge.len())
@@ -1240,6 +1252,7 @@ pub async fn exchange_authorization_code(
     // re-approval must not interleave with the rotation below.
     lock_user_client(&mut tx, row.user_id, row.oauth_client_id).await?;
 
+    // r[impl oauth.code.replay]
     // Race-safe consume: exactly one concurrent exchange wins. Expiry is
     // checked against the DB clock here too, so app/DB clock skew cannot
     // keep a dead code consumable (the Rust-side check above only picks
@@ -1261,6 +1274,7 @@ pub async fn exchange_authorization_code(
     // consumed above, so it is not deleted.)
     delete_outstanding_codes(&mut tx, row.user_id, row.oauth_client_id).await?;
 
+    // r[impl oauth.revoke.replaced]
     // Grant rotation: revoke the prior active grant (and its tokens) for
     // this (user, client), then insert the new grant. The prior token's
     // revoke happens before the new token's INSERT — required by
@@ -1357,6 +1371,7 @@ pub async fn exchange_authorization_code(
 /// replay side effect of RFC 6749 §4.1.2. Best-effort from the route (the
 /// response stays `invalid_grant` even if this errors); errors are logged
 /// by the caller.
+// r[impl oauth.code.replay]
 pub async fn revoke_token_issued_by_code(pool: &PgPool, code: &str) -> cja::Result<()> {
     let code_hash = hash_secret(code);
 
