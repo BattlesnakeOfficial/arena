@@ -1,0 +1,18 @@
+name: Install Tracey
+description: Put a pinned, checksummed Tracey on the PATH
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TRACEY_VERSION: 1.4.0
+        TRACEY_SHA256: 41d1360015f670b5d985b296aa7e727e3dcdb7ca04fc7834eb35d969a82ca9e5
+      run: |
+        set -euo pipefail
+        name=tracey-x86_64-unknown-linux-gnu
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/tracey.tar.xz" \
+          "https://github.com/bearcove/tracey/releases/download/v$TRACEY_VERSION/$name.tar.xz"
+        echo "$TRACEY_SHA256  $RUNNER_TEMP/tracey.tar.xz" | sha256sum -c -
+        tar -xJf "$RUNNER_TEMP/tracey.tar.xz" -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
