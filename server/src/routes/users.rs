@@ -101,9 +101,11 @@ async fn render_user_profile(
     let global_score = global_ranking::get_global_player_score(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch combined rating")?;
-    let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+    let mut snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch user's battlesnakes")?;
+    // Stable sort: active snakes first, each group still in name order.
+    snakes.sort_by_key(|snake| snake.retired_at.is_some());
 
     // Snake counts per user are small, so per-snake entry lookups are fine.
     let mut snakes_with_entries = Vec::with_capacity(snakes.len());
@@ -1586,6 +1588,38 @@ mod tests {
             !body.contains("Profile Hidden Rival"),
             "opponent name leaked"
         );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn active_snakes_list_before_retired_ones(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130403).await;
+        // Name order alone would put both retired snakes first.
+        let retired_a = profile_snake(&pool, owner, "a-retired").await;
+        let retired_b = profile_snake(&pool, owner, "b-retired").await;
+        let active_y = profile_snake(&pool, owner, "y-active").await;
+        let active_z = profile_snake(&pool, owner, "z-active").await;
+        sqlx::query("UPDATE battlesnakes SET retired_at = NOW() WHERE battlesnake_id = ANY($1)")
+            .bind(vec![retired_a, retired_b])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cookie = profile_session_cookie(&state, &pool, owner).await;
+
+        let profile_uri = format!("/users/profile-ach-2130403/{owner}");
+        for (uri, cookie) in [
+            (profile_uri.as_str(), None),
+            ("/battlesnakes", Some(cookie.as_str())),
+        ] {
+            let (status, body) = get(&state, uri, cookie).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            let positions = [active_y, active_z, retired_a, retired_b].map(|id| {
+                body.find(&format!("href=\"/battlesnakes/{id}/profile\""))
+                    .unwrap_or_else(|| panic!("{uri} is missing snake {id}"))
+            });
+            assert!(positions.is_sorted(), "{uri} order: {positions:?}");
+        }
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

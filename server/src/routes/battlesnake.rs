@@ -424,9 +424,11 @@ pub async fn list_battlesnakes(
     page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     // Get all battlesnakes for the current user
-    let battlesnakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+    let mut battlesnakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
         .await
         .wrap_err("Failed to get battlesnakes")?;
+    // Stable sort: active snakes first, each group still in name order.
+    battlesnakes.sort_by_key(|snake| snake.retired_at.is_some());
 
     // Hosting badges for the whole list in one round trip.
     let hosting = oauth::hosting_clients_for_snakes(
