@@ -839,6 +839,36 @@ async fn cleared_challenge_bases(
     Ok(rows.into_iter().map(|row| row.challenge).collect())
 }
 
+/// The viewer's owned items and the progress counts they decide.
+///
+/// Ownership is loaded and applied here, with only the counter passed in,
+/// so a test can see exactly which counts the page runs for a viewer.
+async fn owned_items_and_progress<Fut>(
+    pool: &sqlx::PgPool,
+    user_id: Option<uuid::Uuid>,
+    count: impl Fn(uuid::Uuid, achievements::CountRule, tokio::time::Instant) -> Fut,
+) -> cja::Result<(HashSet<(String, String)>, HashMap<Achievement, i64>)>
+where
+    Fut: Future<Output = cja::Result<i64>>,
+{
+    let granted = match user_id {
+        Some(user_id) => customizations::get_granted_slugs(pool, user_id)
+            .await
+            .wrap_err("Failed to fetch customization grants")?,
+        None => HashSet::new(),
+    };
+    // Never fails the page: a count that errors is logged and left out.
+    let counts = achievements::collect_progress_counts(
+        user_id,
+        |achievement| achievement_unlocked(achievement, &granted),
+        achievements::def_release,
+        achievements::PROGRESS_DB_BUDGET,
+        count,
+    )
+    .await;
+    Ok((granted, counts))
+}
+
 /// The achievements page response (DEV-2126: extracted so tests can
 /// drive it with fixture registries and an injectable `now` — the
 /// DEV-2841 `listing_response` pattern).
@@ -851,21 +881,16 @@ pub(crate) async fn achievements_page_response(
     now: chrono::DateTime<chrono::Utc>,
     page_factory: PageFactory,
 ) -> ServerResult<Response, StatusCode> {
-    let granted = match &user {
-        Some(user) => customizations::get_granted_slugs(&state.db, user.user_id)
-            .await
-            .wrap_err("Failed to fetch customization grants")?,
-        None => HashSet::new(),
-    };
-    // Never fails the page: a count that errors is logged and left out.
-    let counts = achievements::load_progress_counts(
+    let counter = achievements::ProgressCounter::new(&state.db);
+    let (granted, counts) = owned_items_and_progress(
         &state.db,
         user.as_ref().map(|user| user.user_id),
-        |achievement| achievement_unlocked(achievement, &granted),
-        achievements::def_release,
-        achievements::PROGRESS_DB_BUDGET,
+        |user_id, rule, deadline| counter.count(user_id, rule, deadline),
     )
-    .await;
+    .await?;
+    // Gives its connection back: the loads below take their own, and a page
+    // holding one while waiting for another could drain the pool.
+    drop(counter);
     // Share links key off earn rows, not grants: a token or code holder can
     // own the items without a shareable earned achievement.
     let earned: HashSet<String> = match &user {
@@ -4858,24 +4883,21 @@ mod tests {
         assert!(!after.contains("12 / 4,321"));
     }
 
-    /// The counts the page would run for this viewer. Asserted on the calls
-    /// because the renderer hides unlocked progress by itself.
+    /// The counts the page runs for this viewer, through the page's own
+    /// ownership load. Asserted on the calls because the renderer hides
+    /// unlocked progress by itself.
     async fn counted(
+        db: &sqlx::PgPool,
         user_id: Option<uuid::Uuid>,
-        granted: &HashSet<(String, String)>,
     ) -> Vec<achievements::CountSource> {
         let calls = std::cell::RefCell::new(Vec::new());
-        achievements::collect_progress_counts(
-            user_id,
-            |achievement| achievement_unlocked(achievement, granted),
-            achievements::def_release,
-            achievements::PROGRESS_DB_BUDGET,
-            |_, rule, _| {
-                calls.borrow_mut().push(rule.source);
-                async { Ok(1) }
-            },
-        )
-        .await;
+        owned_items_and_progress(db, user_id, |counted_user, rule, _| {
+            assert_eq!(Some(counted_user), user_id);
+            calls.borrow_mut().push(rule.source);
+            async { Ok(1) }
+        })
+        .await
+        .unwrap();
         calls.into_inner()
     }
 
@@ -4896,7 +4918,7 @@ mod tests {
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn only_locked_count_achievements_are_counted(db: sqlx::PgPool) {
         use achievements::CountSource::{FinishedLadderGames, FinishedLadderWins};
-        assert!(counted(None, &HashSet::new()).await.is_empty());
+        assert!(counted(&db, None).await.is_empty());
 
         let turtle = [("head", "turtle"), ("tail", "turtle")];
         let judge = [("head", "judge"), ("tail", "judge")];
@@ -4911,8 +4933,7 @@ mod tests {
         ] {
             let user = create_user(&db, github_id, false).await;
             grant_items(&db, user, &owned).await;
-            let granted = customizations::get_granted_slugs(&db, user).await.unwrap();
-            assert_eq!(counted(Some(user), &granted).await, expected, "{owned:?}");
+            assert_eq!(counted(&db, Some(user)).await, expected, "{owned:?}");
         }
 
         // An earn row without the items is not ownership: still locked.
@@ -4924,11 +4945,8 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let granted = customizations::get_granted_slugs(&db, earner)
-            .await
-            .unwrap();
         assert_eq!(
-            counted(Some(earner), &granted).await,
+            counted(&db, Some(earner)).await,
             [FinishedLadderGames, FinishedLadderWins]
         );
     }
@@ -5007,6 +5025,30 @@ mod tests {
         assert!(steps[3].contains("badge ok\">Unlocked"));
         assert!(!steps[3].contains("count-progress"));
         assert!(steps[4].contains("2 / 1,000 ladder wins"), "{}", steps[4]);
+    }
+
+    /// The page never holds the count connection while it waits for another.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn achievements_page_needs_only_one_connection(db: sqlx::PgPool) {
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(db.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let session = create_user_session(&db, 363_531, false).await;
+        let state = AppState::test_from_pool(single);
+        let cookie = signed_session_cookie(&state, session);
+        let app = crate::routes::routes(state)
+            .expect("asset router")
+            .into_router();
+        let (status, page) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            get_achievements(&app, Some(&cookie)),
+        )
+        .await
+        .expect("the page finishes on a one-connection pool");
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("0 / 3,000 ladder games"));
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

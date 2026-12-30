@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use arena::design_kit::AssetKind;
 use color_eyre::eyre::{Context as _, eyre};
-use sqlx::{Connection as _, PgConnection, PgPool};
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection as _, PgConnection, PgPool, Postgres};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -651,28 +653,10 @@ pub const PROGRESS_DB_BUDGET: Duration = Duration::from_millis(250);
 const MIN_COUNT_TIME: Duration = Duration::from_millis(1);
 
 /// The player's current count for each locked, count-based achievement.
+/// Production passes [`ProgressCounter::count`] as `count`.
 ///
 /// Returns a map rather than a `Result`: a count that fails or runs out of
 /// time is logged and left out, and can never fail the page.
-pub async fn load_progress_counts(
-    pool: &PgPool,
-    user_id: Option<Uuid>,
-    unlocked: impl Fn(Achievement) -> bool,
-    // Production passes `def_release`: `achievement.def().release`, which `achievement_progress` also checks.
-    releases: impl Fn(Achievement) -> Release,
-    budget: Duration,
-) -> HashMap<Achievement, i64> {
-    collect_progress_counts(
-        user_id,
-        unlocked,
-        releases,
-        budget,
-        |user_id, rule, deadline| count_with_deadline(pool, user_id, rule, deadline),
-    )
-    .await
-}
-
-/// [`load_progress_counts`] with the database counter injected.
 ///
 /// Guests, unlocked achievements, achievements without a count rule and
 /// scheduled achievements never reach `count`. Scheduled ones stay out even
@@ -684,6 +668,7 @@ pub async fn load_progress_counts(
 pub(crate) async fn collect_progress_counts<Fut>(
     user_id: Option<Uuid>,
     unlocked: impl Fn(Achievement) -> bool,
+    // Production passes `def_release`: `achievement.def().release`, which `achievement_progress` also checks.
     releases: impl Fn(Achievement) -> Release,
     budget: Duration,
     count: impl Fn(Uuid, CountRule, Instant) -> Fut,
@@ -730,37 +715,66 @@ where
     counts
 }
 
-/// One progress count in its own transaction, so a failure can't poison the
-/// next count. Waiting for a connection spends the same deadline.
-async fn count_with_deadline(
-    pool: &PgPool,
-    user_id: Uuid,
-    rule: CountRule,
-    deadline: Instant,
-) -> cja::Result<i64> {
-    let mut tx = tokio::time::timeout_at(deadline, pool.begin())
-        .await
-        .wrap_err("Timed out waiting for a progress count connection")?
-        .wrap_err("Failed to begin progress count transaction")?;
-    // Measured after `begin`, which may have used most of the time.
-    let time_left = deadline.saturating_duration_since(Instant::now());
-    if time_left < MIN_COUNT_TIME {
-        return Err(eyre!("No time left to run the progress count"));
+/// Runs a page's progress counts against the database.
+///
+/// Every round trip from the app to the database costs far more than a
+/// typical count, so the counts share one connection and send as few
+/// messages as they can.
+pub(crate) struct ProgressCounter<'p> {
+    pool: &'p PgPool,
+    /// The connection the last successful count used, kept for the next one.
+    idle: Mutex<Option<PoolConnection<Postgres>>>,
+}
+
+impl<'p> ProgressCounter<'p> {
+    pub(crate) fn new(pool: &'p PgPool) -> Self {
+        Self {
+            pool,
+            idle: Mutex::new(None),
+        }
     }
-    sqlx::query!(
-        "SELECT set_config('statement_timeout', $1, true)",
-        format!("{}ms", time_left.as_millis()),
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .wrap_err("Failed to set the progress count timeout")?;
-    let current = distinct_finished_count(&mut tx, user_id, rule.target, rule.source.ladder_wins())
-        .await
-        .wrap_err("Failed to run the progress count")?;
-    tx.rollback()
-        .await
-        .wrap_err("Failed to end progress count transaction")?;
-    Ok(current)
+
+    /// One count in its own transaction, so a failure can't poison the next
+    /// count. Waiting for a connection spends the same deadline.
+    pub(crate) async fn count(
+        &self,
+        user_id: Uuid,
+        rule: CountRule,
+        deadline: Instant,
+    ) -> cja::Result<i64> {
+        let mut idle = self.idle.lock().await;
+        let mut conn = match idle.take() {
+            Some(conn) => conn,
+            None => tokio::time::timeout_at(deadline, self.pool.acquire())
+                .await
+                .wrap_err("Timed out waiting for a progress count connection")?
+                .wrap_err("Failed to acquire a progress count connection")?,
+        };
+        // Measured after `acquire`, which may have used most of the time.
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        if time_left < MIN_COUNT_TIME {
+            return Err(eyre!("No time left to run the progress count"));
+        }
+        // One message, so the timeout costs no round trip of its own.
+        let begin = format!(
+            "BEGIN; SET LOCAL statement_timeout = '{}ms'",
+            time_left.as_millis()
+        );
+        let mut tx = tokio::time::timeout_at(deadline, conn.begin_with(sqlx::AssertSqlSafe(begin)))
+            .await
+            .wrap_err("Timed out beginning the progress count transaction")?
+            .wrap_err("Failed to begin the progress count transaction")?;
+        let current =
+            distinct_finished_count(&mut tx, user_id, rule.target, rule.source.ladder_wins())
+                .await
+                .wrap_err("Failed to run the progress count")?;
+        // Dropping queues the rollback. It goes out with the next count or
+        // when the connection returns to the pool, so the page never waits.
+        drop(tx);
+        // Kept only on success: a failed count's connection may be broken.
+        *idle = Some(conn);
+        Ok(current)
+    }
 }
 
 /// What a live call can verify for a user who already owns both items and
@@ -4338,8 +4352,51 @@ mod tests {
     /// Long enough that a slow CI runner can't time a count out.
     const GENEROUS_BUDGET: Duration = Duration::from_secs(60);
 
+    async fn progress_within(
+        pool: &PgPool,
+        owner: Uuid,
+        budget: Duration,
+    ) -> HashMap<Achievement, i64> {
+        let counter = ProgressCounter::new(pool);
+        collect_progress_counts(
+            Some(owner),
+            |_| false,
+            def_release,
+            budget,
+            |user_id, rule, deadline| counter.count(user_id, rule, deadline),
+        )
+        .await
+    }
+
     async fn progress(pool: &PgPool, owner: Uuid) -> HashMap<Achievement, i64> {
-        load_progress_counts(pool, Some(owner), |_| false, def_release, GENEROUS_BUDGET).await
+        progress_within(pool, owner, GENEROUS_BUDGET).await
+    }
+
+    /// The counts share one connection. Neither their timeout nor their
+    /// transaction may follow it back into the pool.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_counts_leave_the_connection_clean(pool: PgPool) {
+        let owner = user(&pool, 3635061).await;
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let timeout = || {
+            sqlx::query_scalar::<_, String>("SELECT current_setting('statement_timeout')")
+                .fetch_one(&single)
+        };
+        let before = timeout().await.unwrap();
+        assert_eq!(progress(&single, owner).await, both(0, 0));
+        assert_eq!(timeout().await.unwrap(), before);
+        // `now()` is fixed inside a transaction, so it only moves outside one.
+        let now = || {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT now()")
+                .fetch_one(&single)
+        };
+        let first = now().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(now().await.unwrap() > first);
     }
 
     fn both(games: i64, wins: i64) -> HashMap<Achievement, i64> {
@@ -4499,13 +4556,7 @@ mod tests {
             .unwrap();
         let blocked = tokio::time::timeout(
             Duration::from_secs(10),
-            load_progress_counts(
-                &pool,
-                Some(owner),
-                |_| false,
-                def_release,
-                Duration::from_millis(200),
-            ),
+            progress_within(&pool, owner, Duration::from_millis(200)),
         )
         .await
         .expect("the statement timeout ends a blocked count");
