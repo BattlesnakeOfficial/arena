@@ -264,6 +264,9 @@ first entry → a recent game, since those IDs aren't stable across seasons.
 [rate limits](docs/spec/rate-limits.md) and [OAuth](docs/spec/oauth.md). [Tracey](https://github.com/bearcove/tracey) links each rule to
 the code and tests behind it, and CI fails when they stop matching.
 
+The [spec report](https://battlesnakeofficial.github.io/arena/) shows every rule with links to its code
+and tests. It is rebuilt on each merge to `main` by `.github/workflows/spec-report.yml`.
+
 A rule is an ID and a sentence:
 
 ```markdown
@@ -295,4 +298,5 @@ prebuilt binaries. Nothing is compiled:
 scripts/check-spec.py                      # rules, code and tests match
 scripts/check-spec.py --base origin/main   # also: changed rules have a new version (commit first)
 tracey web --open                          # browse the specs with their code and tests
+scripts/build-spec-report.py /tmp/report   # build the public report
 ```
