@@ -1,0 +1,52 @@
+name: Spec Report
+
+# Publishes the spec report to GitHub Pages. Separate from CI so that a broken
+# report can't hold up a deploy.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/actions/install-tracey/**
+      - .github/workflows/spec-report.yml
+      - .config/tracey/**
+      - docs/spec/**
+      - scripts/build-spec-report.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-report-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-tracey
+      - name: Build the report
+        run: scripts/build-spec-report.py "$RUNNER_TEMP/report" --base-path /arena
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/report
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

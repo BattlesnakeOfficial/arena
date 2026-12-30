@@ -173,7 +173,11 @@ fn rate_limits_section() -> Markup {
                  per-account budget, shared with the web flow. The full table
                  is on the "
                 a href="/rate-limits" { "API & Rate Limits" }
-                " page."
+                " page, and the "
+                a href="https://battlesnakeofficial.github.io/arena/" {
+                    "spec report"
+                }
+                " links each rule to the code and tests behind it."
             }
         }
     }
