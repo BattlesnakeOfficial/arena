@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use arena::design_kit::AssetKind;
 use color_eyre::eyre::{Context as _, eyre};
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection as _, PgConnection, PgPool, Postgres};
 use tokio::sync::Mutex;
@@ -663,8 +665,10 @@ const MIN_COUNT_TIME: Duration = Duration::from_millis(1);
 /// after release, because the shared count includes games from before it
 /// (see [`count_rule_satisfied`]).
 ///
-/// Counts run one at a time. Each may use an equal share of the time left,
-/// so time one count doesn't use rolls forward to the next.
+/// Each count gets an equal share of the time left, passed to `count` as a
+/// deadline, and the next count starts when it finishes or its share ends.
+/// So unused time rolls forward, and a slow count can't use up the time of
+/// the next one. A late result is still shown if it arrives within `budget`.
 pub(crate) async fn collect_progress_counts<Fut>(
     user_id: Option<Uuid>,
     unlocked: impl Fn(Achievement) -> bool,
@@ -687,6 +691,8 @@ where
         .collect();
     let page_deadline = Instant::now() + budget;
     let mut still_to_run = u32::try_from(due.len()).unwrap_or(u32::MAX);
+    let mut running = FuturesUnordered::new();
+    let mut unanswered: Vec<Achievement> = Vec::new();
     for (achievement, rule) in due {
         let now = Instant::now();
         let time_left = page_deadline.saturating_duration_since(now);
@@ -699,18 +705,35 @@ where
             );
             continue;
         }
-        match count(user_id, rule, now + share).await {
-            Ok(current) => {
-                counts.insert(achievement, current);
-            }
-            Err(error) => {
-                tracing::error!(
-                    ?error,
-                    achievement = achievement.slug(),
-                    "Failed to count achievement progress"
-                );
+        let deadline = now + share;
+        let result = count(user_id, rule, deadline);
+        running.push(async move { (achievement, result.await) });
+        unanswered.push(achievement);
+        // The last count's share ends at `page_deadline`, so its turn also
+        // waits for any earlier count that is still running.
+        while let Ok(Some((finished, result))) =
+            tokio::time::timeout_at(deadline, running.next()).await
+        {
+            unanswered.retain(|achievement| *achievement != finished);
+            match result {
+                Ok(current) => {
+                    counts.insert(finished, current);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        ?error,
+                        achievement = finished.slug(),
+                        "Failed to count achievement progress"
+                    );
+                }
             }
         }
+    }
+    for achievement in unanswered {
+        tracing::error!(
+            achievement = achievement.slug(),
+            "Failed to count achievement progress: page budget spent before it answered"
+        );
     }
     counts
 }
@@ -722,7 +745,7 @@ where
 /// messages as they can.
 pub(crate) struct ProgressCounter<'p> {
     pool: &'p PgPool,
-    /// The connection the last successful count used, kept for the next one.
+    /// The connection of a count that succeeded, kept for the next one.
     idle: Mutex<Option<PoolConnection<Postgres>>>,
 }
 
@@ -735,19 +758,31 @@ impl<'p> ProgressCounter<'p> {
     }
 
     /// One count in its own transaction, so a failure can't poison the next
-    /// count. Waiting for a connection spends the same deadline.
+    /// count.
+    ///
+    /// `deadline` limits the count's time on the server. It can't limit how
+    /// long the caller waits: `statement_timeout` starts when a statement
+    /// reaches the server, and again for each statement, so its error can
+    /// arrive several round trips late. [`collect_progress_counts`] limits
+    /// the wait. If it drops this future, the pool finishes with the
+    /// connection in the background, and the server still stops the query.
     pub(crate) async fn count(
         &self,
         user_id: Uuid,
         rule: CountRule,
         deadline: Instant,
     ) -> cja::Result<i64> {
-        let mut idle = self.idle.lock().await;
-        let mut conn = match idle.take() {
+        // Taken in its own statement: holding the lock through the count
+        // would make the next count wait for this one.
+        let kept = self.idle.lock().await.take();
+        // `try_acquire` skips the round trip `acquire` spends checking the
+        // connection. A dead one fails this count, like any other error.
+        let mut conn = match kept.or_else(|| self.pool.try_acquire()) {
             Some(conn) => conn,
-            None => tokio::time::timeout_at(deadline, self.pool.acquire())
+            None => self
+                .pool
+                .acquire()
                 .await
-                .wrap_err("Timed out waiting for a progress count connection")?
                 .wrap_err("Failed to acquire a progress count connection")?,
         };
         // Measured after `acquire`, which may have used most of the time.
@@ -760,9 +795,9 @@ impl<'p> ProgressCounter<'p> {
             "BEGIN; SET LOCAL statement_timeout = '{}ms'",
             time_left.as_millis()
         );
-        let mut tx = tokio::time::timeout_at(deadline, conn.begin_with(sqlx::AssertSqlSafe(begin)))
+        let mut tx = conn
+            .begin_with(sqlx::AssertSqlSafe(begin))
             .await
-            .wrap_err("Timed out beginning the progress count transaction")?
             .wrap_err("Failed to begin the progress count transaction")?;
         let current =
             distinct_finished_count(&mut tx, user_id, rule.target, rule.source.ladder_wins())
@@ -772,7 +807,7 @@ impl<'p> ProgressCounter<'p> {
         // when the connection returns to the pool, so the page never waits.
         drop(tx);
         // Kept only on success: a failed count's connection may be broken.
-        *idle = Some(conn);
+        *self.idle.lock().await = Some(conn);
         Ok(current)
     }
 }
@@ -1478,6 +1513,7 @@ pub async fn reconcile_recent_achievements<F: Fn(Achievement) -> Release>(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     async fn user(pool: &PgPool, number: i64) -> Uuid {
         sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
@@ -4543,9 +4579,8 @@ mod tests {
         }
     }
 
-    /// Both counts read the locked table, so this proves only that the
-    /// server-side timeout works; the paused-clock tests below prove the two
-    /// counts are independent.
+    /// Both counts read the locked table, so neither can finish. The page
+    /// gives up on them, and the server must stop them too.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn blocked_progress_counts_time_out_and_are_left_out(pool: PgPool) {
         let owner = user(&pool, 3635051).await;
@@ -4559,10 +4594,147 @@ mod tests {
             progress_within(&pool, owner, Duration::from_millis(200)),
         )
         .await
-        .expect("the statement timeout ends a blocked count");
+        .expect("the deadline ends a blocked count");
         assert_eq!(blocked, HashMap::new());
+        // The lock is still held, so only `statement_timeout` can end these.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+                > 0
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the server stops an abandoned count");
         blocker.rollback().await.unwrap();
         assert_eq!(progress(&pool, owner).await, both(0, 0));
+    }
+
+    /// A pool that reaches the test database through a proxy adding
+    /// `round_trip` to every request. Holds two idle connections, neither
+    /// with a prepared statement.
+    async fn distant_pool(pool: &PgPool, round_trip: Duration) -> PgPool {
+        let options = pool.connect_options();
+        let database = (options.get_host().to_string(), options.get_port());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((app, _)) = listener.accept().await {
+                let database = database.clone();
+                tokio::spawn(async move {
+                    let server = tokio::net::TcpStream::connect(database).await.unwrap();
+                    let (mut from_app, mut to_app) = app.into_split();
+                    let (mut from_server, mut to_server) = server.into_split();
+                    tokio::spawn(
+                        async move { tokio::io::copy(&mut from_server, &mut to_app).await },
+                    );
+                    let mut request = vec![0; 64 * 1024];
+                    while let Ok(length @ 1..) = from_app.read(&mut request).await {
+                        tokio::time::sleep(round_trip).await;
+                        if to_server.write_all(&request[..length]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let distant = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.as_ref().clone().host("127.0.0.1").port(port))
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(distant.acquire(), distant.acquire());
+        drop((first.unwrap(), second.unwrap()));
+        while distant.num_idle() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        distant
+    }
+
+    /// Games is blocked for its whole share, and its timeout error would take
+    /// two more round trips to arrive. Each share is four, and a count on a
+    /// fresh connection needs three, so wins only finishes if it doesn't wait
+    /// for that error. Unblocked when wins starts, games still finishes late.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_count_blocked_on_a_distant_database_leaves_time_for_the_next(pool: PgPool) {
+        let owner = user(&pool, 3_635_071).await;
+        let round_trip = Duration::from_millis(400);
+        let distant = distant_pool(&pool, round_trip).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE leaderboard_entries IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let lock = Mutex::new(Some(lock));
+        let counter = ProgressCounter::new(&distant);
+        let counts = collect_progress_counts(
+            Some(owner),
+            |_| false,
+            def_release,
+            round_trip * 8,
+            |user_id, rule, deadline| {
+                let (counter, lock) = (&counter, &lock);
+                async move {
+                    if rule.source == CountSource::FinishedLadderWins {
+                        let lock = lock.lock().await.take().unwrap();
+                        lock.rollback().await.unwrap();
+                    }
+                    counter.count(user_id, rule, deadline).await
+                }
+            },
+        )
+        .await;
+        assert_eq!(counts, both(0, 0));
+    }
+
+    /// A count that outlives its share: the next one starts on time anyway,
+    /// and the late answer counts only if it is a good one within the budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_count_does_not_delay_the_next() {
+        let wins_only = HashMap::from([(Achievement::LadderRegular, 310)]);
+        for (games_takes, games_result, expected) in [
+            (200, Some(1_240), both(1_240, 310)),
+            (200, None, wins_only.clone()),
+            (10_000, Some(1_240), wins_only),
+        ] {
+            let start = Instant::now();
+            let wins_started = RefCell::new(None);
+            let counts = collect_progress_counts(
+                Some(Uuid::new_v4()),
+                |_| false,
+                def_release,
+                Duration::from_millis(250),
+                |_, rule, _| {
+                    let games = rule.source == CountSource::FinishedLadderGames;
+                    if !games {
+                        *wins_started.borrow_mut() = Some(start.elapsed());
+                    }
+                    async move {
+                        let takes = if games { games_takes } else { 110 };
+                        tokio::time::sleep(Duration::from_millis(takes)).await;
+                        if games {
+                            games_result.ok_or_else(|| eyre!("statement timeout"))
+                        } else {
+                            Ok(310)
+                        }
+                    }
+                },
+            )
+            .await;
+            assert_eq!(counts, expected, "games takes {games_takes} ms");
+            let wins_started = wins_started.into_inner().unwrap();
+            assert!(
+                wins_started <= Duration::from_millis(126),
+                "{wins_started:?}"
+            );
+            assert!(start.elapsed() <= Duration::from_millis(251));
+        }
     }
 
     #[tokio::test]
