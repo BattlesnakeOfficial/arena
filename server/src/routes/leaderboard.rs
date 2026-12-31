@@ -2249,8 +2249,7 @@ mod owner_name_route_tests {
             .unwrap();
             // The public audit pair carries the rendered delta:
             // public_score_after − (public_mu_before − 3·public_sigma_before)
-            // equals `display_score_change`. The legacy column disagrees on
-            // purpose, so rendering it would fail every delta assertion.
+            // equals `display_score_change`.
             leaderboard::create_game_result(
                 pool,
                 leaderboard::CreateGameResult {
@@ -2268,7 +2267,6 @@ mod owner_name_route_tests {
             )
             .await
             .unwrap();
-            sqlx::query("UPDATE leaderboard_game_results SET mu_before=50,mu_after=50,sigma_before=0.6,sigma_after=0.6,display_score_change=$3 WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2").bind(lb_game_id).bind(entry_id).bind(display_score_change+1000.).execute(pool).await.unwrap();
         }
         game_id
     }
@@ -2846,7 +2844,7 @@ mod tombstone_route_tests {
         // Rank order: the live snake leads the frozen standings.
         for (entry_id, score) in [(live, 50.0), (ghost_ranked, 40.0)] {
             sqlx::query(
-                "UPDATE leaderboard_entries SET display_score = $2, public_sigma = 0, public_mu = $2
+                "UPDATE leaderboard_entries SET public_sigma = 0, public_mu = $2
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry_id)
@@ -3394,13 +3392,12 @@ mod column_route_tests {
 
     /// The entry page shows one public score: the big "Rating" stat is the
     /// public ranking score (matching the rank shown next to it), and the
-    /// Weng-Lin details row carries that score's public μ/σ — never the live
-    /// rating, which stays internal.
+    /// Weng-Lin details row carries that score's public μ/σ.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn entry_page_shows_public_stat_and_public_details(pool: PgPool) {
         let (leaderboard_id, entry_id) = ranked_entry(&pool, 30201, "Standard 11x11").await;
         sqlx::query(
-            "UPDATE leaderboard_entries SET display_score = 30.0, public_sigma = 0, public_mu = 39.1
+            "UPDATE leaderboard_entries SET public_sigma = 0, public_mu = 39.1
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)
@@ -3413,10 +3410,8 @@ mod column_route_tests {
             &format!("/leaderboards/{leaderboard_id}/entries/{entry_id}"),
         )
         .await;
-        // Big stat = the public ranking score, not the live one: the live
-        // 30.0 must not own the `value` div that the 39.1 stat renders into.
+        // Big stat = the public ranking score.
         assert!(body.contains(r#"class="value">39.1<"#), "{body}");
-        assert!(!body.contains(r#"class="value">30.0<"#), "{body}");
         // Weng-Lin row: the public score and its pair, no live rating.
         assert!(body.contains("mu 39.10 · sigma 0.00"), "{body}");
         assert!(!body.contains("live rating"), "{body}");
@@ -3570,9 +3565,9 @@ mod column_route_tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
-                      mu_before, mu_after, sigma_before, sigma_after, display_score_change, public_sequence, public_score_after,
+                      public_sequence, public_score_after,
                       public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0,(SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
+                 VALUES ($1, $2, 1, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
                          $3 - 1.0, 0.0, $3 - 1.0, 0.0)",
             )
             .bind(leaderboard_game_id)
@@ -3653,10 +3648,9 @@ mod column_route_tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
-                      mu_before, mu_after, sigma_before, sigma_after, display_score_change,
                       created_at, public_sequence, public_score_after,
                       public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
+                 VALUES ($1, $2, 1, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
                          $3 - 1.0, 0.0, $3 - 1.0, 0.0)",
             )
             .bind(leaderboard_game_id)
@@ -3778,10 +3772,9 @@ mod column_route_tests {
         sqlx::query(
             "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
                   created_at, public_sequence, public_score_after,
                   public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-             VALUES ($1, $2, 1, 25.0, 25.0, 0.0, 0.0, 0.0, '2026-12-09 14:05:00+00', 1, 24,
+             VALUES ($1, $2, 1, '2026-12-09 14:05:00+00', 1, 24,
                      24, 0, 24, 0)",
         )
         .bind(leaderboard_game_id)
@@ -3844,10 +3837,9 @@ mod column_route_tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                      (leaderboard_game_id, leaderboard_entry_id, placement,
-                      mu_before, mu_after, sigma_before, sigma_after, display_score_change,
                       created_at, public_sequence, public_score_after,
                       public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-                 VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
+                 VALUES ($1, $2, 1, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
                          $3 - 1.0, 0.0, $3 - 1.0, 0.0)",
             )
             .bind(leaderboard_game_id)
@@ -3860,7 +3852,7 @@ mod column_route_tests {
         }
 
         // Simulate the replayed entry at rest before the next game.
-        sqlx::query("UPDATE leaderboard_entries SET public_mu = 35, public_sigma = 2, display_score = 30 WHERE leaderboard_entry_id = $1")
+        sqlx::query("UPDATE leaderboard_entries SET public_mu = 35, public_sigma = 2 WHERE leaderboard_entry_id = $1")
             .bind(entry_id).execute(&pool).await.unwrap();
         let points = leaderboard::get_rating_history_for_entry(&pool, entry_id)
             .await
@@ -3970,10 +3962,9 @@ mod column_route_tests {
              )
              INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
                   created_at, public_sequence, public_score_after,
                   public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-             SELECT leaderboard_game_id, $3, 1, 0.0, 0.0, 0.0, 0.0, 0.0, created_at,
+             SELECT leaderboard_game_id, $3, 1, created_at,
                     504 - h, (505 - h)::float8,
                     (505 - h)::float8, 0.0, (505 - h)::float8, 0.0
              FROM hours",
@@ -3986,7 +3977,7 @@ mod column_route_tests {
         .unwrap();
         // At rest after its newest game (sequence 503, score 504).
         sqlx::query(
-            "UPDATE leaderboard_entries SET public_mu = 504, public_sigma = 0, display_score = 1
+            "UPDATE leaderboard_entries SET public_mu = 504, public_sigma = 0
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)

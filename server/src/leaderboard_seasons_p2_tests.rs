@@ -596,7 +596,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
     }
     let leaver = &entries[0];
     sqlx::query(
-        "UPDATE leaderboard_entries SET mu = 31.5, display_score = 99.0, public_mu = 12.25, public_sigma = 0, games_played = 7 WHERE leaderboard_entry_id = $1",
+        "UPDATE leaderboard_entries SET public_mu = 12.25, public_sigma = 0, games_played = 7 WHERE leaderboard_entry_id = $1",
     )
     .bind(leaver.leaderboard_entry_id)
     .execute(&pool)
@@ -652,7 +652,7 @@ async fn leave_and_rejoin_keep_the_season_entry(pool: PgPool) {
         json["leaderboard_entry_id"],
         leaver.leaderboard_entry_id.to_string()
     );
-    // The alias carries the public score, never the live 99.0.
+    // The alias carries the public score.
     assert_eq!(json["display_score"], 12.25);
     assert_eq!(json["games_played"], 7);
     assert_eq!(json["active"], true);
@@ -955,7 +955,7 @@ async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
     assert_eq!(registration.health_consecutive_failures, 2);
     assert_eq!(registration.health_last_failure.as_deref(), Some("timeout"));
     // Only ancillary rows exist for the new entry.
-    for table in ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"] {
+    for table in ["win_rate_stats", "food_eaten_stats"] {
         let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE leaderboard_entry_id = $1"
         )))
@@ -963,7 +963,7 @@ async fn lazy_entry_leaves_registration_health_untouched(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(rows, i64::from(table != "weng_lin_ratings"), "{table}");
+        assert_eq!(rows, 1, "{table}");
     }
     // Idempotent: a second ensure creates nothing new.
     leaderboard::ensure_active_season_entries(&pool, &scoring, lb)

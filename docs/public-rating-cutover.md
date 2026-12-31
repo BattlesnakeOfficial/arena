@@ -1,10 +1,62 @@
 # Public rating cutover
 
-Byte owns rollout outside the hourly :20–:45 game window. The single-track cutover requires a real-history backtest and Corey’s approval.
+The cutover is finished. This is a short record of it, plus the checks and rules that still apply.
 
-## Inventory and rehearsal
+## Status
 
-Resolve the replica URL at runtime with `psql "$(mull secrets get byte/arena/neon-readonly/url)" -X -v ON_ERROR_STOP=1`. Run the following in one snapshot. Require no integrity errors. Missing historical public values are expected between expansion and replay.
+Arena has one rating: `public_mu`, `public_sigma` and the generated `public_score`. Matchmaking, ladder ranks and global rankings have used it since arena#519 (`b4a63e0`), live and verified 2026-12-27 13:11Z.
+
+The production replay ran once, 2026-12-23 23:48Z to 23:52Z. It must not run again without new approval from Corey.
+
+DEV-3112 dropped the old rating storage:
+
+- `leaderboard_entries`: `mu`, `sigma`, `display_score`, `smoothed_score`
+- `leaderboard_game_results`: `mu_before`, `mu_after`, `sigma_before`, `sigma_after`, `display_score_change`
+- the table `weng_lin_ratings`
+- the indexes `idx_leaderboard_entries_season_smoothed` and `idx_leaderboard_entries_ranking`
+
+The drops are permanent. The old ratings cannot be recomputed exactly. The API field `display_score` is not the dropped column: it is filled from `public_score` and stays.
+
+## Rollback
+
+Arena cannot be rolled back past DEV-3112. An older build does not know the new migrations and fails at boot with `VersionMissing`. Fix forward.
+
+A code revert must keep every migration file. Never run the down migrations in production. They restore the schema, not the data.
+
+## Connecting
+
+`byte/arena/neon-readonly/url` is not a replica, and it is not read-only by permission: its role, `byte_readonly`, has write grants. For checks, run `SET default_transaction_read_only = on` first, or use the `READ ONLY` transactions below.
+
+Resolve the URL at runtime and never write it to disk:
+
+```sh
+psql "$(mull secrets get byte/arena/neon-readonly/url)" -X -v ON_ERROR_STOP=1
+```
+
+When you need the writer, swap the `-pooler` host for the direct host.
+
+## What the columns mean
+
+Each row in `leaderboard_game_results` stores the entry's public pair before and after the game. These always hold:
+
+- `public_score_after = public_mu_after − 3·public_sigma_after`.
+- An entry's first row starts at (25, 8.333).
+- Each later row's before pair equals the previous row's after pair.
+- The last row's after pair equals the entry's `public_mu` and `public_sigma`.
+
+`public_sigma_before` is the stored σ, not inflated. A pre-game prediction must first inflate it with the row's `public_tau`: √(σ²+τ²), via `rating_math::inflate`.
+
+`public_apply_order` is the order in which games changed ratings. A game takes its number after it locks its entries, so overlapping games replay in the order they were applied. Gaps in the sequence are harmless.
+
+Never renumber `boost_until_sequence` or change a stored `public_tau`. A replay uses both as they are.
+
+## Checks that still work
+
+These read only public columns.
+
+### Inventory and integrity
+
+The first two queries report counts. The last two must return no rows, except for entries whose `games_played` differs from their result count because history was deleted. Investigate those without editing live history.
 
 ```sql
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -31,104 +83,12 @@ GROUP BY 1 HAVING e.season_id IS NULL OR count(r.leaderboard_game_result_id)<>e.
 COMMIT;
 ```
 
-On December 12 there were 1,432 singletons, 519 depleted multi-seat groups and 513,951 complete games. The replay inventory counts games with results but no seats or more results than seats separately under `missing_or_insufficient_seats`. Check those groups against the preflight counts. Entry deletion can remove history. A singleton carries its prior, multiple survivors retain original ranks including gaps and ties, and empty games contribute nothing. Missing opponents can change the outcome. Investigate counter mismatches without editing live history.
+### Entry consistency
 
-Before merge, rehearse the reviewed release on a seeded local or CI database meeting or exceeding all three counts with comparable group sizes and indexes. Time the entire command through commit, sample pg_locks for EXCLUSIVE duration, check disk free space and WAL growth (pg_wal_lsn_diff across the run). Post counts, timings, disk and WAL headroom and verification evidence only in PR 1 comments. Require completion within nine minutes. Otherwise profile, revise and repeat.
-
-If rehearsal approaches nine minutes, profile the replay page query first. Run `EXPLAIN (ANALYZE, BUFFERS)` on the rehearsal database for the initial ID sort and early and late ordinal pages. Check for repeated scans and sorts across pages. The existing index on `(season_id, created_at DESC)` lacks the game UUID and only partially matches the ascending replay order.
-
-## Expansion and replay
-
-For historical reproduction, use the Dec 22 report’s original binary revision. Review the DEV-3163 split simulation and rerun
-`backtest-ratings` on a read-only snapshot. Compare improvers and regressors
-separately on μ and raw μ−3σ. Increased uncertainty can lower the conservative
-score even when μ improves.
-Check for ten distinct snakes and ten versions at 50 games and again among
-improvers completing 200 with held-out pairs. Below either threshold, flag thin
-evidence and treat the enabled choice as provisional. Review disabled alongside
-eligible enabled policies and record both snapshot exposure counts.
-
-Keep every stored `public_tau` and absolute `boost_until_sequence` through replay.
-The new peak applies to future games including unexpired boosts. Only subsequent
-activations use the new duration. Pairing and rankings now use the public pair.
-
-The arena-public-rank-track coordinator merges under its merge grant. Confirm all old writers retired and check the migrations and both indexes below. Repeat replica preflight and check coverage. Get separate approval from Corey. Start with at least 15 minutes until the next :20. Run the matching release binary `arena replay-public-ratings` with `DATABASE_URL` injected at runtime from `byte/arena/neon-readonly/url` with its `-pooler` host swapped for the direct host (the `byte_readonly` role has write grants; there is no separate writer secret). Never route the replay through the pooler. Plain reads continue while workers wait. Allow ten minutes total including one minute reserved for transaction completion. Check job recovery after release.
-
-On failure hold the next release. For uncertain completion confirm the logged backend has exited via pg_stat_activity and holds no pg_locks, then verify persisted writer state before any retry or switch. Correct the cause and rerun the full command in a safe window. Replay sorts once per run (about 16 MB of UUIDs per million games). Within each season, legacy games with NULL public_apply_order come first by creation time and game UUID. That prefix cannot recover historical completion order or deleted opponents. Verify it on a restored snapshot before relying on exact recovery. Reconcile discrepancies, including games_played differing from result counts, before rollout. Never silently renumber boost endpoints.
-
-Drain old rating writers outside the hourly game window before enabling the new writer. New games take public_apply_order after acquiring sorted entry locks, so overlapping games replay in application order. Sequence gaps are harmless. Each result stores public_tau (0.01 for legacy rows). Replay uses that input independently of current boost windows, toggles and version history. Fix forward after activation because rollback drops these inputs. History and terminals are rebuilt together.
-
-### Public result audit expansion (DEV-3326)
-
-Migration `20261222000100_public_result_audit` adds four nullable `float8`
-columns to `leaderboard_game_results`: `public_mu_before`, `public_sigma_before`,
-`public_mu_after` and `public_sigma_after`. They are the τ=0.01 public-track
-pair before and after the game, next to the existing `public_tau`,
-`public_sequence` and `public_score_after`. There are no defaults and no backfill,
-so the `ALTER TABLE` is metadata-only (it runs under `lock_timeout = '5s'`). The
-live writer fills them on every new result and `arena replay-public-ratings`
-fills them for history. `public_sigma_before` is the un-inflated stored σ, like
-`sigma_before`. A pre-game prediction must inflate it with the row's
-`public_tau` (√(σ²+τ²) via `rating_math::inflate`, as the highlights win
-probabilities do); never use it directly. Invariants: `public_score_after =
-public_mu_after − 3·public_sigma_after`, an entry's first row starts at
-(25, 8.333), each later row's before pair equals the previous row's after pair,
-and the highest-sequence row's after pair equals the entry's
-`public_mu`/`public_sigma`. Since DEV-3111 the entry game history, the
-activity feed and the highlights digest read these columns and fail rather than
-fall back when a value is missing.
-
-Deploy order:
-
-1. Merge only after Corey's go on DEV-3135, in an open window (Dec 22–23 or Dec 27
-   ET, outside :20–:45; migrations are held Dec 28–Jan 2). Merging to main
-   auto-deploys.
-2. During rollout the previous revision keeps inserting safely: its INSERT omits
-   the new nullable columns, so its rows land with NULL pairs.
-3. Confirm every pre-expansion revision is drained (Cloud Run traffic at 100% on
-   the new revision and no instance serving the old one) before the #242 replay.
-4. Run the replay with the expansion binary only. An older binary leaves the four
-   columns NULL and its verification does not check them.
-
-Cold boot and rollback: do not redeploy the pre-expansion image, because Arena
-migrates at boot without `ignore_missing` and would fail with VersionMissing.
-Fix forward. Any code revert keeps
-`migrations/20261222000100_public_result_audit.{up,down}.sql`. Never run the
-down migration on production; it drops replayed data.
-
-Post-deploy writer check: right after the drain, record
-`SELECT last_value FROM public_rating_apply_seq` as the watermark. After at
-least one later round, run on the writer:
+Expect zero rows.
 
 ```sql
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SELECT version, success FROM _sqlx_migrations WHERE version = 20261222000100;
-SELECT count(*) AS results,
-       count(*) FILTER (WHERE r.public_mu_before IS NULL OR r.public_sigma_before IS NULL
-                           OR r.public_mu_after IS NULL OR r.public_sigma_after IS NULL) AS missing,
-       count(*) FILTER (WHERE r.public_score_after IS NULL) AS missing_score,
-       count(*) FILTER (WHERE abs(r.public_score_after-(r.public_mu_after-3*r.public_sigma_after))>1e-9) AS inconsistent
-FROM leaderboard_game_results r JOIN leaderboard_games g USING (leaderboard_game_id)
-WHERE g.public_apply_order > :watermark;
-COMMIT;
-```
-
-Require the migration row with `success = true`, `results > 0`, `missing = 0`,
-`missing_score = 0` and `inconsistent = 0`. Before the replay, rows below the
-watermark are mixed: older rows are NULL and rows that new revisions wrote during
-the rollout overlap may already be populated. Both are expected; the replay
-rewrites all of them.
-
-## Expansion checks and writer verification
-
-Run on the replica after expansion and on the writer after replay. Require three successes, two ready valid indexes and zero exceptions before unblocking DEV-3111. For a failed concurrent build, stop rollout, inspect migration status, drop the invalid index concurrently outside a transaction and retry the pending migration. For an already recorded migration recreate its exact index concurrently. Recheck both catalogs.
-
-```sql
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SELECT version,success FROM _sqlx_migrations WHERE version BETWEEN 20261213000100 AND 20261213000102;
-SELECT indexrelid::regclass,indisready,indisvalid FROM pg_index
-WHERE indexrelid IN (to_regclass('idx_leaderboard_entries_season_public'),
-                     to_regclass('idx_leaderboard_game_results_entry_public_sequence'));
 SELECT e.leaderboard_entry_id,e.games_played,count(r.leaderboard_game_result_id),
  count(r.public_score_after),count(DISTINCT public_sequence),min(public_sequence),max(public_sequence)
 FROM leaderboard_entries e LEFT JOIN leaderboard_game_results r USING (leaderboard_entry_id)
@@ -140,13 +100,9 @@ GROUP BY 1 HAVING count(r.leaderboard_game_result_id)<>e.games_played
 COMMIT;
 ```
 
-After the replay, also run the persisted audit-pair check on the writer,
-including after an uncertain completion such as a commit timeout.
-`public_rating_replay::verify` runs the same checks inside the replay
-transaction; this SQL is the persisted check for when completion is uncertain.
-Require the migration row with `success = true` and zero rows from the pair
-query, in addition to the per-entry scalar check above, before unblocking
-DEV-3111.
+### Persisted audit pairs
+
+Expect the migration row with `success = true`, and zero rows from the pair query. `public_rating_replay::verify` runs the same pair checks inside a replay.
 
 ```sql
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -175,15 +131,12 @@ WHERE NOT coalesce(abs(public_mu_before)    < 'Infinity'::float8, false)
 COMMIT;
 ```
 
-## Public-only writer boundary
+## If another replay is ever approved
 
-Migration 20261222000102 permits null legacy audit fields. A running 70b8460
-writer can still supply them during revision overlap. Verify migration records,
-startup, traffic and job ownership. A cold start with an older migration set
-can fail with VersionMissing. Keep all applied migrations in recovery builds.
+- Get Corey's approval first.
+- Use the direct host, never the pooler.
+- Start at least 15 minutes before the next :20. The hourly game window is :20 to :45.
+- Allow ten minutes in total.
+- If the outcome is uncertain, confirm in `pg_stat_activity` that the logged backend has exited before any retry. Then run the entry and audit-pair checks above.
 
-From the first public-only write, recover forward with public readers and
-writers. Legacy entry ratings freeze, so 70b8460 would pair on stale scores.
-Never restore smoothing or run the down migration in production. Reserve it
-for unused disposable schemas. Retain all columns, tables and indexes until
-DEV-3112 confirms that old revisions, workers and rollback targets have retired.
+Legacy games with a NULL `public_apply_order` come first in each season, ordered by creation time and game UUID. That order is an approximation: it cannot recover the original completion order or deleted opponents.
