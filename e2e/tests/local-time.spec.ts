@@ -70,3 +70,49 @@ test('game page created time stays local after the live refresh swaps in new HTM
     await query('DELETE FROM games WHERE game_id = $1', [game.game_id]);
   }
 });
+
+test('latency chart tooltip and date labels use the viewer timezone', async ({
+  authenticatedPage,
+  mockUser,
+}) => {
+  const [snake] = await query<{ battlesnake_id: string }>(
+    `INSERT INTO battlesnakes (user_id, name, url, visibility)
+     SELECT user_id, $2, 'https://example.com/latency-local-time', 'public'
+     FROM users WHERE username = $1
+     RETURNING battlesnake_id`,
+    [mockUser.login, `Latency Local Time ${Date.now()}`],
+  );
+  // 2026-12-12 02:24 UTC is still the evening of Dec 11 in Los Angeles.
+  const [game] = await query<{ game_id: string }>(
+    `INSERT INTO games (board_size, game_type, status, created_at)
+     VALUES ('11x11', 'Standard', 'finished', '2026-12-12T02:24:00Z')
+     RETURNING game_id`,
+  );
+
+  try {
+    const [entry] = await query<{ game_battlesnake_id: string }>(
+      `INSERT INTO game_battlesnakes (game_id, battlesnake_id, placement)
+       VALUES ($1, $2, 1) RETURNING game_battlesnake_id`,
+      [game.game_id, snake.battlesnake_id],
+    );
+    const [turn] = await query<{ turn_id: string }>(
+      'INSERT INTO turns (game_id, turn_number) VALUES ($1, 0) RETURNING turn_id',
+      [game.game_id],
+    );
+    await query(
+      `INSERT INTO snake_turns (turn_id, game_battlesnake_id, direction, latency_ms, timed_out)
+       VALUES ($1, $2, 'up', 40, false)`,
+      [turn.turn_id, entry.game_battlesnake_id],
+    );
+
+    await authenticatedPage.goto(`/battlesnakes/${snake.battlesnake_id}/profile`);
+    const chart = authenticatedPage.locator('svg.latency-chart');
+    await expect(chart.locator('a title')).toHaveText(
+      '2026-12-11 18:24 · p50 40ms · p95 40ms · 0 timeouts in 1 move',
+    );
+    await expect(chart.locator('text[data-local-time]')).toHaveText(['Dec 11', 'Dec 11']);
+  } finally {
+    await query('DELETE FROM games WHERE game_id = $1', [game.game_id]);
+    await query('DELETE FROM battlesnakes WHERE battlesnake_id = $1', [snake.battlesnake_id]);
+  }
+});
