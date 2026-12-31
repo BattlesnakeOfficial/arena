@@ -2027,9 +2027,8 @@ mod tests {
             for (entry, place) in seats {
                 sqlx::query(
                     "INSERT INTO leaderboard_game_results
-                    (leaderboard_game_id, leaderboard_entry_id, placement, mu_before, mu_after,
-                     sigma_before, sigma_after, display_score_change)
-                    VALUES ($1,$2,$3,25,25,8,8,0)",
+                    (leaderboard_game_id, leaderboard_entry_id, placement)
+                    VALUES ($1,$2,$3)",
                 )
                 .bind(game)
                 .bind(entry)
@@ -2519,8 +2518,8 @@ mod tests {
             };
             let entry_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO leaderboard_entries
-                     (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-                 VALUES ($1, $2, $3, $4, $5, 0, $5) RETURNING leaderboard_entry_id",
+                     (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+                 VALUES ($1, $2, $3, $4, 0, $5) RETURNING leaderboard_entry_id",
             )
             .bind(leaderboard_id)
             .bind(season_id)
@@ -2695,7 +2694,7 @@ mod tests {
                 .expect("live snake joins")
                 .leaderboard_entry_id;
             sqlx::query(
-                "UPDATE leaderboard_entries SET games_played = $2, display_score = $3, public_sigma = 0, public_mu = $3
+                "UPDATE leaderboard_entries SET games_played = $2, public_sigma = 0, public_mu = $3
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry_id)
@@ -2754,7 +2753,7 @@ mod tests {
             .expect("live snake joins the live season")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = 10, display_score = 45, public_sigma = 0, public_mu = 45
+            "UPDATE leaderboard_entries SET games_played = 10, public_sigma = 0, public_mu = 45
              WHERE leaderboard_entry_id = $1",
         )
         .bind(cy_entry)
@@ -3301,8 +3300,8 @@ mod tests {
         }
         let (a, b) = (entries[0], entries[1]);
 
-        for (id, live, mu) in [(a, 28.0_f64, 36.0_f64), (b, 29.0, 35.0)] {
-            sqlx::query("UPDATE leaderboard_entries SET games_played=41,display_score=$2,public_mu=$3,public_sigma=2 WHERE leaderboard_entry_id=$1").bind(id).bind(live).bind(mu).execute(&pool).await?;
+        for (id, mu) in [(a, 36.0_f64), (b, 35.0)] {
+            sqlx::query("UPDATE leaderboard_entries SET games_played=41,public_mu=$2,public_sigma=2 WHERE leaderboard_entry_id=$1").bind(id).bind(mu).execute(&pool).await?;
         }
         let ranked =
             get_ranked_entries(&pool, leaderboard_id, season_id, LeaderboardSort::Rating).await?;

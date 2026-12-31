@@ -18,6 +18,10 @@ async fn migrate_before(pool: &PgPool, cutoff: i64) -> Result<(), Box<dyn std::e
 /// unique constraint, then the fill and sync triggers.
 const PR2_CONTRACT: i64 = 20_261_122_120_000;
 
+/// First DEV-3112 migration: drops the retired rating indexes, then the old
+/// columns and `weng_lin_ratings`.
+const RETIRED_RATINGS_DROP: i64 = 20_270_107_120_000;
+
 async fn count(pool: &PgPool, table: &str) -> i64 {
     let statement = match table {
         "leaderboards" => "SELECT count(*) FROM leaderboards",
@@ -130,9 +134,8 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
     .unwrap();
     assert!(still_null.is_none());
     // Retrying the unapplied migration resumes past the committed batches.
-    cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
-        .await
-        .unwrap();
+    // Stop before the old rating columns go, so their values can be checked.
+    migrate_before(&pool, RETIRED_RATINGS_DROP).await.unwrap();
     let after: Vec<i64> = futures::future::join_all(tables.iter().map(|t| count(&pool, t))).await;
     assert_eq!(after, before);
     let seasons =
@@ -199,6 +202,12 @@ async fn historical_backfill_preserves_rows_and_values(pool: PgPool) {
         ),
         (25.0, 31.5, 8.333, 7.25, 12.75)
     );
+    // Dropping the retired ratings from a populated database keeps every row.
+    cja::db::migrate_all(&pool, &sqlx::migrate!("../migrations"))
+        .await
+        .unwrap();
+    let after: Vec<i64> = futures::future::join_all(tables.iter().map(|t| count(&pool, t))).await;
+    assert_eq!(after, before);
     let season: Uuid =
         sqlx::query_scalar("SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1")
             .bind(league)
@@ -256,7 +265,7 @@ async fn seasons_enforce_ranges_and_entries_bind_their_season(pool: PgPool) {
         .fetch_one(&pool).await.unwrap();
     let link: Uuid = sqlx::query_scalar("INSERT INTO leaderboard_games (leaderboard_id, game_id, season_id) VALUES ($1, $2, $3) RETURNING leaderboard_game_id")
         .bind(league).bind(game).bind(preseason).fetch_one(&pool).await.unwrap();
-    sqlx::query("INSERT INTO leaderboard_game_results (leaderboard_game_id, leaderboard_entry_id, placement, mu_before, mu_after, sigma_before, sigma_after, display_score_change) VALUES ($1, $2, 1, 25, 26, 8.333, 8, 1)")
+    sqlx::query("INSERT INTO leaderboard_game_results (leaderboard_game_id, leaderboard_entry_id, placement) VALUES ($1, $2, 1)")
         .bind(link).bind(entry).execute(&pool).await.unwrap();
     // With the fill triggers gone, an insert must name its season: the
     // validated CHECKs reject one that doesn't.
@@ -583,4 +592,81 @@ async fn registration_backfill_carries_entry_state(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(after_contract, 6);
+}
+
+/// DEV-3112: the retired rating storage is gone; the public rating columns and
+/// the indexes that serve them stay.
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn retired_rating_storage_is_dropped(pool: PgPool) {
+    async fn present(pool: &PgPool, table: &str, columns: &[&str]) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = $1 AND column_name::text = ANY($2)
+             ORDER BY array_position($2, column_name::text)",
+        )
+        .bind(table)
+        .bind(columns)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    let none: [&str; 0] = [];
+    let entries = ["mu", "sigma", "display_score", "smoothed_score"];
+    assert_eq!(present(&pool, "leaderboard_entries", &entries).await, none);
+    let results = [
+        "mu_before",
+        "mu_after",
+        "sigma_before",
+        "sigma_after",
+        "display_score_change",
+    ];
+    assert_eq!(
+        present(&pool, "leaderboard_game_results", &results).await,
+        none
+    );
+    for relation in [
+        "weng_lin_ratings",
+        "idx_leaderboard_entries_season_smoothed",
+        "idx_leaderboard_entries_ranking",
+    ] {
+        let absent: bool = sqlx::query_scalar("SELECT to_regclass('public.' || $1) IS NULL")
+            .bind(relation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(absent, "{relation}");
+    }
+
+    let entries = ["public_mu", "public_sigma", "public_score"];
+    assert_eq!(
+        present(&pool, "leaderboard_entries", &entries).await,
+        entries
+    );
+    let results = [
+        "public_mu_before",
+        "public_sigma_before",
+        "public_mu_after",
+        "public_sigma_after",
+        "public_score_after",
+        "public_sequence",
+        "public_tau",
+    ];
+    assert_eq!(
+        present(&pool, "leaderboard_game_results", &results).await,
+        results
+    );
+    for index in [
+        "idx_leaderboard_game_results_entry_created_at",
+        "idx_leaderboard_entries_season_public",
+        "idx_leaderboard_game_results_entry_public_sequence",
+    ] {
+        let valid: Option<bool> = sqlx::query_scalar(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('public.' || $1)",
+        )
+        .bind(index)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(valid, Some(true), "{index}");
+    }
 }

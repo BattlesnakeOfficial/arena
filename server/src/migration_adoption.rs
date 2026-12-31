@@ -16,7 +16,7 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 11] = [
+const POST: [i64; 14] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
@@ -26,8 +26,11 @@ const POST: [i64; 11] = [
     20_261_228_000_102,
     20_261_229_120_000,
     20_270_104_120_000,
-    20_270_105_120_000,
-    20_270_106_120_000,
+    20_270_107_120_000,
+    20_270_107_120_001,
+    20_270_107_120_002,
+    20_270_108_120_000,
+    20_270_109_120_000,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
@@ -421,6 +424,17 @@ async fn observe(pool: &PgPool) {
         .unwrap();
 }
 
+/// Foreign key trigger names end in an OID that differs on every run.
+fn without_trigger_oid(event: String) -> String {
+    for prefix in ["\"RI_ConstraintTrigger_a_", "\"RI_ConstraintTrigger_c_"] {
+        if let Some((before, after)) = event.split_once(prefix) {
+            let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+            return format!("{before}{prefix}<oid>{rest}");
+        }
+    }
+    event
+}
+
 async fn effects(pool: &PgPool, prefix: usize) {
     const ENSURE: &str = "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
         version BIGINT PRIMARY KEY, description TEXT NOT NULL,
@@ -443,7 +457,7 @@ async fn effects(pool: &PgPool, prefix: usize) {
         {
             continue;
         }
-        actual.push((event, statement.trim().to_owned()));
+        actual.push((without_trigger_oid(event), statement.trim().to_owned()));
     }
     let mut wanted = Vec::new();
     let steps: [(i64, &[&str]); 3] = [
@@ -481,9 +495,10 @@ async fn effects(pool: &PgPool, prefix: usize) {
         );
     }
     // Upgrades also apply Test Snake, the public result audit expansion, the
-    // public board points, the engine proxy backends and the Royale hazard seed.
-    // A full bridge prefix denotes a no-op replay. The Frankfurt rename
-    // (DEV-3562) is an UPDATE, so it has no DDL events.
+    // public board points, the engine proxy backends, the Royale hazard seed,
+    // the featured snakes and the retired rating drops. A full bridge prefix
+    // denotes a no-op replay. The Frankfurt rename (DEV-3562) is an UPDATE, so
+    // it has no DDL events.
     if prefix < BRIDGE.len() {
         let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
         let events = [
@@ -589,8 +604,70 @@ async fn effects(pool: &PgPool, prefix: usize) {
                 .into_iter()
                 .map(|event| (event.to_owned(), sql.trim().to_owned())),
         );
-        // DEV-3536: phones and their messages.
+        // DEV-3112: the retired rating indexes, one concurrent drop per file.
+        // The observer skips their command start, so only sql_drop is recorded.
         let sql = std::fs::read_to_string(&FILES[&(POST[9], false)]).unwrap();
+        let events = ["sql_drop DROP INDEX public.idx_leaderboard_entries_season_smoothed"];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        let sql = std::fs::read_to_string(&FILES[&(POST[10], false)]).unwrap();
+        let events = ["sql_drop DROP INDEX public.idx_leaderboard_entries_ranking"];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3112: the retired rating columns and table. Columns drop in reverse,
+        // `for ...` is a column default, and the table also drops its row type.
+        let sql = std::fs::read_to_string(&FILES[&(POST[11], false)]).unwrap();
+        let events = [
+            "ddl_command_start ALTER TABLE",
+            "sql_drop ALTER TABLE public.leaderboard_entries.smoothed_score",
+            "sql_drop ALTER TABLE for public.leaderboard_entries.smoothed_score",
+            "sql_drop ALTER TABLE public.leaderboard_entries.display_score",
+            "sql_drop ALTER TABLE for public.leaderboard_entries.display_score",
+            "sql_drop ALTER TABLE public.leaderboard_entries.sigma",
+            "sql_drop ALTER TABLE for public.leaderboard_entries.sigma",
+            "sql_drop ALTER TABLE public.leaderboard_entries.mu",
+            "sql_drop ALTER TABLE for public.leaderboard_entries.mu",
+            "ddl_command_end ALTER TABLE public.leaderboard_entries",
+            "ddl_command_start ALTER TABLE",
+            "sql_drop ALTER TABLE public.leaderboard_game_results.display_score_change",
+            "sql_drop ALTER TABLE public.leaderboard_game_results.sigma_after",
+            "sql_drop ALTER TABLE public.leaderboard_game_results.sigma_before",
+            "sql_drop ALTER TABLE public.leaderboard_game_results.mu_after",
+            "sql_drop ALTER TABLE public.leaderboard_game_results.mu_before",
+            "ddl_command_end ALTER TABLE public.leaderboard_game_results",
+            "ddl_command_start DROP TABLE",
+            "sql_drop DROP TABLE public.weng_lin_ratings",
+            "sql_drop DROP TABLE public.weng_lin_ratings",
+            "sql_drop DROP TABLE public.weng_lin_ratings[]",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.weng_lin_rating_id",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.mu",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.sigma",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.display_score",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.created_at",
+            "sql_drop DROP TABLE for public.weng_lin_ratings.updated_at",
+            "sql_drop DROP TABLE weng_lin_ratings_pkey on public.weng_lin_ratings",
+            "sql_drop DROP TABLE public.weng_lin_ratings_pkey",
+            "sql_drop DROP TABLE weng_lin_ratings_leaderboard_entry_id_key on public.weng_lin_ratings",
+            "sql_drop DROP TABLE public.weng_lin_ratings_leaderboard_entry_id_key",
+            "sql_drop DROP TABLE weng_lin_ratings_leaderboard_entry_id_fkey on public.weng_lin_ratings",
+            r#"sql_drop DROP TABLE "RI_ConstraintTrigger_a_<oid>" on public.leaderboard_entries"#,
+            r#"sql_drop DROP TABLE "RI_ConstraintTrigger_a_<oid>" on public.leaderboard_entries"#,
+            r#"sql_drop DROP TABLE "RI_ConstraintTrigger_c_<oid>" on public.weng_lin_ratings"#,
+            r#"sql_drop DROP TABLE "RI_ConstraintTrigger_c_<oid>" on public.weng_lin_ratings"#,
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3536: phones and their messages.
+        let sql = std::fs::read_to_string(&FILES[&(POST[12], false)]).unwrap();
         let events = [
             "ddl_command_start CREATE TABLE",
             "ddl_command_end CREATE TABLE public.phones",
@@ -631,7 +708,7 @@ async fn effects(pool: &PgPool, prefix: usize) {
                 .map(|event| (event.to_owned(), sql.trim().to_owned())),
         );
         // DEV-3537: recorded ranks. No ALTER TABLE event: it has no foreign key.
-        let sql = std::fs::read_to_string(&FILES[&(POST[10], false)]).unwrap();
+        let sql = std::fs::read_to_string(&FILES[&(POST[13], false)]).unwrap();
         let events = [
             "ddl_command_start CREATE TABLE",
             "ddl_command_end CREATE TABLE public.leaderboard_entry_ranks",

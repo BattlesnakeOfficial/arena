@@ -644,7 +644,7 @@ mod scoped_token_tests {
             .await
             .unwrap()
             .unwrap();
-        sqlx::query("UPDATE leaderboard_entries SET games_played=$2, public_sigma=0, public_mu=$3, display_score=200-$3::float8 WHERE leaderboard_entry_id=$1")
+        sqlx::query("UPDATE leaderboard_entries SET games_played=$2, public_sigma=0, public_mu=$3 WHERE leaderboard_entry_id=$1")
         .bind(entry.leaderboard_entry_id).bind(games).bind(score).execute(db).await.unwrap();
     }
 
@@ -1118,8 +1118,7 @@ mod scoped_token_tests {
     /// The rankings API ranks by the public score: order, rank fields,
     /// `display_score` and the `scores.weng_lin` entry all repeat the
     /// ordering row's `public_score` — one public score per response, even
-    /// when the registered Weng-Lin algorithm reports something else and
-    /// the legacy live column disagrees.
+    /// when the registered Weng-Lin algorithm reports something else.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn rankings_rank_by_public_score(db: PgPool) {
         use crate::models::leaderboard;
@@ -1138,21 +1137,19 @@ mod scoped_token_tests {
         .await
         .unwrap();
         let user = create_user(&db, 30202, false).await;
-        // A: raw 50 but public 30; B: raw 40 but public 35 — the ranked
-        // order must follow public (B first), not raw (A first).
+        // B's public score is higher, so B ranks first although A joined first.
         let a = make_snake(&db, user, "public-api-a").await;
         let b = make_snake(&db, user, "public-api-b").await;
-        for (snake, display, public) in [(a, 50.0_f64, 30.0_f64), (b, 40.0_f64, 35.0_f64)] {
+        for (snake, public) in [(a, 30.0_f64), (b, 35.0_f64)] {
             let entry = leaderboard::get_or_create_entry(&db, leaderboard_id, snake)
                 .await
                 .unwrap()
                 .expect("live snake joins");
             sqlx::query(
-                "UPDATE leaderboard_entries SET games_played = 10, display_score = $2, public_sigma = 0, public_mu = $3
+                "UPDATE leaderboard_entries SET games_played = 10, public_sigma = 0, public_mu = $2
                  WHERE leaderboard_entry_id = $1",
             )
             .bind(entry.leaderboard_entry_id)
-            .bind(display)
             .bind(public)
             .execute(&db)
             .await
@@ -1176,8 +1173,7 @@ mod scoped_token_tests {
         assert_eq!(ranked[0]["rank"], 1);
         assert_eq!(ranked[1]["snake_name"], "public-api-a");
         assert_eq!(ranked[1]["rank"], 2);
-        // Every number is the public score, never the live 40/50 column
-        // or the algorithm's 777.7.
+        // Every number is the public score, never the algorithm's 777.7.
         assert_eq!(ranked[0]["public_score"], 35.0);
         assert_eq!(ranked[1]["public_score"], 30.0);
         assert!(!body.contains("777.7"), "{body}");
@@ -1259,10 +1255,9 @@ mod entry_ratings_tests {
         sqlx::query(
             "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change,
                   created_at, public_sequence, public_score_after,
                   public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-             VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
+             VALUES ($1, $2, 1, $4::timestamptz, (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2), $3 - 1.0,
                      $3 - 1.0, 0.0, $3 - 1.0, 0.0)",
         )
         .bind(leaderboard_game_id)
@@ -1334,7 +1329,7 @@ mod entry_ratings_tests {
         for (point, (game_created_at, public_score)) in points.iter().zip(expected) {
             assert_eq!(point["game_created_at"].as_str().unwrap(), game_created_at);
             assert_eq!(point["public_score"], public_score);
-            // The alias repeats the public score, never the live column.
+            // The alias repeats the public score.
             assert_eq!(point["display_score"], point["public_score"]);
         }
     }

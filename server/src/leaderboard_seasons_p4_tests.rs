@@ -216,18 +216,18 @@ async fn entry(
     season_id: Uuid,
     battlesnake_id: Uuid,
     games_played: i32,
-    display_score: f64,
+    score: f64,
 ) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO leaderboard_entries
-             (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-         VALUES ($1, $2, $3, $4, $5, 0, $5) RETURNING leaderboard_entry_id",
+             (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+         VALUES ($1, $2, $3, $4, 0, $5) RETURNING leaderboard_entry_id",
     )
     .bind(leaderboard_id)
     .bind(season_id)
     .bind(battlesnake_id)
     .bind(games_played)
-    .bind(display_score)
+    .bind(score)
     .fetch_one(pool)
     .await
     .unwrap()
