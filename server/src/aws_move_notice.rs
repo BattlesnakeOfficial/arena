@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     config::AppConfig,
     email::messages::{self, EmailContent},
-    models::{battlesnake::EngineRegion, leaderboard_registration},
+    models::{battlesnake::EngineRegion, notification_email},
     notifications::{self, NotificationKind, RecordResult},
     proxy_backend::{PinnedSnake, ProxyRouting, load_weights},
     state::AppState,
@@ -97,12 +97,16 @@ async fn notify_owner(
     .wrap_err("Failed to lock the owner's pins")?;
     // A pin whose region isn't on AWS yet stays unmarked for a later sweep.
     let snakes = weights.moving(&app_state.config.engine_proxy, rows);
-    let Some(first) = snakes.first() else {
+    if snakes.is_empty() {
         return Ok(None);
-    };
+    }
 
-    let address =
-        leaderboard_registration::owner_notification_email(&mut tx, first.battlesnake_id).await?;
+    // Looked up by owner, not by snake: a snake can be deleted after the query
+    // above, and that must not count as "no address" for the others. Delivery
+    // leaves the deleted one out.
+    let address = notification_email::resolved_recipient(&mut tx, owner_id)
+        .await
+        .wrap_err("Failed to find the owner's address")?;
     let receipt = match address {
         Some(address) => Some(
             notifications::record_security_notice_in_tx(
@@ -605,6 +609,68 @@ mod tests {
         }
         assert_eq!(f.mark(cleared).await, UNMARKED);
         assert_eq!(f.mark(ending).await, MARKED);
+    }
+
+    /// A delete that lands while the sweep waits must not count as "no address".
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn deleting_one_snake_during_the_sweep_keeps_the_others_notice(db: PgPool) {
+        let f = Fixture::new(db).await;
+        let owner = f.owner("deletes-one", Some("owner@example.com")).await;
+        let deleted = f.snake(owner, "hobbs", JAN_8).await;
+        let kept = f.snake(owner, "nagini", JAN_8).await;
+
+        let mut blocker = f.db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM engine_proxy_pins WHERE battlesnake_id = $1 FOR UPDATE")
+            .bind(deleted)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let state = f.state.clone();
+        let sweep = tokio::spawn(async move { run_sweep(&state).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'
+                       AND query LIKE '%FOR UPDATE OF p%' AND pid <> pg_backend_pid())",
+                )
+                .fetch_one(&f.db)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the sweep waits for the pin lock");
+
+        // The delete doesn't touch the pin, so it doesn't wait.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::models::battlesnake::delete_battlesnake(&f.db, deleted, owner),
+        )
+        .await
+        .expect("the delete doesn't wait for the sweep")
+        .unwrap();
+        blocker.commit().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), sweep)
+            .await
+            .expect("the sweep finishes")
+            .unwrap()
+            .unwrap();
+
+        // The next sweep may pick up whatever the first one left.
+        f.sweep().await;
+        f.deliver().await;
+        assert_eq!(f.mark(kept).await, MARKED);
+        let sent = f.sent().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["subject"],
+            "nagini is having trouble with our move to AWS"
+        );
     }
 
     /// The outbox row and the mark commit together or not at all.
