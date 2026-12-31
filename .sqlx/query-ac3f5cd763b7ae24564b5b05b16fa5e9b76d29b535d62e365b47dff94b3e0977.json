@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE battlesnakes SET featured_at = GREATEST(clock_timestamp(), $2::timestamptz + interval '1 microsecond') WHERE battlesnake_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac3f5cd763b7ae24564b5b05b16fa5e9b76d29b535d62e365b47dff94b3e0977"
+}
