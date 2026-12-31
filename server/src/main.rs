@@ -105,6 +105,7 @@ where
 /// New components are registered in this inline block, alphabetically
 mod components {
     pub mod avatar;
+    pub mod count_progress;
     pub mod flag;
     pub mod flash;
     pub mod latency_chart;
