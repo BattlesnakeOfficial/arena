@@ -101,11 +101,9 @@ async fn render_user_profile(
     let global_score = global_ranking::get_global_player_score(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch combined rating")?;
-    let mut snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+    let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch user's battlesnakes")?;
-    // Stable sort: active snakes first, each group still in name order.
-    snakes.sort_by_key(|snake| snake.retired_at.is_some());
 
     // Snake counts per user are small, so per-snake entry lookups are fine.
     let mut snakes_with_entries = Vec::with_capacity(snakes.len());
@@ -123,6 +121,12 @@ async fn render_user_profile(
             .wrap_err("Failed to fetch battlesnake tags")?;
         snakes_with_entries.push((snake, entries, tags));
     }
+    // Snakes competing on a ladder this viewer can see, then other active
+    // snakes, then retired ones. Stable, so each group stays in name order.
+    snakes_with_entries.sort_by_key(|(snake, entries, _)| {
+        let competing = entries.iter().any(|entry| entry.disabled_at.is_none());
+        (snake.retired_at.is_some(), !competing)
+    });
 
     let saved_games = saved_game::list_saved_games_for_user(&state.db, user.user_id)
         .await
@@ -1620,6 +1624,53 @@ mod tests {
             });
             assert!(positions.is_sorted(), "{uri} order: {positions:?}");
         }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn profile_lists_competing_snakes_first(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 2130404).await;
+        // Name order alone would be the exact reverse of the wanted groups.
+        let retired = profile_snake(&pool, owner, "a-retired").await;
+        let paused = profile_snake(&pool, owner, "b-paused").await;
+        let unlisted = profile_snake(&pool, owner, "c-no-ladder").await;
+        let competing = profile_snake(&pool, owner, "d-competing").await;
+        let ladder: Uuid = sqlx::query_scalar(
+            "INSERT INTO leaderboards (name) VALUES ('profile-order') RETURNING leaderboard_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for snake in [paused, competing] {
+            crate::models::leaderboard_registration::get_or_create_registration(
+                &pool, ladder, snake,
+            )
+            .await
+            .unwrap()
+            .expect("live snake registers");
+        }
+        sqlx::query(
+            "UPDATE leaderboard_registrations SET disabled_at = NOW() WHERE battlesnake_id = $1",
+        )
+        .bind(paused)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE battlesnakes SET retired_at = NOW() WHERE battlesnake_id = $1")
+            .bind(retired)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let uri = format!("/users/profile-ach-2130404/{owner}");
+        let (status, body) = get(&state, &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let positions = [competing, paused, unlisted, retired].map(|id| {
+            body.find(&format!("href=\"/battlesnakes/{id}/profile\""))
+                .unwrap_or_else(|| panic!("profile is missing snake {id}"))
+        });
+        assert!(positions.is_sorted(), "profile order: {positions:?}");
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
