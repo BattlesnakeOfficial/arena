@@ -1175,7 +1175,7 @@ fn highlights_endpoint() -> Markup {
                 ("mutual_destruction", "Final turn", "The last snakes went out together"),
                 ("fumes", "The winner's health at the end", "A win with almost no health left"),
                 ("hat_tricks", "Final turn", "The winner eliminated all three opponents"),
-                ("marathons", "Final turn", "The longest game of the week"),
+                ("marathons", "Final turn", "The longest game on this leaderboard that week"),
             ]))
             (example(
                 "curl -s https://arena.battlesnake.com/api/highlights",

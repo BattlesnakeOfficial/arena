@@ -414,6 +414,26 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn an_unfinished_game_is_absent(pool: PgPool) {
+        let d = duel(&pool).await;
+        let digest = digest(&pool, WINDOW_END).await;
+        item(&pool, digest, "throne", Some(d.ladder), Some(d.game), None).await;
+        let (_, json) = get(&pool).await;
+        assert_eq!(stories(&json), [("throne", THRONE_TEXT)]);
+
+        // Only the status changes; the roster stays complete.
+        sqlx::query("UPDATE games SET status = 'failed' WHERE game_id = $1")
+            .bind(d.game)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, json) = get(&pool).await;
+        assert_eq!(json["items"], json!([]));
+        assert_eq!(json["window_start"], "2026-12-12T12:00:00Z");
+        assert_eq!(json["window_end"], WINDOW_END);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn a_deleted_loser_keeps_the_game_and_loses_its_name(pool: PgPool) {
         let d = duel(&pool).await;
         let digest = digest(&pool, WINDOW_END).await;
@@ -577,7 +597,8 @@ mod tests {
         let served = &json["items"][0];
         assert_eq!(served["leaderboard_id"], d.ladder.to_string());
         assert_eq!(served["leaderboard_name"], "Duels 11x11");
-        assert_eq!(served["value"], Value::Null);
+        // Present and null, not missing.
+        assert_eq!(served.get("value"), Some(&Value::Null));
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
@@ -694,7 +715,8 @@ mod tests {
 
         let (body, json) = get(&pool).await;
         assert_eq!(stories(&json), [("throne", THRONE_TEXT)]);
-        assert_eq!(json["items"][0]["value"], Value::Null);
+        // Present and null, not missing.
+        assert_eq!(json["items"][0].get("value"), Some(&Value::Null));
         assert!(!body.contains("Alpha"));
     }
 }
