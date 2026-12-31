@@ -434,12 +434,12 @@ async fn private_leaderboards_are_unlisted(pool: PgPool) {
         .unwrap()
         .expect("live snake joins")
         .leaderboard_entry_id;
-    sqlx::query!(
-        "UPDATE leaderboard_entries SET games_played = $2, display_score = 40, public_sigma = 0, public_mu = 40
+    sqlx::query(
+        "UPDATE leaderboard_entries SET games_played = $2, public_sigma = 0, public_mu = 40
          WHERE leaderboard_entry_id = $1",
-        entry_id,
-        MIN_GAMES_FOR_RANKING
     )
+    .bind(entry_id)
+    .bind(MIN_GAMES_FOR_RANKING)
     .execute(fx.db())
     .await
     .unwrap();

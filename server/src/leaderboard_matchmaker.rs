@@ -2789,14 +2789,14 @@ mod tests {
         .fetch_all(&pool)
         .await?;
         assert_eq!(ids.len(), 19);
-        // A permutation of UUID order. As n increases, both μ and the retired
-        // score increase, but μ − 3σ = 22 − n/2 decreases.
+        // A permutation of UUID order. As n increases, μ increases, but
+        // μ − 3σ = 22 − n/2 decreases.
         let by_rank: Vec<_> = (0..ids.len())
             .map(|i| ids[(7 * i + 5) % ids.len()])
             .collect();
         sqlx::query(
             "UPDATE leaderboard_entries e
-             SET public_mu = 25 + n * 0.25, public_sigma = 1 + n * 0.25, display_score = n
+             SET public_mu = 25 + n * 0.25, public_sigma = 1 + n * 0.25
              FROM unnest($1::uuid[]) WITH ORDINALITY AS ranks(entry_id, n)
              WHERE e.leaderboard_entry_id = ranks.entry_id",
         )
@@ -3002,9 +3002,11 @@ mod tests {
                     .await?
                     .expect("live snake joins");
                 sqlx::query(
-                    "UPDATE leaderboard_entries SET public_mu = $2::float8 + 3 * public_sigma, display_score = -$2
+                    "UPDATE leaderboard_entries SET public_mu = $2::float8 + 3 * public_sigma
                      WHERE leaderboard_entry_id = $1",
-                ).bind(entry.leaderboard_entry_id).bind(100.0 - (o * per_owner + i) as f64)
+                )
+                .bind(entry.leaderboard_entry_id)
+                .bind(100.0 - (o * per_owner + i) as f64)
                 .execute(pool)
                 .await?;
                 ids.insert(entry.leaderboard_entry_id);
@@ -4138,7 +4140,7 @@ mod tests {
             assert!((*public_score - 0.001).abs() < 1e-9);
             assert_eq!(*games_played, 0);
         }
-        for table in ["weng_lin_ratings", "win_rate_stats", "food_eaten_stats"] {
+        for table in ["win_rate_stats", "food_eaten_stats"] {
             let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*) FROM {table} t
                  JOIN leaderboard_entries le ON le.leaderboard_entry_id = t.leaderboard_entry_id
@@ -4147,11 +4149,7 @@ mod tests {
             .bind(season_one)
             .fetch_one(&pool)
             .await?;
-            assert_eq!(
-                rows,
-                if table == "weng_lin_ratings" { 0 } else { 4 },
-                "{table}"
-            );
+            assert_eq!(rows, 4, "{table}");
         }
         assert_eq!(
             season_entries(&pool, preseason).await?,
