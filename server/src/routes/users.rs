@@ -9,11 +9,12 @@ use uuid::Uuid;
 
 use crate::{
     components::{
-        avatar::user_avatar, page::Page, page_factory::PageFactory, snake_tags::snake_tag_chips,
+        avatar::user_avatar, page::Page, page_factory::PageFactory, snake_avatar::snake_avatar,
+        snake_tags::snake_tag_chips,
     },
     errors::ServerResult,
     models::{
-        battlesnake::{self, Visibility},
+        battlesnake::{self, Battlesnake, Visibility},
         global_ranking::{self, GlobalPlayerScore, GlobalRankingEntry},
         leaderboard, saved_game, tag,
         user::{self, PlayerDirectoryEntry, User},
@@ -101,13 +102,18 @@ async fn render_user_profile(
     let global_score = global_ranking::get_global_player_score(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch combined rating")?;
-    let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+    // Read the picks before the snakes, not in parallel: a snake deleted between
+    // the two reads is then missing from the second, so neither list shows it.
+    let featured_ids = battlesnake::get_featured_battlesnake_ids(&state.db, user.user_id)
+        .await
+        .wrap_err("Failed to fetch featured battlesnakes")?;
+    let owned = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
         .await
         .wrap_err("Failed to fetch user's battlesnakes")?;
 
     // Snake counts per user are small, so per-snake entry lookups are fine.
-    let mut snakes_with_entries = Vec::with_capacity(snakes.len());
-    for snake in snakes {
+    let mut snakes = Vec::with_capacity(owned.len());
+    for snake in owned {
         // Private ladders are unlisted: only their members (and admins) see them.
         let entries = leaderboard::get_entries_for_battlesnake(
             &state.db,
@@ -119,14 +125,29 @@ async fn render_user_profile(
         let tags = tag::get_tags_for_battlesnake(&state.db, snake.battlesnake_id)
             .await
             .wrap_err("Failed to fetch battlesnake tags")?;
-        snakes_with_entries.push((snake, entries, tags));
+        snakes.push(ProfileSnake {
+            snake,
+            entries,
+            tags,
+        });
     }
     // Snakes competing on a ladder this viewer can see, then other active
     // snakes, then retired ones. Stable, so each group stays in name order.
-    snakes_with_entries.sort_by_key(|(snake, entries, _)| {
-        let competing = entries.iter().any(|entry| entry.disabled_at.is_none());
-        (snake.retired_at.is_some(), !competing)
+    snakes.sort_by_key(|item| {
+        let competing = item.entries.iter().any(|entry| entry.disabled_at.is_none());
+        (item.snake.retired_at.is_some(), !competing)
     });
+    let has_snakes = !snakes.is_empty();
+    // Featured snakes move out of the list; `remove` keeps the rest in order.
+    let mut featured = Vec::with_capacity(featured_ids.len());
+    for id in featured_ids {
+        if let Some(index) = snakes
+            .iter()
+            .position(|item| item.snake.battlesnake_id == id)
+        {
+            featured.push(snakes.remove(index));
+        }
+    }
 
     let saved_games = saved_game::list_saved_games_for_user(&state.db, user.user_id)
         .await
@@ -202,72 +223,25 @@ async fn render_user_profile(
                 }
             }
 
+            @if !featured.is_empty() {
+                (render_featured_snakes(&featured, now))
+            } @else if is_self && has_snakes {
+                (render_featured_nudge())
+            }
+
             (render_profile_rating(global_score.as_ref()))
 
             (render_profile_badges(user.user_id, &badges))
 
-            section class="section" {
-                h2 { "Battlesnakes" }
-                @if snakes_with_entries.is_empty() {
-                    p class="empty" { "No snakes yet." }
-                } @else {
-                    div class="snakes" {
-                        @for (snake, entries, tags) in &snakes_with_entries {
-                            div class="scard" {
-                                div class="top" {
-                                    div {
-                                        div class="name" {
-                                            a href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} {
-                                                (snake.name)
-                                            }
-                                            @if snake.retired_at.is_some() {
-                                                " " span class="live-pill quiet" { "Retired" }
-                                            }
-                                            @if snake.visibility == Visibility::Private {
-                                                " "
-                                                span class="live-pill quiet" { "Private" }
-                                            }
-                                        }
-                                        (snake_tag_chips(tags))
-                                    }
-                                }
-                                @if entries.is_empty() {
-                                    p class="empty" { "Not on any leaderboards." }
-                                } @else {
-                                    dl class="meta-list" {
-                                        @for entry in entries {
-                                            div {
-                                                dt {
-                                                    @if let Some(entry_id) = entry.leaderboard_entry_id {
-                                                        a href={"/leaderboards/"(entry.leaderboard_id)"/entries/"(entry_id)} {
-                                                            (entry.leaderboard_name)
-                                                        }
-                                                    } @else {
-                                                        a href={"/leaderboards/"(entry.leaderboard_id)} {
-                                                            (entry.leaderboard_name)
-                                                        }
-                                                    }
-                                                    @if entry.leaderboard_visibility == Visibility::Private {
-                                                        " "
-                                                        span class="live-pill quiet" { "Private ladder" }
-                                                    }
-                                                }
-                                                dd {
-                                                    @if let Some(score) = entry.public_score {
-                                                        (format!("{score:.1}"))
-                                                    } @else {
-                                                        "—"
-                                                    }
-                                                    " · " (entry.games_played.unwrap_or(0)) " games"
-                                                    @if entry.disabled_at.is_some() {
-                                                        " · paused"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            // Nothing left to list once every snake is featured.
+            @if !has_snakes || !snakes.is_empty() {
+                section class="section" {
+                    h2 { "Battlesnakes" }
+                    @if snakes.is_empty() {
+                        p class="empty" { "No snakes yet." }
+                    } @else {
+                        div class="snakes" {
+                            @for item in &snakes { (render_snake_card(item)) }
                         }
                     }
                 }
@@ -304,6 +278,137 @@ async fn render_user_profile(
         }),
     )
     .with_social_image(social_image, social_alt))
+}
+
+/// One snake as the profile shows it: its viewer-scoped ladder entries and tags.
+struct ProfileSnake {
+    snake: Battlesnake,
+    entries: Vec<leaderboard::BattlesnakeLeaderboardSummary>,
+    tags: Vec<tag::Tag>,
+}
+
+/// A snake's name, pills, tags and ladders. The featured row and the list
+/// below it both use this, so they always show the same details.
+fn render_snake_card(
+    ProfileSnake {
+        snake,
+        entries,
+        tags,
+    }: &ProfileSnake,
+) -> Markup {
+    html! {
+        div class="scard" {
+            div class="top" {
+                div {
+                    div class="name" {
+                        a href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} {
+                            (snake.name)
+                        }
+                        @if snake.retired_at.is_some() {
+                            " " span class="live-pill quiet" { "Retired" }
+                        }
+                        @if snake.visibility == Visibility::Private {
+                            " "
+                            span class="live-pill quiet" { "Private" }
+                        }
+                    }
+                    (snake_tag_chips(tags))
+                }
+            }
+            @if entries.is_empty() {
+                p class="empty" { "Not on any leaderboards." }
+            } @else {
+                dl class="meta-list" {
+                    @for entry in entries {
+                        div {
+                            dt {
+                                @if let Some(entry_id) = entry.leaderboard_entry_id {
+                                    a href={"/leaderboards/"(entry.leaderboard_id)"/entries/"(entry_id)} {
+                                        (entry.leaderboard_name)
+                                    }
+                                } @else {
+                                    a href={"/leaderboards/"(entry.leaderboard_id)} {
+                                        (entry.leaderboard_name)
+                                    }
+                                }
+                                @if entry.leaderboard_visibility == Visibility::Private {
+                                    " "
+                                    span class="live-pill quiet" { "Private ladder" }
+                                }
+                            }
+                            dd {
+                                @if let Some(score) = entry.public_score {
+                                    (format!("{score:.1}"))
+                                } @else {
+                                    "—"
+                                }
+                                " · " (entry.games_played.unwrap_or(0)) " games"
+                                @if entry.disabled_at.is_some() {
+                                    " · paused"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The star that marks featured snakes: solid when featured, outlined when not.
+pub(crate) fn featured_star(filled: bool) -> Markup {
+    html! {
+        svg class={"featured-star" @if !filled { " outline" }} viewBox="0 0 24 24"
+            aria-hidden="true" focusable="false" {
+            path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z" {}
+        }
+    }
+}
+
+/// The owner's picks at the top of the profile, in the order they were added.
+/// Art and accent wrap the shared details card. Stored art goes through the
+/// release gate at `now`; an invalid color gets no accent.
+fn render_featured_snakes(featured: &[ProfileSnake], now: chrono::DateTime<chrono::Utc>) -> Markup {
+    html! {
+        section class="section featured-snakes" {
+            h2 { (featured_star(true)) "Featured" }
+            div class={"featured-cards" @if featured.len() == 1 { " featured-solo" }} {
+                @for item in featured {
+                    @let color = crate::customizations::normalize_color(&item.snake.color);
+                    @let accent = (!color.is_empty()).then(|| format!("--featured-accent: {color}"));
+                    div class="featured-card" style=[accent] {
+                        div class="featured-art" {
+                            (snake_avatar(
+                                &item.snake.head,
+                                &item.snake.tail,
+                                &item.snake.color,
+                                crate::customizations::challenges::production_registry(),
+                                now,
+                            ))
+                        }
+                        (render_snake_card(item))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Shown only to an owner who has snakes but features none.
+fn render_featured_nudge() -> Markup {
+    html! {
+        div class="featured-nudge" {
+            (featured_star(false))
+            div {
+                p class="featured-nudge-title" { "Show off your favorites" }
+                p {
+                    "Feature up to " (battlesnake::MAX_FEATURED_BATTLESNAKES)
+                    " snakes here. Only you can see this note."
+                }
+            }
+            a class="btn" href="/battlesnakes" { "Choose snakes" }
+        }
+    }
 }
 
 fn render_profile_rating(score: Option<&GlobalPlayerScore>) -> Markup {
@@ -1671,6 +1776,450 @@ mod tests {
                 .unwrap_or_else(|| panic!("profile is missing snake {id}"))
         });
         assert!(positions.is_sorted(), "profile order: {positions:?}");
+    }
+
+    /// The part of the page from `start` through the end of its section.
+    fn section_from<'a>(body: &'a str, start: &str) -> Option<&'a str> {
+        let from = body.find(start)?;
+        let len = body[from..].find("</section>").expect("section closes");
+        Some(&body[from..from + len])
+    }
+
+    fn featured_section(body: &str) -> Option<&str> {
+        section_from(body, "<section class=\"section featured-snakes\">")
+    }
+
+    fn lower_section(body: &str) -> Option<&str> {
+        section_from(body, "<h2>Battlesnakes</h2>")
+    }
+
+    /// Every snake name linked in `html`, in order.
+    fn snake_names(html: &str) -> Vec<&str> {
+        html.split("/profile\">")
+            .skip(1)
+            .map(|rest| rest.split('<').next().unwrap())
+            .collect()
+    }
+
+    /// Each whole `<div class="{class}...">` in `html`, nested divs included.
+    fn divs<'a>(html: &'a str, class: &str) -> Vec<&'a str> {
+        let open = format!("<div class=\"{class}\"");
+        html.match_indices(&open)
+            .map(|(start, _)| {
+                let rest = &html[start..];
+                let mut depth = 0;
+                let mut at = 0;
+                loop {
+                    let next_open = rest[at..].find("<div").map(|i| at + i);
+                    let close = at + rest[at..].find("</div>").expect("div closes");
+                    if let Some(next_open) = next_open.filter(|i| *i < close) {
+                        depth += 1;
+                        at = next_open + "<div".len();
+                    } else {
+                        depth -= 1;
+                        at = close + "</div>".len();
+                        if depth == 0 {
+                            return &rest[..at];
+                        }
+                    }
+                }
+            })
+            .collect()
+    }
+
+    async fn feature(pool: &PgPool, owner: Uuid, snakes: &[Uuid]) {
+        for snake in snakes {
+            assert_eq!(
+                battlesnake::feature_battlesnake(pool, *snake, owner)
+                    .await
+                    .unwrap(),
+                battlesnake::FeatureBattlesnakeOutcome::Featured
+            );
+        }
+    }
+
+    async fn ladder(pool: &PgPool, name: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO leaderboards (name) VALUES ($1) RETURNING leaderboard_id")
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn private_ladder(pool: &PgPool, name: &str) -> Uuid {
+        crate::models::private_leaderboard::create(
+            pool,
+            &crate::models::private_leaderboard::CreatePrivateLeaderboard {
+                name: name.to_string(),
+                game_type: "Standard".to_string(),
+                board_size: "11x11".to_string(),
+                match_size: 2,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Join a ladder with a set score and game count; returns the entry.
+    async fn join(pool: &PgPool, ladder: Uuid, snake: Uuid, score: f64, games: i32) -> Uuid {
+        let entry = leaderboard::get_or_create_entry(pool, ladder, snake)
+            .await
+            .unwrap()
+            .expect("live snake joins")
+            .leaderboard_entry_id;
+        sqlx::query(
+            "UPDATE leaderboard_entries SET public_mu = $2, public_sigma = 0, games_played = $3 WHERE leaderboard_entry_id = $1",
+        )
+        .bind(entry)
+        .bind(score)
+        .bind(games)
+        .execute(pool)
+        .await
+        .unwrap();
+        entry
+    }
+
+    async fn retire(pool: &PgPool, snake: Uuid) {
+        sqlx::query("UPDATE battlesnakes SET retired_at = NOW() WHERE battlesnake_id = $1")
+            .bind(snake)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn set_color(pool: &PgPool, snake: Uuid, color: &str) {
+        sqlx::query("UPDATE battlesnakes SET color = $2 WHERE battlesnake_id = $1")
+            .bind(snake)
+            .bind(color)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_snakes_leave_the_ordered_lower_list(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639001).await;
+        let board = ladder(&pool, "featured-order").await;
+        // Name order alone would list the groups backwards, and each group is
+        // inserted out of name order.
+        let mut middles = Vec::new();
+        for (group, names) in [
+            ("competing", ["z-comp", "x-comp", "y-comp"]),
+            ("other", ["o-other", "m-other", "n-other"]),
+            ("retired", ["c-ret", "a-ret", "b-ret"]),
+        ] {
+            let mut last = Uuid::nil();
+            for name in names {
+                last = profile_snake(&pool, owner, name).await;
+                match group {
+                    "competing" => {
+                        join(&pool, board, last, 10.0, 1).await;
+                    }
+                    "retired" => retire(&pool, last).await,
+                    _ => {}
+                }
+            }
+            middles.push(last);
+        }
+        let (competing, other, retired) = (middles[0], middles[1], middles[2]);
+        feature(&pool, owner, &[other, competing, retired]).await;
+
+        let uri = format!("/users/profile-ach-3639001/{owner}");
+        let (status, body) = get(&state, &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            snake_names(featured_section(&body).expect("featured row")),
+            ["n-other", "y-comp", "b-ret"]
+        );
+        assert_eq!(
+            snake_names(lower_section(&body).expect("lower list")),
+            ["x-comp", "z-comp", "m-other", "o-other", "a-ret", "c-ret"]
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn lower_section_hides_only_when_every_snake_is_featured(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639011).await;
+        let one = profile_snake(&pool, owner, "only-one").await;
+        let two = profile_snake(&pool, owner, "only-two").await;
+        let uri = format!("/users/profile-ach-3639011/{owner}");
+
+        feature(&pool, owner, &[one]).await;
+        let (_, body) = get(&state, &uri, None).await;
+        assert_eq!(snake_names(lower_section(&body).unwrap()), ["only-two"]);
+        assert!(body.contains("featured-solo"));
+
+        feature(&pool, owner, &[two]).await;
+        let (_, body) = get(&state, &uri, None).await;
+        assert_eq!(
+            snake_names(featured_section(&body).unwrap()),
+            ["only-one", "only-two"]
+        );
+        assert!(!body.contains("featured-solo"));
+        assert!(!body.contains("<h2>Battlesnakes</h2>"));
+        assert!(!body.contains("No snakes yet."));
+
+        let empty = profile_user(&pool, 3639012).await;
+        let (_, body) = get(&state, &format!("/users/profile-ach-3639012/{empty}"), None).await;
+        assert!(lower_section(&body).unwrap().contains("No snakes yet."));
+        assert!(featured_section(&body).is_none());
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn only_an_owner_with_snakes_and_no_pick_sees_the_nudge(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639021).await;
+        let other = profile_user(&pool, 3639022).await;
+        let admin = profile_user(&pool, 3639023).await;
+        sqlx::query("UPDATE users SET is_admin = TRUE WHERE user_id = $1")
+            .bind(admin)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let snake = profile_snake(&pool, owner, "unpicked").await;
+        let uri = format!("/users/profile-ach-3639021/{owner}");
+        let owner_cookie = profile_session_cookie(&state, &pool, owner).await;
+        let other_cookie = profile_session_cookie(&state, &pool, other).await;
+        let admin_cookie = profile_session_cookie(&state, &pool, admin).await;
+
+        for cookie in [None, Some(&other_cookie), Some(&admin_cookie)] {
+            let (status, body) = get(&state, &uri, cookie.map(String::as_str)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(snake_names(lower_section(&body).unwrap()), ["unpicked"]);
+            for absent in [
+                "featured-snakes",
+                "featured-nudge",
+                "featured-star",
+                "class=\"snake-avatar\"",
+            ] {
+                assert!(!body.contains(absent), "{absent} shown to {cookie:?}");
+            }
+        }
+        let (_, body) = get(&state, &uri, Some(&owner_cookie)).await;
+        assert!(body.contains("class=\"featured-nudge\""));
+        assert!(body.contains("Feature up to 3 snakes here."));
+        assert!(featured_section(&body).is_none());
+
+        // An owner with nothing to feature isn't nudged.
+        let (_, body) = get(
+            &state,
+            &format!("/users/profile-ach-3639022/{other}"),
+            Some(&other_cookie),
+        )
+        .await;
+        assert!(body.contains("Edit Profile"), "viewed as the owner");
+        assert!(!body.contains("featured-nudge"));
+
+        feature(&pool, owner, &[snake]).await;
+        let (_, body) = get(&state, &uri, Some(&owner_cookie)).await;
+        assert!(!body.contains("featured-nudge"));
+        assert!(featured_section(&body).unwrap().contains("snake-avatar"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_card_keeps_every_ladder_detail(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639031).await;
+        let snake = profile_snake(&pool, owner, "detailed").await;
+        let scored = ladder(&pool, "detail-scored").await;
+        let paused = ladder(&pool, "detail-paused").await;
+        let waiting = ladder(&pool, "detail-waiting").await;
+        let scored_entry = join(&pool, scored, snake, 42.5, 11).await;
+        let paused_entry = join(&pool, paused, snake, 17.3, 7).await;
+        sqlx::query(
+            "UPDATE leaderboard_registrations SET disabled_at = NOW() WHERE leaderboard_id = $1",
+        )
+        .bind(paused)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::models::leaderboard_registration::get_or_create_registration(&pool, waiting, snake)
+            .await
+            .unwrap()
+            .expect("live snake registers");
+
+        let uri = format!("/users/profile-ach-3639031/{owner}");
+        let (_, before) = get(&state, &uri, None).await;
+        let listed = divs(lower_section(&before).unwrap(), "scard");
+        assert_eq!(listed.len(), 1);
+        for detail in [
+            "42.5 · 11 games</dd>".to_string(),
+            "17.3 · 7 games · paused</dd>".to_string(),
+            "— · 0 games</dd>".to_string(),
+            format!("href=\"/leaderboards/{scored}/entries/{scored_entry}\""),
+            format!("href=\"/leaderboards/{paused}/entries/{paused_entry}\""),
+            format!("href=\"/leaderboards/{waiting}\""),
+        ] {
+            assert!(listed[0].contains(&detail), "{detail}: {}", listed[0]);
+        }
+
+        feature(&pool, owner, &[snake]).await;
+        let (_, after) = get(&state, &uri, None).await;
+        let featured = divs(featured_section(&after).unwrap(), "scard");
+        assert_eq!(featured, listed);
+        assert!(lower_section(&after).is_none());
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_retired_private_snake_keeps_both_pills(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639041).await;
+        let veteran = profile_snake(&pool, owner, "veteran").await;
+        let plain = profile_snake(&pool, owner, "plain").await;
+        for (snake, visibility) in [(veteran, "private"), (plain, "public")] {
+            sqlx::query("UPDATE battlesnakes SET visibility = $2 WHERE battlesnake_id = $1")
+                .bind(snake)
+                .bind(visibility)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        retire(&pool, veteran).await;
+        feature(&pool, owner, &[plain, veteran]).await;
+
+        let (_, body) = get(&state, &format!("/users/profile-ach-3639041/{owner}"), None).await;
+        let cards = divs(featured_section(&body).unwrap(), "scard");
+        assert_eq!(cards.len(), 2);
+        for pill in ["Retired", "Private"] {
+            let pill = format!("<span class=\"live-pill quiet\">{pill}</span>");
+            assert!(!cards[0].contains(&pill), "{}", cards[0]);
+            assert!(cards[1].contains(&pill), "{}", cards[1]);
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_card_hides_private_ladders_from_outsiders(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639051).await;
+        let other = profile_user(&pool, 3639052).await;
+        let snake = profile_snake(&pool, owner, "secretive").await;
+        let secret = private_ladder(&pool, "Secret Featured Ladder").await;
+        let open = ladder(&pool, "Open Featured Ladder").await;
+        join(&pool, secret, snake, 50.0, 5).await;
+        join(&pool, open, snake, 20.0, 2).await;
+        feature(&pool, owner, &[snake]).await;
+
+        let uri = format!("/users/profile-ach-3639051/{owner}");
+        let owner_cookie = profile_session_cookie(&state, &pool, owner).await;
+        let other_cookie = profile_session_cookie(&state, &pool, other).await;
+        for (cookie, sees_secret) in [
+            (None, false),
+            (Some(other_cookie.as_str()), false),
+            (Some(owner_cookie.as_str()), true),
+        ] {
+            let (_, body) = get(&state, &uri, cookie).await;
+            let section = featured_section(&body).unwrap();
+            assert!(section.contains("Open Featured Ladder"));
+            assert_eq!(section.contains("Secret Featured Ladder"), sees_secret);
+            assert_eq!(body.contains("Secret Featured Ladder"), sees_secret);
+            assert_eq!(body.contains(&secret.to_string()), sees_secret);
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_art_goes_through_the_release_gate(pool: PgPool) {
+        use arena::design_kit::AssetKind;
+
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639061).await;
+        let snake = profile_snake(&pool, owner, "early-art").await;
+        sqlx::query("UPDATE battlesnakes SET head = 'max-snake' WHERE battlesnake_id = $1")
+            .bind(snake)
+            .execute(&pool)
+            .await
+            .unwrap();
+        feature(&pool, owner, &[snake]).await;
+        let head = |slug| {
+            crate::og::board::shape(AssetKind::Head, slug)
+                .expect("catalog head")
+                .d
+        };
+        assert_ne!(head("default"), head("max-snake"));
+
+        let early = render_profile_html(&state, owner, earn_instant(2026, 12, 15, 0)).await;
+        let section = featured_section(&early).unwrap();
+        assert!(section.contains(head("default")));
+        assert!(!early.contains(head("max-snake")));
+
+        let released = render_profile_html(&state, owner, ALL_LIVE_NOW).await;
+        let section = featured_section(&released).unwrap();
+        assert!(section.contains(head("max-snake")));
+        assert!(!section.contains(head("default")));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_accent_uses_only_valid_colors(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639071).await;
+        let mut snakes = Vec::new();
+        for (name, color) in [
+            ("orange", "#FF8800"),
+            ("hostile", "red;position:fixed"),
+            ("colorless", ""),
+        ] {
+            let snake = profile_snake(&pool, owner, name).await;
+            set_color(&pool, snake, color).await;
+            snakes.push(snake);
+        }
+        feature(&pool, owner, &snakes).await;
+
+        let body = render_profile_html(&state, owner, ALL_LIVE_NOW).await;
+        let cards = divs(featured_section(&body).unwrap(), "featured-card");
+        assert_eq!(cards.len(), 3);
+        assert!(
+            cards[0]
+                .starts_with("<div class=\"featured-card\" style=\"--featured-accent: #ff8800\">"),
+            "{}",
+            cards[0]
+        );
+        assert!(cards[0].contains("--snake: #ff8800"));
+        for card in &cards[1..] {
+            assert!(card.contains("snake-avatar"), "{card}");
+            assert!(!card.contains("--featured-accent"), "{card}");
+            assert!(!card.contains("--snake:"), "{card}");
+        }
+        assert!(!body.contains("red;position:fixed"));
+
+        let stars: Vec<&str> = body.split("<svg class=\"featured-star").skip(1).collect();
+        assert!(!stars.is_empty());
+        for star in stars {
+            let tag = star.split('>').next().unwrap();
+            assert!(tag.contains("aria-hidden=\"true\""), "{tag}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn private_ladder_does_not_move_a_snake_up_for_outsiders(pool: PgPool) {
+        crate::test_capture::Capture::shared();
+        let state = AppState::test_from_pool(pool.clone());
+        let owner = profile_user(&pool, 3639081).await;
+        let other = profile_user(&pool, 3639082).await;
+        profile_snake(&pool, owner, "a-plain").await;
+        let private = profile_snake(&pool, owner, "z-private").await;
+        let secret = private_ladder(&pool, "Secret Order Ladder").await;
+        join(&pool, secret, private, 50.0, 5).await;
+
+        let uri = format!("/users/profile-ach-3639081/{owner}");
+        let owner_cookie = profile_session_cookie(&state, &pool, owner).await;
+        let other_cookie = profile_session_cookie(&state, &pool, other).await;
+        for (cookie, order) in [
+            (None, ["a-plain", "z-private"]),
+            (Some(other_cookie.as_str()), ["a-plain", "z-private"]),
+            (Some(owner_cookie.as_str()), ["z-private", "a-plain"]),
+        ] {
+            let (_, body) = get(&state, &uri, cookie).await;
+            assert_eq!(snake_names(lower_section(&body).unwrap()), order);
+        }
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

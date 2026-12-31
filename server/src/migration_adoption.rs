@@ -16,7 +16,7 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 8] = [
+const POST: [i64; 9] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
@@ -25,6 +25,7 @@ const POST: [i64; 8] = [
     20_261_228_000_101,
     20_261_228_000_102,
     20_261_229_120_000,
+    20_270_104_120_000,
 ];
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
@@ -569,6 +570,17 @@ async fn effects(pool: &PgPool, prefix: usize) {
         let events = [
             "ddl_command_start ALTER TABLE",
             "ddl_command_end ALTER TABLE public.game_resume_states",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3639: battlesnakes.featured_at, the owner's profile picks.
+        let sql = std::fs::read_to_string(&FILES[&(POST[8], false)]).unwrap();
+        let events = [
+            "ddl_command_start ALTER TABLE",
+            "ddl_command_end ALTER TABLE public.battlesnakes",
         ];
         wanted.extend(
             events

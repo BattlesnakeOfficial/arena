@@ -6,7 +6,7 @@
 //! the bottom-left corner.
 
 use arena::design_kit::{AssetKind, catalog_shapes::CatalogShape};
-use tiny_skia::{Color, Stroke, Transform};
+use tiny_skia::{Color, PathBuilder, Stroke, Transform};
 
 use super::{
     board::{BoardArt, BoardSnake, shape},
@@ -533,9 +533,16 @@ pub struct ProfileCard {
     /// A pink line above the stats, e.g. "#3 on Standard 11x11".
     pub highlight: Option<String>,
     pub board: BoardArt,
+    /// Frames the board in this color and puts a star before the highlight.
+    /// `None` draws the card exactly as it was before accents existed.
+    pub accent: Option<Color>,
 }
 
 const STATS_LABEL_BASELINE: f32 = 432.0;
+/// How far an accent frame shows around the board panel.
+const ACCENT_FRAME: f32 = 5.0;
+/// Room the star takes before a highlight.
+const STAR_INDENT: f32 = 28.0;
 
 /// A snake's portrait: it winds across a small board toward a snack.
 pub fn portrait_board(color: Color, head: &str, tail: &str) -> BoardArt {
@@ -620,9 +627,39 @@ fn stats_row(c: &mut Canvas, stats: &[Stat]) {
     }
 }
 
+/// A small pink five-point star, drawn as a path because the bundled fonts may
+/// not have the character.
+fn star(c: &mut Canvas, cx: f32, cy: f32, radius: f32) {
+    let mut path = PathBuilder::new();
+    for i in 0..10u8 {
+        let r = if i % 2 == 0 { radius } else { radius * 0.45 };
+        let angle = f32::from(i) * std::f32::consts::PI / 5.0;
+        let (x, y) = (cx + r * angle.sin(), cy - r * angle.cos());
+        if i == 0 {
+            path.move_to(x, y);
+        } else {
+            path.line_to(x, y);
+        }
+    }
+    path.close();
+    if let Some(path) = path.finish() {
+        c.fill(&path, palette::pink());
+    }
+}
+
 pub fn profile_card(card: &ProfileCard) -> cja::Result<Vec<u8>> {
     let mut c = Canvas::new()?;
     backdrop(&mut c);
+    if let Some(accent) = card.accent {
+        c.round_rect(
+            BOARD_X - ACCENT_FRAME,
+            PAD - ACCENT_FRAME,
+            BOARD_SIDE + 2.0 * ACCENT_FRAME,
+            BOARD_SIDE + 2.0 * ACCENT_FRAME,
+            28.0 + ACCENT_FRAME,
+            accent,
+        );
+    }
     c.board(&card.board, BOARD_X, PAD, BOARD_SIDE);
     kicker(&mut c, None, &card.kicker);
 
@@ -657,8 +694,14 @@ pub fn profile_card(card: &ProfileCard) -> cja::Result<Vec<u8>> {
 
     if let Some(highlight) = &card.highlight {
         let style = TextStyle::new(Font::Mono, 19.0, palette::pink()).tracking(0.04);
-        let line = c.ellipsize(highlight, style, COLUMN_WIDTH);
-        c.draw(&line, PAD, 372.0);
+        let mut indent = 0.0;
+        if card.accent.is_some() {
+            let middle = 372.0 - c.cap_height(Font::Mono, 19.0) / 2.0;
+            star(&mut c, PAD + 9.0, middle, 10.0);
+            indent = STAR_INDENT;
+        }
+        let line = c.ellipsize(highlight, style, COLUMN_WIDTH - indent);
+        c.draw(&line, PAD + indent, 372.0);
     }
     stats_row(&mut c, &card.stats);
 
@@ -1029,6 +1072,7 @@ mod tests {
             ],
             highlight: Some("#3 on Standard 11x11".to_string()),
             board: portrait_board(pink, "bendr", "bolt"),
+            accent: None,
         }
     }
 
@@ -1105,6 +1149,50 @@ mod tests {
                 assert_eq!(decode(&png), (WIDTH, HEIGHT), "{entrants} entrants");
             }
         }
+    }
+
+    /// The average color of a block of a rendered card.
+    fn average(png: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> [usize; 3] {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png.to_vec()))
+            .read_info()
+            .unwrap();
+        let width = reader.info().width as usize;
+        let mut rgb = vec![0; reader.output_buffer_size().expect("PNG buffer size")];
+        reader.next_frame(&mut rgb).unwrap();
+        let count = xs.len() * ys.len();
+        let mut sums = [0; 3];
+        for y in ys {
+            for x in xs.clone() {
+                for (channel, sum) in sums.iter_mut().enumerate() {
+                    *sum += usize::from(rgb[(y * width + x) * 3 + channel]);
+                }
+            }
+        }
+        sums.map(|sum| sum / count)
+    }
+
+    #[test]
+    fn accent_frames_the_board_and_stars_the_highlight() {
+        let mut card = sample_profile(true, false);
+        card.highlight = Some("Featuring The Very Hungry Caterpillar Who Never Stops".to_string());
+        let plain = profile_card(&card).unwrap();
+        card.accent = Some(rgb(0, 0xFF, 0));
+        let framed = profile_card(&card).unwrap();
+        assert_eq!(decode(&plain), (WIDTH, HEIGHT));
+        assert_eq!(decode(&framed), (WIDTH, HEIGHT));
+
+        // Just left of the board panel, halfway down.
+        let edge = BOARD_X as usize;
+        let frame = |png: &[u8]| average(png, edge - 4..edge - 1, 280..350);
+        let [r, g, b] = frame(&framed);
+        assert!(g > 180 && r < 90 && b < 90, "accent frame: {r} {g} {b}");
+        let [r, g, b] = frame(&plain);
+        assert!(g < 60, "no frame without an accent: {r} {g} {b}");
+
+        // The star's middle, where a highlight without an accent starts its text.
+        let x = PAD as usize + 9;
+        let [r, g, b] = average(&framed, x - 2..x + 3, 363..368);
+        assert!(r > 220 && g < 90 && b > 100, "pink star: {r} {g} {b}");
     }
 
     #[test]
@@ -1236,8 +1324,15 @@ mod tests {
                 (rgb(0x3D, 0xDB, 0xA0), "bendr", "bolt"),
                 (rgb(0xF5, 0xB7, 0x00), "pixel", "pixel"),
             ]),
+            accent: None,
         };
         write("player.png", profile_card(&player).unwrap());
+        let featured = ProfileCard {
+            highlight: Some("Featuring Hovering Hobbs".to_string()),
+            accent: Some(rgb(0x3D, 0xDB, 0xA0)),
+            ..player
+        };
+        write("player-featured.png", profile_card(&featured).unwrap());
         write(
             "leaderboard.png",
             leaderboard_card(&sample_leaderboard(5)).unwrap(),

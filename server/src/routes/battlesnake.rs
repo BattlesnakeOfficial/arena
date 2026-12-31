@@ -29,6 +29,7 @@ use crate::{
     models::user::get_user_by_id,
     routes::auth::{CurrentUser, CurrentUserWithSession, OptionalUser},
     routes::pagination::resolve_page,
+    routes::users::featured_star,
     routes::{UuidPath, UuidPath2},
     snake_health, snake_test_run,
     state::AppState,
@@ -429,6 +430,9 @@ pub async fn list_battlesnakes(
         .wrap_err("Failed to get battlesnakes")?;
     // Stable sort: active snakes first, each group still in name order.
     battlesnakes.sort_by_key(|snake| snake.retired_at.is_some());
+    let featured = battlesnake::get_featured_battlesnake_ids(&state.db, user.user_id)
+        .await
+        .wrap_err("Failed to get featured battlesnakes")?;
 
     // Hosting badges for the whole list in one round trip.
     let hosting = oauth::hosting_clients_for_snakes(
@@ -473,6 +477,7 @@ pub async fn list_battlesnakes(
                         }
                         tbody {
                             @for snake in &battlesnakes {
+                                @let is_featured = featured.contains(&snake.battlesnake_id);
                                 tr {
                                     td {
                                         div class="snake-cell" {
@@ -483,6 +488,9 @@ pub async fn list_battlesnakes(
                                                 a class="name" href={"/battlesnakes/"(snake.battlesnake_id)"/profile"} { (snake.name) }
                                                 @if snake.retired_at.is_some() {
                                                     span class="badge" { "Retired" }
+                                                }
+                                                @if is_featured {
+                                                    span class="badge featured-badge" { (featured_star(true)) "Featured" }
                                                 }
                                                 @if let Some(host) = hosting.get(&snake.battlesnake_id) {
                                                     @if let Some(homepage) = oauth::renderable_https_url(&host.homepage_url) {
@@ -514,6 +522,7 @@ pub async fn list_battlesnakes(
                                     }
                                     td class="r" {
                                         div class="row-actions" {
+                                            (feature_toggle(snake.battlesnake_id, is_featured))
                                             form action={"/battlesnakes/"(snake.battlesnake_id)"/test"} method="post" {
                                                 button type="submit" class="btn sm" { "Test" }
                                             }
@@ -532,6 +541,21 @@ pub async fn list_battlesnakes(
         }),
         flash,
     ))
+}
+
+/// The add/remove button for the owner's featured snakes. It stays enabled at
+/// the limit: the server refuses and says to unfeature one first.
+fn feature_toggle(battlesnake_id: Uuid, is_featured: bool) -> Markup {
+    let (action, label) = if is_featured {
+        ("unfeature", "Unfeature")
+    } else {
+        ("feature", "Feature")
+    };
+    html! {
+        form action={"/battlesnakes/"(battlesnake_id)"/"(action)} method="post" {
+            button type="submit" class="btn sm featured-toggle" { (featured_star(is_featured)) (label) }
+        }
+    }
 }
 
 // Show the form to create a new battlesnake
@@ -1190,6 +1214,72 @@ pub async fn unretire_battlesnake(
         .await
         .wrap_err("Failed to set unretirement flash")?;
     Ok(Redirect::to(&format!("/battlesnakes/{battlesnake_id}/profile")).into_response())
+}
+
+/// POST /battlesnakes/{id}/feature — add a snake to the owner's profile picks.
+pub async fn feature_battlesnake(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    use battlesnake::FeatureBattlesnakeOutcome;
+    let (message, kind) =
+        match battlesnake::feature_battlesnake(&state.db, battlesnake_id, user.user_id)
+            .await
+            .wrap_err("Failed to feature battlesnake")?
+        {
+            FeatureBattlesnakeOutcome::Featured | FeatureBattlesnakeOutcome::AlreadyFeatured => (
+                "Featured on your profile.".to_string(),
+                session::FLASH_TYPE_SUCCESS,
+            ),
+            FeatureBattlesnakeOutcome::LimitReached => (
+                format!(
+                    "You already feature {} snakes. Unfeature one first.",
+                    battlesnake::MAX_FEATURED_BATTLESNAKES
+                ),
+                session::FLASH_TYPE_ERROR,
+            ),
+            FeatureBattlesnakeOutcome::NotFound => {
+                return Err(
+                    "Battlesnake not found or you don't have permission to feature it".to_string(),
+                )
+                .with_status(StatusCode::FORBIDDEN);
+            }
+        };
+    session::set_flash_message(&state.db, session.session_id, message, kind)
+        .await
+        .wrap_err("Failed to set feature flash")?;
+    Ok(Redirect::to("/battlesnakes").into_response())
+}
+
+/// POST /battlesnakes/{id}/unfeature — take a snake off the owner's profile picks.
+pub async fn unfeature_battlesnake(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    use battlesnake::UnfeatureBattlesnakeOutcome;
+    match battlesnake::unfeature_battlesnake(&state.db, battlesnake_id, user.user_id)
+        .await
+        .wrap_err("Failed to unfeature battlesnake")?
+    {
+        UnfeatureBattlesnakeOutcome::Unfeatured | UnfeatureBattlesnakeOutcome::NotFeatured => {}
+        UnfeatureBattlesnakeOutcome::NotFound => {
+            return Err(
+                "Battlesnake not found or you don't have permission to unfeature it".to_string(),
+            )
+            .with_status(StatusCode::FORBIDDEN);
+        }
+    }
+    session::set_flash_message(
+        &state.db,
+        session.session_id,
+        "No longer featured on your profile.".to_string(),
+        session::FLASH_TYPE_SUCCESS,
+    )
+    .await
+    .wrap_err("Failed to set unfeature flash")?;
+    Ok(Redirect::to("/battlesnakes").into_response())
 }
 
 const PROFILE_HISTORY_PER_PAGE: i64 = 50;
@@ -3014,6 +3104,194 @@ mod profile_page_tests {
                 .await
                 .unwrap();
         assert_eq!(flash, "Out of retirement and hungry 🐍");
+    }
+
+    /// POST a feature action on any snake as `session`.
+    async fn post_snake_action(
+        fx: &Fixture,
+        session: Uuid,
+        snake_id: Uuid,
+        action: &str,
+    ) -> axum::response::Response {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/battlesnakes/{snake_id}/{action}"))
+            .header(
+                header::COOKIE,
+                format!(
+                    "{}={}",
+                    session::SESSION_COOKIE_NAME,
+                    signed_session_cookie(&fx.state, session)
+                ),
+            )
+            .body(Body::empty())
+            .unwrap();
+        fx.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn owned_snake(db: &PgPool, owner: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url)
+             VALUES ($1, $2, 'https://snake.example.com/api') RETURNING battlesnake_id",
+        )
+        .bind(owner)
+        .bind(name)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    /// The stored flash as `(message, type)`.
+    async fn stored_flash(db: &PgPool, session: Uuid) -> (Option<String>, Option<String>) {
+        sqlx::query_as("SELECT flash_message, flash_type FROM sessions WHERE session_id = $1")
+            .bind(session)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    fn flash(message: &str, kind: &str) -> (Option<String>, Option<String>) {
+        (Some(message.to_string()), Some(kind.to_string()))
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn feature_routes_enforce_owner_and_flash(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let owner = session_user_id(&fx.db, fx.owner_session).await;
+        let visitor = session_user_id(&fx.db, fx.visitor_session).await;
+
+        // The second post of each pair repeats a done action: same answer.
+        for (action, message, featured) in [
+            ("feature", "Featured on your profile.", true),
+            ("feature", "Featured on your profile.", true),
+            ("unfeature", "No longer featured on your profile.", false),
+            ("unfeature", "No longer featured on your profile.", false),
+        ] {
+            sqlx::query("UPDATE sessions SET flash_message = NULL, flash_type = NULL")
+                .execute(&fx.db)
+                .await
+                .unwrap();
+            let response = fx.post_response(fx.owner_session, action).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action}");
+            assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+            assert_eq!(
+                stored_flash(&fx.db, fx.owner_session).await,
+                flash(message, session::FLASH_TYPE_SUCCESS)
+            );
+            let ids = battlesnake::get_featured_battlesnake_ids(&fx.db, owner)
+                .await
+                .unwrap();
+            assert_eq!(ids.contains(&fx.snake_id), featured, "{action}");
+        }
+
+        // A visitor can't add the snake, nor take it off once it's featured.
+        let refused = fx.post_response(fx.visitor_session, "feature").await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(
+            battlesnake::get_featured_battlesnake_ids(&fx.db, owner)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fx.post_response(fx.owner_session, "feature").await;
+        let refused = fx.post_response(fx.visitor_session, "unfeature").await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            battlesnake::get_featured_battlesnake_ids(&fx.db, owner)
+                .await
+                .unwrap(),
+            [fx.snake_id]
+        );
+
+        // Someone else's, a missing and a deleted snake all look the same.
+        let foreign = owned_snake(&fx.db, visitor, "Visitor Snake").await;
+        let deleted = owned_snake(&fx.db, owner, "Deleted Snake").await;
+        battlesnake::delete_battlesnake(&fx.db, deleted, owner)
+            .await
+            .unwrap();
+        for action in ["feature", "unfeature"] {
+            let mut answers = Vec::new();
+            for snake_id in [foreign, Uuid::new_v4(), deleted] {
+                let response = post_snake_action(&fx, fx.owner_session, snake_id, action).await;
+                let status = response.status();
+                assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                answers.push((status, body));
+            }
+            assert_eq!(answers[0], answers[1], "{action}");
+            assert_eq!(answers[0], answers[2], "{action}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fourth_feature_is_refused_and_the_list_shows_each_state(db: PgPool) {
+        let fx = Fixture::new(db, "public").await;
+        let owner = session_user_id(&fx.db, fx.owner_session).await;
+        let mut featured = vec![fx.snake_id];
+        for name in ["List B", "List C"] {
+            featured.push(owned_snake(&fx.db, owner, name).await);
+        }
+        let spare = owned_snake(&fx.db, owner, "List D").await;
+        for snake_id in &featured {
+            post_snake_action(&fx, fx.owner_session, *snake_id, "feature").await;
+        }
+
+        let response = post_snake_action(&fx, fx.owner_session, spare, "feature").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/battlesnakes");
+        assert_eq!(
+            stored_flash(&fx.db, fx.owner_session).await,
+            flash(
+                "You already feature 3 snakes. Unfeature one first.",
+                session::FLASH_TYPE_ERROR
+            )
+        );
+        assert_eq!(
+            battlesnake::get_featured_battlesnake_ids(&fx.db, owner)
+                .await
+                .unwrap(),
+            featured
+        );
+
+        let request = Request::builder()
+            .uri("/battlesnakes")
+            .header(
+                header::COOKIE,
+                format!(
+                    "{}={}",
+                    session::SESSION_COOKIE_NAME,
+                    signed_session_cookie(&fx.state, fx.owner_session)
+                ),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let response = fx.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        // Shown once, by the page shell.
+        assert_eq!(
+            body.matches("You already feature 3 snakes. Unfeature one first.")
+                .count(),
+            1
+        );
+        let row = |snake_id: Uuid| {
+            body.split("<tr>")
+                .find(|row| row.contains(&format!("/battlesnakes/{snake_id}/profile")))
+                .unwrap_or_else(|| panic!("no row for {snake_id}"))
+        };
+        for snake_id in featured {
+            let row = row(snake_id);
+            assert!(row.contains("featured-badge"), "{row}");
+            assert!(row.contains("</svg>Unfeature</button>"), "{row}");
+            assert!(row.contains(&format!("action=\"/battlesnakes/{snake_id}/unfeature\"")));
+            assert!(!row.contains(&format!("action=\"/battlesnakes/{snake_id}/feature\"")));
+        }
+        let row = row(spare);
+        assert!(!row.contains("featured-badge"), "{row}");
+        assert!(row.contains("</svg>Feature</button>"), "{row}");
+        assert!(row.contains(&format!("action=\"/battlesnakes/{spare}/feature\"")));
+        assert!(!row.contains(&format!("action=\"/battlesnakes/{spare}/unfeature\"")));
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
