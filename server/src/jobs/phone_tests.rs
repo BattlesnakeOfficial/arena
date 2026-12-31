@@ -1109,6 +1109,68 @@ async fn default_off_kinds_honor_their_own_switch_at_dispatch(pool: PgPool) -> c
 }
 
 /// Signing in on a second device ends the first device's sign-in.
+/// Run the best rank check for a player with a phone and a new best rank, then
+/// work off the job it queued. Returns the message's id and link.
+async fn best_rank_message(f: &Fixture) -> cja::Result<(Uuid, String)> {
+    f.phone(1, Production).await;
+    always(&f.production, &push_token(1), 200, "").await;
+    crate::best_rank::test_support::promising(&f.pool, f.user_id).await?;
+    super::BestRankJob.run(f.state.clone()).await?;
+    f.work_off_jobs(3).await?;
+    Ok(
+        sqlx::query_as("SELECT notification_id, link FROM notifications WHERE user_id = $1")
+            .bind(f.user_id)
+            .fetch_one(&f.pool)
+            .await?,
+    )
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn a_new_best_rank_is_one_phone_message(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let (id, link) = best_rank_message(&f).await?;
+    assert_eq!(f.outcome(id).await?, some("sent"));
+    let sent = requests(&f.production).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(header(&sent[0], "apns-collapse-id"), Some("best_rank"));
+    let payload: serde_json::Value = serde_json::from_slice(&sent[0].body)?;
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "aps": {
+                "alert": {
+                    "title": "Hobbs is #2 on Standard",
+                    "body": "Its best rank in 7 days. Its best before that was #5.",
+                },
+                "sound": "default",
+            },
+            "notification_id": id,
+            "kind": "new_best_rank",
+            "link": link,
+        })
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn a_new_best_rank_honors_the_phone_switch(pool: PgPool) -> cja::Result<()> {
+    let f = Fixture::new(&pool).await;
+    let mut conn = pool.acquire().await?;
+    notification::set_preference(
+        &mut conn,
+        f.user_id,
+        NotificationKind::NewBestRank,
+        NotificationChannel::Phone,
+        false,
+    )
+    .await?;
+    drop(conn);
+    let (id, _) = best_rank_message(&f).await?;
+    assert_eq!(f.outcome(id).await?, some("opted_out"));
+    assert!(requests(&f.production).await.is_empty());
+    Ok(())
+}
+
 #[sqlx::test(migrator = "arena::MIGRATOR")]
 async fn only_the_device_signed_in_last_gets_messages(pool: PgPool) -> cja::Result<()> {
     let mut f = Fixture::new(&pool).await;

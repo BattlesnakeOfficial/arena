@@ -15,6 +15,7 @@ mod activity;
 mod apple_push;
 mod archive;
 mod backup;
+mod best_rank;
 mod brand;
 mod cache;
 mod clear_videos;

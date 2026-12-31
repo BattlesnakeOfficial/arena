@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO notification_push_deliveries\n             (notification_id, phone_id, registration_version, environment)\n         SELECT n.notification_id, p.phone_id, p.registration_version, p.environment\n         FROM notifications n JOIN phones p ON p.user_id = n.user_id\n         WHERE n.notification_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9954e5b88a0e5477f14dcc2d07fe627bd9bd109e192d57c9c5a2dc3e1e2824e2"
+}

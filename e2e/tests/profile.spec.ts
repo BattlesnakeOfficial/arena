@@ -121,7 +121,11 @@ test.describe('Profile Page', () => {
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
           expect(await grid.evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
           const switches = grid.getByRole('switch');
-          await expect(switches).toHaveCount(3 * columns.length);
+          // Four kinds, and one of them has no email.
+          await expect(switches).toHaveCount(4 * columns.length - 1);
+          const bestRank = grid.getByRole('row').filter({ hasText: 'New best rank' });
+          await expect(bestRank.getByRole('cell').nth(columns.indexOf('Email'))).toContainText('Not available');
+          await expect(bestRank.getByRole('switch')).toHaveCount(columns.length - 1);
           for (const control of await switches.all()) {
             const box = await control.boundingBox();
             expect(box).not.toBeNull();

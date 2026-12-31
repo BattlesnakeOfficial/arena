@@ -302,12 +302,23 @@ async fn switches_are_listed_and_changed(pool: PgPool) {
     };
     let paused = kind(NotificationKind::SnakeMatchmakingPaused, true);
     let earned = kind(NotificationKind::AchievementEarned, false);
+    // No email for this one: the channel is missing, not switched off.
+    let best_rank = json!({
+        "kind": "new_best_rank",
+        "name": "New best rank",
+        "description": NotificationKind::NewBestRank.description(),
+        "channels": [
+            { "channel": "in_app", "name": "Website", "enabled": true },
+            { "channel": "phone", "name": "Phone", "enabled": true },
+        ],
+    });
     assert_eq!(
         settings["kinds"],
         json!([
             paused,
             kind(NotificationKind::SnakeMatchmakingResumed, false),
-            earned
+            earned,
+            best_rank
         ])
     );
 
@@ -319,7 +330,7 @@ async fn switches_are_listed_and_changed(pool: PgPool) {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), resumed);
     let (_, body) = f.call(&f.me, "GET", PATH, None).await;
     let mine: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(mine["kinds"], json!([paused, resumed, earned]));
+    assert_eq!(mine["kinds"], json!([paused, resumed, earned, best_rank]));
     let (_, body) = f.call(&f.other, "GET", PATH, None).await;
     let theirs: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(theirs["kinds"], settings["kinds"], "only my switch changed");
@@ -330,6 +341,7 @@ async fn switches_are_listed_and_changed(pool: PgPool) {
         // Security notices can't be switched, on any channel.
         json!({ "kind": "security_passkey_added", "channel": "email", "enabled": false }),
         json!({ "kind": "security_passkey_added", "channel": "phone", "enabled": true }),
+        json!({ "kind": "new_best_rank", "channel": "email", "enabled": true }),
         json!({ "channel": "phone", "enabled": true }),
         json!({ "kind": "achievement_earned", "enabled": true }),
         json!({ "kind": "achievement_earned", "channel": "phone" }),

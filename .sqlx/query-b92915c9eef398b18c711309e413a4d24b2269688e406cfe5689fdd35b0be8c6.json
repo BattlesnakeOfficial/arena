@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM leaderboard_entry_ranks r\n         USING (SELECT leaderboard_entry_id, max(recorded_at) AS kept\n                FROM leaderboard_entry_ranks\n                WHERE recorded_at <= statement_timestamp() - make_interval(hours => $1)\n                GROUP BY leaderboard_entry_id) old\n         WHERE r.leaderboard_entry_id = old.leaderboard_entry_id AND r.recorded_at < old.kept",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b92915c9eef398b18c711309e413a4d24b2269688e406cfe5689fdd35b0be8c6"
+}

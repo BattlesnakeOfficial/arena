@@ -681,6 +681,8 @@ pub fn sample_notification(kind: NotificationKind, base_url: &str) -> Option<Ema
                 "{base}/achievements/first_win/00000000-0000-4000-8000-000000000001"
             )),
         )),
+        // Panel and phone only.
+        NotificationKind::NewBestRank => None,
         NotificationKind::PasskeyRecovery => Some(passkey_recovery(
             "sample-player",
             &format!("{base}/recover/verify?token=sample-invalid-token"),
@@ -722,7 +724,10 @@ pub fn finish(
         return Err(eyre!("Unsubscribe URL does not match notification kind"));
     }
     let settings_url = format!("{}/me", base_url.trim_end_matches('/'));
-    let reason = kind.email_reason();
+    let (Some(reason), Some(preheader)) = (kind.email_reason(), notification_preheader(kind))
+    else {
+        return Err(eyre!("Notification kind has no email"));
+    };
     let mut text = content.text;
     text.push_str(&format!(
         "\nWhy you got this email: {reason}\nNotification settings: {settings_url}\n"
@@ -737,12 +742,7 @@ pub fn finish(
             p style="margin:0" { a class="email-link" href=(url) style="color:#C11655;text-decoration:underline" { "Unsubscribe from " (kind.name()) " emails" } }
         }
     };
-    let html = render_layout(
-        &content.subject,
-        notification_preheader(kind),
-        &content.html_body,
-        footer,
-    );
+    let html = render_layout(&content.subject, preheader, &content.html_body, footer);
     Ok(EmailMessage {
         to,
         subject: content.subject,
@@ -753,8 +753,10 @@ pub fn finish(
     })
 }
 
-fn notification_preheader(kind: NotificationKind) -> &'static str {
-    match kind {
+/// `None` for a kind that sends no email.
+fn notification_preheader(kind: NotificationKind) -> Option<&'static str> {
+    let preheader = match kind {
+        NotificationKind::NewBestRank => return None,
         NotificationKind::SnakeMatchmakingPaused => {
             "Your snake was paused while we check its server."
         }
@@ -770,7 +772,8 @@ fn notification_preheader(kind: NotificationKind) -> &'static str {
         NotificationKind::SecurityGithubUnlinked => "GitHub was unlinked from your account.",
         NotificationKind::SecurityRecoveryUsed => "Your recovery link was used.",
         NotificationKind::SecurityEmailChanged => "Your Battlesnake notification email changed.",
-    }
+    };
+    Some(preheader)
 }
 
 /// The branded shell shared by every email: header, `subject` as the title,
@@ -936,11 +939,14 @@ mod tests {
     #[test]
     fn all_kinds_have_matching_safe_alternatives() {
         for kind in NotificationKind::ALL {
+            let Some(sample) = sample_notification(kind, "https://arena.example") else {
+                continue;
+            };
             let unsubscribe = kind
                 .toggleable()
                 .then_some("https://arena.example/unsubscribe");
             let message = finish(
-                sample_notification(kind, "https://arena.example").unwrap(),
+                sample,
                 "test@example.com".into(),
                 kind,
                 "https://arena.example",
@@ -948,8 +954,9 @@ mod tests {
             )
             .unwrap();
             assert!(!message.text.is_empty() && !message.html.is_empty());
-            assert!(message.text.contains(kind.email_reason()));
-            assert!(message.html.contains(kind.email_reason()));
+            let reason = kind.email_reason().expect("an email kind has a reason");
+            assert!(message.text.contains(reason));
+            assert!(message.html.contains(reason));
             assert!(message.text.contains("https://arena.example/me"));
             assert!(message.html.contains("https://arena.example/me"));
             let header = message.html.split("<h1").next().unwrap();
@@ -1367,16 +1374,39 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_without_email_cannot_be_finished() {
+        let content = || {
+            sample_notification(NotificationKind::AchievementEarned, "https://arena.example")
+                .unwrap()
+        };
+        let finish_as = |kind| {
+            finish(
+                content(),
+                "a@b".into(),
+                kind,
+                "https://arena.example",
+                Some("https://arena.example/unsubscribe"),
+            )
+        };
+        assert!(finish_as(NotificationKind::AchievementEarned).is_ok());
+        let error = finish_as(NotificationKind::NewBestRank).unwrap_err();
+        assert_eq!(error.to_string(), "Notification kind has no email");
+    }
+
+    #[test]
     #[ignore = "writes sanitized review previews under /tmp"]
     fn write_review_previews() {
         let dir = std::path::Path::new("/tmp/arena-DEV-1675-previews");
         std::fs::create_dir_all(dir).unwrap();
         for kind in NotificationKind::ALL {
+            let Some(sample) = sample_notification(kind, "https://arena.example") else {
+                continue;
+            };
             let unsubscribe = kind
                 .toggleable()
                 .then_some("https://arena.example/unsubscribe?token=invented");
             let message = finish(
-                sample_notification(kind, "https://arena.example").unwrap(),
+                sample,
                 "preview@example.com".into(),
                 kind,
                 "https://arena.example",

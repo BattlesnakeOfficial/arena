@@ -699,7 +699,16 @@ mod tests {
             assert!(html.contains(kind.name()));
         }
         assert!(html.contains("Security and account emails are always sent"));
-        assert_eq!(html.matches(r#"aria-checked="true""#).count(), 6);
+        assert_eq!(html.matches(r#"aria-checked="true""#).count(), 7);
+        // A kind without email has no email switch, and its cell says so.
+        assert!(!html.contains(r#"aria-label="Email: New best rank""#));
+        assert!(html.contains(r#"aria-label="Website: New best rank""#));
+        let row = html
+            .split("<tr>")
+            .find(|row| row.contains(r#"<span class="notification-name">New best rank</span>"#))
+            .expect("a row for the new best rank");
+        assert_eq!(row.matches("Not available").count(), 1);
+        assert_eq!(html.matches("Not available").count(), 1);
         let form = "kind=snake_matchmaking_paused&channel=email&enabled=false";
         let response = app
             .clone()
@@ -807,26 +816,33 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let other_session = create_user_session(&pool, 1673011, false).await;
         let other_cookie = signed_session_cookie(&state, other_session);
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/settings/notifications")
-                    .header(
-                        header::COOKIE,
-                        format!(
-                            "{}={other_cookie}",
-                            crate::models::session::SESSION_COOKIE_NAME
-                        ),
-                    )
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(
-                        "kind=claim_verification&channel=email&enabled=false",
-                    ))?,
-            )
-            .await?;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        for refused in [
+            "kind=claim_verification&channel=email&enabled=false",
+            "kind=new_best_rank&channel=email&enabled=true",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/settings/notifications")
+                        .header(
+                            header::COOKIE,
+                            format!(
+                                "{}={other_cookie}",
+                                crate::models::session::SESSION_COOKIE_NAME
+                            ),
+                        )
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(Body::from(refused))?,
+                )
+                .await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{refused}"
+            );
+        }
         let response = app
             .oneshot(
                 Request::builder()
@@ -1407,6 +1423,7 @@ mod tests {
             (NotificationKind::SnakeMatchmakingPaused, "true"),
             (NotificationKind::SnakeMatchmakingResumed, "false"),
             (NotificationKind::AchievementEarned, "false"),
+            (NotificationKind::NewBestRank, "true"),
         ] {
             let switch = format!(
                 r#"role="switch" aria-checked="{checked}" aria-label="Phone: {}""#,

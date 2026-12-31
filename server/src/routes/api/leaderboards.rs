@@ -659,11 +659,24 @@ mod scoped_token_tests {
         for group in groups.as_array().unwrap() {
             for item in group["standings"].as_array().unwrap() {
                 assert!(item.get("score").is_some());
+                assert!(item.get("leaderboard_entry_id").is_some());
                 assert!(item.get("smoothed_score").is_none() && item.get("public_score").is_none());
                 assert!(item["leaderboard"].get("invite_code").is_none());
             }
         }
         groups
+    }
+
+    async fn entry_id(db: &PgPool, board: Uuid, snake: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "SELECT leaderboard_entry_id FROM leaderboard_entries
+             WHERE leaderboard_id=$1 AND battlesnake_id=$2",
+        )
+        .bind(board)
+        .bind(snake)
+        .fetch_one(db)
+        .await
+        .unwrap()
     }
 
     fn standing(groups: &Value, snake: Uuid, board: Uuid) -> &Value {
@@ -743,6 +756,11 @@ mod scoped_token_tests {
         assert_eq!(placement["games_played"], 1);
         assert_eq!(placement["min_games"], MIN);
         assert!(placement.get("rank").is_none());
+        let ranked_entry = entry_id(&db, ladder, target).await;
+        let placement_entry = entry_id(&db, placements, target).await;
+        assert_eq!(ranked["leaderboard_entry_id"], json!(ranked_entry));
+        assert_eq!(placement["leaderboard_entry_id"], json!(placement_entry));
+        assert_ne!(ranked_entry, placement_entry);
         let capped = get_json(
             &app,
             &format!("/api/leaderboards/{placements}/rankings"),
@@ -843,6 +861,10 @@ mod scoped_token_tests {
             let item = standing(&live, id, ladder);
             assert_eq!(item["leaderboard"]["active"], true);
             assert_eq!(item["status"], "paused");
+            assert_eq!(
+                item["leaderboard_entry_id"],
+                json!(entry_id(&db, ladder, id).await)
+            );
             assert!(item.get("rank").is_none());
             assert!(item.get("min_games").is_none());
         }
@@ -898,6 +920,7 @@ mod scoped_token_tests {
             assert_eq!(item["status"], "placement");
             assert_eq!(item["games_played"], 0);
             assert!(item["score"].is_null());
+            assert!(item["leaderboard_entry_id"].is_null());
             assert_eq!(item["season_id"].is_string(), id == missing);
             assert_eq!(item["leaderboard"]["is_public"], id == future);
             assert_eq!(item["leaderboard"]["active"], id == missing);
