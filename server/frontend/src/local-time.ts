@@ -43,3 +43,6 @@ if (document.readyState === 'loading') {
 } else {
   localizeAll();
 }
+
+// game-status.ts swaps in fresh server HTML (UTC again) when a game ends.
+document.addEventListener('arena:content-replaced', localizeAll);

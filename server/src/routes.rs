@@ -685,6 +685,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             axum::routing::post(battlesnake::unretire_battlesnake),
         )
         .route(
+            "/battlesnakes/{id}/feature",
+            axum::routing::post(battlesnake::feature_battlesnake),
+        )
+        .route(
+            "/battlesnakes/{id}/unfeature",
+            axum::routing::post(battlesnake::unfeature_battlesnake),
+        )
+        .route(
             "/battlesnakes/{id}/profile",
             get(battlesnake::view_battlesnake_profile),
         )

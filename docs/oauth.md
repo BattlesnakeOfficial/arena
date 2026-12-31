@@ -5,6 +5,9 @@ scoped, revocable access token that acts as them on the Arena API — with
 exactly the permissions they saw on the approval screen, for exactly the
 snakes they picked.
 
+This page is the how-to. The rules Arena follows are in the
+[OAuth spec](spec/oauth.md), and CI checks them against the code and tests.
+
 The flow is the standard **authorization code grant with PKCE** (RFC 6749 +
 RFC 7636). `S256` is required; the `plain` method is rejected.
 
@@ -80,9 +83,9 @@ whose last label is numeric (IP addresses) are rejected.
 
 Marking a snake hosted: `PUT /api/snakes/{id}/hosting` with the client's
 token (empty body, `204 No Content`). The token must hold `snake.url.write`
-for that snake, the client must be a hosting provider, and the snake's
-current URL must sit on one of the client's registered domains — else
-`400`. Another provider already hosting the snake, or the URL changing
+for that snake and the client must be a hosting provider, else `403`. The
+snake's current URL must sit on one of the client's registered domains, else
+`400`. A snake that doesn't exist or isn't the player's is a `404`. Another provider already hosting the snake, or the URL changing
 mid-request, is a `409` (retry is safe; marking is idempotent for the
 same client).
 

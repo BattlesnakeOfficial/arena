@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::models::battlesnake::{Battlesnake, EngineRegion, Visibility};
 use crate::models::leaderboard_registration::{self, DISABLED_REASON_HEALTH};
+use crate::proxy_backend::{ProxyBackend, current_backends};
 use crate::snake_client::ProxyClients;
 use crate::snake_health::{
     self, FailureMode, HEALTH_CHECK_TIMEOUT, HealthCallStatus, HealthCheckCall, TestGameSpec,
@@ -254,9 +255,22 @@ pub async fn run_sweep(app_state: &AppState) -> cja::Result<()> {
         config: &app_state.config.engine_proxy,
     };
 
+    let snakes: Vec<_> = by_snake
+        .values()
+        .map(|(snake, _)| (snake.battlesnake_id, snake.engine_region))
+        .collect();
+    let backends = current_backends(&app_state.db, clients.config, &snakes).await?;
+
     for (snake, candidates) in by_snake.values() {
+        let backend = backends.get(&snake.battlesnake_id).copied();
         let games = join_all(candidates.iter().map(|c| {
-            snake_health::play_test_game(&clients, snake, &c.spec, FailureMode::AbortOnFailure)
+            snake_health::play_test_game(
+                &clients,
+                snake,
+                backend,
+                &c.spec,
+                FailureMode::AbortOnFailure,
+            )
         }))
         .await;
 
@@ -292,8 +306,16 @@ pub async fn run_sweep(app_state: &AppState) -> cja::Result<()> {
                     continue;
                 }
             };
-            let transition =
-                record(app_state, &mut tx, snake, candidate, &calls, sweep_started).await;
+            let transition = record(
+                app_state,
+                &mut tx,
+                snake,
+                backend,
+                candidate,
+                &calls,
+                sweep_started,
+            )
+            .await;
             match transition {
                 Ok(Some(Transition::Paused(problem))) => {
                     pulled.push((candidate.spec.label.clone(), problem))
@@ -334,6 +356,7 @@ async fn record(
     app_state: &AppState,
     connection: &mut PgConnection,
     snake: &Battlesnake,
+    backend: Option<ProxyBackend>,
     candidate: &Candidate,
     calls: &[HealthCheckCall],
     sweep_started: DateTime<Utc>,
@@ -344,6 +367,7 @@ async fn record(
             battlesnake_id = %snake.battlesnake_id,
             leaderboard_registration_id = %candidate.leaderboard_registration_id,
             region = snake.engine_region.as_str(),
+            backend = backend.map(ProxyBackend::as_str),
             "Engine proxy fault during health sweep; preserving entry state"
         );
         return Ok(None);
@@ -1411,6 +1435,56 @@ mod tests {
         run_sweep(&AppState::test_from_pool(pool.clone())).await?;
 
         assert_eq!(requests(&server).await, 0);
+        Ok(())
+    }
+
+    /// Probes use the snake's current backend, and a fault names it.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn probes_go_to_the_snakes_pinned_backend(pool: PgPool) -> cja::Result<()> {
+        let capture = crate::test_capture::Capture::shared();
+        let (cloud_run, aws) = (healthy_snake_server().await, MockServer::start().await);
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&aws)
+            .await;
+        let seed = Seed::new(&pool, "https://example.com/pinned").await?;
+        sqlx::query("UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1")
+            .bind(seed.snake_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ($1, 'aws-us-east-1')",
+        )
+        .bind(seed.snake_id)
+        .execute(&pool)
+        .await?;
+        let entry = seed.join("Standard", "Standard", 4).await?;
+        seed.broken_games(entry).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+        config.engine_proxy.token = Some("test-token".to_string());
+        config.engine_proxy.us_east4_url = cloud_run.uri();
+        config.engine_proxy.aws_us_east_1_url = Some(aws.uri());
+
+        run_sweep(&state).await?;
+
+        assert_eq!(requests(&aws).await, 1, "stops at the first fault");
+        assert_eq!(requests(&cloud_run).await, 0);
+        let lines = capture.log_lines();
+        let fault = lines
+            .iter()
+            .find(|line| {
+                line.get("battlesnake_id") == Some(&seed.snake_id.to_string())
+                    && line.get("message").is_some_and(|message| {
+                        message.starts_with("Engine proxy fault during health sweep")
+                    })
+            })
+            .expect("fault log");
+        assert_eq!(fault.get("region").map(String::as_str), Some("us-east4"));
+        assert_eq!(
+            fault.get("backend").map(String::as_str),
+            Some("aws-us-east-1")
+        );
         Ok(())
     }
 

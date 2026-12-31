@@ -136,7 +136,7 @@ test.describe('Profile Page', () => {
       }
     };
 
-    await checkLayouts('without-phone', ['In app', 'Email']);
+    await checkLayouts('without-phone', ['Website', 'Email']);
 
     // A phone signed in to the app (the client id is the one in playwright.config.ts).
     await query(`
@@ -157,7 +157,7 @@ test.describe('Profile Page', () => {
       INSERT INTO phones (user_id, oauth_grant_id, push_token, environment)
       VALUES ($1, $2::uuid, md5($3) || md5($3), 'sandbox')
     `, [grant.user_id, grant.id, grant.id]);
-    await checkLayouts('with-phone', ['In app', 'Email', 'Phone']);
+    await checkLayouts('with-phone', ['Website', 'Email', 'Phone']);
 
     const phoneSwitch = grid.getByRole('switch', { name: 'Phone: Snake matchmaking resumed' });
     await expect(phoneSwitch).toHaveAttribute('aria-checked', 'false');

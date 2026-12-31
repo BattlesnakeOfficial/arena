@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 use crate::{
     arena_assets::asset_url,
-    components::page_factory::PageFactory,
+    components::{
+        local_time::{LocalTimeStyle, local_time},
+        page_factory::PageFactory,
+    },
     customizations::chip_color,
     errors::ServerResult,
     models::game::{GameStatus, GameType},
@@ -320,7 +323,7 @@ pub async fn view_game(
                             div { dt { "Board" } dd { (game.board_size.as_str()) } }
                             div { dt { "Mode" } dd { (game.game_type.as_str()) } }
                             div { dt { "Status" } dd { (capitalize(game.status.as_str())) } }
-                            div { dt { "Created" } dd { (game.created_at.format("%Y-%m-%d %H:%M UTC")) } }
+                            div { dt { "Created" } dd { (local_time(game.created_at, LocalTimeStyle::DateTime)) } }
                             @if let Some(stats) = &solo_stats {
                                 // "Turns Survived" is the final frame's turn
                                 // number verbatim: the same number the board

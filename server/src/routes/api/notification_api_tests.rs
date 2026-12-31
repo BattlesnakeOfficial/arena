@@ -294,7 +294,7 @@ async fn switches_are_listed_and_changed(pool: PgPool) {
             "name": kind.name(),
             "description": kind.description(),
             "channels": [
-                { "channel": "in_app", "name": "In app", "enabled": true },
+                { "channel": "in_app", "name": "Website", "enabled": true },
                 { "channel": "email", "name": "Email", "enabled": true },
                 { "channel": "phone", "name": "Phone", "enabled": phone },
             ],

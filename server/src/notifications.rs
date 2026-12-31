@@ -26,7 +26,7 @@ impl NotificationChannel {
     }
     pub fn name(self) -> &'static str {
         match self {
-            Self::InApp => "In app",
+            Self::InApp => "Website",
             Self::Email => "Email",
             Self::Phone => "Phone",
         }

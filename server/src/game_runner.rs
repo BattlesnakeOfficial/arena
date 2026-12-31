@@ -10,6 +10,8 @@ use crate::game_progress::{Phase, phase};
 use crate::models::game::{
     GameStatus, StartClaim, claim_game_start, get_game_by_id, get_game_source,
 };
+use crate::models::game_battlesnake::save_proxy_backends;
+use crate::proxy_backend::{ProxyBackend, current_backends, resumed_backend};
 use crate::snake_client::{
     ProxyClients, SnakeEndpoint, request_end_routed_parallel, request_info_routed_parallel,
     request_moves_routed_parallel, request_start_routed_parallel,
@@ -140,6 +142,7 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                                 game_id = %game_id,
                                 resumed_from_turn = resume_turn,
                                 job_attempt,
+                                royale_seed_source = resumed.royale_seed_source.as_str(),
                                 "resuming game from last committed turn"
                             );
                             Ok(Some(resumed))
@@ -223,14 +226,45 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
                 return Err(cja::color_eyre::eyre::eyre!("No battlesnakes in the game"));
             }
 
+            // Pick each snake's engine proxy once per game. A resumed game
+            // keeps the saved choice, whatever weights, pins or the snake's
+            // region say now.
+            let proxy_config = &app_state.config.engine_proxy;
+            let proxy_backends: Vec<(Uuid, Option<ProxyBackend>)> = if is_fresh_start {
+                let snakes: Vec<_> = battlesnakes
+                    .iter()
+                    .map(|bs| (bs.battlesnake_id, bs.engine_region))
+                    .collect();
+                let current = current_backends(pool, proxy_config, &snakes).await?;
+                let backends: Vec<_> = battlesnakes
+                    .iter()
+                    .map(|bs| {
+                        let backend = current.get(&bs.battlesnake_id).copied();
+                        (bs.game_battlesnake_id, backend)
+                    })
+                    .collect();
+                save_proxy_backends(pool, game_id, &backends).await?;
+                backends
+            } else {
+                battlesnakes
+                    .iter()
+                    .map(|bs| {
+                        let saved = bs.engine_proxy_backend.as_deref();
+                        let backend = resumed_backend(proxy_config, saved, bs.engine_region);
+                        (bs.game_battlesnake_id, backend)
+                    })
+                    .collect()
+            };
+
             // Build snake_id -> url mapping using game_battlesnake_id as the key
             // This ensures uniqueness when the same battlesnake appears multiple times
             let snake_urls: Vec<SnakeEndpoint> = battlesnakes
                 .iter()
-                .map(|bs| SnakeEndpoint {
+                .zip(&proxy_backends)
+                .map(|(bs, (_, proxy_backend))| SnakeEndpoint {
                     snake_id: bs.game_battlesnake_id.to_string(),
                     url: bs.url.clone(),
-                    engine_region: bs.engine_region,
+                    proxy_backend: *proxy_backend,
                     battlesnake_id: bs.battlesnake_id,
                     user_id: bs.user_id,
                 })
@@ -2400,6 +2434,11 @@ mod tests {
 
         let before = turn_rows(&pool, game_id).await?;
         assert_eq!(before.len(), 6, "fixture persisted turns 0..=5");
+        assert_eq!(
+            stored_seed(&pool, game_id).await?,
+            None,
+            "a Standard game stores no hazard seed"
+        );
 
         let capture = EventCapture::default();
         async { run_game(&app_state, game_id).await }
@@ -2423,6 +2462,10 @@ mod tests {
             assert_eq!(
                 resumed[0].get("job_attempt").map(String::as_str),
                 Some("-1")
+            );
+            assert_eq!(
+                resumed[0].get("royale_seed_source").map(String::as_str),
+                Some("not_applicable")
             );
             // (2) zero game_started events.
             assert!(
@@ -2496,6 +2539,403 @@ mod tests {
             );
         }
 
+        Ok(())
+    }
+
+    // --- DEV-3601: private Royale hazard seed ---
+
+    /// Above `i64::MAX`, so it is stored as a negative number.
+    const FIXED_SEED: u64 = 0xF3A1_5C27_9B40_D86E;
+
+    /// `resume_fixture` as a Royale game with two snakes that walk into the
+    /// wall from turn 15. Inserts a fixed username: call once per test.
+    async fn royale_fixture(pool: &PgPool) -> cja::Result<(Uuid, Vec<wiremock::MockServer>)> {
+        let snake = ScriptedSnake {
+            suicide_from_turn: 15,
+            timeout_on_turn: None,
+            seek_food: false,
+        };
+        let (game_id, servers) = resume_fixture(pool, &[snake.clone(), snake]).await?;
+        sqlx::query("UPDATE games SET game_type = 'Royale' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(pool)
+            .await?;
+        Ok((game_id, servers))
+    }
+
+    /// A new game for the fixture row, created the way `run_game` creates it.
+    async fn create_from_db(
+        pool: &PgPool,
+        game_id: Uuid,
+    ) -> cja::Result<crate::engine::EngineGame> {
+        let game = get_game_by_id(pool, game_id)
+            .await?
+            .expect("fixture game exists");
+        let battlesnakes =
+            crate::models::game_battlesnake::get_battlesnakes_by_game_id(pool, game_id).await?;
+        Ok(crate::engine::create_initial_game(
+            game_id,
+            game.board_size,
+            game.game_type,
+            &battlesnakes,
+        ))
+    }
+
+    /// Persist the game's current turn with its resume state.
+    async fn persist_current(
+        pool: &PgPool,
+        game_id: Uuid,
+        game: &crate::engine::EngineGame,
+    ) -> cja::Result<()> {
+        let resume = crate::engine::resume::capture_resume_state(
+            game,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )?;
+        crate::models::turn::persist_turn(
+            pool,
+            game_id,
+            game.board.turn,
+            serde_json::to_value(game_to_frame(game, &[], &HashMap::new()))?,
+            &resume,
+            &[],
+        )
+        .await
+    }
+
+    /// Advance to `to_turn`, persisting every turn. Moves are empty, so the
+    /// stacked starting snakes die on turn 1; the ring keeps growing, and the
+    /// ring is all these tests look at.
+    async fn advance_persisted(
+        pool: &PgPool,
+        game_id: Uuid,
+        game: &mut crate::engine::EngineGame,
+        to_turn: i32,
+    ) -> cja::Result<()> {
+        while game.board.turn < to_turn {
+            apply_turn_results(
+                game,
+                &[],
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+                &mut HashMap::new(),
+                &mut rand::thread_rng(),
+            )?;
+            persist_current(pool, game_id, game).await?;
+        }
+        Ok(())
+    }
+
+    /// Reload the game exactly as `run_game` does after a restart.
+    async fn resume_from_db(
+        pool: &PgPool,
+        game_id: Uuid,
+    ) -> cja::Result<crate::engine::resume::ResumedState> {
+        let state = crate::models::resume_state::load_resume_state(pool, game_id)
+            .await?
+            .expect("resume state stored");
+        let game = get_game_by_id(pool, game_id)
+            .await?
+            .expect("fixture game exists");
+        let source = get_game_source(pool, game_id).await?;
+        let battlesnakes =
+            crate::models::game_battlesnake::get_battlesnakes_by_game_id(pool, game_id).await?;
+        Ok(
+            crate::engine::resume::restore(state, &game, source, &battlesnakes)
+                .expect("stored state restores"),
+        )
+    }
+
+    fn royale_seed(game: &crate::engine::EngineGame) -> u64 {
+        game.meta.royale.as_ref().expect("royale settings").seed
+    }
+
+    fn set_royale_seed(game: &mut crate::engine::EngineGame, seed: u64) {
+        game.meta.royale.as_mut().expect("royale settings").seed = seed;
+    }
+
+    /// The seed `mode_rules` gives this game: what the old binary used.
+    fn game_id_seed(game_id: Uuid) -> u64 {
+        crate::engine::mode_rules(crate::models::game::GameType::Royale, game_id)
+            .1
+            .expect("royale settings")
+            .seed
+    }
+
+    /// The raw column value.
+    async fn stored_seed(pool: &PgPool, game_id: Uuid) -> cja::Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT royale_hazard_seed FROM game_resume_states WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .fetch_one(pool)
+        .await?)
+    }
+
+    /// Leave the row as a binary from before the column would.
+    async fn clear_stored_seed(pool: &PgPool, game_id: Uuid) -> cja::Result<()> {
+        sqlx::query("UPDATE game_resume_states SET royale_hazard_seed = NULL WHERE game_id = $1")
+            .bind(game_id)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A Royale game interrupted before the first shrink and after the first
+    /// and second keeps its ring and matches an uninterrupted game every turn.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_resume_continues_the_stored_sequence(pool: PgPool) -> cja::Result<()> {
+        use crate::engine::resume::RoyaleSeedSource;
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, FIXED_SEED);
+        let mut control = game.clone();
+        persist_current(&pool, game_id, &game).await?;
+
+        for turn in 1..=100 {
+            advance_persisted(&pool, game_id, &mut game, turn).await?;
+            crate::engine::advance_turn(&mut control, &[])?;
+            assert_eq!(game.board.hazards, control.board.hazards, "turn {turn}");
+
+            if [10, 30, 60].contains(&turn) {
+                let ring = game.board.hazards.clone();
+                match turn {
+                    10 => assert!(ring.is_empty(), "no ring before the first shrink"),
+                    30 => assert_eq!(ring.len(), 11, "one shrink by turn 30"),
+                    _ => assert!(ring.len() > 11, "two shrinks by turn 60"),
+                }
+                let resumed = resume_from_db(&pool, game_id).await?;
+                assert_eq!(resumed.resumed_from_turn, turn);
+                assert_eq!(resumed.royale_seed_source, RoyaleSeedSource::Stored);
+                game = resumed.engine_game;
+                assert_eq!(royale_seed(&game), FIXED_SEED);
+                assert_eq!(game.board.hazards, ring, "reload moved the ring");
+            }
+        }
+        Ok(())
+    }
+
+    /// A game in flight at the deploy has a ring from the game-ID seed and no
+    /// stored seed. Its ring stays, its sequence continues, and its next turn
+    /// stores the seed.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_game_from_the_old_binary_keeps_its_ring(pool: PgPool) -> cja::Result<()> {
+        use crate::engine::resume::RoyaleSeedSource;
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let old_seed = game_id_seed(game_id);
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, old_seed);
+        let mut control = game.clone();
+        persist_current(&pool, game_id, &game).await?;
+        advance_persisted(&pool, game_id, &mut game, 30).await?;
+        while control.board.turn < 30 {
+            crate::engine::advance_turn(&mut control, &[])?;
+        }
+        clear_stored_seed(&pool, game_id).await?;
+
+        let resumed = resume_from_db(&pool, game_id).await?;
+        assert_eq!(resumed.royale_seed_source, RoyaleSeedSource::GameId);
+        game = resumed.engine_game;
+        assert_eq!(game.board.hazards.len(), 11);
+        assert_eq!(game.board.hazards, control.board.hazards);
+
+        for turn in 31..=100 {
+            advance_persisted(&pool, game_id, &mut game, turn).await?;
+            crate::engine::advance_turn(&mut control, &[])?;
+            assert_eq!(game.board.hazards, control.board.hazards, "turn {turn}");
+            if turn == 31 {
+                assert_eq!(stored_seed(&pool, game_id).await?, Some(old_seed as i64));
+                let again = resume_from_db(&pool, game_id).await?;
+                assert_eq!(again.royale_seed_source, RoyaleSeedSource::Stored);
+                game = again.engine_game;
+            }
+        }
+        assert!(game.board.hazards.len() > 11, "later shrinks happened");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn new_royale_game_stores_its_seed_at_turn_zero(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let game = play_persisted_turns(&pool, game_id, 0, i64::MAX, false).await?;
+        let state = crate::models::resume_state::load_resume_state(&pool, game_id)
+            .await?
+            .expect("resume state stored");
+        assert_eq!(state.turn_number, 0);
+        assert_eq!(state.royale_hazard_seed, Some(royale_seed(&game)));
+        assert_ne!(state.royale_hazard_seed, Some(game_id_seed(game_id)));
+        Ok(())
+    }
+
+    /// The same guarantee through `run_game`'s own fresh start. Finishing
+    /// deletes the resume row, so a trigger copies every version of it.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fresh_royale_run_stores_one_private_seed_from_turn_zero(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
+            .bind(game_id)
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(
+            "CREATE TABLE resume_history (game_id UUID, turn_number INTEGER, seed BIGINT);
+             CREATE FUNCTION record_resume() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               INSERT INTO resume_history
+               VALUES (NEW.game_id, NEW.turn_number, NEW.royale_hazard_seed);
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER record_resume AFTER INSERT OR UPDATE ON game_resume_states
+               FOR EACH ROW EXECUTE FUNCTION record_resume();",
+        )
+        .execute(&pool)
+        .await?;
+
+        run_game(&AppState::test_from_pool(pool.clone()), game_id).await?;
+
+        let history: Vec<(i32, Option<i64>)> = sqlx::query_as(
+            "SELECT turn_number, seed FROM resume_history
+             WHERE game_id = $1 ORDER BY turn_number",
+        )
+        .bind(game_id)
+        .fetch_all(&pool)
+        .await?;
+        assert!(history.len() > 1, "turn 0 and at least one played turn");
+        let seed = history[0].1;
+        assert!(seed.is_some(), "turn 0 stores a seed");
+        assert_ne!(seed, Some(game_id_seed(game_id) as i64));
+        for (i, row) in history.iter().enumerate() {
+            assert_eq!(*row, (i as i32, seed), "one row per turn, one seed");
+        }
+        Ok(())
+    }
+
+    /// Resume a Royale game through `run_game`: its one `game_resumed` event
+    /// carries `source`, and no event carries `seed`.
+    async fn assert_resume_logs_only_the_source(
+        pool: &PgPool,
+        game_id: Uuid,
+        seed: u64,
+        source: &str,
+    ) -> cja::Result<()> {
+        let app_state = AppState::test_from_pool(pool.clone());
+        let capture = EventCapture::default();
+        async { run_game(&app_state, game_id).await }
+            .with_subscriber(tracing_subscriber::registry().with(capture.clone()))
+            .await?;
+
+        let events = capture.0.lock().unwrap();
+        let resumed: Vec<_> = events
+            .iter()
+            .filter(|e| e.get("event_type").map(String::as_str) == Some("game_resumed"))
+            .collect();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(
+            resumed[0].get("royale_seed_source").map(String::as_str),
+            Some(source)
+        );
+        let (unsigned, signed) = (seed.to_string(), (seed as i64).to_string());
+        for (field, value) in events.iter().flatten() {
+            assert!(
+                !value.contains(&unsigned) && !value.contains(&signed),
+                "event field {field} contains the hazard seed"
+            );
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_royale_game_logs_only_the_seed_source(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let game = play_persisted_turns(&pool, game_id, 5, i64::MAX, false).await?;
+        assert_resume_logs_only_the_source(&pool, game_id, royale_seed(&game), "stored").await
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_old_royale_game_logs_the_game_id_source(pool: PgPool) -> cja::Result<()> {
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        play_persisted_turns(&pool, game_id, 5, i64::MAX, false).await?;
+        clear_stored_seed(&pool, game_id).await?;
+        assert_resume_logs_only_the_source(&pool, game_id, game_id_seed(game_id), "game_id").await
+    }
+
+    /// Whether `json` names a seed in any key, or holds `seed` as text or as a
+    /// signed or unsigned number.
+    fn leaks_seed(json: &serde_json::Value, seed: u64) -> bool {
+        fn names_a_seed(json: &serde_json::Value) -> bool {
+            match json {
+                serde_json::Value::Object(map) => map.iter().any(|(key, value)| {
+                    key.to_ascii_lowercase().contains("seed") || names_a_seed(value)
+                }),
+                serde_json::Value::Array(values) => values.iter().any(names_a_seed),
+                _ => false,
+            }
+        }
+        let text = json.to_string();
+        names_a_seed(json)
+            || text.contains(&seed.to_string())
+            || text.contains(&(seed as i64).to_string())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_seed_stays_out_of_public_json(pool: PgPool) -> cja::Result<()> {
+        use axum::{
+            extract::{Path, State},
+            response::IntoResponse as _,
+        };
+
+        let (game_id, _servers) = royale_fixture(&pool).await?;
+        let mut game = create_from_db(&pool, game_id).await?;
+        set_royale_seed(&mut game, FIXED_SEED);
+        persist_current(&pool, game_id, &game).await?;
+        advance_persisted(&pool, game_id, &mut game, 30).await?;
+        assert_eq!(stored_seed(&pool, game_id).await?, Some(FIXED_SEED as i64));
+
+        let request = serde_json::to_value(wire::Game::from_engine_game(
+            &game,
+            &game.board.snakes[0].id,
+            &HashMap::new(),
+            &HashMap::new(),
+        ))?;
+        let frame = serde_json::to_value(game_to_frame(&game, &[], &HashMap::new()))?;
+        let response = crate::routes::game::get_game_info(
+            State(AppState::test_from_pool(pool.clone())),
+            Path(game_id),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let api: serde_json::Value = serde_json::from_slice(&body)?;
+
+        // The three values are the real thing for this game.
+        assert_eq!(
+            request["game"]["ruleset"]["settings"]["royale"]["shrinkEveryNTurns"],
+            25
+        );
+        assert_eq!(frame["Turn"], 30);
+        assert_eq!(frame["Hazards"].as_array().map(Vec::len), Some(11));
+        assert_eq!(api["Game"]["ID"], game_id.to_string());
+        assert_eq!(api["Game"]["Ruleset"]["shrinkEveryNTurns"], "25");
+        assert_eq!(api["LastFrame"]["Turn"], 30);
+
+        for (name, json) in [("request", &request), ("frame", &frame), ("api", &api)] {
+            assert!(!leaks_seed(json, FIXED_SEED), "{name} leaks the seed");
+        }
+        assert!(!leaks_seed(&api, game_id_seed(game_id)));
+
+        // The helper finds each kind of leak.
+        for leak in [
+            serde_json::json!({"a": [{"hazardSeed": 1}]}),
+            serde_json::json!({"a": [FIXED_SEED]}),
+            serde_json::json!({"a": (FIXED_SEED as i64).to_string()}),
+        ] {
+            assert!(leaks_seed(&leak, FIXED_SEED), "{leak}");
+        }
         Ok(())
     }
 
@@ -2773,6 +3213,277 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert_eq!(status, "finished");
+        Ok(())
+    }
+
+    // --- DEV-3550: engine proxy backends ---
+
+    /// Answers like an engine proxy fronting a snake that always moves left.
+    struct FakeProxy;
+
+    impl wiremock::Respond for FakeProxy {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body = if request.headers["X-Request-URI"]
+                .as_bytes()
+                .ends_with(b"/move")
+            {
+                serde_json::json!({ "move": "left" })
+            } else {
+                serde_json::json!({ "apiversion": "1" })
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("X-Battlesnake-Latency-Ms", "5")
+                .set_body_json(body)
+        }
+    }
+
+    /// A two-snake `running` game with both us-east4 backends configured.
+    struct ProxyFixture {
+        app_state: AppState,
+        pool: PgPool,
+        game_id: Uuid,
+        snakes: Vec<wiremock::MockServer>,
+        cloud_run: wiremock::MockServer,
+        aws: wiremock::MockServer,
+    }
+
+    impl ProxyFixture {
+        async fn new(pool: PgPool) -> cja::Result<Self> {
+            let wall_left = ScriptedSnake {
+                suicide_from_turn: 0,
+                timeout_on_turn: None,
+                seek_food: false,
+            };
+            let (game_id, snakes) = resume_fixture(&pool, &[wall_left.clone(), wall_left]).await?;
+            let (cloud_run, aws) = (
+                wiremock::MockServer::start().await,
+                wiremock::MockServer::start().await,
+            );
+            for proxy in [&cloud_run, &aws] {
+                wiremock::Mock::given(wiremock::matchers::any())
+                    .respond_with(FakeProxy)
+                    .mount(proxy)
+                    .await;
+            }
+            let mut app_state = AppState::test_from_pool(pool.clone());
+            Arc::get_mut(&mut app_state.config)
+                .expect("config is not shared yet")
+                .engine_proxy = crate::config::EngineProxyConfig {
+                token: Some("test-token".to_string()),
+                us_east4_url: cloud_run.uri(),
+                aws_us_east_1_url: Some(aws.uri()),
+                ..Default::default()
+            };
+            let fixture = Self {
+                app_state,
+                pool,
+                game_id,
+                snakes,
+                cloud_run,
+                aws,
+            };
+            for i in 0..2 {
+                fixture.set_region(i, "us-east4").await?;
+            }
+            Ok(fixture)
+        }
+
+        async fn set_region(&self, snake: usize, region: &str) -> cja::Result<()> {
+            sqlx::query("UPDATE battlesnakes SET engine_region = $1 WHERE url = $2")
+                .bind(region)
+                .bind(self.snakes[snake].uri())
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        }
+
+        async fn pin_to_aws(&self, snake: usize) -> cja::Result<()> {
+            sqlx::query(
+                "INSERT INTO engine_proxy_pins (battlesnake_id, backend)
+                 SELECT battlesnake_id, 'aws-us-east-1' FROM battlesnakes WHERE url = $1",
+            )
+            .bind(self.snakes[snake].uri())
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        }
+
+        /// Make the game one nobody has started yet.
+        async fn set_waiting(&self) -> cja::Result<()> {
+            sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
+                .bind(self.game_id)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        }
+
+        async fn save(&self, backend: &str) -> cja::Result<()> {
+            sqlx::query(
+                "UPDATE game_battlesnakes SET engine_proxy_backend = $1 WHERE game_id = $2",
+            )
+            .bind(backend)
+            .bind(self.game_id)
+            .execute(&self.pool)
+            .await?;
+            Ok(())
+        }
+
+        /// The saved backend of each snake.
+        async fn saved(&self) -> cja::Result<[Option<String>; 2]> {
+            let mut saved = [None, None];
+            for (server, slot) in self.snakes.iter().zip(&mut saved) {
+                *slot = sqlx::query_scalar(
+                    "SELECT gb.engine_proxy_backend
+                     FROM game_battlesnakes gb JOIN battlesnakes b USING (battlesnake_id)
+                     WHERE gb.game_id = $1 AND b.url = $2",
+                )
+                .bind(self.game_id)
+                .bind(server.uri())
+                .fetch_one(&self.pool)
+                .await?;
+            }
+            Ok(saved)
+        }
+
+        /// The distinct calls a proxy carried for one snake, sorted.
+        async fn proxied(&self, proxy: &wiremock::MockServer, snake: usize) -> Vec<String> {
+            let origin = self.snakes[snake].uri();
+            let calls: std::collections::BTreeSet<String> = proxy
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|request| {
+                    let target = request.headers["X-Request-URI"].to_str().unwrap();
+                    let path = target.strip_prefix(&origin)?;
+                    Some(format!("{} {path}", request.method))
+                })
+                .collect();
+            calls.into_iter().collect()
+        }
+
+        /// The distinct calls a snake received directly, sorted.
+        async fn direct(&self, snake: usize) -> Vec<String> {
+            let calls: std::collections::BTreeSet<String> = self.snakes[snake]
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|request| format!("{} {}", request.method, request.url.path()))
+                .collect();
+            calls.into_iter().collect()
+        }
+    }
+
+    const NO_CALLS: [&str; 0] = [];
+    const FRESH_CALLS: [&str; 4] = ["GET ", "POST /end", "POST /move", "POST /start"];
+    const RESUMED_CALLS: [&str; 3] = ["GET ", "POST /end", "POST /move"];
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn fresh_game_sends_each_snakes_calls_to_its_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.pin_to_aws(0).await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.aws, 0).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.cloud_run, 0).await, NO_CALLS);
+        // The other snake is unpinned, and the seeded weights mean Cloud Run.
+        assert_eq!(f.proxied(&f.cloud_run, 1).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.aws, 1).await, NO_CALLS);
+        for snake in 0..2 {
+            assert_eq!(f.direct(snake).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [
+                Some("aws-us-east-1".to_string()),
+                Some("cloud-run-us-east4".to_string())
+            ]
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn us_west1_snakes_are_direct_and_save_no_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(
+            f.direct(0).await,
+            ["GET /", "POST /end", "POST /move", "POST /start"]
+        );
+        for proxy in [&f.aws, &f.cloud_run] {
+            assert_eq!(f.proxied(proxy, 0).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [None, Some("cloud-run-us-east4".to_string())]
+        );
+        Ok(())
+    }
+
+    /// Weights are at their defaults, there are no pins, and one snake has
+    /// left the region: the saved backend still carries the whole game.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_game_keeps_its_saved_backend(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        f.save("aws-us-east-1").await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.aws, snake).await, RESUMED_CALLS);
+            assert_eq!(f.proxied(&f.cloud_run, snake).await, NO_CALLS);
+            assert_eq!(f.direct(snake).await, NO_CALLS);
+        }
+        let aws = Some("aws-us-east-1".to_string());
+        assert_eq!(f.saved().await?, [aws.clone(), aws]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_game_without_a_saved_backend_uses_cloud_run(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        for snake in 0..2 {
+            f.pin_to_aws(snake).await?;
+        }
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.cloud_run, snake).await, RESUMED_CALLS);
+            assert_eq!(f.proxied(&f.aws, snake).await, NO_CALLS);
+        }
+        assert_eq!(f.saved().await?, [None, None]);
+        Ok(())
+    }
+
+    /// A running game with no resume state replays from turn 0, so it picks
+    /// again and overwrites what the dead attempt saved, NULL included.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn reset_game_picks_its_backends_again(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.save("aws-us-east-1").await?;
+        f.set_region(0, "us-west1").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.cloud_run, 1).await, FRESH_CALLS);
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.aws, snake).await, NO_CALLS);
+        }
+        assert_eq!(
+            f.saved().await?,
+            [None, Some("cloud-run-us-east4".to_string())]
+        );
         Ok(())
     }
 

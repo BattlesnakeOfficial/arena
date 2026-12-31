@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.backend, b.weight, r.region, r.swapped\n         FROM engine_proxy_backends b JOIN engine_proxy_regions r ON r.region = b.region",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "backend",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "weight",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "region",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "swapped",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a4702179ac958ee9e624727e2ff36b6c9a892636647d0733747f6753ad15c430"
+}

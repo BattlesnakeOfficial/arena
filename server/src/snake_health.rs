@@ -27,6 +27,7 @@ use crate::models::battlesnake::Battlesnake;
 use crate::models::battlesnake::EngineRegion;
 use crate::models::game::{GameBoardSize, GameType};
 use crate::models::game_battlesnake::GameBattlesnakeWithDetails;
+use crate::proxy_backend::ProxyBackend;
 use crate::snake_client::{
     BODY_READ_CAP_BYTES, MoveResponse, build_endpoint_url, parse_direction, read_body_capped,
 };
@@ -272,6 +273,7 @@ pub fn build_test_game(snake: &Battlesnake, spec: &TestGameSpec) -> TestGame {
         owner_name: String::new(),
         head: snake.head.clone(),
         tail: snake.tail.clone(),
+        engine_proxy_backend: None,
     };
     let mut snakes = vec![details(snake_id, snake.name.clone())];
     snakes.extend(
@@ -378,8 +380,13 @@ pub enum FailureMode {
 
 /// Call `GET /` once. Real games tolerate any answer (they fall back to the
 /// snake's stored customizations), so only no answer at all is a failure.
-pub async fn check_identity(clients: &ProxyClients<'_>, snake: &Battlesnake) -> HealthCheckCall {
-    let outcome = execute_call_routed(clients, snake, Method::GET, &snake.url, None).await;
+/// `backend` is the snake's current engine proxy; `None` calls it directly.
+pub async fn check_identity(
+    clients: &ProxyClients<'_>,
+    snake: &Battlesnake,
+    backend: Option<ProxyBackend>,
+) -> HealthCheckCall {
+    let outcome = execute_call_routed(clients, snake, backend, Method::GET, &snake.url, None).await;
     evaluate_call("GET /", &Expectation::Info, outcome)
 }
 
@@ -387,10 +394,13 @@ const MOVE_CALLS: [&str; 2] = ["POST /move (turn 0)", "POST /move (turn 1)"];
 
 /// Play one test game against the snake: `/start`, two `/move`s, `/end`.
 ///
+/// `backend` is the snake's current engine proxy; `None` calls it directly.
+///
 /// Errors only on an engine failure (an arena bug, never the snake's fault).
 pub async fn play_test_game(
     clients: &ProxyClients<'_>,
     snake: &Battlesnake,
+    backend: Option<ProxyBackend>,
     spec: &TestGameSpec,
     failure_mode: FailureMode,
 ) -> cja::Result<Vec<HealthCheckCall>> {
@@ -419,6 +429,7 @@ pub async fn play_test_game(
     let outcome = execute_call_routed(
         clients,
         snake,
+        backend,
         Method::POST,
         &start,
         Some(&payload(&engine_game, &contexts)),
@@ -438,6 +449,7 @@ pub async fn play_test_game(
         let outcome = execute_call_routed(
             clients,
             snake,
+            backend,
             Method::POST,
             &move_url,
             Some(&payload(&engine_game, &contexts)),
@@ -477,6 +489,7 @@ pub async fn play_test_game(
     let outcome = execute_call_routed(
         clients,
         snake,
+        backend,
         Method::POST,
         &end,
         Some(&payload(&engine_game, &contexts)),
@@ -522,14 +535,14 @@ fn parsed_move(outcome: &CallOutcome) -> Option<(Direction, Option<String>)> {
 async fn execute_call_routed(
     clients: &ProxyClients<'_>,
     snake: &Battlesnake,
+    backend: Option<ProxyBackend>,
     method: Method,
     target: &str,
     payload: Option<&wire::Game>,
 ) -> CallOutcome {
-    let region = snake.engine_region;
     let route = build_routed_request(
         clients,
-        region,
+        backend,
         method.clone(),
         target,
         HEALTH_CHECK_TIMEOUT,
@@ -539,7 +552,7 @@ async fn execute_call_routed(
         None => builder,
     };
     let direct = || with_payload(clients.direct.request(method.clone(), target));
-    let SnakeRequestRoute::Proxied(builder) = route else {
+    let SnakeRequestRoute::Proxied { builder, backend } = route else {
         return execute_call(direct(), HEALTH_CHECK_TIMEOUT).await;
     };
     match execute_proxy(with_payload(builder), HEALTH_CHECK_TIMEOUT).await {
@@ -573,7 +586,7 @@ async fn execute_call_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(region);
+            log_proxy_auth_failure(backend);
             execute_call(direct(), HEALTH_CHECK_TIMEOUT).await
         }
         ProxyCall::Response {
@@ -583,7 +596,7 @@ async fn execute_call_routed(
         } => {
             log_proxy_fault(
                 &snake.battlesnake_id.to_string(),
-                region,
+                backend,
                 "health",
                 "response",
                 Some(status),
@@ -595,7 +608,7 @@ async fn execute_call_routed(
         ProxyCall::Fault { kind } => {
             log_proxy_fault(
                 &snake.battlesnake_id.to_string(),
-                region,
+                backend,
                 "health",
                 kind,
                 None,
@@ -894,6 +907,7 @@ mod tests {
             token: Some("test-secret".to_string()),
             us_east4_url: uri.clone(),
             europe_west4_url: uri,
+            ..Default::default()
         }
     }
 
@@ -902,6 +916,7 @@ mod tests {
             token: None,
             us_east4_url: String::new(),
             europe_west4_url: String::new(),
+            ..Default::default()
         }
     }
 
@@ -1108,6 +1123,7 @@ mod tests {
         let calls = play_test_game(
             &proxy_clients(&client, &config),
             &snake,
+            None,
             &spec("Standard", "11x11", 4),
             FailureMode::AbortOnFailure,
         )
@@ -1164,13 +1180,13 @@ mod tests {
         let clients = proxy_clients(&client, &config);
         let duel = TestGameSpec::fallback();
 
-        let aborted = play_test_game(&clients, &snake, &duel, FailureMode::AbortOnFailure)
+        let aborted = play_test_game(&clients, &snake, None, &duel, FailureMode::AbortOnFailure)
             .await
             .unwrap();
         assert_eq!(aborted.len(), 2);
         assert_eq!(aborted[1].status, HealthCallStatus::SnakeFailure);
 
-        let full = play_test_game(&clients, &snake, &duel, FailureMode::RunAll)
+        let full = play_test_game(&clients, &snake, None, &duel, FailureMode::RunAll)
             .await
             .unwrap();
         let statuses: Vec<_> = full.iter().map(|c| c.status).collect();
@@ -1207,10 +1223,11 @@ mod tests {
         let config = no_proxy();
 
         let clients = proxy_clients(&client, &config);
-        let identity = check_identity(&clients, &snake).await;
+        let identity = check_identity(&clients, &snake, None).await;
         let calls = play_test_game(
             &clients,
             &snake,
+            None,
             &TestGameSpec::fallback(),
             FailureMode::AbortOnFailure,
         )
@@ -1268,11 +1285,13 @@ mod tests {
         snake.engine_region = EngineRegion::EuropeWest4;
 
         let clients = proxy_clients(&client, &config);
-        let mut calls = vec![check_identity(&clients, &snake).await];
+        let mut calls =
+            vec![check_identity(&clients, &snake, Some(ProxyBackend::CloudRunEuropeWest4)).await];
         calls.extend(
             play_test_game(
                 &clients,
                 &snake,
+                Some(ProxyBackend::CloudRunEuropeWest4),
                 &TestGameSpec::fallback(),
                 FailureMode::RunAll,
             )
@@ -1301,11 +1320,13 @@ mod tests {
         let mut snake = test_snake();
         snake.engine_region = EngineRegion::EuropeWest4;
 
-        let mut all = vec![check_identity(&clients, &snake).await];
+        let mut all =
+            vec![check_identity(&clients, &snake, Some(ProxyBackend::CloudRunEuropeWest4)).await];
         all.extend(
             play_test_game(
                 &clients,
                 &snake,
+                Some(ProxyBackend::CloudRunEuropeWest4),
                 &TestGameSpec::fallback(),
                 FailureMode::RunAll,
             )
@@ -1329,6 +1350,7 @@ mod tests {
         let aborted = play_test_game(
             &clients,
             &snake,
+            Some(ProxyBackend::CloudRunEuropeWest4),
             &TestGameSpec::fallback(),
             FailureMode::AbortOnFailure,
         )
@@ -1357,6 +1379,7 @@ mod tests {
         let calls = play_test_game(
             &proxy_clients(&client, &config),
             &snake,
+            Some(ProxyBackend::CloudRunEuropeWest4),
             &TestGameSpec::fallback(),
             FailureMode::AbortOnFailure,
         )
@@ -1397,7 +1420,7 @@ mod tests {
         let mut snake = test_snake();
         snake.engine_region = EngineRegion::UsEast4;
         let started = Instant::now();
-        let identity = check_identity(&clients, &snake).await;
+        let identity = check_identity(&clients, &snake, Some(ProxyBackend::CloudRunUsEast4)).await;
         assert!(started.elapsed() >= Duration::from_secs(5));
         assert!(started.elapsed() < Duration::from_secs(6));
         assert_eq!(identity.status, HealthCallStatus::ProxyFault);

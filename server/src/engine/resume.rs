@@ -53,6 +53,10 @@ pub struct ResumeStateData {
     /// points included, order and duplicates preserved — deliberately NOT
     /// the `on_board_hazards()` view frames serialize.
     pub hazards: serde_json::Value,
+    /// The Royale game's private hazard seed. SECRET while the game runs:
+    /// never log or serve it. `None` = not Royale, or a row written by a
+    /// binary from before the column (DEV-3601).
+    pub royale_hazard_seed: Option<u64>,
     pub snakes: Vec<ResumeSnakeRecord>,
 }
 
@@ -104,14 +108,39 @@ pub fn capture_resume_state(
             .wrap_err("failed to serialize food points")?,
         hazards: serde_json::to_value(&engine_game.board.hazards)
             .wrap_err("failed to serialize hazard points")?,
+        royale_hazard_seed: engine_game.meta.royale.as_ref().map(|royale| royale.seed),
         snakes,
     })
+}
+
+/// Where a resumed game's Royale hazard seed came from. Logged as a label
+/// on `game_resumed`; the seed itself never is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoyaleSeedSource {
+    /// Saved with the resume state.
+    Stored,
+    /// A game started on a binary from before the column. It keeps its
+    /// game-ID seed so its ring does not move.
+    GameId,
+    /// Not a Royale game.
+    NotApplicable,
+}
+
+impl RoyaleSeedSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RoyaleSeedSource::Stored => "stored",
+            RoyaleSeedSource::GameId => "game_id",
+            RoyaleSeedSource::NotApplicable => "not_applicable",
+        }
+    }
 }
 
 /// Everything `run_game` needs to continue a game, restored from
 /// [`ResumeStateData`]. Meta, Royale settings, and board dimensions are
 /// rebuilt from `mode_rules` + the game row (the same inputs
-/// `create_initial_game` uses), NOT from the stored state.
+/// `create_initial_game` uses), NOT from the stored state. The one exception
+/// is the Royale hazard seed: it is random, so only the stored state has it.
 #[derive(Debug, PartialEq)]
 pub struct ResumedState {
     pub engine_game: EngineGame,
@@ -119,6 +148,7 @@ pub struct ResumedState {
     pub last_moves: HashMap<String, Direction>,
     pub snake_contexts: HashMap<String, SnakeContext>,
     pub resumed_from_turn: i32,
+    pub royale_seed_source: RoyaleSeedSource,
 }
 
 /// Why a restore failed. [`fallback_reason`] maps these to the stable
@@ -186,10 +216,19 @@ pub fn restore(
     // Raw list: order and duplicates preserved, off-board points kept.
     let hazards = parse_points(&state.hazards, "hazards")?;
 
-    // Meta is rebuilt from the same inputs create_initial_game uses — never
-    // trusted from the stored state.
+    // Meta is rebuilt from the same inputs create_initial_game uses, not
+    // trusted from the stored state — except the Royale hazard seed, which is
+    // random and exists nowhere else.
     let mode = crate::engine::game_mode(&game.game_type);
-    let (settings, royale) = crate::engine::mode_rules(game.game_type.clone(), game.game_id);
+    let (settings, mut royale) = crate::engine::mode_rules(game.game_type.clone(), game.game_id);
+    let royale_seed_source = match (royale.as_mut(), state.royale_hazard_seed) {
+        (Some(royale), Some(seed)) => {
+            royale.seed = seed;
+            RoyaleSeedSource::Stored
+        }
+        (Some(_), None) => RoyaleSeedSource::GameId,
+        (None, _) => RoyaleSeedSource::NotApplicable,
+    };
     let (width, height) = game.board_size.dimensions();
     let (width, height) = (width as i32, height as i32);
 
@@ -315,6 +354,7 @@ pub fn restore(
         last_moves,
         snake_contexts,
         resumed_from_turn: state.turn_number,
+        royale_seed_source,
     })
 }
 
@@ -376,6 +416,7 @@ mod tests {
                 color: String::new(),
                 owner_login: String::new(),
                 owner_name: String::new(),
+                engine_proxy_backend: None,
                 head: String::new(),
                 tail: String::new(),
             })
@@ -645,6 +686,12 @@ mod tests {
                 "{mode:?}: snake_contexts diverged"
             );
             assert_eq!(resumed.resumed_from_turn, k);
+            let expected_source = if mode == GameMode::Royale {
+                RoyaleSeedSource::Stored
+            } else {
+                RoyaleSeedSource::NotApplicable
+            };
+            assert_eq!(resumed.royale_seed_source, expected_source, "{mode:?}");
 
             // Snail Mode bookkeeping points survive inside the stored RAW
             // hazards list, order and duplicates preserved.
@@ -665,13 +712,46 @@ mod tests {
 
             // The server façade's create_initial_game agrees on meta for the
             // same game id + type (pins restore against the live creator).
-            let server_game = server_create_initial_game(
+            // Only the Royale seed differs: every created game draws its own.
+            let mut server_game = server_create_initial_game(
                 game_id,
                 GameBoardSize::Medium,
                 game_type.clone(),
                 &roster_from(&run.snake_ids),
             );
+            if let (Some(created), Some(restored)) = (
+                server_game.meta.royale.as_mut(),
+                resumed.engine_game.meta.royale.as_ref(),
+            ) {
+                created.seed = restored.seed;
+            }
             assert_eq!(resumed.engine_game.meta, server_game.meta);
+        }
+    }
+
+    /// `LiveRun` calls `engine_core` directly, so it carries the game-ID seed
+    /// and the round trip above cannot tell a stored seed from the fallback.
+    #[test]
+    fn restore_resolves_the_royale_seed() {
+        const STORED: u64 = u64::MAX - 7;
+        let (run, game_id) = LiveRun::start(GameMode::Royale, 42, 2);
+        let game = fixture_game(GameType::Royale, game_id);
+        let game_id_seed = crate::engine::mode_rules(GameType::Royale, game_id)
+            .1
+            .expect("royale settings")
+            .seed;
+        assert_ne!(game_id_seed, STORED);
+
+        for (stored, seed, source) in [
+            (Some(STORED), STORED, RoyaleSeedSource::Stored),
+            (None, game_id_seed, RoyaleSeedSource::GameId),
+        ] {
+            let mut state = run.capture();
+            state.royale_hazard_seed = stored;
+            let resumed = run.restore_from(state, &game, game_id);
+            let royale = resumed.engine_game.meta.royale.expect("royale settings");
+            assert_eq!(royale.seed, seed);
+            assert_eq!(resumed.royale_seed_source, source);
         }
     }
 

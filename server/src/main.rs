@@ -56,6 +56,7 @@ mod og;
 mod placement;
 mod play_import;
 mod play_shutdown_notices;
+mod proxy_backend;
 mod public_rating_replay;
 mod rate_limit;
 mod rating_backtest;

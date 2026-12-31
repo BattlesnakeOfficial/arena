@@ -23,6 +23,9 @@ jobs:
   e2e:
     uses: ./.github/workflows/e2e.yml
 
+  tracey:
+    uses: ./.github/workflows/tracey.yml
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest

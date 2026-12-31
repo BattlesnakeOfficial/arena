@@ -23,9 +23,12 @@
 //! is NOT the same shrink sequence as the Go engine for a given seed, but it
 //! IS fully deterministic for a given seed: replaying a game with the same
 //! seed produces the same hazards on every turn. `ChaCha8Rng` is documented
-//! as a reproducible, portable stream, which matters for the upcoming
-//! engine-verifier work (the arena engine passes a seed derived from the
-//! game UUID; a verifier with the same UUID recomputes identical hazards).
+//! as a reproducible, portable stream.
+//!
+//! Where the seed comes from depends on the caller. CLI games derive it from
+//! the game ID, which comes from `-r`, so they can be replayed. Arena server
+//! games use a private random seed that is stored only while the game runs, so
+//! their hazards cannot be recomputed from the game ID.
 //!
 //! # Hazard RNG injection
 //!
@@ -46,8 +49,10 @@ pub struct RoyaleSettings {
     /// official Battlesnake CLI default (`royale.go`'s internal fallback is
     /// 20, but every shipped configuration uses 25).
     pub shrink_every_n_turns: i32,
-    /// Game seed for hazard placement. The engine derives this from the game
-    /// UUID so replays are deterministic. See the module docs on determinism.
+    /// Game seed for hazard placement. CLI games derive it from the game ID so
+    /// `-r` replays are deterministic; arena server games use a private random
+    /// seed, which must never reach a snake or the public while the game runs.
+    /// See the module docs on determinism.
     /// The stored-seed contract the engine consumes: callers construct the
     /// hazard RNG from it at the call site — `populate_hazards` itself no
     /// longer reads it.

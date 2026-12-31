@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE battlesnakes SET deleted_at = NOW(), featured_at = NULL WHERE battlesnake_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fdaf5655ef41621bccf1bc03de1e9d22c143d8d5c2e69481e55530ca0662033b"
+}

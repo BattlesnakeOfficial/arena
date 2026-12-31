@@ -841,7 +841,7 @@ async fn boost_controls(
     p {"Version changes trigger automatic boosts when enabled. One boost per snake every 24 hours. A new boost restarts the window. Manual boosts work even with automatic boosts off."}
     @if status.auto {(form(BoostAction::DisableAuto,"Disable automatic boosts on version changes",false))}
     @else {(form(BoostAction::EnableAuto,"Enable automatic boosts on version changes",false))}
-    @if let Some(time)=next {p {"Next boost available " (time.to_rfc3339()) "."}}
+    @if let Some(time)=next {p {"Next boost available " (local_time(time, LocalTimeStyle::DateTime)) "."}}
     @if status.eligible {(form(BoostAction::Manual,"Boost rating adaptation",next.is_some()))}
     }
     })
@@ -1259,7 +1259,7 @@ pub async fn show_leaderboard_entry(
                                     @match caption {
                                         VersionCaption::AtStart(label) => { "Version at start " bdi { (label) } }
                                         VersionCaption::FirstRecorded(label, at) => {
-                                            "Version " bdi { (label) } " (first recorded " (local_time::utc_text(*at, LocalTimeStyle::Short)) ")"
+                                            "Version " bdi { (label) } " (first recorded " (local_time(*at, LocalTimeStyle::Short)) ")"
                                         }
                                     }
                                 }
@@ -2967,6 +2967,7 @@ mod tombstone_route_tests {
 #[cfg(test)]
 mod column_route_tests {
     use super::{BoostAction, boost_key, mint_consent_csrf, rating_axis_labels};
+    use crate::components::local_time::{LocalTimeStyle, local_time};
     use crate::models::session::SESSION_COOKIE_NAME;
     use crate::routes::test_support::{
         create_user_session, session_user_id, signed_session_cookie,
@@ -3676,8 +3677,11 @@ mod column_route_tests {
                 .execute(&pool).await.unwrap();
             if day == 6 {
                 let body = get(&pool, &path).await;
+                let first_seen: chrono::DateTime<chrono::Utc> =
+                    "2026-12-06T00:00:00Z".parse().unwrap();
                 assert!(body.contains(&format!(
-                    "Version <bdi>{escaped}</bdi> (first recorded Dec 6 00:00 UTC)"
+                    "Version <bdi>{escaped}</bdi> (first recorded {})",
+                    local_time(first_seen, LocalTimeStyle::Short).into_string()
                 )));
                 for absent in ["Version at start", "version-marker", "Version change"] {
                     assert!(!body.contains(absent));
