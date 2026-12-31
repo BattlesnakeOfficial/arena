@@ -407,8 +407,7 @@ mod tests {
         );
     }
 
-    /// The score getters read the entry's public track, never the live
-    /// `weng_lin_ratings` row.
+    /// The score getters read the entry's public pair.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn score_getters_read_the_public_track(pool: PgPool) -> cja::Result<()> {
         let user: Uuid =
@@ -431,11 +430,7 @@ mod tests {
             .await?
             .expect("live snake joins")
             .leaderboard_entry_id;
-        sqlx::query("UPDATE leaderboard_entries SET public_mu = 40, public_sigma = 5, display_score = 1 WHERE leaderboard_entry_id = $1")
-            .bind(entry)
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO weng_lin_ratings(leaderboard_entry_id,mu,sigma,display_score) VALUES ($1,2,3,7)")
+        sqlx::query("UPDATE leaderboard_entries SET public_mu = 40, public_sigma = 5 WHERE leaderboard_entry_id = $1")
             .bind(entry)
             .execute(&pool)
             .await?;

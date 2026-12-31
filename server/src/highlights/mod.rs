@@ -652,10 +652,9 @@ mod tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at,
-                  public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+                  created_at, public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
                   public_score_after, public_sequence)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $4, $6, $5, $7, $5 - 3 * $7, 1)",
+                 VALUES ($1, $2, $3, $8, $4, $6, $5, $7, $5 - 3 * $7, 1)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
@@ -731,10 +730,9 @@ mod tests {
             sqlx::query(
                 "INSERT INTO leaderboard_game_results
                  (leaderboard_game_id, leaderboard_entry_id, placement,
-                  mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at,
-                  public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
+                  created_at, public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
                   public_score_after, public_sequence)
-                 VALUES ($1, $2, $3, 25, 25, 1, 1, 0, $4, 25, 0, $5, 0, $5, $6)",
+                 VALUES ($1, $2, $3, $4, 25, 0, $5, 0, $5, $6)",
             )
             .bind(leaderboard_game_id)
             .bind(entry_id)
