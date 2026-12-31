@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.battlesnake_id, s.name, s.engine_region AS \"engine_region: EngineRegion\",\n                  p.backend, p.ends_at AS \"ends_at!\", p.owner_on_aws\n           FROM battlesnakes s JOIN engine_proxy_pins p ON p.battlesnake_id = s.battlesnake_id\n           WHERE p.owner_notice_id = $1 AND s.deleted_at IS NULL AND s.retired_at IS NULL AND p.ends_at > now()\n           ORDER BY s.name, s.battlesnake_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "engine_region: EngineRegion",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "backend",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "ends_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner_on_aws",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "d121ce8120c87d18250685494298e79f02eeaf2a753042a5ba315fca86407f31"
+}

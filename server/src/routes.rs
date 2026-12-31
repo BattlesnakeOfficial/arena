@@ -16,6 +16,7 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::{
     components::{
         avatar::user_avatar,
+        aws_move_banner,
         page_factory::PageFactory,
         snake_board::{Direction, snake_geometry},
     },
@@ -24,6 +25,7 @@ use crate::{
         battlesnake as battlesnake_model,
         leaderboard::{self as leaderboard_model, ActivityFeedEntry, Leaderboard, RankedEntry},
     },
+    proxy_backend::moving_snakes,
     state::AppState,
 };
 
@@ -710,6 +712,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/battlesnakes/{id}/reactivate",
             axum::routing::post(battlesnake::reactivate_battlesnake),
         )
+        .route(
+            "/battlesnakes/{id}/move-to-aws",
+            axum::routing::post(battlesnake::move_battlesnake_to_aws),
+        )
+        .route(
+            "/battlesnakes/{id}/move-to-google-cloud",
+            axum::routing::post(battlesnake::move_battlesnake_to_google_cloud),
+        )
         // Game routes
         .route("/games/new", get(game::new_game))
         .route("/games/{id}", get(game::view_game))
@@ -1169,12 +1179,21 @@ async fn root_page(
     let featured = feed.featured.as_ref();
     let (activity, top_entries) = (&feed.activity, &feed.top_entries);
 
-    let user_snakes = if let Some(user) = &user {
-        battlesnake_model::get_battlesnakes_by_user_id(&state.db, user.user_id)
-            .await
-            .wrap_err("Failed to fetch user's battlesnakes")?
+    let (user_snakes, moving_snakes) = if let Some(user) = &user {
+        tokio::try_join!(
+            async {
+                battlesnake_model::get_battlesnakes_by_user_id(&state.db, user.user_id)
+                    .await
+                    .wrap_err("Failed to fetch user's battlesnakes")
+            },
+            async {
+                moving_snakes(&state.db, &state.config.engine_proxy, user.user_id)
+                    .await
+                    .wrap_err("Failed to fetch user's moving snakes")
+            },
+        )?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let now = chrono::Utc::now();
@@ -1204,6 +1223,8 @@ async fn root_page(
                             a class="btn" href="/auth/logout" { "Logout" }
                         }
                     }
+
+                    (aws_move_banner::short(&moving_snakes))
 
                     @if user_snakes.is_empty() {
                         section class="section" {

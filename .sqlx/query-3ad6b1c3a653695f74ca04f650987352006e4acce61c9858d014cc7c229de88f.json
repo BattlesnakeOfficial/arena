@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE engine_proxy_pins SET owner_notice_at = now(), owner_notice_id = $2\n         WHERE battlesnake_id = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3ad6b1c3a653695f74ca04f650987352006e4acce61c9858d014cc7c229de88f"
+}

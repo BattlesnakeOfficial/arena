@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     components::{
         avatar::user_avatar,
+        aws_move_banner,
         latency_chart::latency_chart,
         live_refresh::{LiveRefreshConfig, live_page_refresh},
         page_factory::PageFactory,
@@ -27,6 +28,7 @@ use crate::{
     models::snake_latency,
     models::tag,
     models::user::get_user_by_id,
+    proxy_backend::{MovingSnake, SwitchOutcome, moving_snakes, switch_snake},
     routes::auth::{CurrentUser, CurrentUserWithSession, OptionalUser},
     routes::pagination::resolve_page,
     routes::users::featured_star,
@@ -425,9 +427,18 @@ pub async fn list_battlesnakes(
     page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
     // Get all battlesnakes for the current user
-    let mut battlesnakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
-        .await
-        .wrap_err("Failed to get battlesnakes")?;
+    let (mut battlesnakes, moving) = tokio::try_join!(
+        async {
+            battlesnake::get_battlesnakes_by_user_id(&state.db, user.user_id)
+                .await
+                .wrap_err("Failed to get battlesnakes")
+        },
+        async {
+            moving_snakes(&state.db, &state.config.engine_proxy, user.user_id)
+                .await
+                .wrap_err("Failed to get moving battlesnakes")
+        },
+    )?;
     // Stable sort: active snakes first, each group still in name order.
     battlesnakes.sort_by_key(|snake| snake.retired_at.is_some());
     let featured = battlesnake::get_featured_battlesnake_ids(&state.db, user.user_id)
@@ -462,6 +473,8 @@ pub async fn list_battlesnakes(
                     a href="/battlesnakes/new" class="btn solid" { "Add New Battlesnake" }
                 }
             }
+
+            (aws_move_banner::short(&moving))
 
             @if battlesnakes.is_empty() {
                 p class="empty" { "You don't have any battlesnakes yet." }
@@ -1383,6 +1396,86 @@ pub async fn reactivate_battlesnake(
     Ok(Redirect::to(&format!("/battlesnakes/{battlesnake_id}/profile")).into_response())
 }
 
+/// POST /battlesnakes/{id}/move-to-aws — the owner of a snake with an ending
+/// pin moves its new games to AWS before the pin ends (DEV-3656).
+pub async fn move_battlesnake_to_aws(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    move_battlesnake(
+        &state,
+        user.user_id,
+        session.session_id,
+        battlesnake_id,
+        true,
+    )
+    .await
+}
+
+/// POST /battlesnakes/{id}/move-to-google-cloud — undo
+/// [`move_battlesnake_to_aws`] until the pin ends.
+pub async fn move_battlesnake_to_google_cloud(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    move_battlesnake(
+        &state,
+        user.user_id,
+        session.session_id,
+        battlesnake_id,
+        false,
+    )
+    .await
+}
+
+async fn move_battlesnake(
+    state: &AppState,
+    user_id: Uuid,
+    session_id: Uuid,
+    battlesnake_id: Uuid,
+    to_aws: bool,
+) -> ServerResult<Redirect, StatusCode> {
+    let (message, kind) = match switch_snake(
+        &state.db,
+        &state.config.engine_proxy,
+        battlesnake_id,
+        user_id,
+        to_aws,
+    )
+    .await
+    .wrap_err("Failed to move battlesnake")?
+    {
+        SwitchOutcome::Switched { name, .. } => (
+            if to_aws {
+                format!("New games now call {name} from AWS.")
+            } else {
+                format!("New games now call {name} from Google Cloud.")
+            },
+            session::FLASH_TYPE_SUCCESS,
+        ),
+        SwitchOutcome::NotEnding { name } => (
+            format!(
+                "Nothing was changed: {name} can't be moved here anymore. If its move date has passed, it is on AWS for good."
+            ),
+            session::FLASH_TYPE_ERROR,
+        ),
+        SwitchOutcome::NotFound => {
+            return Err(
+                "Battlesnake not found or you don't have permission to move it".to_string(),
+            )
+            .with_status(StatusCode::FORBIDDEN);
+        }
+    };
+    session::set_flash_message(&state.db, session_id, message, kind)
+        .await
+        .wrap_err("Failed to set move flash")?;
+    Ok(Redirect::to(&format!(
+        "/battlesnakes/{battlesnake_id}/profile"
+    )))
+}
+
 /// Who is looking at a snake profile, which decides the header actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProfileViewer {
@@ -1415,6 +1508,9 @@ struct ProfileView<'a> {
     leaderboard_entries: &'a [leaderboard::BattlesnakeLeaderboardSummary],
     /// Entries the health sweeper pulled; only ever shown to the owner.
     health_paused: &'a [leaderboard_registration::HealthPausedLeague],
+    /// Set if the snake is kept off AWS until its pin ends. Only loaded for
+    /// the owner.
+    moving: Option<&'a MovingSnake>,
     tags: &'a [tag::Tag],
     latency: &'a snake_latency::RecentLatency,
     /// The hosting client whose mark this snake carries, for the
@@ -1585,6 +1681,10 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                         _ => {}
                     }
                 }
+            }
+
+            @if let Some(moving) = view.moving {
+                (aws_move_banner::full(moving))
             }
 
             // Auto-deactivation notice: the health sweeper pulled this snake
@@ -2005,9 +2105,9 @@ pub async fn view_battlesnake_profile(
         .await
         .wrap_err("Failed to get health-paused entries")?;
 
-    // Curated language/platform tags, recent latency, and the hosting badge
-    // — three independent fetches, one round trip of waiting.
-    let (snake_tags, recent_latency, host) = tokio::try_join!(
+    // Curated language/platform tags, recent latency, the hosting badge and
+    // the owner's AWS move banner — independent fetches, waited on together.
+    let (snake_tags, recent_latency, host, moving) = tokio::try_join!(
         tag::get_tags_for_battlesnake(&state.db, battlesnake_id),
         snake_latency::get_recent_latency_for_battlesnake(
             &state.db,
@@ -2015,6 +2115,16 @@ pub async fn view_battlesnake_profile(
             snake_latency::RECENT_GAMES_LIMIT,
         ),
         oauth::hosting_client_for_snake(&state.db, battlesnake_id),
+        async {
+            if viewer != ProfileViewer::Owner {
+                return Ok(None);
+            }
+            let snakes =
+                moving_snakes(&state.db, &state.config.engine_proxy, snake.user_id).await?;
+            Ok(snakes
+                .into_iter()
+                .find(|moving| moving.battlesnake_id == battlesnake_id))
+        },
     )
     .wrap_err("Failed to load snake profile data")?;
 
@@ -2055,6 +2165,7 @@ pub async fn view_battlesnake_profile(
         ladder_records: &ladder_records,
         leaderboard_entries: &leaderboard_entries,
         health_paused: &health_paused,
+        moving: moving.as_ref(),
         tags: &snake_tags,
         latency: &recent_latency,
         host,
@@ -2800,7 +2911,81 @@ mod profile_page_tests {
 
     impl Fixture {
         async fn new(db: PgPool, visibility: &str) -> Self {
-            let state = AppState::test_from_pool(db.clone());
+            Self::with_state(AppState::test_from_pool(db), visibility).await
+        }
+
+        /// The owner's snake has a pin that keeps it off AWS for a week
+        /// (DEV-3656).
+        async fn moving(db: PgPool) -> Self {
+            let mut state = AppState::test_from_pool(db);
+            let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+            config.engine_proxy.token = Some("proxy-token".to_string());
+            config.engine_proxy.us_east4_url = "https://gcp-proxy.invalid".to_string();
+            config.engine_proxy.aws_us_east_1_url = Some("https://aws-proxy.invalid".to_string());
+            let fx = Self::with_state(state, "public").await;
+            sqlx::query(
+                "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+            )
+            .execute(&fx.db)
+            .await
+            .unwrap();
+            fx.pin(fx.snake_id, "cloud-run-us-east4", Some(7)).await;
+            fx
+        }
+
+        /// Move the snake to us-east4 and pin it afresh for `days`.
+        async fn pin(&self, snake_id: Uuid, backend: &str, days: Option<i32>) {
+            sqlx::query(
+                "UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1",
+            )
+            .bind(snake_id)
+            .execute(&self.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+                 VALUES ($1, $2, date_trunc('second', now()) + make_interval(days => $3))
+                 ON CONFLICT (battlesnake_id) DO UPDATE
+                 SET backend = EXCLUDED.backend, ends_at = EXCLUDED.ends_at, owner_on_aws = false",
+            )
+            .bind(snake_id)
+            .bind(backend)
+            .bind(days)
+            .execute(&self.db)
+            .await
+            .unwrap();
+        }
+
+        /// The end of the snake's pin, as the pages show it.
+        async fn move_date(&self, snake_id: Uuid) -> String {
+            let ends_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                "SELECT ends_at FROM engine_proxy_pins WHERE battlesnake_id = $1",
+            )
+            .bind(snake_id)
+            .fetch_one(&self.db)
+            .await
+            .unwrap();
+            let date = crate::components::local_time::local_time(
+                ends_at,
+                crate::components::local_time::LocalTimeStyle::Short,
+            )
+            .into_string();
+            assert!(date.contains("data-local-time="), "{date}");
+            date
+        }
+
+        async fn pin_row(&self) -> Option<String> {
+            sqlx::query_scalar(
+                "SELECT to_jsonb(p)::text FROM engine_proxy_pins p WHERE battlesnake_id = $1",
+            )
+            .bind(self.snake_id)
+            .fetch_optional(&self.db)
+            .await
+            .unwrap()
+        }
+
+        async fn with_state(state: AppState, visibility: &str) -> Self {
+            let db = state.db.clone();
             let app = crate::routes::routes(state.clone())
                 .expect("asset router")
                 .into_router();
@@ -2837,6 +3022,10 @@ mod profile_page_tests {
             } else {
                 format!("/battlesnakes/{}/profile", self.snake_id)
             };
+            self.get_uri(session, &uri).await
+        }
+
+        async fn get_uri(&self, session: Option<Uuid>, uri: &str) -> (StatusCode, String) {
             let mut builder = Request::builder().uri(uri);
             if let Some(session_id) = session {
                 builder = builder.header(
@@ -2877,26 +3066,7 @@ mod profile_page_tests {
                 uri.push('?');
                 uri.push_str(&query.join("&"));
             }
-            let mut builder = Request::builder().uri(uri);
-            if let Some(session_id) = session {
-                builder = builder.header(
-                    header::COOKIE,
-                    format!(
-                        "{}={}",
-                        session::SESSION_COOKIE_NAME,
-                        signed_session_cookie(&self.state, session_id)
-                    ),
-                );
-            }
-            let response = self
-                .app
-                .clone()
-                .oneshot(builder.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            let status = response.status();
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            (status, String::from_utf8(body.to_vec()).unwrap())
+            self.get_uri(session, &uri).await
         }
 
         /// DEV-3074 fixture: one entry on the first leaderboard, 60 games
@@ -3292,6 +3462,331 @@ mod profile_page_tests {
         assert!(row.contains("</svg>Feature</button>"), "{row}");
         assert!(row.contains(&format!("action=\"/battlesnakes/{spare}/feature\"")));
         assert!(!row.contains(&format!("action=\"/battlesnakes/{spare}/unfeature\"")));
+    }
+
+    // --- DEV-3656: the banner and the switch of a snake we keep off AWS ---
+
+    const MOVING: &str = r#"class="form-error snake-moving""#;
+
+    fn profile_uri(snake_id: Uuid) -> String {
+        format!("/battlesnakes/{snake_id}/profile")
+    }
+
+    fn full_banner(name: &str, date: &str) -> [String; 4] {
+        [
+            format!("<strong>{name} is having trouble with our move to AWS</strong>"),
+            format!(
+                "We're moving the servers that call your snake from Google Cloud to AWS. When we called {name} from AWS, it had more errors or timeouts than usual, so we've kept it on Google Cloud for now. On {date} it moves to AWS too, even if the problem is still there."
+            ),
+            "We can't tell for sure what's wrong. If your snake is behind Cloudflare, its bot protection may be blocking or slowing down calls from AWS. For one other snake, turning off the Cloudflare proxy (DNS only) fixed it.".to_string(),
+            format!(
+                "To check a fix, run Test Snake, which already calls {name} from AWS. Then move its real games over. You can move it back any time before {date}."
+            ),
+        ]
+    }
+
+    /// The owner's three pages: status 200, the snake's name, and no banner.
+    async fn assert_no_banner(fx: &Fixture, case: &str) {
+        for uri in [
+            "/".to_string(),
+            "/battlesnakes".to_string(),
+            profile_uri(fx.snake_id),
+        ] {
+            let (status, html) = fx.get_uri(Some(fx.owner_session), &uri).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {uri}");
+            assert!(html.contains("Profile Snake"), "{case}: {uri}");
+            assert!(!html.contains(MOVING), "{case}: {uri}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn the_owner_of_a_moving_snake_sees_the_banners(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        let date = fx.move_date(fx.snake_id).await;
+        let link = format!(
+            r#"<a href="{}">Profile Snake</a>"#,
+            profile_uri(fx.snake_id)
+        );
+        let short = format!(
+            "We're moving to AWS, and {link} is having trouble there. Please take a look before {date}."
+        );
+
+        let (status, profile) = fx.get(Some(fx.owner_session)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(profile.matches(MOVING).count(), 1);
+        for text in full_banner("Profile Snake", &date) {
+            assert!(profile.contains(&text), "profile lacks {text}");
+        }
+        assert!(profile.contains(&format!(
+            r#"action="/battlesnakes/{}/move-to-aws""#,
+            fx.snake_id
+        )));
+        assert!(profile.contains("Move Profile Snake to AWS now</button>"));
+        assert!(!profile.contains("is on AWS now"));
+        assert!(!profile.contains("move-to-google-cloud"));
+
+        let mut pages = vec![profile];
+        for uri in ["/", "/battlesnakes"] {
+            let (status, html) = fx.get_uri(Some(fx.owner_session), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(html.matches(MOVING).count(), 1, "{uri}");
+            assert!(html.contains(&short), "{uri}");
+            pages.push(html);
+        }
+        for html in pages {
+            for secret in [
+                "cloud-run-",
+                "aws-us-east-1",
+                "-proxy.invalid",
+                "proxy-token",
+            ] {
+                assert!(!html.contains(secret), "{secret}");
+            }
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn nobody_else_sees_the_banners(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        let admin = create_user_session(&fx.db, 51003, true).await;
+        let profile = profile_uri(fx.snake_id);
+        for (session, uri, expected) in [
+            (Some(fx.visitor_session), profile.as_str(), "Profile Snake"),
+            (Some(fx.visitor_session), "/", "Welcome, "),
+            (
+                Some(fx.visitor_session),
+                "/battlesnakes",
+                "Your Battlesnakes",
+            ),
+            (Some(admin), profile.as_str(), "Profile Snake"),
+            (Some(admin), "/", "Welcome, "),
+            (Some(admin), "/battlesnakes", "Your Battlesnakes"),
+            (None, profile.as_str(), "Profile Snake"),
+            (None, "/", "A game for programmers"),
+        ] {
+            let (status, html) = fx.get_uri(session, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(html.contains(expected), "{uri}");
+            assert!(!html.contains("snake-moving"), "{uri}");
+        }
+        let (_, html) = fx.get_uri(None, "/battlesnakes").await;
+        assert!(!html.contains("snake-moving"));
+        // The banner is there to be seen.
+        assert!(fx.get(Some(fx.owner_session)).await.1.contains(MOVING));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_snake_without_an_ending_pin_has_no_banner(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        for (case, backend, days) in [
+            ("no end time", "cloud-run-us-east4", None),
+            ("ended", "cloud-run-us-east4", Some(-1)),
+            ("AWS pin", "aws-us-east-1", Some(7)),
+            ("other region", "cloud-run-europe-west4", Some(7)),
+        ] {
+            fx.pin(fx.snake_id, backend, days).await;
+            assert_no_banner(&fx, case).await;
+        }
+        fx.pin(fx.snake_id, "cloud-run-us-east4", Some(7)).await;
+        assert!(fx.get(Some(fx.owner_session)).await.1.contains(MOVING));
+
+        for (case, change, undo) in [
+            (
+                "retired",
+                "UPDATE battlesnakes SET retired_at = now()",
+                "UPDATE battlesnakes SET retired_at = NULL",
+            ),
+            (
+                "weights on Cloud Run",
+                "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+                "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+            ),
+        ] {
+            sqlx::query(change).execute(&fx.db).await.unwrap();
+            assert_no_banner(&fx, case).await;
+            sqlx::query(undo).execute(&fx.db).await.unwrap();
+            assert!(fx.get(Some(fx.owner_session)).await.1.contains(MOVING));
+        }
+
+        sqlx::query("DELETE FROM engine_proxy_pins")
+            .execute(&fx.db)
+            .await
+            .unwrap();
+        assert_no_banner(&fx, "no pin").await;
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn several_moving_snakes_share_one_short_banner(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        let owner = session_user_id(&fx.db, fx.owner_session).await;
+        let second = owned_snake(&fx.db, owner, "Second Snake").await;
+        fx.pin(second, "cloud-run-us-east4", Some(3)).await;
+        let item = |id: Uuid, name: &str, date: &str| {
+            format!(
+                r#"<li><a href="{}">{name}</a>: {date}</li>"#,
+                profile_uri(id)
+            )
+        };
+        let first_item = item(
+            fx.snake_id,
+            "Profile Snake",
+            &fx.move_date(fx.snake_id).await,
+        );
+        let second_date = fx.move_date(second).await;
+        let second_item = item(second, "Second Snake", &second_date);
+
+        for uri in ["/", "/battlesnakes"] {
+            let (_, html) = fx.get_uri(Some(fx.owner_session), uri).await;
+            assert_eq!(html.matches(MOVING).count(), 1, "{uri}");
+            assert!(html.contains("We're moving to AWS, and these snakes are having trouble there. Please take a look before the date next to each one:"), "{uri}");
+            assert!(html.contains(&first_item), "{uri}");
+            assert!(html.contains(&second_item), "{uri}");
+        }
+        for (id, own, other) in [
+            (fx.snake_id, "Profile Snake", "Second Snake"),
+            (second, "Second Snake", "Profile Snake"),
+        ] {
+            let (_, html) = fx.get_uri(Some(fx.owner_session), &profile_uri(id)).await;
+            assert_eq!(html.matches(MOVING).count(), 1);
+            assert!(html.contains(&format!("{own} is having trouble with our move")));
+            assert!(!html.contains(&format!("{other} is having trouble with our move")));
+        }
+
+        // Once the first is on AWS, only the second still needs a look.
+        fx.post(fx.owner_session, "move-to-aws").await;
+        for uri in ["/", "/battlesnakes"] {
+            let (_, html) = fx.get_uri(Some(fx.owner_session), uri).await;
+            assert_eq!(html.matches(MOVING).count(), 1, "{uri}");
+            assert!(
+                html.contains(&format!(
+                    r#"We're moving to AWS, and <a href="{}">Second Snake</a> is having trouble there. Please take a look before {second_date}."#,
+                    profile_uri(second)
+                )),
+                "{uri}"
+            );
+            assert!(!html.contains("these snakes are having trouble"), "{uri}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_moving_snake_can_also_be_paused(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        fx.deactivate().await;
+        let (_, html) = fx.get(Some(fx.owner_session)).await;
+        assert_eq!(html.matches(MOVING).count(), 1);
+        assert!(html.contains("Paused from leaderboard matchmaking."));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn the_owner_can_move_the_snake_to_aws_and_back(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        let date = fx.move_date(fx.snake_id).await;
+
+        let response = fx.post_response(fx.owner_session, "move-to-aws").await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            profile_uri(fx.snake_id)
+        );
+        assert_eq!(
+            stored_flash(&fx.db, fx.owner_session).await,
+            flash(
+                "New games now call Profile Snake from AWS.",
+                session::FLASH_TYPE_SUCCESS
+            )
+        );
+        let (_, html) = fx.get(Some(fx.owner_session)).await;
+        assert_eq!(html.matches(MOVING).count(), 1);
+        assert!(html.contains("<strong>Profile Snake is on AWS now</strong>"));
+        assert!(html.contains(&format!(
+            "New games and health checks call Profile Snake from AWS. If it has trouble there, you can move it back to Google Cloud until {date}. After that it stays on AWS."
+        )));
+        assert!(html.contains(&format!(
+            r#"action="/battlesnakes/{}/move-to-google-cloud""#,
+            fx.snake_id
+        )));
+        assert!(html.contains("Move Profile Snake back to Google Cloud</button>"));
+        assert!(!html.contains("is having trouble with our move to AWS"));
+        assert!(!html.contains("/move-to-aws"));
+        for uri in ["/", "/battlesnakes"] {
+            let (status, html) = fx.get_uri(Some(fx.owner_session), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(html.contains("Profile Snake"), "{uri}");
+            assert!(!html.contains(MOVING), "{uri}");
+        }
+
+        let response = fx
+            .post_response(fx.owner_session, "move-to-google-cloud")
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            profile_uri(fx.snake_id)
+        );
+        assert_eq!(
+            stored_flash(&fx.db, fx.owner_session).await,
+            flash(
+                "New games now call Profile Snake from Google Cloud.",
+                session::FLASH_TYPE_SUCCESS
+            )
+        );
+        let (_, html) = fx.get(Some(fx.owner_session)).await;
+        for text in full_banner("Profile Snake", &date) {
+            assert!(html.contains(&text), "profile lacks {text}");
+        }
+        assert!(!html.contains("is on AWS now"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_refused_move_changes_nothing(db: PgPool) {
+        let fx = Fixture::moving(db).await;
+        let admin = create_user_session(&fx.db, 51003, true).await;
+        let signed_out = async |action: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/battlesnakes/{}/{action}", fx.snake_id))
+                .body(Body::empty())
+                .unwrap();
+            let response = fx.app.clone().oneshot(request).await.unwrap();
+            (
+                response.status(),
+                response.headers().get(header::LOCATION).cloned(),
+            )
+        };
+        let actions = ["move-to-aws", "move-to-google-cloud"];
+
+        let before = fx.pin_row().await;
+        assert!(before.is_some());
+        for action in actions {
+            for session in [fx.visitor_session, admin] {
+                let (status, _) = fx.post(session, action).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+            }
+            assert_eq!(signed_out(action).await, signed_out("retire").await);
+            assert_eq!(fx.pin_row().await, before, "{action}");
+        }
+
+        // The owner, without an ending pin and with a page left open too long.
+        for days in [None, Some(-1)] {
+            fx.pin(fx.snake_id, "cloud-run-us-east4", days).await;
+            let before = fx.pin_row().await;
+            for action in actions {
+                let response = fx.post_response(fx.owner_session, action).await;
+                assert_eq!(response.status(), StatusCode::SEE_OTHER);
+                assert_eq!(
+                    response.headers()[header::LOCATION],
+                    profile_uri(fx.snake_id)
+                );
+                assert_eq!(
+                    stored_flash(&fx.db, fx.owner_session).await,
+                    flash(
+                        "Nothing was changed: Profile Snake can't be moved here anymore. If its move date has passed, it is on AWS for good.",
+                        session::FLASH_TYPE_ERROR
+                    )
+                );
+                assert_eq!(fx.pin_row().await, before, "{action}, {days:?}");
+            }
+        }
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

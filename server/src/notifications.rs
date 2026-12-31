@@ -65,6 +65,7 @@ notification_kinds!(
     NotificationEmailConfirmation,
     AchievementEarned,
     NewBestRank,
+    SnakeAwsMove,
     PasskeyRecovery,
     SecurityPasskeyAdded,
     SecurityPasskeyRemoved,
@@ -84,6 +85,7 @@ impl NotificationKind {
             Self::NotificationEmailConfirmation => "notification_email_confirmation",
             Self::AchievementEarned => "achievement_earned",
             Self::NewBestRank => "new_best_rank",
+            Self::SnakeAwsMove => "snake_aws_move",
             Self::PasskeyRecovery => "passkey_recovery",
             Self::SecurityPasskeyAdded => "security_passkey_added",
             Self::SecurityPasskeyRemoved => "security_passkey_removed",
@@ -105,6 +107,7 @@ impl NotificationKind {
             Self::NotificationEmailConfirmation => "Notification email confirmation",
             Self::AchievementEarned => "Achievement earned",
             Self::NewBestRank => "New best rank",
+            Self::SnakeAwsMove => "Snake having trouble on AWS",
             Self::PasskeyRecovery => "Passkey recovery",
             Self::SecurityPasskeyAdded => "Passkey added",
             Self::SecurityPasskeyRemoved => "Passkey removed",
@@ -129,6 +132,7 @@ impl NotificationKind {
             Self::NewBestRank => {
                 "A snake reaches its best rank in 7 days on a ladder. At most one message a day."
             }
+            Self::SnakeAwsMove => "One-time notice that a snake has trouble with our move to AWS.",
             Self::PasskeyRecovery => "A single-use link to recover your account.",
             Self::SecurityPasskeyAdded => {
                 "Security notice when a passkey is added to your account."
@@ -161,6 +165,7 @@ impl NotificationKind {
                 "Someone entered this address for Battlesnake notification emails."
             }
             Self::AchievementEarned => "You earned a new achievement in Battlesnake.",
+            Self::SnakeAwsMove => "One of your snakes has trouble with our move to AWS.",
             Self::PasskeyRecovery => {
                 "Someone asked to recover a Battlesnake account using this address."
             }
@@ -554,6 +559,8 @@ pub async fn record(pool: &PgPool, event: NewNotification) -> cja::Result<Record
 
 /// Record a security notice email: full content + recipient snapshot at
 /// record time (the `PlayAccountClaimed` shape). Non-toggleable kinds only.
+/// Also carries the one-time `SnakeAwsMove` service notice, whose content is
+/// rendered again at delivery.
 /// Callers that own the tx call `receipt.log_enqueued()` after their commit.
 pub async fn record_security_notice_in_tx(
     tx: &mut Transaction<'_, Postgres>,

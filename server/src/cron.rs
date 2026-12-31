@@ -6,6 +6,7 @@ use cja::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::aws_move_notice::AwsMoveNoticeJob;
 use crate::config::AppConfig;
 use crate::jobs::{
     BackfillAchievementsJob, BestRankJob, ClearVideosSweepJob, ClipsSweepJob,
@@ -38,6 +39,10 @@ pub const STUCK_GAME_SWEEP_INTERVAL_SECS: u64 = 30 * 60;
 /// New best rank check (DEV-3537). A rank held only between two checks
 /// doesn't count.
 pub const BEST_RANK_INTERVAL_SECS: u64 = 15 * 60;
+
+/// Sweep for owners to email about a pin that ends (DEV-3656). They should
+/// hear within 10 minutes, which leaves 5 for the email outbox.
+pub const AWS_MOVE_NOTICE_INTERVAL_SECS: u64 = 5 * 60;
 
 /// Session prune interval (DEV-2185): each run deletes up to 500k expired
 /// `sessions` rows in 10k-row batches, so the 1.02M-row prod backlog
@@ -195,6 +200,13 @@ pub(crate) fn cron_registry(config: &AppConfig) -> CronRegistry<AppState> {
         BestRankJob,
         Some("Record public ranks and tell players about a new best"),
         Duration::from_secs(BEST_RANK_INTERVAL_SECS),
+    );
+
+    // Emails owners whose snake is kept off AWS until its pin ends (DEV-3656)
+    registry.register_job(
+        AwsMoveNoticeJob,
+        Some("Email owners whose snake has trouble with the move to AWS"),
+        Duration::from_secs(AWS_MOVE_NOTICE_INTERVAL_SECS),
     );
 
     // Weekly highlights digest: hourly tick computes the latest completed
@@ -403,6 +415,18 @@ mod tests {
             panic!("the best rank check must use an interval");
         };
         assert_eq!(interval.0, Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn aws_move_notice_cadence() {
+        let registry = cron_registry(&AppConfig::test_default());
+        let job = registry
+            .get("AwsMoveNoticeJob")
+            .expect("AWS move notice registered");
+        let cja::cron::Schedule::Interval(interval) = &job.schedule else {
+            panic!("the AWS move notice must use an interval");
+        };
+        assert_eq!(interval.0, Duration::from_secs(300));
     }
 
     #[test]

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT s.user_id\n         FROM battlesnakes s JOIN engine_proxy_pins p ON p.battlesnake_id = s.battlesnake_id\n         WHERE p.owner_notice_at IS NULL AND p.ends_at > now()\n           AND s.deleted_at IS NULL AND s.retired_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "313677c2fe754b50b4c0e9ef2051550da3354ac8c29e619c83035eabdff43e03"
+}
