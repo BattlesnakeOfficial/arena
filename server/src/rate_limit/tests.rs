@@ -134,6 +134,7 @@ fn classify_routes() {
         ("/api/leaderboards/1/entries/2", general),
         ("/games/abc", general),
         ("/api/games/abc", general),
+        ("/api/highlights", general),
         ("/games//events", general),
         ("/games/abc/events/extra", general),
         ("/notifications/count", general),
