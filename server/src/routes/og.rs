@@ -1781,8 +1781,8 @@ mod tests {
         .await
         .unwrap();
         let entry_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3, 0, 33.3) RETURNING leaderboard_entry_id",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 0, 33.3) RETURNING leaderboard_entry_id",
         )
         .bind(leaderboard_id)
         .bind(snake_id)
@@ -2038,8 +2038,8 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 33.3, 0, 33.3)",
+            "INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+             VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 12, 0, 33.3)",
         )
         .bind(leaderboard_id)
         .bind(snake_id)
@@ -2309,11 +2309,11 @@ mod tests {
             .await
             .unwrap()
             .expect("live snake joins");
-        sqlx::query!(
-            "UPDATE leaderboard_entries SET games_played = 50, display_score = 99, public_sigma = 0, public_mu = 99
+        sqlx::query(
+            "UPDATE leaderboard_entries SET games_played = 50, public_sigma = 0, public_mu = 99
              WHERE leaderboard_entry_id = $1",
-            entry.leaderboard_entry_id
         )
+        .bind(entry.leaderboard_entry_id)
         .execute(&pool)
         .await
         .unwrap();
@@ -2329,18 +2329,6 @@ mod tests {
     async fn leaderboard_and_tournament_cards_list_their_snakes(pool: PgPool) {
         let state = AppState::test_from_pool(pool.clone());
         let w = fixture_world(&pool).await;
-
-        // Diverge only the raw column: the ladder card must render the
-        // public ranking score (33.3), not the raw display score, so
-        // this assertion discriminates between the two columns.
-        sqlx::query(
-            "UPDATE leaderboard_entries SET display_score = 44.4
-                     WHERE leaderboard_entry_id = $1",
-        )
-        .bind(w.entry_id)
-        .execute(&pool)
-        .await
-        .unwrap();
 
         let ladder = load_leaderboard_card(&state, w.leaderboard_id, &[], chrono::Utc::now())
             .await

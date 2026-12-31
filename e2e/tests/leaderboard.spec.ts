@@ -154,10 +154,9 @@ test.describe('Leaderboard Pages', () => {
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change,
             public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
             public_score_after, public_sequence)
-         VALUES ($1, $2, 1, 25, 25.5, 8.333, 8.333, 1.5,
+         VALUES ($1, $2, 1,
                  $3::float8, 0, $3::float8 + 1.5, 0, $3::float8 + 1.5, $4::bigint)`,
         [lg.leaderboard_game_id, entry.leaderboard_entry_id, 25 + 1.5 * i, i + 1]
       );
@@ -570,8 +569,8 @@ test.describe('Country flags', () => {
           [user.user_id, name],
         );
         await query(
-          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-           VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, $3, 0, $3)`,
+          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+           VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 0, $3)`,
           [board.leaderboard_id, snake.battlesnake_id, score],
         );
         await registerFixtureEntries();
@@ -648,8 +647,8 @@ test.describe('League seasons', () => {
         [`Winter Snake ${stamp}`, winter.season_id, 25],
       ] as const) {
         await query(
-          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-           VALUES ($1, $2, $3, 10, $4, 0, $4)`,
+          `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+           VALUES ($1, $2, $3, 10, 0, $4)`,
           [leaderboardId, season, snakes[name], score],
         );
       }
@@ -688,7 +687,7 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
   // snake (visibility defaults to 'public' and a public seed snake
   // strict-mode-breaks other specs' locators), raw entry,
   // registerFixtureEntries(), then 3 games mirroring the server test —
-  // Store public snapshots in application order with stale legacy scores.
+  // Store public snapshots in application order.
   async function seedTrajectoryEntry(extra: [string, number][] = []) {
     const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const [board] = await query<{ leaderboard_id: string }>(
@@ -704,8 +703,8 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       [user.user_id, `Trajectory Snake ${stamp}`],
     );
     const [entry] = await query<{ leaderboard_entry_id: string }>(
-      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, display_score, public_sigma, public_mu)
-       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 27, 0, 26)
+      `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id, games_played, public_sigma, public_mu)
+       VALUES ($1, (SELECT season_id FROM leaderboard_seasons WHERE leaderboard_id = $1), $2, 10, 0, 26)
        RETURNING leaderboard_entry_id`,
       [board.leaderboard_id, snake.battlesnake_id],
     );
@@ -731,9 +730,9 @@ test.describe('Rating trajectory hover (DEV-3072)', () => {
       await query(
         `INSERT INTO leaderboard_game_results
            (leaderboard_game_id, leaderboard_entry_id, placement,
-            mu_before, mu_after, sigma_before, sigma_after, display_score_change, created_at, public_sequence, public_score_after,
+            created_at, public_sequence, public_score_after,
             public_mu_before, public_sigma_before, public_mu_after, public_sigma_after)
-         VALUES ($1, $2, 1, $3, $3, 0.0, 0.0, 0.0, $4::timestamptz,
+         VALUES ($1, $2, 1, $4::timestamptz,
                  (SELECT count(*) + 1 FROM leaderboard_game_results WHERE leaderboard_entry_id = $2),
                  $3::float8 - 1.0,
                  $3::float8 - 1.0, 0, $3::float8 - 1.0, 0)`,
