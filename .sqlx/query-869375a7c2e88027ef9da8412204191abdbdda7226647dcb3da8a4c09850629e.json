@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            b.battlesnake_id,\n            b.user_id,\n            b.name,\n            b.url,\n            b.visibility as \"visibility: Visibility\",\n            b.engine_region as \"engine_region: EngineRegion\",\n            b.color,\n            b.head,\n            b.tail,\n            b.created_at,\n            b.updated_at,\n            b.retired_at\n        FROM battlesnakes b\n        WHERE b.user_id = $1\n          AND b.deleted_at IS NULL\n        ORDER BY\n            b.featured_at ASC NULLS LAST,\n            CASE WHEN b.featured_at IS NOT NULL THEN b.battlesnake_id END,\n            b.retired_at IS NOT NULL,\n            NOT EXISTS (\n                SELECT 1\n                FROM leaderboard_registrations r\n                JOIN leaderboards l ON l.leaderboard_id = r.leaderboard_id\n                WHERE r.battlesnake_id = b.battlesnake_id\n                  AND r.disabled_at IS NULL\n                  AND (l.visibility = 'public' OR $2 OR leaderboard_member(l.leaderboard_id, $1))\n            ),\n            b.name ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "battlesnake_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "visibility: Visibility",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "visibility"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "engine_region: EngineRegion",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "engine_region"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "color",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "color"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "head",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "head"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "tail",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "tail"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "retired_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "battlesnakes",
+            "name": "retired_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "869375a7c2e88027ef9da8412204191abdbdda7226647dcb3da8a4c09850629e"
+}

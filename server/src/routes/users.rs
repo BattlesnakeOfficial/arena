@@ -1937,6 +1937,24 @@ mod tests {
             snake_names(lower_section(&body).expect("lower list")),
             ["x-comp", "z-comp", "m-other", "o-other", "a-ret", "c-ret"]
         );
+
+        // The signed-in home page lists the same snakes in the same order.
+        let cookie = profile_session_cookie(&state, &pool, owner).await;
+        let (status, home) = get(&state, "/", Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let home = section_from(&home, "<h2>Your snakes</h2>").expect("home snakes");
+        let names: Vec<&str> = home
+            .split("<span class=\"sname\">")
+            .skip(1)
+            .map(|rest| rest.split('<').next().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "n-other", "y-comp", "b-ret", "x-comp", "z-comp", "m-other", "o-other", "a-ret",
+                "c-ret"
+            ]
+        );
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
