@@ -43,8 +43,8 @@ use crate::{
         user::{User, get_user_by_id},
     },
     og::{
-        board::{BoardArt, BoardSnake, shape},
-        canvas::{palette, snake_color},
+        board::{BoardArt, BoardSnake, is_dark, shape},
+        canvas::{palette, parse_hex, snake_color},
         cards::{
             self, Entrant, GameCard, LadderRow, LeaderboardCard, ProfileCard, RosterSnake, Stat,
             TournamentCard, lineup_board, portrait_board,
@@ -615,6 +615,7 @@ async fn load_snake_card(
         ],
         highlight: best.map(|(rank, name)| format!("#{rank} on {name}")),
         board: portrait_board(color, &head, &tail),
+        accent: None,
     }))
 }
 
@@ -702,6 +703,7 @@ pub(crate) async fn load_entry_card(
         ],
         highlight: None,
         board: portrait_board(color, &head, &tail),
+        accent: None,
     }))
 }
 
@@ -735,17 +737,40 @@ async fn load_player_card(
     else {
         return Ok(None);
     };
+    // Before the snakes, so one deleted between the two reads is skipped.
+    let featured_ids = battlesnake::get_featured_battlesnake_ids(&state.db, user_id)
+        .await
+        .wrap_err("Failed to get featured snakes for social card")?;
     let snakes = battlesnake::get_battlesnakes_by_user_id(&state.db, user_id)
         .await
         .wrap_err("Failed to get player snakes for social card")?;
+    let featured: Vec<&battlesnake::Battlesnake> = featured_ids
+        .iter()
+        .filter_map(|id| snakes.iter().find(|s| s.battlesnake_id == *id))
+        .collect();
+    let first_featured = featured.first().copied();
+    // This card is public and cached, so it names the snake but no ladder:
+    // that ladder could be private.
+    let highlight = first_featured.map(|s| format!("Featuring {}", s.name));
+    // A near-black frame would vanish on the dark card.
+    let accent = first_featured.map(|s| {
+        parse_hex(&s.color)
+            .filter(|color| !is_dark(*color))
+            .unwrap_or_else(palette::pink)
+    });
+    let shown = if featured.is_empty() {
+        snakes.iter().collect()
+    } else {
+        featured
+    };
     let score = get_global_player_score(&state.db, user_id)
         .await
         .wrap_err("Failed to get player rating for social card")?;
 
     // DEV-2119: stored slugs bypass the wearing gate — normalize them so
     // unreleased items render default art on the lineup.
-    let owned_lineup: Vec<(Color, String, String)> = snakes
-        .iter()
+    let owned_lineup: Vec<(Color, String, String)> = shown
+        .into_iter()
         .map(|s| {
             let head = crate::customizations::release::visible_slug(
                 challenges,
@@ -786,8 +811,9 @@ async fn load_player_card(
                     .to_string(),
             ),
         ],
-        highlight: None,
+        highlight,
         board: lineup_board(&lineup),
+        accent,
     }))
 }
 
@@ -845,6 +871,7 @@ fn achievement_profile_card(earn: &crate::routes::achievements::EarnView) -> Pro
             def.head.slug(),
             def.tail.map_or("default", |tail| tail.slug()),
         ),
+        accent: None,
     }
 }
 
@@ -939,6 +966,7 @@ fn challenge_clear_profile_card(
                 _ => "default",
             },
         ),
+        accent: None,
     }
 }
 
@@ -1028,6 +1056,7 @@ fn moment_clear_profile_card(
                 _ => "default",
             },
         ),
+        accent: None,
     }
 }
 
@@ -1102,6 +1131,7 @@ fn set_completion_profile_card(view: &crate::routes::clear_share::SetClearView<'
             def.reward.head.slug(),
             def.reward.tail.map_or("default", |tail| tail.slug()),
         ),
+        accent: None,
     }
 }
 
@@ -1858,6 +1888,7 @@ mod tests {
             snake.avatar.and_then(|(h, _)| h).map(|h| h.file),
             Some("bendr")
         );
+        assert_eq!(snake.accent, None);
 
         let entry = load_entry_card(
             &state,
@@ -1874,6 +1905,7 @@ mod tests {
             stats(&entry),
             [("Rank", "#1"), ("Rating", "33.3"), ("Games", "12")]
         );
+        assert_eq!(entry.accent, None);
 
         let player = load_player_card(&state, w.user_id, &[], chrono::Utc::now())
             .await
@@ -1979,6 +2011,22 @@ mod tests {
             "player card lineup defaults the unreleased stored slug"
         );
 
+        // Featuring the snake takes the other lineup path, with the same gate.
+        feature(&pool, user_id, &[snake_id]).await;
+        let featured = load_player_card(&state, user_id, &fixture, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            featured.highlight.as_deref(),
+            Some("Featuring Stored Antelope")
+        );
+        assert_eq!(
+            featured.board.snakes[0].head.map(|h| h.file),
+            Some("default"),
+            "featured lineup defaults the unreleased stored slug"
+        );
+
         // The leaderboard and tournament cards read the same stored slug
         // through `get_cosmetics_by_ids` — both must default it too
         // (DEV-2119 review round 1: these two loaders were the missed
@@ -2075,6 +2123,15 @@ mod tests {
                 .map(|h| h.file),
             Some("antelope")
         );
+        let ungated_player = load_player_card(&state, user_id, &released, now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ungated_player.board.snakes[0].head.map(|h| h.file),
+            Some("antelope"),
+            "featured lineup renders the released stored slug"
+        );
         let ungated_ladder = load_leaderboard_card(&state, leaderboard_id, &released, now)
             .await
             .unwrap()
@@ -2093,6 +2150,142 @@ mod tests {
             Some("antelope"),
             "tournament card entrant renders the released stored slug"
         );
+    }
+
+    async fn feature(pool: &PgPool, owner: Uuid, snakes: &[Uuid]) {
+        for snake in snakes {
+            assert_eq!(
+                battlesnake::feature_battlesnake(pool, *snake, owner)
+                    .await
+                    .unwrap(),
+                battlesnake::FeatureBattlesnakeOutcome::Featured
+            );
+        }
+    }
+
+    async fn colored_snake(pool: &PgPool, owner: Uuid, name: &str, color: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO battlesnakes (user_id, name, url, color)
+             VALUES ($1, $2, 'https://example.com', $3) RETURNING battlesnake_id",
+        )
+        .bind(owner)
+        .bind(name)
+        .bind(color)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn player(state: &AppState, user_id: Uuid) -> ProfileCard {
+        load_player_card(state, user_id, &[], chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn lineup_colors(card: &ProfileCard) -> Vec<Color> {
+        card.board.snakes.iter().map(|s| s.color).collect()
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn player_card_leads_with_featured_snakes(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        // Card Shark (#3ddba0) plus four: five snakes, of which a lineup draws four.
+        let w = fixture_world(&pool).await;
+        let alpha = colored_snake(&pool, w.user_id, "Alpha", "#ff0000").await;
+        colored_snake(&pool, w.user_id, "Bravo", "#ffaa00").await;
+        let delta = colored_snake(&pool, w.user_id, "Delta", "#00ffff").await;
+        colored_snake(&pool, w.user_id, "Echo", "#ff00ff").await;
+        let everyone: Vec<Color> = ["#ff0000", "#ffaa00", "#3ddba0", "#00ffff"]
+            .map(snake_color)
+            .to_vec();
+
+        let plain = player(&state, w.user_id).await;
+        assert_eq!(plain.highlight, None);
+        assert_eq!(plain.accent, None);
+        assert_eq!(plain.stats[0].value, "5");
+        assert_eq!(lineup_colors(&plain), everyone);
+
+        feature(&pool, w.user_id, &[delta, alpha]).await;
+        let featured = player(&state, w.user_id).await;
+        assert_eq!(featured.highlight.as_deref(), Some("Featuring Delta"));
+        assert_eq!(featured.accent, Some(snake_color("#00ffff")));
+        assert_eq!(
+            lineup_colors(&featured),
+            [snake_color("#00ffff"), snake_color("#ff0000")]
+        );
+        assert_eq!(stats(&featured)[0], ("Snakes", "5"));
+
+        // The public route serves that card, not the plain lineup.
+        let reply = get(&state, &player_card_path(w.user_id)).await;
+        assert_card(&reply, HOUR);
+        assert!(
+            reply.body == cards::profile_card(&featured).unwrap(),
+            "the served PNG is not the featured card"
+        );
+        assert!(
+            reply.body != cards::profile_card(&plain).unwrap(),
+            "the featured card renders like the plain one"
+        );
+
+        // Deleting every pick brings back the plain card.
+        for snake in [delta, alpha] {
+            battlesnake::delete_battlesnake(&pool, snake, w.user_id)
+                .await
+                .unwrap();
+        }
+        let after = player(&state, w.user_id).await;
+        assert_eq!(after.highlight, None);
+        assert_eq!(after.accent, None);
+        assert_eq!(after.stats[0].value, "3");
+        assert_eq!(
+            lineup_colors(&after),
+            ["#ffaa00", "#3ddba0", "#ff00ff"].map(snake_color)
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn player_card_accent_stays_visible(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let w = fixture_world(&pool).await;
+        for (name, color) in [("Shadow", "#050505"), ("Broken", "not-a-color")] {
+            let snake = colored_snake(&pool, w.user_id, name, color).await;
+            feature(&pool, w.user_id, &[snake]).await;
+            let card = player(&state, w.user_id).await;
+            assert_eq!(card.highlight, Some(format!("Featuring {name}")));
+            assert_eq!(card.accent, Some(palette::pink()), "{color}");
+            battlesnake::unfeature_battlesnake(&pool, snake, w.user_id)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The player card is public and cached: featuring a snake must not name
+    /// the private ladder it plays on.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_player_card_never_names_a_private_ladder(pool: PgPool) {
+        let state = AppState::test_from_pool(pool.clone());
+        let w = fixture_world(&pool).await;
+        let private = crate::models::private_leaderboard::create(
+            &pool,
+            &crate::models::private_leaderboard::CreatePrivateLeaderboard {
+                name: "Secret Ladder".to_string(),
+                game_type: "Standard".to_string(),
+                board_size: "11x11".to_string(),
+                match_size: 4,
+            },
+        )
+        .await
+        .unwrap();
+        leaderboard::get_or_create_entry(&pool, private, w.snake_id)
+            .await
+            .unwrap()
+            .expect("live snake joins");
+        feature(&pool, w.user_id, &[w.snake_id]).await;
+
+        let card = format!("{:?}", player(&state, w.user_id).await);
+        assert!(card.contains("Featuring Card Shark"), "{card}");
+        assert!(!card.contains("Secret Ladder"), "{card}");
     }
 
     /// Social cards are public, so a snake's best rank never names a private
@@ -2694,6 +2887,7 @@ mod tests {
             [("Unlocked", "Oct 31, 2026"), ("Reward", "Frog")]
         );
         assert_eq!(card.highlight, None);
+        assert_eq!(card.accent, None);
 
         // A live earn with its snake.
         let winner = share_user(&pool, 2120912).await;
@@ -3091,6 +3285,9 @@ mod tests {
         // instant (the router handlers use the real wall clock, where
         // these defs are still unreleased — the router-level 404s are
         // pinned wall-clock-safely in clear_card_png_routes_404_with_no_clear_row).
+        assert_eq!(challenge_clear_card.accent, None);
+        assert_eq!(moment_card.accent, None);
+        assert_eq!(set_card.accent, None);
         for card in [&challenge_clear_card, &moment_card, &set_card] {
             let bytes = cards::profile_card(card).unwrap();
             let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
