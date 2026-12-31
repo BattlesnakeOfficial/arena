@@ -1,4 +1,4 @@
-use axum::extract::State;
+use axum::extract::{RawForm, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Form, Json, extract::Path, http::header, response::Redirect};
@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::apple_push::{Answer, PushMessage};
+use crate::components::page::Page;
 use crate::components::page_factory::PageFactory;
 use crate::customizations::{Head, Tail};
 use crate::email::{SendOutcome, messages};
@@ -17,12 +19,14 @@ use crate::flasher::Flasher;
 use crate::models::battlesnake::Visibility;
 use crate::models::customization_unlock_code::{self as codes, CreateCode, ValidationError};
 use crate::models::moderation_flag::{self, ModerationFlagListing};
+use crate::models::phone::{self, AppleEnvironment, Eligibility, Target};
 use crate::models::private_leaderboard::{
     self, BOARD_SIZES, CreatePrivateLeaderboard, GAME_TYPES, MATCH_SIZES,
 };
 use crate::models::{email_log, leaderboard, leaderboard_season, notification_email};
-use crate::notifications::{NotificationChannel, NotificationKind};
-use crate::routes::auth::{AdminApiUser, AdminUser};
+use crate::notifications::{self, NotificationChannel, NotificationKind};
+use crate::routes::auth::{AdminApiUser, AdminUser, CurrentUserWithSession};
+use crate::routes::oauth::{mint_consent_csrf, verify_consent_csrf};
 use crate::state::AppState;
 
 #[derive(Serialize)]
@@ -485,10 +489,41 @@ fn preview_content(
 }
 
 pub async fn email_catalog(
-    AdminUser(_user): AdminUser,
+    State(state): State<AppState>,
+    AdminUser(user): AdminUser,
+    CurrentUserWithSession { session, .. }: CurrentUserWithSession,
     page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
+    Ok(email_catalog_page(&state, user.user_id, session.session_id, page_factory, None).await?)
+}
+
+/// The list of emails with the phone test above it. `results` has one line
+/// per phone after a test.
+async fn email_catalog_page(
+    state: &AppState,
+    user_id: Uuid,
+    session_id: Uuid,
+    page_factory: PageFactory,
+    results: Option<&[String]>,
+) -> cja::Result<Page> {
+    let environments: Vec<AppleEnvironment> = {
+        let mut connection = state.db.acquire().await?;
+        phone::live_phones(
+            &mut connection,
+            user_id,
+            state.config.app_oauth_client_id.as_deref(),
+        )
+        .await?
+        .iter()
+        .map(|phone| phone.environment)
+        .collect()
+    };
+    let csrf = mint_consent_csrf(
+        &phone_test_csrf_key(state),
+        &phone_test_csrf_message(user_id, session_id),
+    );
     Ok(page_factory.create_page("Emails".into(), Box::new(html! {
+        (phone_test_section(state, &environments, &csrf, results))
         div style="min-width:0;max-width:100%;font-size:16px;overflow-wrap:anywhere;" {
             h1 { "Emails" }
             p { "Every email Battlesnake sends, with an inert sample preview." }
@@ -500,6 +535,182 @@ pub async fn email_catalog(
             }
         }
     })))
+}
+
+fn phone_test_section(
+    state: &AppState,
+    environments: &[AppleEnvironment],
+    csrf: &str,
+    results: Option<&[String]>,
+) -> Markup {
+    let can_send = environments
+        .iter()
+        .any(|environment| state.phone_push.is_enabled(*environment));
+    html! {
+        section style="min-width:0;max-width:100%;font-size:16px;overflow-wrap:anywhere;" {
+            h2 { "Phone" }
+            @for environment in [AppleEnvironment::Production, AppleEnvironment::Sandbox] {
+                p {
+                    "Apple push key, " (environment.key()) ": "
+                    @if state.phone_push.is_enabled(environment) { "loaded" } @else { "missing" }
+                }
+            }
+            p { "Your phones: " (environments.len()) }
+            @if let Some(results) = results {
+                ul role="status" data-testid="phone-test-results" {
+                    @if results.is_empty() { li { "No phone is signed in; no test was sent." } }
+                    @for result in results { li { (result) } }
+                }
+            }
+            form action="/admin/phone-notifications/send-test" method="post" {
+                input type="hidden" name="csrf" value=(csrf);
+                button type="submit" class="btn solid" disabled[!can_send] style="min-height:44px;font-size:16px;" { "Send test to my phones" }
+            }
+        }
+    }
+}
+
+/// Domain-separated HMAC key for the phone test's form, so a token minted
+/// for another surface never verifies here.
+fn phone_test_csrf_key(state: &AppState) -> ring::hmac::Key {
+    let root = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, state.cookie_key.master());
+    let digest = ring::hmac::sign(&root, b"arena.admin-phone-test.v1");
+    ring::hmac::Key::new(ring::hmac::HMAC_SHA256, digest.as_ref())
+}
+
+fn phone_test_csrf_message(user_id: Uuid, session_id: Uuid) -> String {
+    format!("{user_id}\n{session_id}")
+}
+
+/// POST /admin/phone-notifications/send-test: a message to the admin's own
+/// phones, with Apple's answer for each. Nothing is recorded.
+pub async fn send_test_phone_message(
+    State(state): State<AppState>,
+    AdminUser(user): AdminUser,
+    CurrentUserWithSession { session, .. }: CurrentUserWithSession,
+    page_factory: PageFactory,
+    RawForm(form): RawForm,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    // First of all: a test can remove phones.
+    let csrf_ok = url::form_urlencoded::parse(&form)
+        .find(|(name, _)| name == "csrf")
+        .is_some_and(|(_, token)| {
+            verify_consent_csrf(
+                &phone_test_csrf_key(&state),
+                &phone_test_csrf_message(user.user_id, session.session_id),
+                &token,
+            )
+        });
+    if !csrf_ok {
+        return Err(eyre!("Missing or invalid CSRF token")).with_status(StatusCode::FORBIDDEN);
+    }
+
+    let targets: Vec<Target> = {
+        let mut connection = state.db.acquire().await?;
+        phone::live_phones(
+            &mut connection,
+            user.user_id,
+            state.config.app_oauth_client_id.as_deref(),
+        )
+        .await?
+        .iter()
+        .map(Target::from)
+        .collect()
+    };
+    let snake = sqlx::query!(
+        "SELECT battlesnake_id, name FROM battlesnakes
+         WHERE user_id = $1 AND deleted_at IS NULL
+         ORDER BY created_at DESC, battlesnake_id DESC
+         LIMIT 1",
+        user.user_id
+    )
+    .fetch_optional(&state.db)
+    .await
+    .wrap_err("Failed to load the newest snake")?;
+    let (name, link) = match &snake {
+        Some(snake) => (
+            snake.name.as_str(),
+            format!("/battlesnakes/{}/profile", snake.battlesnake_id),
+        ),
+        None => ("your snake", "/battlesnakes".to_owned()),
+    };
+    let title = notifications::phone_title(&format!("Test: {name} is out"));
+    let message = PushMessage {
+        title: &title,
+        body: "This is a test from the admin page.",
+        collapse_id: None,
+        notification_id: Uuid::new_v4(),
+        kind: NotificationKind::SnakeMatchmakingPaused.key(),
+        link: Some(&link),
+        expires_at: Utc::now() + chrono::TimeDelta::hours(6),
+    };
+    let results = futures::future::try_join_all(
+        targets
+            .into_iter()
+            .map(|target| test_one_phone(&state, user.user_id, target, &message)),
+    )
+    .await?;
+    let page = email_catalog_page(
+        &state,
+        user.user_id,
+        session.session_id,
+        page_factory,
+        Some(&results),
+    )
+    .await?;
+    Ok((StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], page))
+}
+
+/// Send the test to one phone, if it is still the admin's, and describe what
+/// happened. No connection is held while Apple answers.
+async fn test_one_phone(
+    state: &AppState,
+    user_id: Uuid,
+    target: Target,
+    message: &PushMessage<'_>,
+) -> cja::Result<String> {
+    let environment = target.environment.key();
+    let eligibility = {
+        let mut connection = state.db.acquire().await?;
+        phone::eligibility(
+            &mut connection,
+            user_id,
+            target,
+            state.config.app_oauth_client_id.as_deref(),
+            None,
+        )
+        .await?
+    };
+    let Eligibility::Send(phone) = eligibility else {
+        return Ok(format!(
+            "{environment}: not sent, this phone signed out or registered again"
+        ));
+    };
+    let answer = state
+        .phone_push
+        .send(phone.environment, &phone.push_token, message)
+        .await;
+    answer.log(message.notification_id, phone.phone_id);
+    Ok(match answer {
+        Answer::Expired => format!("{environment}: not sent, expired"),
+        Answer::TransportDisabled => {
+            format!("{environment}: not sent, no Apple push key for this environment")
+        }
+        Answer::Accepted { status } => format!("{environment}: {status} accepted"),
+        Answer::DeadToken { status, reason } => {
+            let mut connection = state.db.acquire().await?;
+            if phone::remove_dead(&mut connection, &phone).await? {
+                format!("{environment}: {status} {reason}, phone removed")
+            } else {
+                format!("{environment}: {status} {reason}, registration changed or already gone")
+            }
+        }
+        Answer::Rejected { status, reason } => format!("{environment}: {status} {reason}"),
+        Answer::Retry { status, reason } => match status {
+            Some(status) => format!("{environment}: {status} {reason}"),
+            None => format!("{environment}: no answer, {reason}"),
+        },
+    })
 }
 
 pub async fn email_preview(
@@ -3281,5 +3492,353 @@ mod tests {
             body(code_request(&app, Method::GET, "/admin", Some(&admin_cookie), "").await).await;
         assert!(dashboard.contains("href=\"/admin/releases\""));
         assert!(dashboard.contains("Release preview"));
+    }
+}
+
+#[cfg(test)]
+mod phone_test_tests {
+    use super::*;
+    use crate::{
+        apple_push::{ApplePush, test_support::TestKey},
+        models::oauth::OauthClient,
+        models::phone::test_support::{
+            SignIn, add_phone, configure_app, phone_exists, push_token, sign_in, wait_for_blocked,
+        },
+        routes::test_support::{create_user, session_user_id, signed_session_cookie},
+    };
+    use AppleEnvironment::{Production, Sandbox};
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt as _;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    const SEND: &str = "/admin/phone-notifications/send-test";
+
+    struct Fixture {
+        pool: PgPool,
+        state: AppState,
+        client: OauthClient,
+        session: Uuid,
+        user_id: Uuid,
+        app: SignIn,
+        apple: MockServer,
+    }
+
+    impl Fixture {
+        /// An admin signed in on the site and in the app. Only production
+        /// has a push key.
+        async fn new(pool: &PgPool) -> Self {
+            let mut state = AppState::test_from_pool(pool.clone());
+            let client = configure_app(&mut state).await;
+            let session =
+                crate::routes::test_support::create_user_session(pool, 3_536_201, true).await;
+            let user_id = session_user_id(pool, session).await;
+            let app = sign_in(pool, &client, user_id).await;
+            let apple = MockServer::start().await;
+            let key = TestKey::generate("PRODKEY001");
+            state.phone_push = ApplePush::for_tests(&apple.uri(), &apple.uri(), Some(&key), None);
+            Self {
+                pool: pool.clone(),
+                state,
+                client,
+                session,
+                user_id,
+                app,
+                apple,
+            }
+        }
+
+        async fn phone(&self, n: u8, environment: AppleEnvironment) -> Uuid {
+            add_phone(&self.pool, self.app.grant_id, &push_token(n), environment).await
+        }
+
+        async fn answer(&self, n: u8, status: u16, reason: &str) {
+            Mock::given(path(format!("/3/device/{}", push_token(n))))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!({ "reason": reason })),
+                )
+                .mount(&self.apple)
+                .await;
+        }
+
+        async fn requests(&self) -> Vec<wiremock::Request> {
+            self.apple.received_requests().await.unwrap()
+        }
+
+        async fn request(
+            &self,
+            session: Uuid,
+            method: &str,
+            uri: &str,
+            form: String,
+        ) -> axum::response::Response {
+            let cookie = format!(
+                "{}={}",
+                crate::models::session::SESSION_COOKIE_NAME,
+                signed_session_cookie(&self.state, session)
+            );
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, cookie);
+            if method == "POST" {
+                request = request.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            }
+            crate::routes::routes(self.state.clone())
+                .expect("asset router")
+                .into_router()
+                .oneshot(request.body(Body::from(form)).unwrap())
+                .await
+                .unwrap()
+        }
+
+        async fn page(&self, session: Uuid) -> String {
+            body(
+                self.request(session, "GET", "/admin/emails", String::new())
+                    .await,
+            )
+            .await
+        }
+
+        /// The form field the page rendered for `session`.
+        async fn csrf(&self, session: Uuid) -> String {
+            let page = self.page(session).await;
+            let token = page
+                .split(r#"name="csrf" value=""#)
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .expect("csrf field");
+            format!("csrf={token}")
+        }
+
+        async fn send_test(&self) -> axum::response::Response {
+            let csrf = self.csrf(self.session).await;
+            self.request(self.session, "POST", SEND, csrf).await
+        }
+    }
+
+    async fn body(response: axum::response::Response) -> String {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn refreshed_phone_is_not_reported_removed(pool: PgPool) {
+        let f = Fixture::new(&pool).await;
+        let id = f.phone(1, Production).await;
+        Mock::given(path(format!("/3/device/{}", push_token(1))))
+            .respond_with(
+                ResponseTemplate::new(410)
+                    .set_body_json(serde_json::json!({"reason":"Unregistered"}))
+                    .set_delay(std::time::Duration::from_secs(3)),
+            )
+            .mount(&f.apple)
+            .await;
+        let refresh = async {
+            while f.requests().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(f.phone(1, Production).await, id);
+        };
+        let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(f.send_test(), refresh)
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = body(response).await;
+        assert!(phone_exists(&pool, id).await);
+        assert!(page.contains("410 Unregistered"));
+        assert!(!page.contains("phone removed"));
+        assert!(page.contains("Your phones: 1"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn test_shows_apples_answers_and_removes_only_dead_phones(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let f = Fixture::new(&pool).await;
+        sqlx::query(
+            "INSERT INTO battlesnakes (user_id, name, url, created_at, deleted_at)
+             VALUES ($1, 'Older', 'https://example.com', now() - interval '2 days', NULL),
+                    ($1, 'Hobbs', 'https://example.com', now() - interval '1 day', NULL),
+                    ($1, 'Deleted', 'https://example.com', now(), now())",
+        )
+        .bind(f.user_id)
+        .execute(&pool)
+        .await?;
+        let snake = sqlx::query_scalar::<_, Uuid>(
+            "SELECT battlesnake_id FROM battlesnakes WHERE name = 'Hobbs'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let accepted = f.phone(1, Production).await;
+        let bad = f.phone(2, Production).await;
+        let dead = f.phone(3, Production).await;
+        let other_environment = f.phone(4, Sandbox).await;
+        f.answer(1, 200, "").await;
+        f.answer(2, 400, "BadDeviceToken").await;
+        f.answer(3, 410, "Unregistered").await;
+
+        let response = f.send_test().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let page = body(response).await;
+        for line in [
+            "production: 200 accepted",
+            "production: 400 BadDeviceToken",
+            "production: 410 Unregistered, phone removed",
+            "sandbox: not sent, no Apple push key for this environment",
+            "Your phones: 3",
+        ] {
+            assert!(page.contains(line), "{line}");
+        }
+        for (phone_id, stays) in [
+            (accepted, true),
+            (bad, true),
+            (dead, false),
+            (other_environment, true),
+        ] {
+            assert_eq!(phone_exists(&pool, phone_id).await, stays);
+        }
+
+        let sent = f.requests().await;
+        assert_eq!(sent.len(), 3);
+        let payload: serde_json::Value = serde_json::from_slice(&sent[0].body)?;
+        assert_eq!(
+            payload["aps"]["alert"],
+            serde_json::json!({
+                "title": "Test: Hobbs is out",
+                "body": "This is a test from the admin page.",
+            })
+        );
+        assert_eq!(payload["kind"], "snake_matchmaking_paused");
+        assert_eq!(payload["link"], format!("/battlesnakes/{snake}/profile"));
+        for table_rows in [
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notifications"),
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notification_pushes"),
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs"),
+        ] {
+            assert_eq!(table_rows.fetch_one(&pool).await?, 0, "nothing is recorded");
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn test_needs_an_admin_and_the_forms_own_token(pool: PgPool) -> cja::Result<()> {
+        let f = Fixture::new(&pool).await;
+        let phone_id = f.phone(1, Production).await;
+        // This answer would remove the phone.
+        f.answer(1, 410, "Unregistered").await;
+        let other_session: Uuid =
+            sqlx::query_scalar("INSERT INTO sessions (user_id) VALUES ($1) RETURNING session_id")
+                .bind(f.user_id)
+                .fetch_one(&pool)
+                .await?;
+        let own = f.csrf(f.session).await;
+        let foreign = f.csrf(other_session).await;
+        assert_ne!(own, foreign);
+        for form in [String::new(), "csrf=made-up".to_owned(), foreign] {
+            let response = f.request(f.session, "POST", SEND, form.clone()).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{form}");
+        }
+        // Not an admin any more: even the right token doesn't help.
+        sqlx::query("UPDATE users SET is_admin = false WHERE user_id = $1")
+            .bind(f.user_id)
+            .execute(&pool)
+            .await?;
+        let response = f.request(f.session, "POST", SEND, own.clone()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(f.requests().await.is_empty());
+        assert!(phone_exists(&pool, phone_id).await);
+
+        // The same form works for the admin it was made for.
+        sqlx::query("UPDATE users SET is_admin = true WHERE user_id = $1")
+            .bind(f.user_id)
+            .execute(&pool)
+            .await?;
+        let response = f.request(f.session, "POST", SEND, own).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(f.requests().await.len(), 1);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn test_button_needs_a_phone_with_a_key(pool: PgPool) -> cja::Result<()> {
+        const DISABLED: &str = "disabled style=\"min-height:44px;font-size:16px;\">Send test";
+        let f = Fixture::new(&pool).await;
+        let page = f.page(f.session).await;
+        assert!(page.contains("Apple push key, production: loaded"));
+        assert!(page.contains("Apple push key, sandbox: missing"));
+        assert!(page.contains("Your phones: 0"));
+        assert!(page.contains(DISABLED));
+        f.phone(1, Sandbox).await;
+        assert!(f.page(f.session).await.contains(DISABLED));
+        f.phone(2, Production).await;
+        let page = f.page(f.session).await;
+        assert!(page.contains("Your phones: 2"));
+        assert!(page.contains("Send test") && !page.contains(DISABLED));
+        Ok(())
+    }
+
+    /// Send the test and make `change` after the phones were chosen: the
+    /// handler then loads the newest snake, and this holds that table.
+    async fn send_with_change(
+        f: &Fixture,
+        change: impl Future<Output = cja::Result<()>>,
+    ) -> cja::Result<String> {
+        let csrf = f.csrf(f.session).await;
+        let mut gate = f.pool.begin().await?;
+        sqlx::query("LOCK TABLE battlesnakes IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *gate)
+            .await?;
+        let steer = async move {
+            wait_for_blocked(&f.pool, "battlesnakes").await?;
+            change.await?;
+            gate.commit().await?;
+            Ok::<_, cja::color_eyre::Report>(())
+        };
+        let (response, steered) = tokio::join!(f.request(f.session, "POST", SEND, csrf), steer);
+        steered?;
+        Ok(body(response).await)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn test_skips_phones_that_left_meanwhile(pool: PgPool) -> cja::Result<()> {
+        const SKIPPED: &str = "production: not sent, this phone signed out or registered again";
+        let f = Fixture::new(&pool).await;
+        f.answer(1, 200, "").await;
+        f.phone(1, Production).await;
+        let page = send_with_change(&f, async { Ok(()) }).await?;
+        assert!(
+            page.contains("production: 200 accepted"),
+            "the gate itself is harmless"
+        );
+        assert_eq!(f.requests().await.len(), 1);
+
+        let other = create_user(&pool, 3_536_202, false).await;
+        let other = sign_in(&pool, &f.client, other).await;
+        let page = send_with_change(&f, async {
+            add_phone(&pool, other.grant_id, &push_token(1), Production).await;
+            Ok(())
+        })
+        .await?;
+        assert!(page.contains(SKIPPED), "moved to another account");
+
+        f.phone(1, Production).await;
+        let page = send_with_change(&f, async {
+            sqlx::query("UPDATE oauth_grants SET revoked_at = now() WHERE id = $1")
+                .bind(f.app.grant_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
+        })
+        .await?;
+        assert!(page.contains(SKIPPED), "signed out");
+        assert_eq!(f.requests().await.len(), 1);
+        Ok(())
     }
 }

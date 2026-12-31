@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Redirect},
 };
 use color_eyre::eyre::{Context as _, eyre};
-use maud::html;
+use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     flasher::Flasher,
     models::api_token::{Permission, SnakeAccess},
     models::imported_account,
+    models::notification::enabled_in,
     models::notification_email::{self, ConfirmationRequestResult, valid_mailbox},
     models::oauth,
     models::session,
@@ -22,6 +23,74 @@ use crate::{
     routes::auth::{CurrentSession, CurrentUser},
     state::AppState,
 };
+
+/// The player's switches on `/me`: a row per notification, a column per
+/// channel. The Phone column shows only with a phone that is signed in to
+/// the app: there is nothing to switch without one.
+pub(super) fn notification_grid(preferences: &[(String, String, bool)], has_phone: bool) -> Markup {
+    let channels: Vec<NotificationChannel> = NotificationChannel::ALL
+        .into_iter()
+        .filter(|channel| has_phone || *channel != NotificationChannel::Phone)
+        .collect();
+    html! {
+        table class="notification-grid" {
+            thead {
+                tr {
+                    th scope="col" { "Notification" }
+                    @for channel in &channels {
+                        th scope="col" { (channel.name()) }
+                    }
+                }
+            }
+            tbody {
+                @for kind in NotificationKind::ALL.into_iter().filter(|kind| kind.toggleable()) {
+                    tr {
+                        th scope="row" {
+                            span class="notification-name" { (kind.name()) }
+                            span class="notification-description" { (kind.description()) }
+                        }
+                        @for channel in &channels {
+                            td {
+                                @if kind.supports(*channel) {
+                                    (notification_switch(kind, *channel, enabled_in(preferences, kind, *channel)))
+                                } @else {
+                                    span aria-hidden="true" { "—" }
+                                    span class="visually-hidden" { "Not available" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        details class="notification-required" {
+            summary { "Security and account emails are always sent" }
+            dl {
+                @for kind in NotificationKind::ALL.into_iter().filter(|kind| !kind.toggleable()) {
+                    dt { (kind.name()) }
+                    dd { (kind.description()) }
+                }
+            }
+        }
+    }
+}
+
+/// One switch: a form of its own, so it works without JavaScript.
+fn notification_switch(kind: NotificationKind, channel: NotificationChannel, on: bool) -> Markup {
+    html! {
+        form action="/settings/notifications" method="post" {
+            input type="hidden" name="kind" value=(kind.key());
+            input type="hidden" name="channel" value=(channel.key());
+            input type="hidden" name="enabled" value=(if on { "false" } else { "true" });
+            button class="switch" type="submit" role="switch"
+                aria-checked=(if on { "true" } else { "false" })
+                aria-label={ (channel.name()) ": " (kind.name()) } {
+                span class="switch-track" aria-hidden="true" {}
+                span { (if on { "On" } else { "Off" }) }
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct NotificationEmailForm {
@@ -629,8 +698,8 @@ mod tests {
         for kind in NotificationKind::ALL {
             assert!(html.contains(kind.name()));
         }
-        assert!(html.contains("Always on"));
-        assert_eq!(html.matches("Turn off").count(), 6);
+        assert!(html.contains("Security and account emails are always sent"));
+        assert_eq!(html.matches(r#"aria-checked="true""#).count(), 6);
         let form = "kind=snake_matchmaking_paused&channel=email&enabled=false";
         let response = app
             .clone()
@@ -1298,6 +1367,53 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(pending, None);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn phone_switches_show_with_a_phone(pool: PgPool) -> cja::Result<()> {
+        use crate::models::phone::{
+            AppleEnvironment,
+            test_support::{add_phone, configure_app, push_token, sign_in},
+        };
+        use crate::routes::test_support::{
+            api_app, create_user_session, send_api_with_cookie, session_user_id,
+            signed_session_cookie,
+        };
+
+        let mut state = AppState::test_from_pool(pool.clone());
+        let client = configure_app(&mut state).await;
+        let session = create_user_session(&pool, 3_536_301, false).await;
+        let user_id = session_user_id(&pool, session).await;
+        let cookie = signed_session_cookie(&state, session);
+        let app = api_app(&state);
+
+        let (_, html) = send_api_with_cookie(&app, "GET", "/me", &cookie, None).await;
+        assert!(html.contains(r#"<th scope="col">Email</th>"#));
+        assert!(!html.contains(r#"<th scope="col">Phone</th>"#));
+        assert!(!html.contains(r#"aria-label="Phone: "#));
+
+        let signed_in = sign_in(&pool, &client, user_id).await;
+        add_phone(
+            &pool,
+            signed_in.grant_id,
+            &push_token(1),
+            AppleEnvironment::Production,
+        )
+        .await;
+        let (_, html) = send_api_with_cookie(&app, "GET", "/me", &cookie, None).await;
+        assert!(html.contains(r#"<th scope="col">Phone</th>"#));
+        for (kind, checked) in [
+            (NotificationKind::SnakeMatchmakingPaused, "true"),
+            (NotificationKind::SnakeMatchmakingResumed, "false"),
+            (NotificationKind::AchievementEarned, "false"),
+        ] {
+            let switch = format!(
+                r#"role="switch" aria-checked="{checked}" aria-label="Phone: {}""#,
+                kind.name()
+            );
+            assert!(html.contains(&switch), "{switch}");
+        }
         Ok(())
     }
 }

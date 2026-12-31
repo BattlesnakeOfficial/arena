@@ -68,6 +68,8 @@ const LOG_LINE_TARGETS: &[&str] = &[
     "arena::snake_client",
     "arena::snake_health_sweeper",
     "arena::customizations",
+    "arena::apple_push",
+    "arena::jobs",
 ];
 
 /// Extension payload tying a `server.request` span to its capture sequence.

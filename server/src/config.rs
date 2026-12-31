@@ -335,6 +335,15 @@ pub struct AppConfig {
     /// enforces this across instances even if XFF cannot be trusted.
     pub signup_global_max_per_hour: i64,
 
+    /// Seconds after a notification was recorded in which its phone message
+    /// may still be sent. Env `PHONE_PUSH_MAX_AGE_SECS`, default and maximum
+    /// 6 hours: older news about a snake isn't useful (DEV-3536).
+    pub phone_push_max_age_secs: i64,
+    /// Which OAuth client (`oauth_clients.public_client_id`) is the
+    /// Battlesnake app. Env `BATTLESNAKE_APP_CLIENT_ID`. Only its tokens may
+    /// use the phone endpoints; unset refuses everyone.
+    pub app_oauth_client_id: Option<String>,
+
     // Runtime / telemetry
     pub tokio_worker_multiplier: usize,
 
@@ -406,6 +415,13 @@ fn ladder_start_deadline(value: Option<&str>) -> i64 {
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(480)
         .max(1)
+}
+
+const PHONE_PUSH_MAX_AGE_SECS: i64 = 21_600;
+
+/// The limit can be lowered but never raised.
+fn clamp_phone_push_max_age(requested: i64) -> i64 {
+    requested.clamp(60, PHONE_PUSH_MAX_AGE_SECS)
 }
 
 /// A feature is enabled unless `<FEATURE>_DISABLED` is exactly `"true"`.
@@ -580,6 +596,11 @@ impl AppConfig {
             signup_global_max_per_hour: parse_env("SIGNUP_GLOBAL_MAX_PER_HOUR", 600).max(1),
             email_per_recipient_hourly_limit: parse_env("EMAIL_PER_RECIPIENT_HOURLY_LIMIT", 5)
                 .max(1),
+            phone_push_max_age_secs: clamp_phone_push_max_age(parse_env(
+                "PHONE_PUSH_MAX_AGE_SECS",
+                PHONE_PUSH_MAX_AGE_SECS,
+            )),
+            app_oauth_client_id: optional_env("BATTLESNAKE_APP_CLIENT_ID"),
 
             tokio_worker_multiplier: parse_env("ARENA_TOKIO_WORKER_MULTIPLIER", 2),
             home_feed_cache_secs: parse_env("HOME_FEED_CACHE_SECS", 30),
@@ -649,6 +670,8 @@ impl AppConfig {
             ladder_start_deadline_secs: 480,
             email_per_recipient_hourly_limit: 5,
             signup_global_max_per_hour: 600,
+            phone_push_max_age_secs: 21_600,
+            app_oauth_client_id: None,
             home_feed_cache_secs: 0,
             stats_cache_secs: 0,
             exporter_render_concurrency: 4,
@@ -1024,6 +1047,15 @@ mod tests {
             check_play_redirect_hosts(base_url, &play).unwrap();
         }
         check_play_redirect_hosts("https://play.battlesnake.com", &[]).unwrap();
+    }
+
+    #[test]
+    fn phone_push_max_age_can_only_be_lowered() {
+        assert_eq!(super::clamp_phone_push_max_age(86_400), 21_600);
+        assert_eq!(super::clamp_phone_push_max_age(21_600), 21_600);
+        assert_eq!(super::clamp_phone_push_max_age(21_599), 21_599);
+        assert_eq!(super::clamp_phone_push_max_age(60), 60);
+        assert_eq!(super::clamp_phone_push_max_age(1), 60);
     }
 
     #[test]

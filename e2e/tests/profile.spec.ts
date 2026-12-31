@@ -106,6 +106,65 @@ test.describe('Profile Page', () => {
     expect(await notifications.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(await notifications.evaluate(element => element.clientWidth));
     await authenticatedPage.screenshot({ path: 'test-results/notification-email-mobile.png', fullPage: true });
   });
+
+  test('notification switches fit every screen, with and without a phone', async ({ authenticatedPage: page, mockUser }, testInfo) => {
+    const grid = page.locator('table.notification-grid');
+    const section = page.locator('section.block').filter({ has: grid });
+    const checkLayouts = async (label: string, columns: string[]) => {
+      for (const theme of ['light', 'dark']) {
+        await query('UPDATE users SET site_theme = $1 WHERE username = $2', [theme, mockUser.login]);
+        for (const [device, width, height] of [['375px', 375, 812], ['desktop', 1280, 900]] as const) {
+          await page.setViewportSize({ width, height });
+          await page.goto('/me');
+          await expect(page.locator('html')).toHaveAttribute('data-app-theme', theme);
+          await expect(grid.locator('thead th')).toHaveText(['Notification', ...columns]);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+          expect(await grid.evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
+          const switches = grid.getByRole('switch');
+          await expect(switches).toHaveCount(3 * columns.length);
+          for (const control of await switches.all()) {
+            const box = await control.boundingBox();
+            expect(box).not.toBeNull();
+            expect(box!.width).toBeGreaterThanOrEqual(44);
+            expect(box!.height).toBeGreaterThanOrEqual(44);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+          }
+          const path = testInfo.outputPath(`notification-switches-${label}-${device}-${theme}.png`);
+          await section.screenshot({ path });
+          await testInfo.attach(`notification-switches-${label}-${device}-${theme}`, { path, contentType: 'image/png' });
+        }
+      }
+    };
+
+    await checkLayouts('without-phone', ['Website', 'Email']);
+
+    // A phone signed in to the app (the client id is the one in playwright.config.ts).
+    await query(`
+      INSERT INTO oauth_clients (public_client_id, name, kind)
+      VALUES ('e2e-battlesnake-app', 'Battlesnake', 'public') ON CONFLICT DO NOTHING
+    `);
+    const [grant] = await query<{ id: string; user_id: string }>(`
+      INSERT INTO oauth_grants (user_id, oauth_client_id)
+      SELECT u.user_id, c.id FROM users u, oauth_clients c
+      WHERE u.username = $1 AND c.public_client_id = 'e2e-battlesnake-app'
+      RETURNING id, user_id
+    `, [mockUser.login]);
+    await query(`
+      INSERT INTO api_tokens (user_id, token_hash, name, snake_access, oauth_grant_id)
+      VALUES ($1, md5($2) || md5($2), 'Battlesnake', 'all', $2::uuid)
+    `, [grant.user_id, grant.id]);
+    await query(`
+      INSERT INTO phones (user_id, oauth_grant_id, push_token, environment)
+      VALUES ($1, $2::uuid, md5($3) || md5($3), 'sandbox')
+    `, [grant.user_id, grant.id, grant.id]);
+    await checkLayouts('with-phone', ['Website', 'Email', 'Phone']);
+
+    const phoneSwitch = grid.getByRole('switch', { name: 'Phone: Snake matchmaking resumed' });
+    await expect(phoneSwitch).toHaveAttribute('aria-checked', 'false');
+    await phoneSwitch.click();
+    await expect(phoneSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(grid.getByRole('switch', { name: 'Email: Snake matchmaking resumed' })).toHaveAttribute('aria-checked', 'true');
+  });
 });
 
 test.describe('Country picker', () => {

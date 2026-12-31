@@ -3,32 +3,39 @@ use ring::hmac;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{jobs::SendNotificationEmailJob, models::notification};
+use crate::{
+    jobs::{SendNotificationEmailJob, SendNotificationPhoneJob},
+    models::{notification, phone},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationChannel {
     InApp,
     Email,
+    Phone,
 }
 
 impl NotificationChannel {
-    pub const ALL: [Self; 2] = [Self::InApp, Self::Email];
+    pub const ALL: [Self; 3] = [Self::InApp, Self::Email, Self::Phone];
     pub fn key(self) -> &'static str {
         match self {
             Self::InApp => "in_app",
             Self::Email => "email",
+            Self::Phone => "phone",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
-            Self::InApp => "In app",
+            Self::InApp => "Website",
             Self::Email => "Email",
+            Self::Phone => "Phone",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "in_app" => Some(Self::InApp),
             "email" => Some(Self::Email),
+            "phone" => Some(Self::Phone),
             _ => None,
         }
     }
@@ -169,6 +176,7 @@ impl NotificationKind {
     }
     pub fn default_enabled(self, channel: NotificationChannel) -> bool {
         self.supports(channel)
+            && (channel != NotificationChannel::Phone || self == Self::SnakeMatchmakingPaused)
     }
 }
 
@@ -197,9 +205,18 @@ pub struct NewNotification {
     pub link: Option<String>,
     pub email: Option<NewEmail>,
 }
+/// Phone text that differs from the web panel's.
+pub struct PhoneText {
+    pub title: String,
+    pub body: String,
+    /// A later message with the same id replaces the earlier one on the lock
+    /// screen.
+    pub collapse_id: Option<String>,
+}
 pub struct RecordResult {
     pub notification_id: Uuid,
     pub job_id: Option<Uuid>,
+    pub phone_job_id: Option<Uuid>,
     pub kind: NotificationKind,
 }
 
@@ -207,6 +224,9 @@ impl RecordResult {
     pub fn log_enqueued(&self) {
         if let Some(job_id) = self.job_id {
             tracing::info!(event_type = "job_enqueued", %job_id, name = SendNotificationEmailJob::NAME, context = %format!("notification:{}", self.kind.key()), "Notification email job enqueued");
+        }
+        if let Some(job_id) = self.phone_job_id {
+            tracing::info!(event_type = "job_enqueued", %job_id, name = SendNotificationPhoneJob::NAME, context = %format!("notification:{}", self.kind.key()), "Notification phone job enqueued");
         }
     }
 }
@@ -226,11 +246,43 @@ pub fn valid_local_link(link: &str) -> bool {
             .any(|character| character == '\\' || character.is_ascii_control())
 }
 
+/// Together these keep a phone message below Apple's 4096 bytes, whatever the
+/// characters are.
+const MAX_PHONE_TITLE_CHARS: usize = 100;
+const MAX_PHONE_BODY_CHARS: usize = 400;
+
+/// `text`, cut to `max` characters with an ellipsis if it is longer.
+fn shortened(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// A title that fits a phone message.
+pub fn phone_title(text: &str) -> String {
+    shortened(text, MAX_PHONE_TITLE_CHARS)
+}
+
 pub async fn record_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     event: NewNotification,
 ) -> cja::Result<RecordResult> {
+    record_with_phone_text_in_tx(tx, event, None).await
+}
+
+/// [`record_in_tx`] with its own text for the phone. Without one the phone
+/// shows the notification's title and body.
+pub async fn record_with_phone_text_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    event: NewNotification,
+    phone_text: Option<PhoneText>,
+) -> cja::Result<RecordResult> {
     use color_eyre::eyre::eyre;
+    if phone_text.is_some() && !event.kind.supports(NotificationChannel::Phone) {
+        return Err(eyre!("Phone text does not match notification kind"));
+    }
     if event.email.is_some() != event.kind.supports(NotificationChannel::Email) {
         return Err(eyre!("Email payload does not match notification kind"));
     }
@@ -292,9 +344,34 @@ pub async fn record_in_tx(
         sqlx::query!("INSERT INTO jobs (job_id, name, payload, priority, run_at, created_at, context) VALUES ($1, $2, $3, 0, NOW(), NOW(), $4)", id, SendNotificationEmailJob::NAME, payload, format!("notification:{}", event.kind.key())).execute(&mut **tx).await?;
         job_id = Some(id);
     }
+    // The player's switch is checked when the message is sent. Players
+    // without a phone cost this one lookup and nothing else.
+    let mut phone_job_id = None;
+    if event.kind.supports(NotificationChannel::Phone) && phone::has_any(tx, event.user_id).await? {
+        let text = phone_text.unwrap_or(PhoneText {
+            title: event.title,
+            body: event.body,
+            collapse_id: None,
+        });
+        sqlx::query!(
+            "INSERT INTO notification_pushes (notification_id, title, body, collapse_id) VALUES ($1, $2, $3, $4)",
+            notification_id,
+            phone_title(&text.title),
+            shortened(&text.body, MAX_PHONE_BODY_CHARS),
+            text.collapse_id
+        )
+        .execute(&mut **tx)
+        .await?;
+        phone::freeze_targets(tx, notification_id, event.user_id).await?;
+        let id = Uuid::new_v4();
+        let payload = serde_json::to_value(SendNotificationPhoneJob { notification_id })?;
+        sqlx::query!("INSERT INTO jobs (job_id, name, payload, priority, run_at, created_at, context) VALUES ($1, $2, $3, 0, NOW(), NOW(), $4)", id, SendNotificationPhoneJob::NAME, payload, format!("notification:{}", event.kind.key())).execute(&mut **tx).await?;
+        phone_job_id = Some(id);
+    }
     Ok(RecordResult {
         notification_id,
         job_id,
+        phone_job_id,
         kind: event.kind,
     })
 }
@@ -414,7 +491,10 @@ mod tests {
         assert!(earned.toggleable());
         for channel in NotificationChannel::ALL {
             assert!(earned.supports(channel));
-            assert!(earned.default_enabled(channel));
+            assert_eq!(
+                earned.default_enabled(channel),
+                channel != NotificationChannel::Phone
+            );
         }
         assert!(!NotificationKind::ClaimVerification.supports(NotificationChannel::InApp));
         assert_eq!(
@@ -704,6 +784,134 @@ mod tests {
         let second = sqlx::query_scalar!("INSERT INTO notifications (user_id, kind, title, body, in_app_visible) VALUES ($1, 'claim_verification', 'Verify', 'body', false) RETURNING notification_id", user_id).fetch_one(&pool).await?;
         let imported_id = Uuid::new_v4();
         sqlx::query!("INSERT INTO notification_emails (notification_id, recipient_override, claim_imported_account_id) VALUES ($1, 'owner@example.com', $2)", second, imported_id).execute(&pool).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn long_phone_text_is_shortened() {
+        for max in [MAX_PHONE_TITLE_CHARS, MAX_PHONE_BODY_CHARS] {
+            // Four bytes each: the limit counts characters, not bytes.
+            let fits = "🐍".repeat(max);
+            assert_eq!(shortened(&fits, max), fits);
+            assert_eq!(
+                shortened(&"🐍".repeat(max + 1), max),
+                format!("{}…", "🐍".repeat(max - 1))
+            );
+        }
+        assert_eq!(phone_title(&"a".repeat(101)).chars().count(), 100);
+        assert_eq!(shortened("one two", 5), "one…", "no space before the …");
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn every_channel_can_be_stored(pool: PgPool) -> cja::Result<()> {
+        let user_id = user(&pool, "channels").await?;
+        let kind = NotificationKind::SnakeMatchmakingPaused;
+        let mut connection = pool.acquire().await?;
+        for channel in NotificationChannel::ALL {
+            notification::set_preference(&mut connection, user_id, kind, channel, false).await?;
+            assert!(
+                !notification::effective_enabled(&mut connection, user_id, kind, channel).await?
+            );
+        }
+        Ok(())
+    }
+
+    fn event(user_id: Uuid, kind: NotificationKind) -> NewNotification {
+        let toggleable = kind.toggleable();
+        NewNotification {
+            user_id,
+            kind,
+            title: "Panel title".into(),
+            body: "Panel body".into(),
+            link: None,
+            email: Some(NewEmail {
+                subject: Some("subject".into()),
+                text: Some("text".into()),
+                html_body: Some("<p>text</p>".into()),
+                recipient: if toggleable {
+                    EmailRecipient::User
+                } else {
+                    EmailRecipient::Override("player@example.com".into())
+                },
+                claim_imported_account_id: None,
+                notification_email_request_id: None,
+                recovery_user_id: None,
+            }),
+        }
+    }
+
+    /// (phone messages, their recipients, phone jobs)
+    async fn phone_rows(pool: &PgPool) -> cja::Result<(i64, i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM notification_pushes),
+                    (SELECT COUNT(*) FROM notification_push_deliveries WHERE outcome IS NULL),
+                    (SELECT COUNT(*) FROM jobs WHERE name = 'SendNotificationPhoneJob')",
+        )
+        .fetch_one(pool)
+        .await?)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn phone_messages_are_recorded_only_for_phones(pool: PgPool) -> cja::Result<()> {
+        use crate::models::phone::{
+            AppleEnvironment,
+            test_support::{add_phone, public_client, push_token, sign_in},
+        };
+
+        let user_id = user(&pool, "phone").await?;
+        let paused = NotificationKind::SnakeMatchmakingPaused;
+        let receipt = record(&pool, event(user_id, paused)).await?;
+        assert!(receipt.phone_job_id.is_none());
+        assert_eq!(phone_rows(&pool).await?, (0, 0, 0));
+
+        let client = public_client(&pool, "Battlesnake").await;
+        let app = sign_in(&pool, &client, user_id).await;
+        add_phone(
+            &pool,
+            app.grant_id,
+            &push_token(1),
+            AppleEnvironment::Production,
+        )
+        .await;
+        // Somebody else's notification doesn't use this phone.
+        let stranger = user(&pool, "stranger").await?;
+        record(&pool, event(stranger, paused)).await?;
+        // Security notices go by email only, phone or not.
+        record(
+            &pool,
+            event(user_id, NotificationKind::SecurityPasskeyAdded),
+        )
+        .await?;
+        assert_eq!(phone_rows(&pool).await?, (0, 0, 0));
+
+        let receipt = record(&pool, event(user_id, paused)).await?;
+        assert!(receipt.phone_job_id.is_some());
+        assert!(receipt.job_id.is_some(), "the email is still sent");
+        assert_eq!(phone_rows(&pool).await?, (1, 1, 1));
+        let text: (String, String, Option<String>) =
+            sqlx::query_as("SELECT title, body, collapse_id FROM notification_pushes")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(text, ("Panel title".into(), "Panel body".into(), None));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn phone_text_needs_a_kind_that_reaches_phones(pool: PgPool) -> cja::Result<()> {
+        let user_id = user(&pool, "phone-text").await?;
+        let text = PhoneText {
+            title: "title".into(),
+            body: "body".into(),
+            collapse_id: None,
+        };
+        let mut tx = pool.begin().await?;
+        let result = record_with_phone_text_in_tx(
+            &mut tx,
+            event(user_id, NotificationKind::SecurityPasskeyAdded),
+            Some(text),
+        )
+        .await;
+        assert!(result.is_err());
         Ok(())
     }
 }

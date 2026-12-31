@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM phones WHERE push_token = $2 AND user_id <> $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dbf22af0e52ae6d19632974365d59c672b2ce15eadaea2e29415e55e51d00ad0"
+}

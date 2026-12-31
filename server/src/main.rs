@@ -12,6 +12,7 @@ use state::AppState;
 use tracing::info;
 
 mod activity;
+mod apple_push;
 mod archive;
 mod backup;
 mod brand;

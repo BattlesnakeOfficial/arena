@@ -46,6 +46,27 @@ pub struct AppSecrets {
     /// names present at boot).
     #[secret("arena/discord/oauth-client-secret")]
     pub discord_oauth_client_secret: Option<Secret<String>>,
+
+    // The Battlesnake app's push keys (DEV-3536, docs/phone-notifications.md).
+    // Read once at boot: creating or changing one needs a restart. A missing
+    // or broken pair leaves phone messages off for its environment.
+    /// Contents of the production key's `.p8` file.
+    #[secret("arena/apple/push-key")]
+    pub apple_push_key: Option<Secret<String>>,
+
+    #[secret("arena/apple/push-key-id")]
+    pub apple_push_key_id: Option<Secret<String>>,
+
+    /// Apple team id, shared by both keys.
+    #[secret("arena/apple/push-team-id")]
+    pub apple_push_team_id: Option<Secret<String>>,
+
+    /// Contents of the sandbox key's `.p8` file.
+    #[secret("arena/apple/push-sandbox-key")]
+    pub apple_push_sandbox_key: Option<Secret<String>>,
+
+    #[secret("arena/apple/push-sandbox-key-id")]
+    pub apple_push_sandbox_key_id: Option<Secret<String>>,
 }
 
 /// Loads [`AppSecrets`] from setec when `SETEC_SERVER` is set; `None` otherwise.
@@ -67,6 +88,11 @@ pub async fn load_from_env() -> cja::Result<Option<(AppSecrets, Refresher)>> {
         discord_highlights_webhook_url = presence(secrets.discord_highlights_webhook_url.as_ref()),
         discord_oauth_client_id = presence(secrets.discord_oauth_client_id.as_ref()),
         discord_oauth_client_secret = presence(secrets.discord_oauth_client_secret.as_ref()),
+        apple_push_key = presence(secrets.apple_push_key.as_ref()),
+        apple_push_key_id = presence(secrets.apple_push_key_id.as_ref()),
+        apple_push_team_id = presence(secrets.apple_push_team_id.as_ref()),
+        apple_push_sandbox_key = presence(secrets.apple_push_sandbox_key.as_ref()),
+        apple_push_sandbox_key_id = presence(secrets.apple_push_sandbox_key_id.as_ref()),
         "Arena secrets loaded from setec"
     );
     Ok(Some((secrets, refresher)))
@@ -179,5 +205,35 @@ mod tests {
             .unwrap();
         assert!(secrets.discord_oauth_client_id.is_none());
         assert!(secrets.discord_oauth_client_secret.is_none());
+
+        // The app's push keys are optional too (DEV-3536). Every name maps
+        // to its own field.
+        let push = |secrets: &AppSecrets| {
+            [
+                &secrets.apple_push_key,
+                &secrets.apple_push_key_id,
+                &secrets.apple_push_team_id,
+                &secrets.apple_push_sandbox_key,
+                &secrets.apple_push_sandbox_key_id,
+            ]
+            .map(|secret| secret.as_ref().map(|secret| secret.current().to_string()))
+        };
+        assert_eq!(push(&secrets), [const { None }; 5]);
+        let (secrets, _refresher) = cja_secret::FakeSetec::new([
+            ("arena/apple/push-key", b"key".as_slice()),
+            ("arena/apple/push-key-id", b"key-id"),
+            ("arena/apple/push-team-id", b"team-id"),
+            ("arena/apple/push-sandbox-key", b"sandbox-key"),
+            ("arena/apple/push-sandbox-key-id", b"sandbox-key-id"),
+        ])
+        .store()
+        .load::<AppSecrets>()
+        .await
+        .unwrap();
+        assert_eq!(
+            push(&secrets),
+            ["key", "key-id", "team-id", "sandbox-key", "sandbox-key-id"]
+                .map(|value| Some(value.to_owned()))
+        );
     }
 }

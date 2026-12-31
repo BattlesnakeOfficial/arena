@@ -81,6 +81,9 @@ struct CoveredRoute {
     permission: Option<Permission>,
     /// Mint the token for the admin user (admin routes).
     admin_user: bool,
+    /// Only the Battlesnake app's own tokens get in. Such a route needs no
+    /// permission, isn't public, and stays out of /docs/api.
+    native_app: bool,
 }
 
 fn covered(
@@ -96,6 +99,22 @@ fn covered(
         body,
         permission,
         admin_user,
+        native_app: false,
+    }
+}
+
+fn native(
+    method: &'static str,
+    route: &'static str,
+    body: fn(&Setup) -> Option<serde_json::Value>,
+) -> CoveredRoute {
+    CoveredRoute {
+        method,
+        route,
+        body,
+        permission: None,
+        admin_user: false,
+        native_app: true,
     }
 }
 
@@ -320,6 +339,23 @@ fn routes() -> Vec<CoveredRoute> {
             None,
             false,
         ),
+        // The Battlesnake app's own endpoints.
+        native("POST", "/phones", |_s| {
+            Some(serde_json::json!({
+                "token": "ab".repeat(32),
+                "environment": "production",
+            }))
+        }),
+        native("DELETE", "/phones/{id}", no_body),
+        native("GET", "/notifications/settings", no_body),
+        native("PUT", "/notifications/settings", |_s| {
+            Some(serde_json::json!({
+                "kind": "achievement_earned",
+                "channel": "phone",
+                "enabled": true,
+            }))
+        }),
+        native("POST", "/notifications/{id}/read", no_body),
     ]
 }
 
@@ -432,7 +468,10 @@ async fn public_api_routes_need_no_auth(db: PgPool) {
     let app = api_app(&state);
     let s = setup(&db).await;
 
-    for row in routes().iter().filter(|r| r.permission.is_none()) {
+    for row in routes()
+        .iter()
+        .filter(|r| r.permission.is_none() && !r.native_app)
+    {
         // No Authorization header at all.
         let (status, body) = send_api(
             &app,
@@ -450,6 +489,141 @@ async fn public_api_routes_need_no_auth(db: PgPool) {
             row.route
         );
     }
+}
+
+/// The app's endpoints let in the configured app's tokens and nothing else:
+/// not a personal token with every permission, not a website's client, not
+/// another native app, and nobody while no app is configured.
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+async fn native_app_routes_accept_only_the_app(db: PgPool) {
+    use crate::models::oauth::{self, CreateOauthClientInput, OauthClientKind};
+    use crate::models::phone::test_support::{configure_app, public_client, sign_in};
+    use crate::routes::test_support::{
+        create_user_session, send_api_with_cookie, signed_session_cookie,
+    };
+    use axum::http::StatusCode;
+
+    const FORBIDDEN_BODY: &str = "Only the Battlesnake app can use this endpoint";
+    let unconfigured = AppState::test_from_pool(db.clone());
+    let mut state = unconfigured.clone();
+    let client = configure_app(&mut state).await;
+    let app = api_app(&state);
+    let unconfigured = api_app(&unconfigured);
+    let s = setup(&db).await;
+    let session = create_user_session(&db, 9_930_003, false).await;
+    let cookie = signed_session_cookie(&state, session);
+
+    let native_token = sign_in(&db, &client, s.regular_user).await.secret;
+    let another_app = public_client(&db, "Another app").await;
+    let another_token = sign_in(&db, &another_app, s.regular_user).await.secret;
+    let personal_token = mint(&db, s.admin_user, &Permission::ALL).await;
+    let website = oauth::create_client(
+        &db,
+        CreateOauthClientInput {
+            name: "A website".into(),
+            logo_url: None,
+            homepage_url: None,
+            onboarding_url: None,
+            description: None,
+            kind: OauthClientKind::Standard,
+            redirect_uris: vec!["https://website.example/callback".into()],
+            hosting_domains: Vec::new(),
+        },
+    )
+    .await
+    .unwrap()
+    .client;
+    let website_grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_grants (user_id, oauth_client_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(s.regular_user)
+    .bind(website.id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let mut connection = db.acquire().await.unwrap();
+    let website_token = crate::models::api_token::create_api_token_on(
+        &mut connection,
+        s.regular_user,
+        "website",
+        &[Permission::ProfileRead],
+        SnakeAccess::All,
+        &[],
+        Some(website_grant),
+    )
+    .await
+    .unwrap()
+    .secret;
+    drop(connection);
+
+    let rows: Vec<CoveredRoute> = routes().into_iter().filter(|r| r.native_app).collect();
+    assert_eq!(rows.len(), 5);
+    for row in &rows {
+        let path = concrete_path(row, &s);
+        let (status, body) =
+            send_api_with_cookie(&app, row.method, &path, &cookie, (row.body)(&s)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "session: {} {path}: {body}",
+            row.method
+        );
+        assert_eq!(body, FORBIDDEN_BODY, "session: {} {path}", row.method);
+        for (who, app, token, expected) in [
+            ("nobody", &app, None, StatusCode::UNAUTHORIZED),
+            ("garbage", &app, Some("garbage"), StatusCode::UNAUTHORIZED),
+            (
+                "personal",
+                &app,
+                Some(personal_token.as_str()),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "website",
+                &app,
+                Some(website_token.as_str()),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "another app",
+                &app,
+                Some(another_token.as_str()),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no app configured",
+                &unconfigured,
+                Some(native_token.as_str()),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let (status, body) = send_api(app, row.method, &path, token, (row.body)(&s)).await;
+            assert_eq!(
+                status, expected,
+                "{who}: {} {}: {body}",
+                row.method, row.route
+            );
+            if expected == StatusCode::FORBIDDEN {
+                assert_eq!(body, FORBIDDEN_BODY, "{who}: {} {path}", row.method);
+            }
+        }
+        let body = (row.body)(&s);
+        let (status, body) = send_api(&app, row.method, &path, Some(&native_token), body).await;
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{} {}: {status} {body}",
+            row.method,
+            row.route
+        );
+    }
+}
+
+/// They are private to the app, so the public reference doesn't name them.
+#[test]
+fn api_docs_page_leaves_out_the_native_app_routes() {
+    let html = crate::routes::api_docs::api_docs_content().into_string();
+    assert!(!html.contains("/api/phones"));
+    assert!(!html.contains("/api/notifications"));
 }
 
 /// Every `(method, route)` pair on the `api_routes` builder in
@@ -526,6 +700,12 @@ fn table_covers_every_route_in_the_router() {
     );
 }
 
+fn is_native(method: &str, route: &str) -> bool {
+    routes()
+        .iter()
+        .any(|row| row.native_app && row.method == method && row.route == route)
+}
+
 /// The endpoint-heading element needle the /docs/api drift tests use.
 /// The full element (attributes + closing tag) anchors the needle, so a
 /// route can never be satisfied by a longer sibling (`GET /api/games` vs
@@ -544,6 +724,9 @@ fn undocumented_routes(html: &str) -> Vec<String> {
     for (method, route) in router_api_routes() {
         if route.starts_with("/admin") {
             continue; // admin routes are not on the public page
+        }
+        if is_native(method, route) {
+            continue; // nor are the app's own
         }
         if html.matches(&heading_needle(method, route)).count() != 1 {
             missing.push(format!("{method} /api{route}"));
@@ -564,7 +747,7 @@ fn undocumented_routes(html: &str) -> Vec<String> {
 fn pill_mismatches(html: &str) -> Vec<String> {
     let mut mismatches = Vec::new();
     for row in routes() {
-        if row.route.starts_with("/admin") {
+        if row.route.starts_with("/admin") || row.native_app {
             continue;
         }
         let heading = heading_needle(row.method, row.route);

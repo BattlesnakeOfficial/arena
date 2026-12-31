@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT p.push_token, p.registered_at,\n               COALESCE((\n                   SELECT np.enabled FROM notification_preferences np\n                   WHERE np.user_id = p.user_id AND np.kind = $6 AND np.channel = $7\n               ), $8) AS \"enabled!\"\n        FROM phones p\n        JOIN oauth_grants g\n          ON g.id = p.oauth_grant_id AND g.user_id = p.user_id AND g.revoked_at IS NULL\n        JOIN oauth_clients c\n          ON c.id = g.oauth_client_id AND c.disabled_at IS NULL\n         AND c.kind = 'public' AND c.public_client_id = $5\n        WHERE p.user_id = $1 AND p.phone_id = $2\n          AND p.registration_version = $3 AND p.environment = $4\n          AND EXISTS (\n              SELECT 1 FROM api_tokens t\n              WHERE t.oauth_grant_id = g.id AND t.revoked_at IS NULL\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "push_token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "phones",
+            "name": "push_token"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "registered_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "phones",
+            "name": "registered_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "enabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "b6c11713a87ed563639e87ba44237470f656060e2795b7f322264618e8ec45fc"
+}

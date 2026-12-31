@@ -111,6 +111,12 @@ typo can't silently drop telemetry.
 `https://eyes.coreyja.com`. Production runs without Eyes: eyes-server was
 turned off on 2026-11-29, and the deploy workflow no longer sets these.
 
+#### Optional: phone notifications
+
+Messages to the Battlesnake iOS app need Apple push keys in setec and
+`BATTLESNAKE_APP_CLIENT_ID`. Without them nothing is sent. See
+[docs/phone-notifications.md](docs/phone-notifications.md).
+
 #### Optional: content moderation (Jev)
 
 `TYPESAFE_API_KEY` enables moderation of user-submitted snake names,

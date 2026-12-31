@@ -19,6 +19,7 @@ pub mod notification;
 pub mod notification_email;
 pub mod oauth;
 pub mod passkey;
+pub mod phone;
 pub mod private_leaderboard;
 pub mod rate_limit;
 pub mod rating_boost;

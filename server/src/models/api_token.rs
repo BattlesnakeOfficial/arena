@@ -22,6 +22,15 @@ pub struct ApiToken {
     pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// The public OAuth client (a native app) a token belongs to, through which
+/// grant. Says nothing about which app is ours.
+#[derive(Debug, Clone)]
+pub struct PublicGrant {
+    pub grant_id: Uuid,
+    /// `oauth_clients.public_client_id`.
+    pub client_id: String,
+}
+
 /// A token's scope, loaded at auth time: permission set + snake access.
 /// Doubles as the model's decoded scope; the OAuth client reference marks
 /// which special rules apply (OAuth `snake.delete` scope, creator stamping).
@@ -35,6 +44,8 @@ pub struct TokenAuth {
     /// The OAuth client this token acts for (its DB `id`); `None` for
     /// session/personal tokens.
     pub oauth_client_id: Option<Uuid>,
+    /// Set only for tokens of a public OAuth client.
+    pub public_grant: Option<PublicGrant>,
 }
 
 impl TokenAuth {
@@ -354,6 +365,8 @@ pub async fn authenticate_token(
         SELECT tok.id AS "token_id!: Uuid", tok.user_id AS "user_id!: Uuid",
                tok.snake_access AS "snake_access!: SnakeAccess",
                c.id AS "oauth_client_id?: Uuid",
+               CASE WHEN c.kind = 'public' THEN g.id END AS "public_grant_id?: Uuid",
+               CASE WHEN c.kind = 'public' THEN c.public_client_id END AS "public_client_id?: String",
                ARRAY(SELECT p.permission FROM api_token_permissions p WHERE p.api_token_id = tok.id) AS "permissions!: Vec<String>",
                ARRAY(SELECT s.battlesnake_id FROM api_token_snakes s WHERE s.api_token_id = tok.id) AS "snake_ids!: Vec<Uuid>"
         FROM tok
@@ -373,6 +386,13 @@ pub async fn authenticate_token(
         snake_access: row.snake_access,
         snake_ids: row.snake_ids.into_iter().collect(),
         oauth_client_id: row.oauth_client_id,
+        public_grant: row
+            .public_grant_id
+            .zip(row.public_client_id)
+            .map(|(grant_id, client_id)| PublicGrant {
+                grant_id,
+                client_id,
+            }),
     }))
 }
 
@@ -502,6 +522,7 @@ mod tests {
             snake_access,
             snake_ids: snake_ids.iter().copied().collect(),
             oauth_client_id: None,
+            public_grant: None,
         }
     }
 

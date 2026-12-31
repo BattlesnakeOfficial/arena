@@ -295,6 +295,18 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
             get(api::leaderboards::get_entry_ratings),
         )
+        // The Battlesnake app's own endpoints (DEV-3536): only its tokens get
+        // in, and /docs/api leaves them out
+        .route("/phones", post(api::phones::register))
+        .route("/phones/{id}", delete(api::phones::remove))
+        .route(
+            "/notifications/settings",
+            get(api::notifications::settings).put(api::notifications::change_setting),
+        )
+        .route(
+            "/notifications/{id}/read",
+            post(api::notifications::mark_read),
+        )
         .layer(cors.clone());
     // API-ROUTES-END
 
@@ -850,6 +862,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/admin/emails/{kind}/send-test",
             post(admin::send_test_email),
+        )
+        .route(
+            "/admin/phone-notifications/send-test",
+            post(admin::send_test_phone_message),
         )
         .route("/admin/challenges", get(admin::list_challenge_attempts))
         .route(
@@ -1530,8 +1546,19 @@ async fn profile_page(
         crate::models::imported_account::should_show_claim_prompt(&state.db, user.user_id)
             .await
             .wrap_err("Failed to check claim prompt state")?;
-    let notification_preferences =
-        crate::models::notification::preferences(&state.db, user.user_id).await?;
+    let (notification_preferences, has_phone) = tokio::try_join!(
+        crate::models::notification::preferences(&state.db, user.user_id),
+        async {
+            let mut connection = state.db.acquire().await?;
+            let phones = crate::models::phone::live_phones(
+                &mut connection,
+                user.user_id,
+                state.config.app_oauth_client_id.as_deref(),
+            )
+            .await?;
+            Ok(!phones.is_empty())
+        }
+    )?;
     let email_settings =
         crate::models::notification_email::settings(&state.db, user.user_id).await?;
     let mut email_connection = state.db.acquire().await?;
@@ -1683,30 +1710,7 @@ async fn profile_page(
                     }
                 }
                 @if resolved_email.is_none() { p { "Add an email to get notifications" } }
-                @for kind in crate::notifications::NotificationKind::ALL {
-                    div style="padding: 0.75rem 0; border-bottom: 1px solid #555" {
-                        h3 { (kind.name()) }
-                        p { (kind.description()) }
-                        @if kind.toggleable() {
-                            @for channel in crate::notifications::NotificationChannel::ALL {
-                                @if kind.supports(channel) {
-                                    @let enabled = notification_preferences.iter()
-                                        .find(|(k, c, _)| k == kind.key() && c == channel.key())
-                                        .map_or(kind.default_enabled(channel), |(_, _, value)| *value);
-                                    form action="/settings/notifications" method="post" style="display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; min-height: 44px" {
-                                        input type="hidden" name="kind" value=(kind.key());
-                                        input type="hidden" name="channel" value=(channel.key());
-                                        input type="hidden" name="enabled" value=(if enabled { "false" } else { "true" });
-                                        span { (channel.name()) ": " (if enabled { "On" } else { "Off" }) }
-                                        button type="submit" role="switch" aria-checked=(enabled) class="btn" style="min-height: 44px; font-size: 16px" { (if enabled { "Turn off" } else { "Turn on" }) }
-                                    }
-                                }
-                            }
-                        } @else {
-                            p { "Email: Always on" }
-                        }
-                    }
-                }
+                (settings::notification_grid(&notification_preferences, has_phone))
             }
 
             (discord_auth::render_discord_section(

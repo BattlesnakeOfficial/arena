@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM phones\n         WHERE phone_id = $1 AND registered_at = $2 AND registration_version = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8ca54a808022dccf43a1f116a2a02abb1b02dc31f51d6d0f2324df4aad8e4116"
+}

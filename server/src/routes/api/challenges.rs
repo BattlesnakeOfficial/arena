@@ -261,6 +261,7 @@ mod tests {
                 snake_access: SnakeAccess::All,
                 snake_ids: HashSet::new(),
                 oauth_client_id: None,
+                public_grant: None,
             },
         )
     }
