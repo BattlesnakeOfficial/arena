@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE engine_proxy_pins SET owner_notice_at = NULL, owner_notice_id = NULL\n         WHERE owner_notice_id = $1 AND battlesnake_id <> ALL($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1d086c4286f86b38bc7efffb3a1d3e4fb3502c099928e215a09dd633b6501214"
+}

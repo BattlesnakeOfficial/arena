@@ -3308,6 +3308,28 @@ mod tests {
             Ok(())
         }
 
+        /// Send us-east4 to AWS, and hold both snakes on Cloud Run with a pin
+        /// that ends in `days` (DEV-3656).
+        async fn pin_to_cloud_run_until(&self, days: i32) -> cja::Result<()> {
+            sqlx::query(
+                "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+            )
+            .execute(&self.pool)
+            .await?;
+            for snake in &self.snakes {
+                sqlx::query(
+                    "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+                     SELECT battlesnake_id, 'cloud-run-us-east4', now() + make_interval(days => $2)
+                     FROM battlesnakes WHERE url = $1",
+                )
+                .bind(snake.uri())
+                .bind(days)
+                .execute(&self.pool)
+                .await?;
+            }
+            Ok(())
+        }
+
         /// Make the game one nobody has started yet.
         async fn set_waiting(&self) -> cja::Result<()> {
             sqlx::query("UPDATE games SET status = 'waiting' WHERE game_id = $1")
@@ -3445,6 +3467,66 @@ mod tests {
         }
         let aws = Some("aws-us-east-1".to_string());
         assert_eq!(f.saved().await?, [aws.clone(), aws]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_game_keeps_its_backend_after_the_pin_ends(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        f.save("cloud-run-us-east4").await?;
+        f.pin_to_cloud_run_until(-1).await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.proxied(&f.cloud_run, snake).await, RESUMED_CALLS);
+            assert_eq!(f.proxied(&f.aws, snake).await, NO_CALLS);
+            assert_eq!(f.direct(snake).await, NO_CALLS);
+        }
+        let cloud_run = Some("cloud-run-us-east4".to_string());
+        assert_eq!(f.saved().await?, [cloud_run.clone(), cloud_run]);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn next_game_follows_the_owners_switch(pool: PgPool) -> cja::Result<()> {
+        use crate::proxy_backend::{SwitchOutcome, switch_snake};
+
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.pin_to_cloud_run_until(7).await?;
+        let (snake_id, owner_id): (Uuid, Uuid) =
+            sqlx::query_as("SELECT battlesnake_id, user_id FROM battlesnakes WHERE url = $1")
+                .bind(f.snakes[0].uri())
+                .fetch_one(&f.pool)
+                .await?;
+        let outcome = switch_snake(
+            &f.pool,
+            &f.app_state.config.engine_proxy,
+            snake_id,
+            owner_id,
+            true,
+        )
+        .await?;
+        assert!(matches!(
+            outcome,
+            SwitchOutcome::Switched { changed: true, .. }
+        ));
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.aws, 0).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.cloud_run, 0).await, NO_CALLS);
+        assert_eq!(f.proxied(&f.cloud_run, 1).await, FRESH_CALLS);
+        assert_eq!(f.proxied(&f.aws, 1).await, NO_CALLS);
+        assert_eq!(
+            f.saved().await?,
+            [
+                Some("aws-us-east-1".to_string()),
+                Some("cloud-run-us-east4".to_string())
+            ]
+        );
         Ok(())
     }
 

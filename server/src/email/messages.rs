@@ -1,9 +1,10 @@
 //! Event copy and the shared HTML/plain-text email layout.
 
+use chrono::{DateTime, Utc};
 use color_eyre::eyre::eyre;
 use maud::{Markup, PreEscaped, html};
 
-use crate::notifications::NotificationKind;
+use crate::{notifications::NotificationKind, proxy_backend::MovingSnake};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailContent {
@@ -328,6 +329,90 @@ pub fn matchmaking_reactivated_content(
             p { "— Battlesnake" }
         }.into_string(),
     }
+}
+
+/// Sent once to the owner of snakes that we keep off AWS because they have
+/// trouble there (DEV-3656). Says the same as the banner on the snake's
+/// profile (`components::aws_move_banner`). An email doesn't know the reader's
+/// timezone, so the dates are in UTC.
+pub fn snake_aws_move(snakes: &[MovingSnake], base_url: &str) -> EmailContent {
+    let base = base_url.trim_end_matches('/');
+    let profile_url =
+        |snake: &MovingSnake| format!("{base}/battlesnakes/{}/profile", snake.battlesnake_id);
+    if let [snake] = snakes {
+        return one_snake_aws_move(snake, &profile_url(snake));
+    }
+
+    let names: Vec<&str> = snakes.iter().map(|snake| snake.name.as_str()).collect();
+    let subject_names = match names.split_last() {
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let intro = "We're moving the servers that call your snakes from Google Cloud to AWS. When we called these snakes from AWS, they had more errors or timeouts than usual, so we've kept them on Google Cloud for now. On the date next to each one it moves to AWS too, even if the problem is still there:";
+    let cloudflare = "We can't tell for sure what's wrong. If a snake is behind Cloudflare, its bot protection may be blocking or slowing down calls from AWS. For one other snake, turning off the Cloudflare proxy (DNS only) fixed it.";
+    let check = "To check a fix, run Test Snake on the snake's profile page, which already calls it from AWS. Then move its real games over with the \"Move to AWS now\" button there. You can move it back any time before its date.";
+    let list: String = snakes
+        .iter()
+        .map(|snake| {
+            format!(
+                "- {}: {}\n  {}\n",
+                snake.name,
+                utc_date(snake.ends_at),
+                profile_url(snake)
+            )
+        })
+        .collect();
+    EmailContent {
+        subject: format!("{subject_names} are having trouble with our move to AWS"),
+        text: format!("Hi,\n\n{intro}\n\n{list}\n{cloudflare}\n\n{check}\n\n— Battlesnake\n"),
+        html_body: html! {
+            p { "Hi," }
+            p { (intro) }
+            ul style="padding-left:22px;margin:12px 0 24px" {
+                @for snake in snakes {
+                    li style="margin:0 0 8px;overflow-wrap:anywhere" {
+                        (snake.name) ": " (utc_date(snake.ends_at)) br;
+                        a class="email-link" href=(profile_url(snake)) style="color:#C11655;text-decoration:underline" { (profile_url(snake)) }
+                    }
+                }
+            }
+            p { (cloudflare) }
+            p { (check) }
+            p { "— Battlesnake" }
+        }
+        .into_string(),
+    }
+}
+
+fn one_snake_aws_move(snake: &MovingSnake, profile_url: &str) -> EmailContent {
+    let name = &snake.name;
+    let date = utc_date(snake.ends_at);
+    let intro = format!(
+        "We're moving the servers that call your snake from Google Cloud to AWS. When we called {name} from AWS, it had more errors or timeouts than usual, so we've kept it on Google Cloud for now. On {date} it moves to AWS too, even if the problem is still there."
+    );
+    let cloudflare = "We can't tell for sure what's wrong. If your snake is behind Cloudflare, its bot protection may be blocking or slowing down calls from AWS. For one other snake, turning off the Cloudflare proxy (DNS only) fixed it.";
+    let check = format!(
+        "To check a fix, run Test Snake, which already calls {name} from AWS. Then move its real games over with the \"Move {name} to AWS now\" button. You can move it back any time before {date}. Both are on its profile page:"
+    );
+    EmailContent {
+        subject: format!("{name} is having trouble with our move to AWS"),
+        text: format!(
+            "Hi,\n\n{intro}\n\n{cloudflare}\n\n{check}\n\n{profile_url}\n\n— Battlesnake\n"
+        ),
+        html_body: html! {
+            p { "Hi," }
+            p { (intro) }
+            p { (cloudflare) }
+            p { (check) }
+            (action_button("Open snake profile", profile_url))
+            p { "— Battlesnake" }
+        }
+        .into_string(),
+    }
+}
+
+fn utc_date(t: DateTime<Utc>) -> String {
+    t.format("%B %-d, %Y at %H:%M UTC").to_string()
 }
 
 /// The email-recovery claim link (BS-7e38): sent to a play account's
@@ -683,6 +768,16 @@ pub fn sample_notification(kind: NotificationKind, base_url: &str) -> Option<Ema
         )),
         // Panel and phone only.
         NotificationKind::NewBestRank => None,
+        NotificationKind::SnakeAwsMove => Some(snake_aws_move(
+            &[MovingSnake {
+                battlesnake_id: uuid::Uuid::from_u128(0x4000_8000_0000_0000_0001),
+                name: "Sample Snake".into(),
+                // 2027-01-08 17:00 UTC
+                ends_at: DateTime::from_timestamp(1_799_427_600, 0)?,
+                on_aws: false,
+            }],
+            base,
+        )),
         NotificationKind::PasskeyRecovery => Some(passkey_recovery(
             "sample-player",
             &format!("{base}/recover/verify?token=sample-invalid-token"),
@@ -765,6 +860,7 @@ fn notification_preheader(kind: NotificationKind) -> Option<&'static str> {
         NotificationKind::ClaimVerification => "Finish your play account claim within 30 minutes.",
         NotificationKind::NotificationEmailConfirmation => "Confirm this address within 24 hours.",
         NotificationKind::AchievementEarned => "You unlocked new snake cosmetics.",
+        NotificationKind::SnakeAwsMove => "Please take a look before it moves to AWS.",
         NotificationKind::PasskeyRecovery => "Add a new passkey within 15 minutes.",
         NotificationKind::SecurityPasskeyAdded => "A new passkey was added to your account.",
         NotificationKind::SecurityPasskeyRemoved => "A passkey was removed from your account.",
@@ -1204,6 +1300,11 @@ mod tests {
                 &[evil.into()],
                 "https://arena.example/battlesnakes/00000000-0000-4000-8000-000000000001/profile",
             ),
+            snake_aws_move(&[moving(1, evil, 0)], "https://arena.example"),
+            snake_aws_move(
+                &[moving(1, evil, 0), moving(2, evil, 0)],
+                "https://arena.example",
+            ),
         ] {
             assert!(content.html_body.contains("https://evil.example"));
             assert!(
@@ -1250,6 +1351,11 @@ mod tests {
                 evil,
                 &[evil.into()],
                 "https://arena.example/battlesnakes/00000000-0000-4000-8000-000000000001/profile",
+            ),
+            snake_aws_move(&[moving(1, evil, 0)], "https://arena.example"),
+            snake_aws_move(
+                &[moving(1, evil, 0), moving(2, evil, 0)],
+                "https://arena.example",
             ),
         ] {
             assert!(!content.html_body.contains("<script>"));
@@ -1415,6 +1521,78 @@ mod tests {
             .unwrap();
             std::fs::write(dir.join(format!("{}.html", kind.key())), message.html).unwrap();
         }
+    }
+
+    fn moving(id: u128, name: &str, days_later: i64) -> MovingSnake {
+        MovingSnake {
+            battlesnake_id: uuid::Uuid::from_u128(id),
+            name: name.to_string(),
+            ends_at: DateTime::from_timestamp(1_799_427_600 + days_later * 86_400, 0).unwrap(),
+            on_aws: false,
+        }
+    }
+
+    #[test]
+    fn snake_aws_move_for_one_snake() {
+        // A trailing slash in the base URL must not end up in the link.
+        let content = snake_aws_move(&[moving(1, "Hobbs", 0)], "https://arena.example/");
+        assert_eq!(
+            content.subject,
+            "Hobbs is having trouble with our move to AWS"
+        );
+        let html = decode_html_entities(&content.html_body);
+        let url = "https://arena.example/battlesnakes/00000000-0000-0000-0000-000000000001/profile";
+        for part in [
+            "When we called Hobbs from AWS, it had more errors or timeouts than usual",
+            "On January 8, 2027 at 17:00 UTC it moves to AWS too, even if the problem is still there.",
+            "If your snake is behind Cloudflare, its bot protection may be blocking or slowing down calls from AWS.",
+            "turning off the Cloudflare proxy (DNS only) fixed it.",
+            "run Test Snake, which already calls Hobbs from AWS",
+            "with the \"Move Hobbs to AWS now\" button",
+            "You can move it back any time before January 8, 2027 at 17:00 UTC.",
+            url,
+        ] {
+            assert!(content.text.contains(part), "text lacks {part}");
+            assert!(html.contains(part), "HTML lacks {part}");
+        }
+        assert_eq!(content.html_body.matches("email-cta").count(), 1);
+        assert!(!content.text.contains("next to each one"));
+    }
+
+    #[test]
+    fn snake_aws_move_for_several_snakes() {
+        let snakes = [
+            moving(1, "Hobbs", 0),
+            moving(2, "Nagini", 1),
+            moving(3, "Kaa", 2),
+        ];
+        let two = snake_aws_move(&snakes[..2], "https://arena.example");
+        assert_eq!(
+            two.subject,
+            "Hobbs and Nagini are having trouble with our move to AWS"
+        );
+        assert!(!two.text.contains("Kaa") && !two.html_body.contains("Kaa"));
+        let three = snake_aws_move(&snakes, "https://arena.example");
+        assert_eq!(
+            three.subject,
+            "Hobbs, Nagini and Kaa are having trouble with our move to AWS"
+        );
+        let html = decode_html_entities(&three.html_body);
+        for part in [
+            "Hobbs: January 8, 2027 at 17:00 UTC",
+            "Nagini: January 9, 2027 at 17:00 UTC",
+            "Kaa: January 10, 2027 at 17:00 UTC",
+            "https://arena.example/battlesnakes/00000000-0000-0000-0000-000000000001/profile",
+            "https://arena.example/battlesnakes/00000000-0000-0000-0000-000000000002/profile",
+            "https://arena.example/battlesnakes/00000000-0000-0000-0000-000000000003/profile",
+            "If a snake is behind Cloudflare, its bot protection may be blocking",
+            "run Test Snake on the snake's profile page, which already calls it from AWS",
+            "with the \"Move to AWS now\" button there",
+        ] {
+            assert!(three.text.contains(part), "text lacks {part}");
+            assert!(html.contains(part), "HTML lacks {part}");
+        }
+        assert!(!three.text.contains("your snake is behind"));
     }
 
     #[test]

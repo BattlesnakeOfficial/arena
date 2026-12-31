@@ -4,17 +4,22 @@
 //! proxy backends carries its calls. Operators move snakes between backends
 //! with SQL (weights, swaps and pins, see `docs/engine-proxy.md`). The choice
 //! is made once per game, at the start, and saved on `game_battlesnakes`.
+//!
+//! A pin can have an end time (DEV-3656). While it holds a snake on Cloud Run
+//! that would otherwise be on AWS, it is *ending*: the owner is told and can
+//! move the snake to AWS and back. [`ProxyRouting::ending_target`] decides.
 
 use std::collections::HashMap;
 use std::str::FromStr;
 
+use chrono::{DateTime, Utc};
 use color_eyre::eyre::Context as _;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::config::EngineProxyConfig;
-use crate::models::battlesnake::EngineRegion;
+use crate::models::battlesnake::{Battlesnake, EngineRegion};
 
 /// One deployed engine proxy. Its URL comes from [`EngineProxyConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +64,14 @@ impl ProxyBackend {
             EngineRegion::UsWest1 => None,
             EngineRegion::UsEast4 => Some(Self::CloudRunUsEast4),
             EngineRegion::EuropeWest4 => Some(Self::CloudRunEuropeWest4),
+        }
+    }
+
+    /// Exhaustive on purpose: a new backend has to say which side it is on.
+    pub const fn is_aws(self) -> bool {
+        match self {
+            Self::AwsUsEast1 | Self::AwsEuCentral1 => true,
+            Self::CloudRunUsEast4 | Self::CloudRunEuropeWest4 => false,
         }
     }
 }
@@ -119,12 +132,43 @@ fn pick_weighted<'a>(
     best.map(|(_, name)| name)
 }
 
+/// A pin that hasn't ended. Ended pins are never loaded.
+#[derive(Debug, Clone, Copy)]
+struct Pin {
+    backend: ProxyBackend,
+    ends_at: Option<DateTime<Utc>>,
+    /// The owner moved the snake to AWS before the pin ends.
+    on_aws: bool,
+}
+
+/// A snake we keep on Cloud Run until `ends_at` because it has trouble with
+/// calls from AWS. Its owner sees a banner and gets an email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovingSnake {
+    pub battlesnake_id: Uuid,
+    pub name: String,
+    pub ends_at: DateTime<Utc>,
+    /// The owner already moved it to AWS and can move it back.
+    pub on_aws: bool,
+}
+
+/// A live snake with a pin that has a future end time, before the backend
+/// checks of [`ProxyRouting::moving`].
+pub(crate) struct PinnedSnake {
+    pub(crate) battlesnake_id: Uuid,
+    pub(crate) name: String,
+    pub(crate) engine_region: EngineRegion,
+    pub(crate) backend: String,
+    pub(crate) ends_at: DateTime<Utc>,
+    pub(crate) owner_on_aws: bool,
+}
+
 /// Weights, swaps and pins as loaded from Postgres.
 #[derive(Debug, Default)]
 pub struct ProxyRouting {
     weights: Vec<(ProxyBackend, u32)>,
     swapped: Vec<EngineRegion>,
-    pins: HashMap<Uuid, ProxyBackend>,
+    pins: HashMap<Uuid, Pin>,
 }
 
 impl ProxyRouting {
@@ -135,26 +179,82 @@ impl ProxyRouting {
         battlesnake_id: Uuid,
         region: EngineRegion,
     ) -> Option<ProxyBackend> {
-        config.token.as_ref()?;
-        let cloud_run = ProxyBackend::cloud_run(region)?;
-
+        let unpinned = self.unpinned(config, battlesnake_id, region)?;
         // A pin for another region is stale: the owner moved the snake.
-        let pinned = self
+        let Some(pin) = self
             .pins
             .get(&battlesnake_id)
-            .copied()
-            .filter(|backend| backend.region() == region);
-        let chosen = pinned
-            .or_else(|| self.pick(battlesnake_id, region))
-            .unwrap_or(cloud_run);
+            .filter(|pin| pin.backend.region() == region)
+        else {
+            return Some(unpinned);
+        };
+        if pin.on_aws
+            && let Some(target) = self.ending_target(config, battlesnake_id, region, pin)
+        {
+            return Some(target);
+        }
+        with_url(config, pin.backend)
+    }
 
+    /// Where the snake's calls go without a pin: the weights, then Cloud Run
+    /// if the chosen backend has no URL. `None` means a direct call.
+    fn unpinned(
+        &self,
+        config: &EngineProxyConfig,
+        battlesnake_id: Uuid,
+        region: EngineRegion,
+    ) -> Option<ProxyBackend> {
+        config.token.as_ref()?;
+        let cloud_run = ProxyBackend::cloud_run(region)?;
         // Checked after the pick, so an unconfigured backend's share goes to
         // Cloud Run and no other snake moves.
-        if config.url_for(chosen).is_some() {
-            Some(chosen)
-        } else {
-            Some(cloud_run)
+        with_url(
+            config,
+            self.pick(battlesnake_id, region).unwrap_or(cloud_run),
+        )
+    }
+
+    /// Where the snake goes when `pin` ends, if the pin is ending: it has an
+    /// end time, holds the snake on its region's Cloud Run, and the snake
+    /// would otherwise be on AWS. Ended pins are never loaded, and callers
+    /// that know the snake also check that it isn't retired or deleted.
+    fn ending_target(
+        &self,
+        config: &EngineProxyConfig,
+        battlesnake_id: Uuid,
+        region: EngineRegion,
+        pin: &Pin,
+    ) -> Option<ProxyBackend> {
+        pin.ends_at?;
+        if Some(pin.backend) != ProxyBackend::cloud_run(region) {
+            return None;
         }
+        self.unpinned(config, battlesnake_id, region)
+            .filter(|backend| backend.is_aws())
+    }
+
+    /// The snakes among `rows` whose pin is ending, in the same order.
+    pub(crate) fn moving(
+        &self,
+        config: &EngineProxyConfig,
+        rows: Vec<PinnedSnake>,
+    ) -> Vec<MovingSnake> {
+        rows.into_iter()
+            .filter_map(|row| {
+                let pin = Pin {
+                    backend: row.backend.parse().ok()?,
+                    ends_at: Some(row.ends_at),
+                    on_aws: row.owner_on_aws,
+                };
+                self.ending_target(config, row.battlesnake_id, row.engine_region, &pin)?;
+                Some(MovingSnake {
+                    battlesnake_id: row.battlesnake_id,
+                    name: row.name,
+                    ends_at: row.ends_at,
+                    on_aws: row.owner_on_aws,
+                })
+            })
+            .collect()
     }
 
     fn pick(&self, battlesnake_id: Uuid, region: EngineRegion) -> Option<ProxyBackend> {
@@ -169,6 +269,15 @@ impl ProxyRouting {
         pick_weighted(battlesnake_id, &candidates, self.swapped.contains(&region))?
             .parse()
             .ok()
+    }
+}
+
+/// The backend, or its region's Cloud Run one if it has no URL.
+fn with_url(config: &EngineProxyConfig, backend: ProxyBackend) -> Option<ProxyBackend> {
+    if config.url_for(backend).is_some() {
+        Some(backend)
+    } else {
+        ProxyBackend::cloud_run(backend.region())
     }
 }
 
@@ -194,14 +303,171 @@ pub async fn current_backends(
         .collect())
 }
 
-async fn load_routing(pool: &PgPool, battlesnake_ids: &[Uuid]) -> cja::Result<ProxyRouting> {
+/// Backend for an owner's test run. A snake with an ending pin is tested
+/// without it, so the owner can check a fix before the pin ends.
+pub async fn test_run_backend(
+    pool: &PgPool,
+    config: &EngineProxyConfig,
+    snake: &Battlesnake,
+) -> cja::Result<Option<ProxyBackend>> {
+    let (id, region) = (snake.battlesnake_id, snake.engine_region);
+    if config.token.is_none() || ProxyBackend::cloud_run(region).is_none() {
+        return Ok(None);
+    }
+    let routing = load_routing(pool, &[id]).await?;
+    if snake.retired_at.is_none()
+        && let Some(pin) = routing.pins.get(&id)
+        && let Some(target) = routing.ending_target(config, id, region, pin)
+    {
+        return Ok(Some(target));
+    }
+    Ok(routing.assign(config, id, region))
+}
+
+/// This owner's moving snakes, by name.
+pub async fn moving_snakes(
+    pool: &PgPool,
+    config: &EngineProxyConfig,
+    owner_id: Uuid,
+) -> cja::Result<Vec<MovingSnake>> {
+    let rows = sqlx::query_as!(
+        PinnedSnake,
+        r#"SELECT s.battlesnake_id, s.name, s.engine_region AS "engine_region: EngineRegion",
+                  p.backend, p.ends_at AS "ends_at!", p.owner_on_aws
+           FROM battlesnakes s JOIN engine_proxy_pins p ON p.battlesnake_id = s.battlesnake_id
+           WHERE s.user_id = $1 AND s.deleted_at IS NULL AND s.retired_at IS NULL AND p.ends_at > now()
+           ORDER BY s.name, s.battlesnake_id"#,
+        owner_id
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to load the owner's pinned snakes")?;
+    // Nearly every page view ends here, after one query.
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(load_weights(pool).await?.moving(config, rows))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchOutcome {
+    /// `backend` is where new games go now. `changed` is false if the snake
+    /// was already there.
+    Switched {
+        name: String,
+        backend: ProxyBackend,
+        changed: bool,
+    },
+    /// The owner's snake, but it has no ending pin (or no longer has one).
+    NotEnding { name: String },
+    /// No such snake, or it isn't this user's.
+    NotFound,
+}
+
+/// The owner moves a snake with an ending pin to AWS, or back to the pin.
+/// Never changes the end time.
+pub async fn switch_snake(
+    pool: &PgPool,
+    config: &EngineProxyConfig,
+    battlesnake_id: Uuid,
+    owner_id: Uuid,
+    to_aws: bool,
+) -> cja::Result<SwitchOutcome> {
+    let mut tx = pool.begin().await.wrap_err("Failed to start switch")?;
+    // The lock keeps the snake from being retired or changing region meanwhile.
+    let Some(snake) = sqlx::query!(
+        r#"SELECT name, engine_region AS "engine_region: EngineRegion", retired_at
+           FROM battlesnakes
+           WHERE battlesnake_id = $1 AND user_id = $2 AND deleted_at IS NULL
+           FOR SHARE"#,
+        battlesnake_id,
+        owner_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to load the snake to switch")?
+    else {
+        return Ok(SwitchOutcome::NotFound);
+    };
+    let name = snake.name;
+
+    let pin = sqlx::query!(
+        "SELECT backend, ends_at, owner_on_aws FROM engine_proxy_pins
+         WHERE battlesnake_id = $1 AND ends_at > now()
+         FOR UPDATE",
+        battlesnake_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to load the pin to switch")?;
+    let pin = pin.filter(|_| snake.retired_at.is_none()).and_then(|row| {
+        Some(Pin {
+            backend: row.backend.parse().ok()?,
+            ends_at: row.ends_at,
+            on_aws: row.owner_on_aws,
+        })
+    });
+    let Some(pin) = pin else {
+        return Ok(SwitchOutcome::NotEnding { name });
+    };
+    let Some(target) = load_weights(&mut *tx).await?.ending_target(
+        config,
+        battlesnake_id,
+        snake.engine_region,
+        &pin,
+    ) else {
+        return Ok(SwitchOutcome::NotEnding { name });
+    };
+
+    let backend = if to_aws { target } else { pin.backend };
+    if pin.on_aws == to_aws {
+        return Ok(SwitchOutcome::Switched {
+            name,
+            backend,
+            changed: false,
+        });
+    }
+    // now() is the start of the transaction. The end may have passed while
+    // this waited for a lock.
+    let updated = sqlx::query!(
+        "UPDATE engine_proxy_pins SET owner_on_aws = $2
+         WHERE battlesnake_id = $1 AND ends_at > clock_timestamp()",
+        battlesnake_id,
+        to_aws
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to switch the snake")?
+    .rows_affected();
+    if updated == 0 {
+        return Ok(SwitchOutcome::NotEnding { name });
+    }
+    tx.commit().await.wrap_err("Failed to commit switch")?;
+
+    tracing::info!(
+        battlesnake_id = %battlesnake_id,
+        direction = if to_aws { "to_aws" } else { "to_google_cloud" },
+        backend = backend.as_str(),
+        "Owner switched snake's engine proxy"
+    );
+    Ok(SwitchOutcome::Switched {
+        name,
+        backend,
+        changed: true,
+    })
+}
+
+/// Weights and swaps, without any pins.
+pub(crate) async fn load_weights<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+) -> cja::Result<ProxyRouting> {
     let mut routing = ProxyRouting::default();
 
     let backends = sqlx::query!(
         "SELECT b.backend, b.weight, r.region, r.swapped
          FROM engine_proxy_backends b JOIN engine_proxy_regions r ON r.region = b.region"
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .wrap_err("Failed to load engine proxy weights")?;
     for row in backends {
@@ -224,9 +490,16 @@ async fn load_routing(pool: &PgPool, battlesnake_ids: &[Uuid]) -> cja::Result<Pr
             routing.swapped.push(region);
         }
     }
+    Ok(routing)
+}
+
+/// Two queries. A game start makes them once for all its snakes.
+async fn load_routing(pool: &PgPool, battlesnake_ids: &[Uuid]) -> cja::Result<ProxyRouting> {
+    let mut routing = load_weights(pool).await?;
 
     let pins = sqlx::query!(
-        "SELECT battlesnake_id, backend FROM engine_proxy_pins WHERE battlesnake_id = ANY($1)",
+        "SELECT battlesnake_id, backend, ends_at, owner_on_aws FROM engine_proxy_pins
+         WHERE battlesnake_id = ANY($1) AND (ends_at IS NULL OR ends_at > now())",
         battlesnake_ids
     )
     .fetch_all(pool)
@@ -234,7 +507,12 @@ async fn load_routing(pool: &PgPool, battlesnake_ids: &[Uuid]) -> cja::Result<Pr
     .wrap_err("Failed to load engine proxy pins")?;
     for row in pins {
         if let Ok(backend) = row.backend.parse() {
-            routing.pins.insert(row.battlesnake_id, backend);
+            let pin = Pin {
+                backend,
+                ends_at: row.ends_at,
+                on_aws: row.owner_on_aws,
+            };
+            routing.pins.insert(row.battlesnake_id, pin);
         } else {
             tracing::warn!(
                 battlesnake_id = %row.battlesnake_id,
@@ -327,6 +605,15 @@ mod tests {
         }
     }
 
+    /// A pin without an end time.
+    fn permanent(backend: ProxyBackend) -> Pin {
+        Pin {
+            backend,
+            ends_at: None,
+            on_aws: false,
+        }
+    }
+
     fn snake_id() -> impl Strategy<Value = Uuid> {
         any::<u128>().prop_map(Uuid::from_u128)
     }
@@ -402,7 +689,7 @@ mod tests {
                 ProxyBackend::cloud_run(region).unwrap()
             };
             let mut routing = split(aws, swapped);
-            routing.pins.insert(id, pin);
+            routing.pins.insert(id, permanent(pin));
             prop_assert_eq!(routing.assign(&configured(), id, region), Some(pin));
         }
 
@@ -414,7 +701,7 @@ mod tests {
             let unpinned = split(aws, swapped).assign(&configured(), id, region);
             for pin in [aws_backend(other), ProxyBackend::cloud_run(other).unwrap()] {
                 let mut routing = split(aws, swapped);
-                routing.pins.insert(id, pin);
+                routing.pins.insert(id, permanent(pin));
                 prop_assert_eq!(routing.assign(&configured(), id, region), unpinned);
                 prop_assert_eq!(routing.assign(&configured(), id, WEST), None);
             }
@@ -429,7 +716,7 @@ mod tests {
         ) {
             let mut routing = split(aws, swapped);
             if pinned {
-                routing.pins.insert(id, aws_backend(region));
+                routing.pins.insert(id, permanent(aws_backend(region)));
             }
             prop_assert_eq!(
                 routing.assign(&cloud_run_only(), id, region),
@@ -462,6 +749,58 @@ mod tests {
                 split(0, swapped).assign(&configured(), id, region),
                 ProxyBackend::cloud_run(region)
             );
+        }
+
+        /// A leftover switch on a pin that never ends does nothing.
+        #[test]
+        fn the_switch_does_nothing_without_an_end_time(
+            id in snake_id(), region in proxied_region(), aws in 0u32..=100, swapped: bool,
+            to_aws: bool,
+        ) {
+            let backend = if to_aws {
+                aws_backend(region)
+            } else {
+                ProxyBackend::cloud_run(region).unwrap()
+            };
+            for on_aws in [false, true] {
+                let mut routing = split(aws, swapped);
+                routing.pins.insert(id, Pin { on_aws, ..permanent(backend) });
+                prop_assert_eq!(routing.assign(&configured(), id, region), Some(backend));
+            }
+        }
+
+        #[test]
+        fn a_pin_is_ending_only_if_it_keeps_the_snake_off_aws(
+            id in snake_id(), region in proxied_region(), aws in 0u32..=100, swapped: bool,
+            backend in proptest::sample::select(ProxyBackend::ALL.to_vec()),
+            has_end: bool, on_aws: bool, has_aws_url: bool,
+        ) {
+            let config = if has_aws_url { configured() } else { cloud_run_only() };
+            let routing = split(aws, swapped);
+            let pin = Pin { backend, ends_at: has_end.then(Utc::now), on_aws };
+            let unpinned = routing.unpinned(&config, id, region);
+            let ending = has_end
+                && ProxyBackend::cloud_run(region) == Some(backend)
+                && unpinned == Some(aws_backend(region));
+            prop_assert_eq!(
+                routing.ending_target(&config, id, region, &pin),
+                ending.then(|| aws_backend(region))
+            );
+        }
+
+        #[test]
+        fn a_switched_snake_goes_where_it_would_without_its_pin(
+            id in snake_id(), region in proxied_region(), aws in 0u32..=100, swapped: bool,
+        ) {
+            let mut routing = split(aws, swapped);
+            let unpinned = routing.assign(&configured(), id, region);
+            let pin = Pin {
+                backend: ProxyBackend::cloud_run(region).unwrap(),
+                ends_at: Some(Utc::now()),
+                on_aws: true,
+            };
+            routing.pins.insert(id, pin);
+            prop_assert_eq!(routing.assign(&configured(), id, region), unpinned);
         }
 
         #[test]
@@ -770,5 +1109,366 @@ mod tests {
         )
         .await;
         assert_eq!(assigned().await, [CloudRunUsEast4, CloudRunEuropeWest4]);
+    }
+
+    // --- DEV-3656: pins that end ---
+
+    const WEEK: Option<f64> = Some(7.0 * 24.0 * 3600.0);
+    const ENDED: Option<f64> = Some(-1.0);
+    const EAST_ON_AWS: &str =
+        "UPDATE engine_proxy_backends SET weight = CASE WHEN backend LIKE 'aws-%' THEN 100 ELSE 0 END
+         WHERE region = 'us-east4'";
+    const EAST_ON_CLOUD_RUN: &str =
+        "UPDATE engine_proxy_backends SET weight = CASE WHEN backend LIKE 'aws-%' THEN 0 ELSE 100 END
+         WHERE region = 'us-east4'";
+
+    async fn add_owner(pool: &PgPool, username: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
+            .bind(username)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn add_snake(pool: &PgPool, owner: Uuid, name: &str, region: EngineRegion) -> Uuid {
+        add_snake_with_id(pool, Uuid::new_v4(), owner, name, region).await
+    }
+
+    async fn add_snake_with_id(
+        pool: &PgPool,
+        id: Uuid,
+        owner: Uuid,
+        name: &str,
+        region: EngineRegion,
+    ) -> Uuid {
+        sqlx::query(
+            "INSERT INTO battlesnakes (battlesnake_id, user_id, name, url, engine_region)
+             VALUES ($1, $2, $3, 'https://snake.example', $4)",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(name)
+        .bind(region.as_str())
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    /// Pin a snake afresh. `ends_in` is in seconds from now; `None` never ends.
+    async fn pin(pool: &PgPool, snake: Uuid, backend: ProxyBackend, ends_in: Option<f64>) {
+        sqlx::query(
+            "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+             VALUES ($1, $2, date_trunc('second', now()) + make_interval(secs => $3))
+             ON CONFLICT (battlesnake_id) DO UPDATE
+             SET backend = EXCLUDED.backend, ends_at = EXCLUDED.ends_at, owner_on_aws = false",
+        )
+        .bind(snake)
+        .bind(backend.as_str())
+        .bind(ends_in)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn ends_at(pool: &PgPool, snake: Uuid) -> Option<DateTime<Utc>> {
+        sqlx::query_scalar("SELECT ends_at FROM engine_proxy_pins WHERE battlesnake_id = $1")
+            .bind(snake)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The whole pin row, to check that nothing in it changed.
+    async fn pin_row(pool: &PgPool, snake: Uuid) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT to_jsonb(p)::text FROM engine_proxy_pins p WHERE battlesnake_id = $1",
+        )
+        .bind(snake)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn retire(pool: &PgPool, snake: Uuid) {
+        sqlx::query("UPDATE battlesnakes SET retired_at = now() WHERE battlesnake_id = $1")
+            .bind(snake)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// The backend of an east snake's next game or health probe.
+    async fn next_call(pool: &PgPool, snake: Uuid) -> ProxyBackend {
+        current_backends(pool, &configured(), &[(snake, EAST)])
+            .await
+            .unwrap()[&snake]
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_pin_applies_until_it_ends(pool: PgPool) {
+        let owner = add_owner(&pool, "pin-owner").await;
+        let snake = add_snake(&pool, owner, "pinned", EAST).await;
+        execute(&pool, EAST_ON_AWS).await;
+        assert_eq!(next_call(&pool, snake).await, AwsUsEast1);
+        for (ends_in, expected) in [
+            (None, CloudRunUsEast4),
+            (WEEK, CloudRunUsEast4),
+            (ENDED, AwsUsEast1),
+        ] {
+            pin(&pool, snake, CloudRunUsEast4, ends_in).await;
+            assert_eq!(next_call(&pool, snake).await, expected, "{ends_in:?}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn moving_snakes_are_the_ones_with_an_ending_pin(pool: PgPool) {
+        let config = configured();
+        let owner = add_owner(&pool, "moving-owner").await;
+        let other = add_owner(&pool, "moving-other").await;
+        execute(&pool, EAST_ON_AWS).await;
+
+        let ending = add_snake(&pool, owner, "ending", EAST).await;
+        pin(&pool, ending, CloudRunUsEast4, WEEK).await;
+        for (name, region, backend, ends_in) in [
+            ("never ends", EAST, CloudRunUsEast4, None),
+            ("ended", EAST, CloudRunUsEast4, ENDED),
+            ("on aws", EAST, AwsUsEast1, WEEK),
+            ("other region", EAST, CloudRunEuropeWest4, WEEK),
+            ("called directly", WEST, CloudRunUsEast4, WEEK),
+        ] {
+            let snake = add_snake(&pool, owner, name, region).await;
+            pin(&pool, snake, backend, ends_in).await;
+        }
+        let retired = add_snake(&pool, owner, "retired", EAST).await;
+        pin(&pool, retired, CloudRunUsEast4, WEEK).await;
+        retire(&pool, retired).await;
+        let deleted = add_snake(&pool, owner, "deleted", EAST).await;
+        pin(&pool, deleted, CloudRunUsEast4, WEEK).await;
+        sqlx::query("UPDATE battlesnakes SET deleted_at = now() WHERE battlesnake_id = $1")
+            .bind(deleted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let foreign = add_snake(&pool, other, "foreign", EAST).await;
+        pin(&pool, foreign, CloudRunUsEast4, WEEK).await;
+
+        let expected = [MovingSnake {
+            battlesnake_id: ending,
+            name: "ending".to_string(),
+            ends_at: ends_at(&pool, ending).await.unwrap(),
+            on_aws: false,
+        }];
+        assert_eq!(
+            moving_snakes(&pool, &config, owner).await.unwrap(),
+            expected
+        );
+
+        // Same rows, but the snake wouldn't be on AWS without its pin.
+        let no_token = EngineProxyConfig {
+            token: None,
+            ..configured()
+        };
+        for config in [cloud_run_only(), no_token] {
+            assert!(
+                moving_snakes(&pool, &config, owner)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        execute(&pool, EAST_ON_CLOUD_RUN).await;
+        assert!(
+            moving_snakes(&pool, &config, owner)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// At 50/50 id 1 is on AWS and id 2 on Cloud Run (see the fixed values).
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn in_a_split_region_only_snakes_bound_for_aws_are_moving(pool: PgPool) {
+        let owner = add_owner(&pool, "split-owner").await;
+        for (id, name) in [(1, "one"), (2, "two")] {
+            let id = add_snake_with_id(&pool, Uuid::from_u128(id), owner, name, EAST).await;
+            pin(&pool, id, CloudRunUsEast4, WEEK).await;
+        }
+        execute(
+            &pool,
+            "UPDATE engine_proxy_backends SET weight = 50 WHERE region = 'us-east4'",
+        )
+        .await;
+        let moving = moving_snakes(&pool, &configured(), owner).await.unwrap();
+        let ids: Vec<_> = moving.iter().map(|snake| snake.battlesnake_id).collect();
+        assert_eq!(ids, [Uuid::from_u128(1)]);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn test_runs_skip_a_pin_with_an_end_time(pool: PgPool) {
+        let owner = add_owner(&pool, "test-run-owner").await;
+        let id = add_snake(&pool, owner, "tested", EAST).await;
+        execute(&pool, EAST_ON_AWS).await;
+        let test_run = async |config: &EngineProxyConfig| {
+            let snake = crate::models::battlesnake::get_battlesnake_by_id(&pool, id)
+                .await
+                .unwrap()
+                .unwrap();
+            test_run_backend(&pool, config, &snake).await.unwrap()
+        };
+
+        pin(&pool, id, CloudRunUsEast4, None).await;
+        assert_eq!(test_run(&configured()).await, Some(CloudRunUsEast4));
+
+        pin(&pool, id, CloudRunUsEast4, WEEK).await;
+        assert_eq!(test_run(&configured()).await, Some(AwsUsEast1));
+        assert_eq!(next_call(&pool, id).await, CloudRunUsEast4);
+
+        switch_snake(&pool, &configured(), id, owner, true)
+            .await
+            .unwrap();
+        assert_eq!(test_run(&configured()).await, Some(AwsUsEast1));
+        switch_snake(&pool, &configured(), id, owner, false)
+            .await
+            .unwrap();
+
+        // The AWS backend has no URL.
+        assert_eq!(test_run(&cloud_run_only()).await, Some(CloudRunUsEast4));
+        let no_token = EngineProxyConfig {
+            token: None,
+            ..configured()
+        };
+        assert_eq!(test_run(&no_token).await, None);
+
+        execute(&pool, EAST_ON_CLOUD_RUN).await;
+        assert_eq!(test_run(&configured()).await, Some(CloudRunUsEast4));
+        execute(&pool, EAST_ON_AWS).await;
+        assert_eq!(test_run(&configured()).await, Some(AwsUsEast1));
+
+        retire(&pool, id).await;
+        assert_eq!(test_run(&configured()).await, Some(CloudRunUsEast4));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn switching_there_and_back(pool: PgPool) {
+        let capture = crate::test_capture::Capture::shared();
+        let owner = add_owner(&pool, "switch-owner").await;
+        let snake = add_snake(&pool, owner, "switched", EAST).await;
+        execute(&pool, EAST_ON_AWS).await;
+        pin(&pool, snake, CloudRunUsEast4, WEEK).await;
+        let end = ends_at(&pool, snake).await;
+        assert!(end.is_some());
+
+        for (to_aws, backend, changed) in [
+            (false, CloudRunUsEast4, false),
+            (true, AwsUsEast1, true),
+            (true, AwsUsEast1, false),
+            (false, CloudRunUsEast4, true),
+            (true, AwsUsEast1, true),
+        ] {
+            assert_eq!(
+                switch_snake(&pool, &configured(), snake, owner, to_aws)
+                    .await
+                    .unwrap(),
+                SwitchOutcome::Switched {
+                    name: "switched".to_string(),
+                    backend,
+                    changed
+                }
+            );
+            assert_eq!(next_call(&pool, snake).await, backend);
+            assert_eq!(ends_at(&pool, snake).await, end);
+            let moving = moving_snakes(&pool, &configured(), owner).await.unwrap();
+            assert_eq!(moving.len(), 1);
+            assert_eq!(moving[0].on_aws, to_aws);
+        }
+
+        // One line per real switch, with the backend that games use now.
+        let lines: Vec<_> = capture
+            .log_lines_containing(&snake.to_string())
+            .into_iter()
+            .filter(|line| line["message"] == "Owner switched snake's engine proxy")
+            .map(|line| (line["direction"].clone(), line["backend"].clone()))
+            .collect();
+        let line = |direction: &str, backend: ProxyBackend| {
+            (direction.to_string(), backend.as_str().to_string())
+        };
+        assert_eq!(
+            lines,
+            [
+                line("to_aws", AwsUsEast1),
+                line("to_google_cloud", CloudRunUsEast4),
+                line("to_aws", AwsUsEast1),
+            ]
+        );
+
+        // Cleared without resetting the switch: the pin applies again.
+        sqlx::query("UPDATE engine_proxy_pins SET ends_at = NULL WHERE battlesnake_id = $1")
+            .bind(snake)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(next_call(&pool, snake).await, CloudRunUsEast4);
+
+        // After the end the switch no longer matters.
+        for on_aws in [true, false] {
+            sqlx::query(
+                "UPDATE engine_proxy_pins SET ends_at = now() - interval '1 second', owner_on_aws = $2
+                 WHERE battlesnake_id = $1",
+            )
+            .bind(snake)
+            .bind(on_aws)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(next_call(&pool, snake).await, AwsUsEast1);
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_refused_switch_changes_nothing(pool: PgPool) {
+        let owner = add_owner(&pool, "refused-owner").await;
+        let other = add_owner(&pool, "refused-other").await;
+        execute(&pool, EAST_ON_AWS).await;
+        let snake = add_snake(&pool, owner, "refused", EAST).await;
+        let not_ending = SwitchOutcome::NotEnding {
+            name: "refused".to_string(),
+        };
+        let refused = async |user: Uuid, expected: &SwitchOutcome, case: &str| {
+            let before = pin_row(&pool, snake).await;
+            for to_aws in [true, false] {
+                let outcome = switch_snake(&pool, &configured(), snake, user, to_aws)
+                    .await
+                    .unwrap();
+                assert_eq!(&outcome, expected, "{case}");
+            }
+            assert_eq!(pin_row(&pool, snake).await, before, "{case}");
+        };
+
+        refused(owner, &not_ending, "no pin").await;
+        for (backend, ends_in, case) in [
+            (CloudRunUsEast4, None, "never ends"),
+            (CloudRunUsEast4, ENDED, "ended"),
+            (AwsUsEast1, WEEK, "AWS pin"),
+            (CloudRunEuropeWest4, WEEK, "other region"),
+        ] {
+            pin(&pool, snake, backend, ends_in).await;
+            refused(owner, &not_ending, case).await;
+        }
+
+        pin(&pool, snake, CloudRunUsEast4, WEEK).await;
+        refused(other, &SwitchOutcome::NotFound, "another player").await;
+        execute(&pool, EAST_ON_CLOUD_RUN).await;
+        refused(owner, &not_ending, "weights on Cloud Run").await;
+        execute(&pool, EAST_ON_AWS).await;
+        // The same pin can be switched, until the snake retires.
+        assert!(matches!(
+            switch_snake(&pool, &configured(), snake, owner, true)
+                .await
+                .unwrap(),
+            SwitchOutcome::Switched { changed: true, .. }
+        ));
+        retire(&pool, snake).await;
+        refused(owner, &not_ending, "retired").await;
     }
 }

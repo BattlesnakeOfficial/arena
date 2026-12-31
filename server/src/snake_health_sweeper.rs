@@ -1488,6 +1488,78 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn probes_follow_the_owners_switch(pool: PgPool) -> cja::Result<()> {
+        let snake = healthy_snake_server().await;
+        let (cloud_run, aws) = (MockServer::start().await, MockServer::start().await);
+        for proxy in [&cloud_run, &aws] {
+            Mock::given(any())
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("X-Battlesnake-Latency-Ms", "5")
+                        .set_body_string(r#"{"apiversion":"1","move":"up"}"#),
+                )
+                .mount(proxy)
+                .await;
+        }
+        let seed = Seed::new(&pool, &snake.uri()).await?;
+        let owner: Uuid = sqlx::query_scalar(
+            "UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1
+             RETURNING user_id",
+        )
+        .bind(seed.snake_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+             VALUES ($1, 'cloud-run-us-east4', now() + interval '7 days')",
+        )
+        .bind(seed.snake_id)
+        .execute(&pool)
+        .await?;
+        let entry = seed.join("Standard", "Standard", 4).await?;
+        seed.broken_games(entry).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+        config.engine_proxy.token = Some("test-token".to_string());
+        config.engine_proxy.us_east4_url = cloud_run.uri();
+        config.engine_proxy.aws_us_east_1_url = Some(aws.uri());
+
+        for (switch, probed, spared) in [
+            (None, &cloud_run, &aws),
+            (Some(true), &aws, &cloud_run),
+            (Some(false), &cloud_run, &aws),
+        ] {
+            if let Some(to_aws) = switch {
+                crate::proxy_backend::switch_snake(
+                    &pool,
+                    &state.config.engine_proxy,
+                    seed.snake_id,
+                    owner,
+                    to_aws,
+                )
+                .await?;
+            }
+            // Never checked, so the broken games count as evidence again.
+            sqlx::query("UPDATE leaderboard_registrations SET health_last_checked_at = NULL")
+                .execute(&pool)
+                .await?;
+            let (probed_before, spared_before) = (requests(probed).await, requests(spared).await);
+
+            run_sweep(&state).await?;
+
+            assert!(requests(probed).await > probed_before, "{switch:?}");
+            assert_eq!(requests(spared).await, spared_before, "{switch:?}");
+        }
+        assert_eq!(requests(&snake).await, 0, "nothing is called directly");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn proxy_fault_preserves_entry_state(pool: PgPool) -> cja::Result<()> {
         let proxy = MockServer::start().await;
         Mock::given(any())

@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::aws_move_notice::{self, AwsMoveNoticeJob};
 use crate::notifications::{NotificationChannel, NotificationKind};
 use crate::play_shutdown_notices::PlayShutdownNoticeJob;
 
@@ -238,6 +239,16 @@ impl Job<AppState> for SendNotificationEmailJob {
                         None
                     }
                 }
+            } else if kind == Some(NotificationKind::SnakeAwsMove) {
+                // The pins may have changed since the sweep recorded this.
+                let content =
+                    aws_move_notice::current_content(&mut tx, &state.config, self.notification_id)
+                        .await?;
+                if content.is_none() {
+                    tracing::info!(notification_id = %self.notification_id, "Dropped AWS move notice: none of its pins is ending anymore");
+                    terminal = Some("no_recipient");
+                }
+                content
             } else {
                 Some(match email.html_body {
                     Some(html_body) => EmailContent {
@@ -1412,6 +1423,7 @@ cja::impl_job_registry!(
     RunSnakeTestJob,
     StuckGameSweeperJob,
     BestRankJob,
+    AwsMoveNoticeJob,
     ScreenShoutsJob,
     PlayShutdownNoticeJob,
     crate::highlights::WeeklyHighlightsJob

@@ -75,6 +75,8 @@ const LOG_LINE_TARGETS: &[&str] = &[
     "arena::customizations",
     "arena::apple_push",
     "arena::jobs",
+    "arena::proxy_backend",
+    "arena::aws_move_notice",
 ];
 
 /// Extension payload tying a `server.request` span to its capture sequence.

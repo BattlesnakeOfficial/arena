@@ -302,7 +302,8 @@ them for a whole game (DEV-3550, `server/src/proxy_backend.rs`).
 
 When a game starts, each snake in a proxied region gets a backend:
 
-1. A pin wins, if its backend is in the snake's region.
+1. A pin wins, if its backend is in the snake's region, it hasn't ended, and
+   the owner hasn't switched the snake to AWS (see "Pins that end").
 2. Otherwise the region's weights decide, through a SHA-256 hash of the
    backend name and `battlesnake_id`. The same snake keeps the same backend
    until a weight changes, and raising one backend's weight only moves snakes
@@ -313,8 +314,9 @@ When a game starts, each snake in a proxied region gets a backend:
 The result is saved in `game_battlesnakes.engine_proxy_backend` and carries the
 game's info, start, move and end calls. A resumed game reads the saved value.
 NULL means a direct call, or a row from before the column existed. Health
-probes and owner test runs use the snake's current assignment. `us-west1`
-snakes are always called directly.
+probes use the snake's current assignment. So do owner test runs, except that a
+snake with an ending pin is tested without it. `us-west1` snakes are always
+called directly.
 
 URLs are env config on purpose: every request carries the shared proxy token,
 so a database write must not be able to send it to a new host.
@@ -334,9 +336,14 @@ so a database write must not be able to send it to a new host.
 -- Check
 SELECT b.*, r.swapped FROM engine_proxy_backends b JOIN engine_proxy_regions r USING (region) ORDER BY region, backend;
 
--- Pin one snake (the backend must be in the snake's region, or the pin is ignored)
-INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ('<battlesnake_id>', 'aws-us-east-1')
-ON CONFLICT (battlesnake_id) DO UPDATE SET backend = EXCLUDED.backend, created_at = now();
+-- Pin one snake (the backend must be in the snake's region, or the pin is ignored).
+-- ends_at: NULL never ends. This always overwrites the old end time and resets
+-- the owner's switch and the emailed mark.
+INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+VALUES ('<battlesnake_id>', 'aws-us-east-1', NULL)
+ON CONFLICT (battlesnake_id) DO UPDATE
+SET backend = EXCLUDED.backend, ends_at = EXCLUDED.ends_at, created_at = now(),
+    owner_on_aws = false, owner_notice_at = NULL, owner_notice_id = NULL;
 -- Unpin
 DELETE FROM engine_proxy_pins WHERE battlesnake_id = '<battlesnake_id>';
 
@@ -352,11 +359,78 @@ BEGIN;
 UPDATE engine_proxy_backends SET weight = CASE WHEN backend LIKE 'cloud-run-%' THEN 100 ELSE 0 END;
 UPDATE engine_proxy_regions SET swapped = false;
 DELETE FROM engine_proxy_pins WHERE backend NOT LIKE 'cloud-run-%';
+UPDATE engine_proxy_pins SET ends_at = NULL, owner_on_aws = false;
 COMMIT;
 ```
 
 The ramp statement assumes two backends in the region. With more, set each
 one's weight.
+
+The back-out clears end times, so no snake moves to AWS on its old date and no
+owner is told that it will. An email that is still queued is dropped before it
+is sent. Cloud Run pins that had already ended apply again, which is right for
+a back-out. The emailed mark stays: to tell owners again after a later ramp,
+use the resend statement below.
+
+### Pins that end
+
+A pin can have an end time, `ends_at` (DEV-3656). NULL means it never ends.
+From `ends_at` on, new games, health probes and test runs ignore the pin, and
+nobody has to run anything. Running games keep their backend.
+
+A pin is **ending** if it has a future end time, holds the snake on its current
+region's Cloud Run, and the snake would be on AWS without it. Retired and
+deleted snakes don't count. The owner of a snake with an ending pin:
+
+- sees a banner on the home page, My Snakes and the snake's profile,
+- gets one email within 10 minutes,
+- can move the snake to AWS and back until the end time (`owner_on_aws`),
+- tests the snake on AWS with Test Snake, switched or not.
+
+**Set an end time only once the region's weights are fully on AWS and its AWS
+URL is set.** Before that nobody is told anything, but the pin still ends on
+its date.
+
+```sql
+-- Pin to Cloud Run for one more week. The owner sees the banner right away and
+-- gets an email within 10 minutes.
+INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+VALUES ('<battlesnake_id>', 'cloud-run-us-east4', now() + interval '7 days')
+ON CONFLICT (battlesnake_id) DO UPDATE
+SET backend = EXCLUDED.backend, ends_at = EXCLUDED.ends_at, created_at = now(),
+    owner_on_aws = false, owner_notice_at = NULL, owner_notice_id = NULL;
+
+-- Set or change the end time of existing pins. One statement for all snakes of
+-- an owner, so that they get one email. Doesn't email twice.
+UPDATE engine_proxy_pins SET ends_at = '2027-01-08 17:00+00'
+WHERE battlesnake_id IN ('<battlesnake_id>', '<battlesnake_id>');
+-- Clear it: the pin never ends, the banner goes away and the snake is back on the pin
+UPDATE engine_proxy_pins SET ends_at = NULL, owner_on_aws = false WHERE battlesnake_id = '<battlesnake_id>';
+
+-- Email the owner again (within 10 minutes, if the pin is ending)
+UPDATE engine_proxy_pins SET owner_notice_at = NULL, owner_notice_id = NULL WHERE battlesnake_id = '<battlesnake_id>';
+
+-- List pins
+SELECT s.name, u.username, s.engine_region, p.backend, p.ends_at, p.ends_at <= now() AS ended,
+       p.owner_on_aws,
+       CASE WHEN p.owner_notice_at IS NULL THEN 'not yet'
+            WHEN p.owner_notice_id IS NULL THEN 'no address'
+            ELSE COALESCE(e.outcome, 'queued') END AS email,
+       CASE WHEN e.outcome = 'sent' THEN e.finished_at END AS emailed_at,
+       p.battlesnake_id
+FROM engine_proxy_pins p
+JOIN battlesnakes s ON s.battlesnake_id = p.battlesnake_id
+JOIN users u ON u.user_id = s.user_id
+LEFT JOIN notification_emails e ON e.notification_id = p.owner_notice_id
+ORDER BY p.ends_at NULLS LAST, s.name;
+```
+
+- Pin all snakes of one owner in one transaction, so that they get one email.
+- `owner_notice_at` is when Arena handled the email, not when it was sent. The
+  listing shows whether it was. Outcomes such as `rate_limited` or `failed` are
+  final, like for every other email, and so is "no address". Use the resend
+  statement to try again.
+- Changing or clearing the end time doesn't send a second email.
 
 ### If AWS dies
 

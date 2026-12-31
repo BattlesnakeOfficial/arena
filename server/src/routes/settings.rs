@@ -66,7 +66,10 @@ pub(super) fn notification_grid(preferences: &[(String, String, bool)], has_phon
         details class="notification-required" {
             summary { "Security and account emails are always sent" }
             dl {
-                @for kind in NotificationKind::ALL.into_iter().filter(|kind| !kind.toggleable()) {
+                // SnakeAwsMove is a one-time notice that most players never get.
+                @for kind in NotificationKind::ALL.into_iter().filter(|kind| {
+                    !kind.toggleable() && *kind != NotificationKind::SnakeAwsMove
+                }) {
                     dt { (kind.name()) }
                     dd { (kind.description()) }
                 }
@@ -696,7 +699,12 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
         for kind in NotificationKind::ALL {
-            assert!(html.contains(kind.name()));
+            assert_eq!(
+                html.contains(kind.name()),
+                kind != NotificationKind::SnakeAwsMove,
+                "{}",
+                kind.key()
+            );
         }
         assert!(html.contains("Security and account emails are always sent"));
         assert_eq!(html.matches(r#"aria-checked="true""#).count(), 7);

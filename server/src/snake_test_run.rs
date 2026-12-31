@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::engine::GameSource;
 use crate::models::battlesnake::{self, Battlesnake, EngineRegion};
 use crate::models::game::{GameBoardSize, GameType};
-use crate::proxy_backend::current_backends;
+use crate::proxy_backend::test_run_backend;
 use crate::snake_client::ProxyClients;
 use crate::snake_health::{self, FailureMode, HealthCallStatus, HealthCheckCall, TestGameSpec};
 use crate::state::AppState;
@@ -461,14 +461,7 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
     };
 
     // Resolved once: `check_live` stops the run if the snake's region changes.
-    let backend = current_backends(
-        &state.db,
-        clients.config,
-        &[(snake.battlesnake_id, snake.engine_region)],
-    )
-    .await?
-    .get(&snake.battlesnake_id)
-    .copied();
+    let backend = test_run_backend(&state.db, clients.config, &snake).await?;
 
     let games = {
         let mut conn = state
@@ -1079,11 +1072,11 @@ mod tests {
         assert!(s.fake.entries().is_empty());
     }
 
-    #[sqlx::test(migrator = "arena::MIGRATOR")]
-    async fn execute_run_uses_the_snakes_pinned_backend(db: PgPool) {
+    /// A us-east4 snake with fresh mocks for (Cloud Run, AWS).
+    async fn setup_proxied(db: &PgPool) -> (Setup, wiremock::MockServer, wiremock::MockServer) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
-        three_ladders(&db).await;
+        three_ladders(db).await;
         let mut s = setup(db.clone(), 0).await;
         let (cloud_run, aws) = (MockServer::start().await, MockServer::start().await);
         for proxy in [&cloud_run, &aws] {
@@ -1102,9 +1095,15 @@ mod tests {
         config.engine_proxy.aws_us_east_1_url = Some(aws.uri());
         sqlx::query("UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1")
             .bind(s.snake_id)
-            .execute(&db)
+            .execute(db)
             .await
             .unwrap();
+        (s, cloud_run, aws)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn execute_run_uses_the_snakes_pinned_backend(db: PgPool) {
+        let (s, cloud_run, aws) = setup_proxied(&db).await;
         sqlx::query(
             "INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ($1, 'aws-us-east-1')",
         )
@@ -1123,6 +1122,52 @@ mod tests {
         assert_eq!(aws.received_requests().await.unwrap().len(), 13);
         assert!(cloud_run.received_requests().await.unwrap().is_empty());
         assert!(s.fake.entries().is_empty(), "nothing is called directly");
+    }
+
+    /// Only a pin with an end time is skipped (DEV-3656).
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn execute_run_tests_a_snake_with_an_ending_pin_on_aws(db: PgPool) {
+        let (s, cloud_run, aws) = setup_proxied(&db).await;
+        sqlx::query(
+            "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (ends_in_days, on_cloud_run, on_aws) in [(Some(7), 0, 13), (None, 13, 0)] {
+            sqlx::query(
+                "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+                 VALUES ($1, 'cloud-run-us-east4', now() + make_interval(days => $2))
+                 ON CONFLICT (battlesnake_id) DO UPDATE SET ends_at = EXCLUDED.ends_at",
+            )
+            .bind(s.snake_id)
+            .bind(ends_in_days)
+            .execute(&db)
+            .await
+            .unwrap();
+            let (cloud_run_before, aws_before) = (
+                cloud_run.received_requests().await.unwrap().len(),
+                aws.received_requests().await.unwrap().len(),
+            );
+
+            let run_id = start_or_attach(&s.state, s.snake_id, s.owner)
+                .await
+                .unwrap();
+            execute_run(&s.state, run_id, BIG_BUDGET).await.unwrap();
+
+            assert_eq!(run_status(&db, run_id).await, "finished");
+            assert_eq!(
+                cloud_run.received_requests().await.unwrap().len() - cloud_run_before,
+                on_cloud_run,
+                "ends in {ends_in_days:?} days"
+            );
+            assert_eq!(
+                aws.received_requests().await.unwrap().len() - aws_before,
+                on_aws,
+                "ends in {ends_in_days:?} days"
+            );
+            assert!(s.fake.entries().is_empty(), "nothing is called directly");
+        }
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

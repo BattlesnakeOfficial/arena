@@ -16,7 +16,7 @@ const RENAME: i64 = 20_250_413_180_000;
 const ADD: i64 = 20_250_413_182_934;
 const DROP: i64 = 20_250_414_000_000;
 const BRIDGE: [i64; 3] = [RENAME, ADD, DROP];
-const POST: [i64; 14] = [
+const POST: [i64; 15] = [
     20_261_220_190_000,
     20_261_222_000_100,
     20_261_222_000_101,
@@ -31,6 +31,7 @@ const POST: [i64; 14] = [
     20_270_107_120_002,
     20_270_108_120_000,
     20_270_109_120_000,
+    20_270_110_120_000,
 ];
 const LANGUAGE_TAGS: i64 = 20_261_227_000_000;
 const PRIMARY: &str = "update_sessions_updated_at";
@@ -498,9 +499,9 @@ async fn effects(pool: &PgPool, prefix: usize) {
     }
     // Upgrades also apply Test Snake, the public result audit expansion, the
     // public board points, the engine proxy backends, the Royale hazard seed,
-    // the featured snakes and the retired rating drops. A full bridge prefix
-    // denotes a no-op replay. The Frankfurt rename (DEV-3562) is an UPDATE, so
-    // it has no DDL events.
+    // the featured snakes, the retired rating drops and the pin end time. A
+    // full bridge prefix denotes a no-op replay. The Frankfurt rename
+    // (DEV-3562) is an UPDATE, so it has no DDL events.
     if prefix < BRIDGE.len() {
         let sql = std::fs::read_to_string(&FILES[&(POST[0], false)]).unwrap();
         let events = [
@@ -715,6 +716,17 @@ async fn effects(pool: &PgPool, prefix: usize) {
             "ddl_command_start CREATE TABLE",
             "ddl_command_end CREATE TABLE public.leaderboard_entry_ranks",
             "ddl_command_end CREATE INDEX public.leaderboard_entry_ranks_pkey",
+        ];
+        wanted.extend(
+            events
+                .into_iter()
+                .map(|event| (event.to_owned(), sql.trim().to_owned())),
+        );
+        // DEV-3656: engine proxy pins that end.
+        let sql = std::fs::read_to_string(&FILES[&(POST[14], false)]).unwrap();
+        let events = [
+            "ddl_command_start ALTER TABLE",
+            "ddl_command_end ALTER TABLE public.engine_proxy_pins",
         ];
         wanted.extend(
             events
