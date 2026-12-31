@@ -2089,7 +2089,7 @@ mod home_tombstone_tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50, public_sigma = 0, public_mu = 50
+            "UPDATE leaderboard_entries SET games_played = $2, public_sigma = 0, public_mu = 50
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)

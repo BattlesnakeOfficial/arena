@@ -677,6 +677,8 @@ pub(crate) mod tests {
     const PUBLIC_AUDIT_MIGRATION: i64 = 20_261_222_000_100;
     /// The arena migration immediately below the audit expansion.
     const PUBLIC_AUDIT_PREDECESSOR: i64 = 20_261_220_190_000;
+    /// First DEV-3112 migration: from here on the old rating columns are gone.
+    const RETIRED_RATINGS_DROP: i64 = 20_270_107_120_000;
     /// The newest migration production had applied before DEV-3326. Fixed.
     const MAIN_NEWEST: i64 = 20_261_220_190_000;
     const AUDIT_COLUMNS: [&str; 4] = [
@@ -684,6 +686,11 @@ pub(crate) mod tests {
         "public_sigma_before",
         "public_mu_after",
         "public_sigma_after",
+    ];
+    const RETIRED_RELATIONS: [&str; 3] = [
+        "weng_lin_ratings",
+        "idx_leaderboard_entries_season_smoothed",
+        "idx_leaderboard_entries_ranking",
     ];
     /// `create_game_result`'s INSERT as of main 6202d70, before DEV-3326.
     const OLD_WRITER_INSERT: &str = r#"INSERT INTO leaderboard_game_results (
@@ -784,6 +791,28 @@ pub(crate) mod tests {
         let duel = Uuid::from_u128(1);
         finished_game_with_lb_game_id(&pool, board, duel, &[(a, 1), (b, 2)]).await?;
         update_ratings(&state, duel).await?;
+        // The old columns exist only below DEV-3112's drops, so undo those
+        // first. Their down migrations restore the schema, not the data.
+        arena::MIGRATOR
+            .undo(&pool, RETIRED_RATINGS_DROP - 1)
+            .await?;
+        let restored: Vec<bool> = sqlx::query_scalar(
+            "SELECT to_regclass('public.' || name) IS NOT NULL FROM unnest($1::text[]) name",
+        )
+        .bind(&RETIRED_RELATIONS[..])
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(restored, [true; 3]);
+        let nullable: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'leaderboard_game_results'
+               AND column_name IN ('mu_before', 'mu_after', 'sigma_before', 'sigma_after',
+                                   'display_score_change')
+               AND is_nullable = 'YES'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(nullable, 5);
         // A public-only result makes recovery forward-only. Exercise the
         // guard in a transaction so the migration ledger stays untouched.
         let mut tx = pool.begin().await?;
@@ -840,7 +869,9 @@ pub(crate) mod tests {
         finished_game_with_lb_game_id(&pool, board, pre, &[(a, 1), (b, 2)]).await?;
         let pre_id = old_writer_insert(&pool, pre, a, 1, 2).await?;
 
-        arena::MIGRATOR.run(&pool).await?;
+        arena::MIGRATOR
+            .run_to(RETIRED_RATINGS_DROP - 1, &pool)
+            .await?;
         let success: bool =
             sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = $1")
                 .bind(PUBLIC_AUDIT_MIGRATION)
@@ -848,7 +879,10 @@ pub(crate) mod tests {
                 .await?;
         assert!(success);
         assert_eq!(audit_columns(&pool).await?, expected);
+        // Reapplying the expansion lost no seeded row.
+        assert_eq!(legacy(pool.clone()).await?, seeded);
 
+        // The old writer cannot insert at head, so it runs before the drops.
         let post = Uuid::from_u128(3);
         finished_game_with_lb_game_id(&pool, board, post, &[(a, 1), (b, 2)]).await?;
         let post_id = old_writer_insert(&pool, post, a, 1, 3).await?;
@@ -868,6 +902,19 @@ pub(crate) mod tests {
             nulls,
             ids.into_iter().map(|id| (id, true)).collect::<Vec<_>>()
         );
+
+        arena::MIGRATOR.run(&pool).await?;
+        let dropped: bool =
+            sqlx::query_scalar("SELECT to_regclass('public.weng_lin_ratings') IS NULL")
+                .fetch_one(&pool)
+                .await?;
+        assert!(dropped);
+        assert_eq!(audit_columns(&pool).await?, expected);
+        // Two from the duel, plus one each from the old writer before and after.
+        let results: i64 = sqlx::query_scalar("SELECT count(*) FROM leaderboard_game_results")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(results, 4);
         Ok(())
     }
 
