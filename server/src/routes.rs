@@ -1182,7 +1182,7 @@ async fn root_page(
     let (user_snakes, moving_snakes) = if let Some(user) = &user {
         tokio::try_join!(
             async {
-                battlesnake_model::get_battlesnakes_by_user_id(&state.db, user.user_id)
+                battlesnake_model::get_battlesnakes_in_profile_order(&state.db, user)
                     .await
                     .wrap_err("Failed to fetch user's battlesnakes")
             },

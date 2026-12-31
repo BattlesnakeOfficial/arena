@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::str::FromStr;
 use uuid::Uuid;
 
+use crate::models::user::User;
+
 // Public/private visibility, shared by battlesnakes and leaderboards
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -275,6 +277,54 @@ pub async fn get_battlesnakes_by_user_id(
     .wrap_err("Failed to fetch battlesnakes from database")?;
 
     Ok(battlesnakes)
+}
+
+/// The user's snakes in the order their own profile shows them: featured picks,
+/// then snakes competing on a ladder they can see, other active snakes, and
+/// retired ones. Picks keep the order they were added, the rest go by name.
+pub async fn get_battlesnakes_in_profile_order(
+    pool: &PgPool,
+    user: &User,
+) -> cja::Result<Vec<Battlesnake>> {
+    sqlx::query_as!(
+        Battlesnake,
+        r#"
+        SELECT
+            b.battlesnake_id,
+            b.user_id,
+            b.name,
+            b.url,
+            b.visibility as "visibility: Visibility",
+            b.engine_region as "engine_region: EngineRegion",
+            b.color,
+            b.head,
+            b.tail,
+            b.created_at,
+            b.updated_at,
+            b.retired_at
+        FROM battlesnakes b
+        WHERE b.user_id = $1
+          AND b.deleted_at IS NULL
+        ORDER BY
+            b.featured_at ASC NULLS LAST,
+            CASE WHEN b.featured_at IS NOT NULL THEN b.battlesnake_id END,
+            b.retired_at IS NOT NULL,
+            NOT EXISTS (
+                SELECT 1
+                FROM leaderboard_registrations r
+                JOIN leaderboards l ON l.leaderboard_id = r.leaderboard_id
+                WHERE r.battlesnake_id = b.battlesnake_id
+                  AND r.disabled_at IS NULL
+                  AND (l.visibility = 'public' OR $2 OR leaderboard_member(l.leaderboard_id, $1))
+            ),
+            b.name ASC
+        "#,
+        user.user_id,
+        user.is_admin
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch battlesnakes in profile order")
 }
 
 // Get a single battlesnake by ID
