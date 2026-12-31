@@ -264,6 +264,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/stats", get(stats::stats_json))
         // Head/tail vector art for native board renderers (public)
         .route("/customizations/art", get(api::customization_art::show))
+        // The latest weekly highlights digest, as player-facing game stories (public)
+        .route("/highlights", get(api::highlights::latest))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
         .route(

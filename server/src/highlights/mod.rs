@@ -13,6 +13,7 @@
 
 pub mod detectors;
 pub mod extract;
+pub mod public;
 pub mod render;
 pub mod types;
 
