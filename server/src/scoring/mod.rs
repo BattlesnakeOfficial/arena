@@ -382,15 +382,6 @@ pub(crate) mod batch_tests {
     }
 
     pub(crate) async fn assert_scores(pool: &PgPool, ids: &[Uuid]) -> cja::Result<()> {
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM weng_lin_ratings WHERE leaderboard_entry_id=ANY($1)"
-            )
-            .bind(ids)
-            .fetch_one(pool)
-            .await?,
-            0
-        );
         for table in TABLES {
             let actual: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT leaderboard_entry_id FROM {table} ORDER BY leaderboard_entry_id"

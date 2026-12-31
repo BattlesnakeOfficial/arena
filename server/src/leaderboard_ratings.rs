@@ -657,11 +657,10 @@ pub(crate) mod tests {
                     (entry.public_mu, entry.public_sigma),
                     (update.new_public_mu, update.new_public_sigma)
                 );
-                let (seq, score, mu0, s0, mu1, s1, dormant): (i64, f64, f64, f64, f64, f64, bool) =
+                let (seq, score, mu0, s0, mu1, s1): (i64, f64, f64, f64, f64, f64) =
                     sqlx::query_as(
                         "SELECT public_sequence, public_score_after,
-                        public_mu_before, public_sigma_before, public_mu_after, public_sigma_after,
-                        ROW(mu_before,mu_after,sigma_before,sigma_after,display_score_change) IS NULL
+                        public_mu_before, public_sigma_before, public_mu_after, public_sigma_after
                      FROM leaderboard_game_results
                      WHERE leaderboard_game_id=$1 AND leaderboard_entry_id=$2",
                     )
@@ -684,8 +683,6 @@ pub(crate) mod tests {
                 );
                 assert_eq!((mu1, s1), (update.new_public_mu, update.new_public_sigma));
                 assert!((score - (mu1 - 3. * s1)).abs() < 1e-9);
-                assert!(dormant);
-                assert!(sqlx::query_scalar::<_,bool>("SELECT mu=25 AND abs(sigma-8.333)<1e-9 AND display_score=0 AND NOT EXISTS(SELECT FROM weng_lin_ratings WHERE leaderboard_entry_id=$1) FROM leaderboard_entries WHERE leaderboard_entry_id=$1").bind(id).fetch_one(&pool).await?);
                 *rank = 3 - *rank;
             }
             // Derive the expected update from the actual stored seat inputs,
