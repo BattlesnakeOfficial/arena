@@ -102,6 +102,7 @@ fn parse_api_region(
 }
 
 /// GET /api/snakes - List user's snakes
+// r[impl oauth.access.account-wide]
 pub async fn list_snakes(
     State(state): State<AppState>,
     ApiUser(auth): ApiUser,
@@ -378,6 +379,7 @@ pub async fn create_snake(
 
     // The scope was loaded at auth time; mirror the row just committed so
     // the response below sees the freshly created snake.
+    // r[impl oauth.access.selected]
     auth.record_selected_snake(snake.battlesnake_id);
 
     // Relay only clean names: flagged, blocked, and unchecked names never
@@ -537,6 +539,7 @@ pub async fn update_snake(
 }
 
 /// DELETE /api/snakes/{id} - Delete snake
+// r[impl oauth.access.delete]
 pub async fn delete_snake(
     State(state): State<AppState>,
     ApiUser(auth): ApiUser,
@@ -597,6 +600,7 @@ pub async fn delete_snake(
 /// then snake existence/ownership 404 (the coverage table drives a
 /// random UUID + exactly-listed personal token through here), then the
 /// client-kind 403, then the domain 400, then the mark.
+// r[impl oauth.hosting.mark]
 pub async fn mark_hosting(
     State(state): State<AppState>,
     ApiUser(auth): ApiUser,
@@ -1508,6 +1512,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.mark]
     async fn mark_accepted_on_domain_and_subdomain(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1555,6 +1560,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.mark]
     async fn mark_rejected_on_non_matching_and_lookalike_hosts(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1606,6 +1612,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.mark]
     async fn mark_rejected_for_standard_client(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1638,6 +1645,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.mark]
     async fn mark_rejected_without_url_write(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1690,6 +1698,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.conflict]
     async fn mark_conflict_idempotency_and_not_found(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);
@@ -1813,6 +1822,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.hosting.cleared]
     async fn url_update_clears_hosting_mark_through_api(db: PgPool) {
         let state = AppState::test_from_pool(db.clone());
         let app = api_app(&state);

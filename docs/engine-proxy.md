@@ -288,6 +288,122 @@ accepted). Not a CI job: the Go source repo is private, has no public image
 (Docker Hub `conflictserpent` has zero public repos), and CI may not gain
 secrets.
 
+## Choosing a backend per snake
+
+Each proxied region has several proxy **backends**, and each snake uses one of
+them for a whole game (DEV-3550, `server/src/proxy_backend.rs`).
+
+| region | backend | URL env var on Arena | seeded weight |
+|---|---|---|---|
+| `us-east4` | `cloud-run-us-east4` | `ENGINE_PROXY_US_EAST4_URL` (has a default) | 100 |
+| `us-east4` | `aws-us-east-1` | `ENGINE_PROXY_AWS_US_EAST_1_URL` | 0 |
+| `europe-west4` | `cloud-run-europe-west4` | `ENGINE_PROXY_EUROPE_WEST4_URL` (has a default) | 100 |
+| `europe-west4` | `aws-eu-central-1` | `ENGINE_PROXY_AWS_EU_CENTRAL_1_URL` | 0 |
+
+When a game starts, each snake in a proxied region gets a backend:
+
+1. A pin wins, if its backend is in the snake's region.
+2. Otherwise the region's weights decide, through a SHA-256 hash of the
+   backend name and `battlesnake_id`. The same snake keeps the same backend
+   until a weight changes, and raising one backend's weight only moves snakes
+   onto it. Renaming a backend reshuffles its region's snakes.
+3. If the chosen backend has no URL configured, the snake uses the region's
+   Cloud Run backend. No other snake moves.
+
+The result is saved in `game_battlesnakes.engine_proxy_backend` and carries the
+game's info, start, move and end calls. A resumed game reads the saved value.
+NULL means a direct call, or a row from before the column existed. Health
+probes and owner test runs use the snake's current assignment. `us-west1`
+snakes are always called directly.
+
+URLs are env config on purpose: every request carries the shared proxy token,
+so a database write must not be able to send it to a new host.
+
+### Changing the split
+
+- Changes apply to games that start afterwards. Running games keep their
+  backend. No deploy is needed.
+- Weights are relative. Keep each region's weights summing to 100, and change
+  them in one statement.
+- Swap only at 50/50, where it is the exact complement. If you swapped, leave
+  `swapped` on while ramping from there to 100: turning it off earlier moves
+  snakes back.
+- Don't ramp during a deploy.
+
+```sql
+-- Check
+SELECT b.*, r.swapped FROM engine_proxy_backends b JOIN engine_proxy_regions r USING (region) ORDER BY region, backend;
+
+-- Pin one snake (the backend must be in the snake's region, or the pin is ignored)
+INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ('<battlesnake_id>', 'aws-us-east-1')
+ON CONFLICT (battlesnake_id) DO UPDATE SET backend = EXCLUDED.backend, created_at = now();
+-- Unpin
+DELETE FROM engine_proxy_pins WHERE battlesnake_id = '<battlesnake_id>';
+
+-- Ramp us-east4 to 10% AWS
+UPDATE engine_proxy_backends SET weight = CASE backend WHEN 'aws-us-east-1' THEN 10 ELSE 90 END
+WHERE region = 'us-east4';
+
+-- Swap the halves (at 50/50)
+UPDATE engine_proxy_regions SET swapped = NOT swapped WHERE region = 'us-east4';
+
+-- Back out both regions, pins included
+BEGIN;
+UPDATE engine_proxy_backends SET weight = CASE WHEN backend LIKE 'cloud-run-%' THEN 100 ELSE 0 END;
+UPDATE engine_proxy_regions SET swapped = false;
+DELETE FROM engine_proxy_pins WHERE backend NOT LIKE 'cloud-run-%';
+COMMIT;
+```
+
+The ramp statement assumes two backends in the region. With more, set each
+one's weight.
+
+### If AWS dies
+
+Running games keep calling it. Their moves fall back to the direct retry, and
+failed info, start and end calls are only logged. The back-out SQL protects new
+games. To force running games off AWS, unset the AWS URL and deploy: resumed
+games then use Cloud Run. Their saved column still says AWS, so exclude that
+window from comparisons.
+
+### Comparing backends
+
+```sql
+-- Latency and timeouts per backend, last 24 hours
+SELECT gb.engine_proxy_backend, count(*) AS moves,
+       count(*) FILTER (WHERE st.timed_out) AS timeouts,
+       count(*) FILTER (WHERE st.errored) AS errors,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY st.latency_ms) FILTER (WHERE NOT st.timed_out) AS p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY st.latency_ms) FILTER (WHERE NOT st.timed_out) AS p95_ms
+FROM game_battlesnakes gb JOIN snake_turns st USING (game_battlesnake_id)
+WHERE gb.created_at > now() - interval '24 hours'
+GROUP BY 1;
+```
+
+- For a per-snake crossover comparison, also group by
+  `COALESCE(gb.battlesnake_id, le.battlesnake_id)` with a
+  `LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id`.
+  Ladder rows have a NULL `gb.battlesnake_id`.
+- `snake_turns` has no `created_at` index. Filter on
+  `game_battlesnakes.created_at` and join on `game_battlesnake_id`, as above.
+  Never scan `snake_turns` by time alone.
+- `timed_out` is also true for network errors such as a 502, so it doesn't
+  count proxy faults. Count those from the `proxy_fault_retry` logs, which
+  carry `region` and `backend`.
+- A move retried directly after a proxy fault stores the direct call's latency
+  under the assigned backend.
+- Judge a 48h comparison per snake and per hour. Exclude deploy, restart and
+  back-out windows: a fresh proxy instance pays DNS and TLS before its first
+  forward.
+- `snake_turns` is pruned after `ARENA_TURN_RETENTION_DAYS` (default 30). Run
+  comparisons before then.
+
+### Adding a backend
+
+1. Add a `ProxyBackend` variant, with its name and region.
+2. Add its URL env var to `EngineProxyConfig` and `url_for`.
+3. Add a migration that inserts its `engine_proxy_backends` row at weight 0.
+
 ## Deploy / canary notes (see also memory: projects/arena/docs/engine-regions.md)
 
 - Target: the EC2 + Caddy module from infrastructure#51 (`aws/modules/engine-proxy`),
@@ -298,8 +414,10 @@ secrets.
   plus `docker rm -f` before the new container listens leaves Caddy with no
   upstream for seconds — deploys/token rotations cost that window and must be
   marked/excluded from the 48h comparison.
-- Arena-side switch: point `ENGINE_PROXY_US_EAST4_URL` at the AWS endpoint
-  with `ENGINE_PROXY_AUTH_TOKEN` equal to the proxy's
+- Arena-side switch: set `ENGINE_PROXY_AWS_US_EAST_1_URL` to the AWS endpoint,
+  then move traffic with weights (see "Choosing a backend per snake"). Leave
+  `ENGINE_PROXY_US_EAST4_URL` on Cloud Run. Arena sends one token to every
+  proxy, so `ENGINE_PROXY_AUTH_TOKEN` must equal the proxy's
   `BATTLESNAKE_PROXY_AUTH_TOKEN` (compare by `sha256sum`, never by printing).
   **Do not add `RUST_LOG` to `/run/engine-proxy.env`** — it would override
   the baked filter (see above).

@@ -73,6 +73,7 @@
         return [to[0], from[0]];
       });
       pairs.forEach(function(pair) { pair[0].innerHTML = pair[1].innerHTML; });
+      document.dispatchEvent(new Event('arena:content-replaced'));
       stop(true);
     }).catch(function(error) {
       if (stopped || error.name === 'AbortError') return;

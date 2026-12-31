@@ -40,3 +40,33 @@ test('snake profile game history shows times in the viewer timezone', async ({
     await query('DELETE FROM battlesnakes WHERE battlesnake_id = $1', [snake.battlesnake_id]);
   }
 });
+
+test('game page created time stays local after the live refresh swaps in new HTML', async ({ page }) => {
+  // 2026-12-12 02:24 UTC is still the evening of Dec 11 in Los Angeles.
+  const [game] = await query<{ game_id: string }>(
+    `INSERT INTO games (board_size, game_type, status, created_at)
+     VALUES ('11x11', 'Standard', 'running', '2026-12-12T02:24:00Z')
+     RETURNING game_id`,
+  );
+  await page.route('https://board.battlesnake.com/**', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><html><body>Board fixture</body></html>',
+  }));
+  await page.route(`**/api/games/${game.game_id}`, route => route.fulfill({
+    json: { Game: { Status: 'complete', ArenaStatus: 'finished' } },
+  }));
+
+  try {
+    await page.goto(`/games/${game.game_id}`);
+    const created = page.locator('#game-metadata-region time[data-local-time]');
+    await expect(created).toHaveText('2026-12-11 18:24');
+    await expect(created).toHaveAttribute('title', '2026-12-12 02:24 UTC');
+
+    // Mark the element so its disappearance proves the region was replaced.
+    await created.evaluate(el => el.setAttribute('data-before-swap', ''));
+    await expect(page.locator('[data-before-swap]')).toHaveCount(0, { timeout: 10000 });
+    await expect(created).toHaveText('2026-12-11 18:24');
+  } finally {
+    await query('DELETE FROM games WHERE game_id = $1', [game.game_id]);
+  }
+});

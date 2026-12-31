@@ -894,6 +894,52 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 
 .profile-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
 
+/* featured snakes: profile row, owner nudge, Your Battlesnakes toggle.
+   --featured-accent is the snake's own color, set inline per card; it only
+   tints the art panel and border, so text stays readable on --card. */
+.featured-star { width: 1em; height: 1em; margin-right: .35em; vertical-align: -.12em; flex-shrink: 0; fill: currentColor; color: var(--pink); }
+.featured-star.outline { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.featured-cards { display: grid; gap: 16px; margin-top: 14px; }
+.featured-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--card); border: 1px solid color-mix(in srgb, var(--featured-accent, var(--hairline-dark)) 45%, var(--hairline-dark)); border-radius: 14px; transition: border-color .15s, transform .15s; }
+.featured-card:hover, .featured-card:has(a:focus-visible) { border-color: var(--pink); transform: translateY(-2px); }
+.featured-art { display: grid; place-items: center; padding: 26px 20px; background: radial-gradient(color-mix(in srgb, var(--ink) 9%, transparent) 1.2px, transparent 1.3px) 0 0 / 18px 18px, color-mix(in srgb, var(--featured-accent, var(--pill)) 20%, var(--pill)); }
+/* The outline keeps near-white snakes visible on light and near-black on dark. */
+.featured-art .snake-avatar { width: min(72%, 210px); height: auto; aspect-ratio: 3 / 1; filter: drop-shadow(0 0 1px var(--ink)); transition: transform .25s ease; }
+.featured-card:hover .featured-art .snake-avatar { transform: translateX(6px); }
+.featured-card .scard { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; }
+/* The lower list has no second copy of these, so long names wrap, never clip. */
+.featured-card .top > div { min-width: 0; overflow-wrap: anywhere; }
+.featured-card .meta-list div { flex-wrap: wrap; gap: 2px 12px; }
+.featured-card .meta-list dt, .featured-card .meta-list dd { min-width: 0; overflow-wrap: anywhere; }
+.featured-card .meta-list dd { margin-left: auto; text-align: right; }
+.featured-nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 28px; padding: 20px 22px; border: 1.5px dashed var(--hairline-dark); border-radius: 14px; color: var(--muted); }
+.featured-nudge > div { flex: 1 1 220px; }
+.featured-nudge > .featured-star { font-size: 28px; margin-right: 0; }
+.featured-nudge-title { color: var(--ink); font-family: var(--display); font-weight: 700; font-size: 18px; }
+.featured-nudge .btn { display: inline-flex; align-items: center; min-height: 44px; }
+.badge.featured-badge { color: var(--pink-deep); background: var(--pink-wash); }
+.featured-toggle { display: inline-flex; align-items: center; }
+.featured-toggle .featured-star { color: inherit; }
+@media (min-width: 900px) {
+  .featured-cards { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .featured-solo .featured-card { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .featured-solo .featured-art { min-height: 220px; }
+  .featured-solo .featured-art .snake-avatar { width: min(80%, 330px); }
+  .featured-solo .scard { display: flex; flex-direction: column; justify-content: center; padding: 28px 32px; }
+}
+.featured-solo .name { font-family: var(--display); font-size: 26px; font-weight: 700; }
+/* Three columns share 375px in Your Battlesnakes, so the badge and button slim down. */
+@media (max-width: 640px) {
+  .row-actions .featured-toggle.btn.sm { min-height: 44px; padding: 9px 10px; }
+  .featured-toggle .featured-star { margin-right: .25em; }
+  .badge.featured-badge { padding: 2px 7px; font-size: 10px; letter-spacing: .02em; }
+  td:has(> .row-actions .featured-toggle) { padding-left: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .featured-card, .featured-art .snake-avatar { transition: none; }
+  .featured-card:hover, .featured-card:has(a:focus-visible), .featured-card:hover .featured-art .snake-avatar { transform: none; }
+}
+
 /* play-account claim prompt (/me, until claimed or dismissed) */
 .claim-prompt { margin-top: 28px; background: var(--pink-wash); border: 1px solid var(--pink); border-radius: 14px; padding: 18px 22px; font-size: 15px; max-width: 72ch; }
 .claim-prompt-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 8px; }

@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(html.matches(r#"aria-checked="true""#).count(), 7);
         // A kind without email has no email switch, and its cell says so.
         assert!(!html.contains(r#"aria-label="Email: New best rank""#));
-        assert!(html.contains(r#"aria-label="In app: New best rank""#));
+        assert!(html.contains(r#"aria-label="Website: New best rank""#));
         let row = html
             .split("<tr>")
             .find(|row| row.contains(r#"<span class="notification-name">New best rank</span>"#))

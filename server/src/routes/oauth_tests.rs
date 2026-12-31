@@ -427,6 +427,11 @@ fn form_encode(fields: &[(&str, &str)]) -> String {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.screen]
+// r[verify oauth.approval.email]
+// r[verify oauth.access.permissions]
+// r[verify oauth.access.selected]
+// r[verify oauth.access.account-wide]
 async fn full_flow_authorize_to_api(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -595,6 +600,7 @@ async fn full_flow_authorize_to_api(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.email]
 async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -647,6 +653,7 @@ async fn decision_ignores_non_email_permission_subset(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.explicit]
 async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -733,6 +740,7 @@ async fn decision_rejects_missing_or_forged_csrf(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.explicit]
 async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
     use crate::models::session::rotate_session;
 
@@ -777,6 +785,8 @@ async fn decision_rejects_consent_minted_for_another_user(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.email]
+// r[verify oauth.access.permissions]
 async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -808,6 +818,7 @@ async fn only_email_read_may_be_withheld_and_empty_scope_is_valid(pool: PgPool) 
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.email]
 async fn email_read_checked_grants_email(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     crate::routes::test_support::set_github_email(&pool, fx.user_id, Some("dev1766@example.com"))
@@ -1040,6 +1051,7 @@ async fn decision_rejects_foreign_or_deleted_snakes(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.deny]
 async fn decision_deny_redirects_without_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1075,6 +1087,7 @@ async fn decision_deny_redirects_without_code(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.explicit]
 async fn decision_requires_explicit_approve(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1118,6 +1131,7 @@ async fn decision_requires_explicit_approve(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.redirect]
 async fn unknown_client_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1142,6 +1156,7 @@ async fn unknown_client_no_redirect(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.redirect]
 async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1171,6 +1186,8 @@ async fn unregistered_redirect_uri_no_redirect(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.errors]
+// r[verify oauth.request.pkce]
 async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1207,6 +1224,8 @@ async fn missing_challenge_and_plain_method_redirect(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.errors]
+// r[verify oauth.request.scopes]
 async fn banned_scope_is_invalid_scope(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (_verifier, challenge) = make_verifier_pair();
@@ -1227,6 +1246,7 @@ async fn banned_scope_is_invalid_scope(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.binding]
 async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1257,6 +1277,7 @@ async fn wrong_verifier_leaves_code_reusable(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.replay]
 async fn replayed_code_revokes_issued_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1298,6 +1319,7 @@ async fn replayed_code_revokes_issued_token(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.lifetime]
 async fn expired_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1334,6 +1356,7 @@ async fn expired_code(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.binding]
 async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let other = make_client(&pool, "Other Client", &["https://other.example/cb"]).await;
@@ -1393,6 +1416,7 @@ async fn client_b_cannot_redeem_client_a_code(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.binding]
 async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Register a second URI on the fixture client.
@@ -1434,6 +1458,8 @@ async fn wrong_redirect_uri_at_exchange(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.redirect]
+// r[verify oauth.revoke.disabled]
 async fn disabled_client_and_revival(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1532,6 +1558,7 @@ async fn disabled_client_and_revival(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.revoke.player]
 async fn revoked_grant_token_dies(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -1562,6 +1589,7 @@ async fn revoked_grant_token_dies(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.superseded]
 async fn revoke_grant_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant via an earlier exchange (the Authorized apps revoke only
@@ -1749,6 +1777,7 @@ async fn exchange_deletes_coexisting_outstanding_code(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.superseded]
 async fn newer_consent_kills_older_code(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -1809,6 +1838,7 @@ async fn newer_consent_kills_older_code(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.superseded]
 async fn grant_snake_edit_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // A live grant narrowed to [A], via an earlier exchange.
@@ -2101,6 +2131,7 @@ async fn grant_snake_edit_waits_for_lock_and_fails_on_revoked_token(pool: PgPool
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.access.delete]
 async fn oauth_delete_only_own_snakes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // OAuth token with snake.delete (all access, so every snake passes the
@@ -2331,6 +2362,7 @@ async fn exchange_after_selected_snake_deleted(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.revoke.replaced]
 async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -2375,6 +2407,7 @@ async fn reauthorize_replaces_grant_and_token(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.revoke.selection]
 async fn edit_grant_snakes_takes_effect_immediately(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx
@@ -2570,6 +2603,7 @@ async fn authorized_apps_page_renders(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.revoke.player]
 async fn token_revoke_via_api_kills_grant(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let token = fx.full_flow("profile.read", "all", &[]).await;
@@ -2610,6 +2644,7 @@ async fn token_revoke_via_api_kills_grant(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.superseded]
 async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     // Approve → exchange → token T.
@@ -2683,6 +2718,7 @@ async fn token_revoke_invalidates_outstanding_codes(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.token.credentials]
 async fn token_endpoint_basic_auth_and_dual_method(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -3072,6 +3108,7 @@ async fn admin_create_rejects_javascript_urls(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.app.redirect-uris]
 async fn admin_create_validates_redirect_uris(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let admin_session = create_user_session(&pool, 9922012, true).await;
@@ -3671,6 +3708,7 @@ mod resume {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    // r[verify oauth.request.login]
     async fn login_resume_returns_to_authorize(pool: PgPool) {
         let github = github_mocks().await;
         let mut fx = ResumeFixture::new(pool.clone(), &github).await;
@@ -4142,6 +4180,7 @@ async fn native_replay_requires_redirect_and_verifier(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.approval.screen]
 async fn native_consent_lists_write_permissions(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let (_, challenge) = make_verifier_pair();
@@ -4331,6 +4370,7 @@ async fn native_write_permissions_work_on_their_endpoints(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.revoke.replaced]
 async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let read_only = "profile.read snakes.read games.read";
@@ -4391,6 +4431,7 @@ async fn native_upgrade_keeps_old_token_until_exchange(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.access.selected]
 async fn native_selected_token_covers_snakes_it_creates(pool: PgPool) {
     let fx = native_fixture(&pool).await;
     let token = native_token(
@@ -4451,6 +4492,7 @@ async fn native_selected_token_covers_snakes_it_creates(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.token.credentials]
 async fn confidential_clients_still_require_secrets(pool: PgPool) {
     let mut fx = Fixture::new(&pool).await;
     let (verifier, challenge) = make_verifier_pair();
@@ -4916,4 +4958,83 @@ async fn profile_authorized_apps_button_hidden_when_grant_revoked(pool: PgPool) 
             .unwrap();
     assert!(token_revoked.is_none(), "token must still be live");
     assert_me_buttons(&fx, 0).await;
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.app.admin-only]
+async fn only_admins_register_apps(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let before = oauth::list_clients(&pool).await.unwrap().len();
+    let (name, value) = fx.cookie_header();
+    let response = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/admin/oauth-clients")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(name, value)
+                .body(Body::from(form_encode(&[
+                    ("name", "Not Allowed"),
+                    ("kind", "standard"),
+                    ("logo_url", ""),
+                    ("homepage_url", ""),
+                    ("redirect_uris", REDIRECT_URI),
+                ])))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(oauth::list_clients(&pool).await.unwrap().len(), before);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.request.errors]
+async fn wrong_response_type_redirects_with_error(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let (_verifier, challenge) = make_verifier_pair();
+    let uri = authorize_uri(&fx.client, REDIRECT_URI, "profile.read", "xyz", &challenge)
+        .replace("response_type=code", "response_type=token");
+    let (status, location, _body, _headers) = fx.get_authorize(&uri).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert!(location.starts_with(REDIRECT_URI), "{location}");
+    assert_eq!(
+        query_param(&location, "error").as_deref(),
+        Some("unsupported_response_type")
+    );
+    assert_eq!(query_param(&location, "state").as_deref(), Some("xyz"));
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.code.lifetime]
+async fn codes_last_ten_minutes(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let (_verifier, challenge) = make_verifier_pair();
+    fx.approve("profile.read", &challenge, "all", &[], false)
+        .await;
+    // Both columns are set from the same transaction's NOW().
+    let ten_minutes: bool = sqlx::query_scalar(
+        "SELECT expires_at = created_at + INTERVAL '10 minutes' FROM oauth_authorization_codes",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(ten_minutes);
+}
+
+#[sqlx::test(migrator = "arena::MIGRATOR")]
+// r[verify oauth.token.no-expiry]
+async fn old_tokens_still_work(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let token = fx.full_flow("profile.read", "all", &[]).await;
+    for age in [
+        "UPDATE api_tokens SET created_at = created_at - INTERVAL '10 years'",
+        "UPDATE oauth_grants SET created_at = created_at - INTERVAL '10 years'",
+    ] {
+        let aged = sqlx::query(age).execute(&pool).await.unwrap();
+        assert_eq!(aged.rows_affected(), 1, "{age}");
+    }
+    let (status, body) = send_api(&fx.app, "GET", "/api/me", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

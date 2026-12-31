@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::engine::GameSource;
 use crate::models::battlesnake::{self, Battlesnake, EngineRegion};
 use crate::models::game::{GameBoardSize, GameType};
+use crate::proxy_backend::current_backends;
 use crate::snake_client::ProxyClients;
 use crate::snake_health::{self, FailureMode, HealthCallStatus, HealthCheckCall, TestGameSpec};
 use crate::state::AppState;
@@ -441,7 +442,7 @@ async fn persist_unit(
 /// into cja's `MAX_RUNTIME`.
 pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) -> cja::Result<()> {
     let started = Instant::now();
-    let Some((run, _)) = check_live(state, run_id).await? else {
+    let Some((run, snake)) = check_live(state, run_id).await? else {
         return Ok(());
     };
 
@@ -458,6 +459,16 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
         europe: &state.proxy_europe_health_client,
         config: &state.config.engine_proxy,
     };
+
+    // Resolved once: `check_live` stops the run if the snake's region changes.
+    let backend = current_backends(
+        &state.db,
+        clients.config,
+        &[(snake.battlesnake_id, snake.engine_region)],
+    )
+    .await?
+    .get(&snake.battlesnake_id)
+    .copied();
 
     let games = {
         let mut conn = state
@@ -490,14 +501,20 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
             return Ok(());
         };
         if unit == 0 {
-            let identity = snake_health::check_identity(&clients, &snake).await;
+            let identity = snake_health::check_identity(&clients, &snake, backend).await;
             persist_unit(state, run_id, 0, &[identity]).await?;
         } else {
             let Some(game) = games.iter().find(|g| g.game_index == unit) else {
                 continue;
             };
-            match snake_health::play_test_game(&clients, &snake, &game.spec, FailureMode::RunAll)
-                .await
+            match snake_health::play_test_game(
+                &clients,
+                &snake,
+                backend,
+                &game.spec,
+                FailureMode::RunAll,
+            )
+            .await
             {
                 Ok(calls) => persist_unit(state, run_id, unit, &calls).await?,
                 Err(error) => {
@@ -1060,6 +1077,52 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(s.fake.entries().is_empty());
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn execute_run_uses_the_snakes_pinned_backend(db: PgPool) {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+        three_ladders(&db).await;
+        let mut s = setup(db.clone(), 0).await;
+        let (cloud_run, aws) = (MockServer::start().await, MockServer::start().await);
+        for proxy in [&cloud_run, &aws] {
+            Mock::given(any())
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("X-Battlesnake-Latency-Ms", "5")
+                        .set_body_string(r#"{"apiversion":"1","move":"up"}"#),
+                )
+                .mount(proxy)
+                .await;
+        }
+        let config = std::sync::Arc::get_mut(&mut s.state.config).unwrap();
+        config.engine_proxy.token = Some("test-token".to_string());
+        config.engine_proxy.us_east4_url = cloud_run.uri();
+        config.engine_proxy.aws_us_east_1_url = Some(aws.uri());
+        sqlx::query("UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1")
+            .bind(s.snake_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO engine_proxy_pins (battlesnake_id, backend) VALUES ($1, 'aws-us-east-1')",
+        )
+        .bind(s.snake_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let run_id = start_or_attach(&s.state, s.snake_id, s.owner)
+            .await
+            .unwrap();
+        execute_run(&s.state, run_id, BIG_BUDGET).await.unwrap();
+
+        assert_eq!(run_status(&db, run_id).await, "finished");
+        // The identity call, then four calls in each of the three games.
+        assert_eq!(aws.received_requests().await.unwrap().len(), 13);
+        assert!(cloud_run.received_requests().await.unwrap().is_empty());
+        assert!(s.fake.entries().is_empty(), "nothing is called directly");
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
