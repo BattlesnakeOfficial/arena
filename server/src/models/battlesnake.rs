@@ -377,6 +377,7 @@ where
 }
 
 // Update an existing battlesnake
+// r[impl oauth.hosting.cleared]
 pub async fn update_battlesnake(
     pool: &PgPool,
     battlesnake_id: Uuid,
@@ -486,6 +487,7 @@ pub enum MarkHostingOutcome {
 /// Either interleaving is safe: mark-first ⇒ the later URL update goes
 /// through `update_battlesnake`, whose CASE clears it off-domain;
 /// update-first ⇒ `url <> checked_url` ⇒ 0 rows ⇒ `UrlChanged`.
+// r[impl oauth.hosting.conflict]
 pub async fn mark_hosted_by(
     pool: &PgPool,
     battlesnake_id: Uuid,
@@ -765,6 +767,131 @@ pub async fn unretire_battlesnake(
     Ok(UnretireBattlesnakeOutcome::Unretired)
 }
 
+/// Most snakes one player can feature on their profile.
+pub const MAX_FEATURED_BATTLESNAKES: i64 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureBattlesnakeOutcome {
+    Featured,
+    /// Nothing changed: the snake keeps its place in the order.
+    AlreadyFeatured,
+    /// The owner already features [`MAX_FEATURED_BATTLESNAKES`] snakes.
+    LimitReached,
+    /// No live snake with this ID belongs to the user.
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnfeatureBattlesnakeOutcome {
+    Unfeatured,
+    NotFeatured,
+    /// No live snake with this ID belongs to the user.
+    NotFound,
+}
+
+/// The user's featured snakes, in the order they were added. Kept out of
+/// [`Battlesnake`] because that struct is serialized into API responses.
+pub async fn get_featured_battlesnake_ids(pool: &PgPool, user_id: Uuid) -> cja::Result<Vec<Uuid>> {
+    sqlx::query_scalar!(
+        "SELECT battlesnake_id FROM battlesnakes WHERE user_id = $1 AND featured_at IS NOT NULL AND deleted_at IS NULL ORDER BY featured_at, battlesnake_id",
+        user_id
+    )
+    .fetch_all(pool)
+    .await
+    .wrap_err("Failed to fetch featured battlesnakes")
+}
+
+/// Feature a snake on its owner's profile, after any already featured.
+///
+/// Lock order: the owner's `users` row, then the snake row, never the other
+/// way round. The owner lock runs one owner's adds one at a time, so the limit
+/// holds when two different snakes are added at once. Delete, retire,
+/// unretire and unfeature lock only the snake (their foreign-key checks take
+/// `FOR KEY SHARE` on `users`, which `FOR NO KEY UPDATE` allows), so none of
+/// them can deadlock with an add.
+pub async fn feature_battlesnake(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    user_id: Uuid,
+) -> cja::Result<FeatureBattlesnakeOutcome> {
+    let mut tx = pool.begin().await.wrap_err("Failed to begin featuring")?;
+    let owner = sqlx::query!(
+        "SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE",
+        user_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to lock owner for featuring")?;
+    if owner.is_none() {
+        return Ok(FeatureBattlesnakeOutcome::NotFound);
+    }
+
+    let locked = sqlx::query_scalar!(
+        "SELECT featured_at FROM battlesnakes WHERE battlesnake_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE",
+        battlesnake_id,
+        user_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .wrap_err("Failed to lock battlesnake for featuring")?;
+    let Some(featured_at) = locked else {
+        return Ok(FeatureBattlesnakeOutcome::NotFound);
+    };
+    if featured_at.is_some() {
+        return Ok(FeatureBattlesnakeOutcome::AlreadyFeatured);
+    }
+
+    // Its own statement, after both locks, so it sees the previous add's commit.
+    let featured = sqlx::query!(
+        r#"SELECT COUNT(*) AS "count!", MAX(featured_at) AS last_featured_at FROM battlesnakes WHERE user_id = $1 AND featured_at IS NOT NULL AND deleted_at IS NULL"#,
+        user_id
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .wrap_err("Failed to count featured battlesnakes")?;
+    if featured.count >= MAX_FEATURED_BATTLESNAKES {
+        return Ok(FeatureBattlesnakeOutcome::LimitReached);
+    }
+
+    // Keeps add order even if the clock moves back. GREATEST ignores the NULL
+    // when nothing else is featured.
+    sqlx::query!(
+        "UPDATE battlesnakes SET featured_at = GREATEST(clock_timestamp(), $2::timestamptz + interval '1 microsecond') WHERE battlesnake_id = $1",
+        battlesnake_id,
+        featured.last_featured_at
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to feature battlesnake")?;
+    tx.commit().await.wrap_err("Failed to commit featuring")?;
+    Ok(FeatureBattlesnakeOutcome::Featured)
+}
+
+/// Stop featuring a snake. Removing can't break the limit, so this needs no
+/// owner lock.
+pub async fn unfeature_battlesnake(
+    pool: &PgPool,
+    battlesnake_id: Uuid,
+    user_id: Uuid,
+) -> cja::Result<UnfeatureBattlesnakeOutcome> {
+    let updated = sqlx::query!(
+        "UPDATE battlesnakes SET featured_at = NULL WHERE battlesnake_id = $1 AND user_id = $2 AND deleted_at IS NULL AND featured_at IS NOT NULL",
+        battlesnake_id,
+        user_id
+    )
+    .execute(pool)
+    .await
+    .wrap_err("Failed to unfeature battlesnake")?;
+    if updated.rows_affected() > 0 {
+        return Ok(UnfeatureBattlesnakeOutcome::Unfeatured);
+    }
+    if belongs_to_user(pool, battlesnake_id, user_id).await? {
+        Ok(UnfeatureBattlesnakeOutcome::NotFeatured)
+    } else {
+        Ok(UnfeatureBattlesnakeOutcome::NotFound)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteBattlesnakeOutcome {
     Deleted,
@@ -859,7 +986,7 @@ pub async fn delete_battlesnake(
     }
 
     sqlx::query!(
-        "UPDATE battlesnakes SET deleted_at = NOW() WHERE battlesnake_id = $1",
+        "UPDATE battlesnakes SET deleted_at = NOW(), featured_at = NULL WHERE battlesnake_id = $1",
         battlesnake_id
     )
     .execute(&mut *tx)
@@ -1233,7 +1360,7 @@ mod tests {
                     .execute(&pool)
                     .await?;
             }
-            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, display_score = 7.0, public_sigma = 0, public_mu = 42.5 WHERE leaderboard_entry_id = $1")
+            sqlx::query("UPDATE leaderboard_entries SET games_played = 11, public_sigma = 0, public_mu = 42.5 WHERE leaderboard_entry_id = $1")
                 .bind(entry.leaderboard_entry_id)
                 .execute(&pool)
                 .await?;
@@ -2165,6 +2292,315 @@ mod tests {
         );
         assert_eq!(hosted_by(&pool, snake).await?, Some(client_a));
 
+        Ok(())
+    }
+
+    /// `n` snakes for `owner`, named `{prefix}-0`, `{prefix}-1`, ...
+    async fn create_snakes(
+        pool: &PgPool,
+        owner: Uuid,
+        prefix: &str,
+        n: usize,
+    ) -> cja::Result<Vec<Uuid>> {
+        let mut ids = Vec::with_capacity(n);
+        for i in 0..n {
+            ids.push(
+                create_snake(pool, owner, &format!("{prefix}-{i}"), Visibility::Public).await?,
+            );
+        }
+        Ok(ids)
+    }
+
+    async fn feature_all(pool: &PgPool, owner: Uuid, snakes: &[Uuid]) -> cja::Result<()> {
+        for snake in snakes {
+            assert_eq!(
+                feature_battlesnake(pool, *snake, owner).await?,
+                FeatureBattlesnakeOutcome::Featured
+            );
+        }
+        Ok(())
+    }
+
+    async fn stored_featured_at(
+        pool: &PgPool,
+        snake: Uuid,
+    ) -> cja::Result<Option<chrono::DateTime<chrono::Utc>>> {
+        Ok(
+            sqlx::query_scalar("SELECT featured_at FROM battlesnakes WHERE battlesnake_id = $1")
+                .bind(snake)
+                .fetch_one(pool)
+                .await?,
+        )
+    }
+
+    /// Wait until `expected` statements starting with `prefix` are blocked on a
+    /// lock in this database.
+    async fn wait_for_lock_waiters(pool: &PgPool, prefix: &str, expected: i64) -> cja::Result<()> {
+        let wait = async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*)::bigint FROM pg_stat_activity WHERE query LIKE $1 AND wait_event_type = 'Lock' AND datname = current_database()",
+                )
+                .bind(format!("{prefix}%"))
+                .fetch_one(pool)
+                .await?;
+                if waiting == expected {
+                    break Ok::<(), cja::color_eyre::Report>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(15), wait).await?
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn concurrent_features_respect_the_limit(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-race").await?;
+        let snakes = create_snakes(&pool, owner, "race", 4).await?;
+        feature_all(&pool, owner, &snakes[..2]).await?;
+
+        let mut blocker = pool.begin().await?;
+        sqlx::query("SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE")
+            .bind(owner)
+            .fetch_one(&mut *blocker)
+            .await?;
+        let [first, second] = [snakes[2], snakes[3]].map(|snake| {
+            let pool = pool.clone();
+            tokio::spawn(async move { feature_battlesnake(&pool, snake, owner).await })
+        });
+        wait_for_lock_waiters(
+            &pool,
+            "SELECT user_id FROM users WHERE user_id = $1 FOR NO KEY UPDATE",
+            2,
+        )
+        .await?;
+        blocker.commit().await?;
+
+        let limit = std::time::Duration::from_secs(15);
+        let outcomes = [
+            tokio::time::timeout(limit, first).await???,
+            tokio::time::timeout(limit, second).await???,
+        ];
+        for wanted in [
+            FeatureBattlesnakeOutcome::Featured,
+            FeatureBattlesnakeOutcome::LimitReached,
+        ] {
+            assert_eq!(
+                outcomes.iter().filter(|got| **got == wanted).count(),
+                1,
+                "{outcomes:?}"
+            );
+        }
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?.len(), 3);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn feature_racing_a_delete_is_not_found(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-delete-race").await?;
+        let snakes = create_snakes(&pool, owner, "delete-race", 4).await?;
+        let doomed = snakes[0];
+
+        // While this is open the test must not wait on a lock the add holds.
+        let mut blocker = pool.begin().await?;
+        sqlx::query("UPDATE battlesnakes SET deleted_at = NOW() WHERE battlesnake_id = $1")
+            .bind(doomed)
+            .execute(&mut *blocker)
+            .await?;
+        let add = {
+            let pool = pool.clone();
+            tokio::spawn(async move { feature_battlesnake(&pool, doomed, owner).await })
+        };
+        wait_for_lock_waiters(&pool, "SELECT featured_at FROM battlesnakes", 1).await?;
+        blocker.commit().await?;
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(15), add).await???;
+        assert_eq!(outcome, FeatureBattlesnakeOutcome::NotFound);
+        assert_eq!(stored_featured_at(&pool, doomed).await?, None);
+        feature_all(&pool, owner, &snakes[1..]).await?;
+        assert_eq!(
+            get_featured_battlesnake_ids(&pool, owner).await?,
+            snakes[1..]
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_order_is_add_order(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-order").await?;
+        let snakes = create_snakes(&pool, owner, "order", 4).await?;
+        let (a, b, c, spare) = (snakes[0], snakes[1], snakes[2], snakes[3]);
+        assert!(get_featured_battlesnake_ids(&pool, owner).await?.is_empty());
+        feature_all(&pool, owner, &[c, a]).await?;
+        assert_eq!(
+            feature_battlesnake(&pool, c, owner).await?,
+            FeatureBattlesnakeOutcome::AlreadyFeatured
+        );
+        feature_all(&pool, owner, &[b]).await?;
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, [c, a, b]);
+
+        // At the limit, a repeat is still a harmless no-op, not a refusal.
+        assert_eq!(
+            feature_battlesnake(&pool, a, owner).await?,
+            FeatureBattlesnakeOutcome::AlreadyFeatured
+        );
+        assert_eq!(
+            feature_battlesnake(&pool, spare, owner).await?,
+            FeatureBattlesnakeOutcome::LimitReached
+        );
+        assert_eq!(
+            unfeature_battlesnake(&pool, spare, owner).await?,
+            UnfeatureBattlesnakeOutcome::NotFeatured
+        );
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, [c, a, b]);
+
+        // Removing and adding again puts a snake last.
+        assert_eq!(
+            unfeature_battlesnake(&pool, c, owner).await?,
+            UnfeatureBattlesnakeOutcome::Unfeatured
+        );
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, [a, b]);
+        feature_all(&pool, owner, &[c]).await?;
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, [a, b, c]);
+
+        // The clock moved back an hour after the first pick.
+        let owner = create_user(&pool, "feature-clock").await?;
+        let snakes = create_snakes(&pool, owner, "clock", 3).await?;
+        let (x, y, z) = (snakes[0], snakes[1], snakes[2]);
+        feature_all(&pool, owner, &[z]).await?;
+        sqlx::query(
+            "UPDATE battlesnakes SET featured_at = NOW() + interval '1 hour' WHERE battlesnake_id = $1",
+        )
+        .bind(z)
+        .execute(&pool)
+        .await?;
+        feature_all(&pool, owner, &[y, x]).await?;
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, [z, y, x]);
+        let (at_z, at_y, at_x) = (
+            stored_featured_at(&pool, z).await?,
+            stored_featured_at(&pool, y).await?,
+            stored_featured_at(&pool, x).await?,
+        );
+        assert!(at_z < at_y && at_y < at_x, "{at_z:?} {at_y:?} {at_x:?}");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn deleted_featured_snake_frees_its_slot(pool: PgPool) -> cja::Result<()> {
+        for raw_delete in [false, true] {
+            let owner = create_user(&pool, &format!("feature-slot-{raw_delete}")).await?;
+            let snakes = create_snakes(&pool, owner, "slot", 4).await?;
+            feature_all(&pool, owner, &snakes[..3]).await?;
+            assert_eq!(
+                feature_battlesnake(&pool, snakes[3], owner).await?,
+                FeatureBattlesnakeOutcome::LimitReached
+            );
+            if raw_delete {
+                // Leaves featured_at set, so only the read filter frees the slot.
+                sqlx::query("UPDATE battlesnakes SET deleted_at = NOW() WHERE battlesnake_id = $1")
+                    .bind(snakes[1])
+                    .execute(&pool)
+                    .await?;
+            } else {
+                assert_eq!(
+                    delete_battlesnake(&pool, snakes[1], owner).await?,
+                    DeleteBattlesnakeOutcome::Deleted
+                );
+            }
+            assert_eq!(
+                stored_featured_at(&pool, snakes[1]).await?.is_some(),
+                raw_delete
+            );
+            assert_eq!(
+                get_featured_battlesnake_ids(&pool, owner).await?,
+                [snakes[0], snakes[2]]
+            );
+            feature_all(&pool, owner, &snakes[3..]).await?;
+            assert_eq!(
+                get_featured_battlesnake_ids(&pool, owner).await?,
+                [snakes[0], snakes[2], snakes[3]]
+            );
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retired_snake_stays_featured(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-retire").await?;
+        let snakes = create_snakes(&pool, owner, "retire", 2).await?;
+        feature_all(&pool, owner, &snakes[..1]).await?;
+        for snake in &snakes {
+            assert_eq!(
+                retire_battlesnake(&pool, *snake, owner).await?,
+                RetireBattlesnakeOutcome::Retired {
+                    withdrawn_registrations: 0
+                }
+            );
+        }
+        assert_eq!(
+            get_featured_battlesnake_ids(&pool, owner).await?,
+            snakes[..1]
+        );
+        // A snake that is already retired can be added too.
+        feature_all(&pool, owner, &snakes[1..]).await?;
+        assert_eq!(
+            unretire_battlesnake(&pool, snakes[0], owner).await?,
+            UnretireBattlesnakeOutcome::Unretired
+        );
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, snakes);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn limit_is_per_owner_and_only_owners_can_feature(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-owner").await?;
+        let other = create_user(&pool, "feature-other").await?;
+        let mine = create_snakes(&pool, owner, "mine", 4).await?;
+        let theirs = create_snakes(&pool, other, "theirs", 3).await?;
+        feature_all(&pool, owner, &mine[..3]).await?;
+        assert_eq!(
+            feature_battlesnake(&pool, mine[3], owner).await?,
+            FeatureBattlesnakeOutcome::LimitReached
+        );
+        // The first owner being full doesn't count against the second.
+        feature_all(&pool, other, &theirs).await?;
+
+        let deleted = create_snake(&pool, owner, "gone", Visibility::Public).await?;
+        assert_eq!(
+            delete_battlesnake(&pool, deleted, owner).await?,
+            DeleteBattlesnakeOutcome::Deleted
+        );
+        for snake in [theirs[0], Uuid::new_v4(), deleted] {
+            assert_eq!(
+                feature_battlesnake(&pool, snake, owner).await?,
+                FeatureBattlesnakeOutcome::NotFound
+            );
+            assert_eq!(
+                unfeature_battlesnake(&pool, snake, owner).await?,
+                UnfeatureBattlesnakeOutcome::NotFound
+            );
+        }
+        assert_eq!(
+            feature_battlesnake(&pool, mine[3], Uuid::new_v4()).await?,
+            FeatureBattlesnakeOutcome::NotFound
+        );
+        assert_eq!(get_featured_battlesnake_ids(&pool, owner).await?, mine[..3]);
+        assert_eq!(get_featured_battlesnake_ids(&pool, other).await?, theirs);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn featured_state_stays_out_of_the_serialized_snake(pool: PgPool) -> cja::Result<()> {
+        let owner = create_user(&pool, "feature-api").await?;
+        let snakes = create_snakes(&pool, owner, "api", 1).await?;
+        feature_all(&pool, owner, &snakes).await?;
+        let snake = get_battlesnake_by_id(&pool, snakes[0])
+            .await?
+            .expect("live snake");
+        let json = serde_json::to_value(&snake)?;
+        let keys: Vec<&String> = json.as_object().expect("an object").keys().collect();
+        assert!(keys.iter().any(|key| *key == "retired_at"), "{keys:?}");
+        assert!(!keys.iter().any(|key| key.contains("featured")), "{keys:?}");
         Ok(())
     }
 }

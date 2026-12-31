@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO game_resume_states (\n               game_id, turn_number, food, hazards, royale_hazard_seed, updated_at\n           )\n           VALUES ($1, $2, $3, $4, $5, NOW())\n           ON CONFLICT (game_id) DO UPDATE SET\n               turn_number = EXCLUDED.turn_number,\n               food = EXCLUDED.food,\n               hazards = EXCLUDED.hazards,\n               royale_hazard_seed = EXCLUDED.royale_hazard_seed,\n               updated_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Jsonb",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8df7ff1ea35c76768fd95b3e16a087647a6858a9292da46fa0c82709631b86bb"
+}

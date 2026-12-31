@@ -298,7 +298,7 @@ them for a whole game (DEV-3550, `server/src/proxy_backend.rs`).
 | `us-east4` | `cloud-run-us-east4` | `ENGINE_PROXY_US_EAST4_URL` (has a default) | 100 |
 | `us-east4` | `aws-us-east-1` | `ENGINE_PROXY_AWS_US_EAST_1_URL` | 0 |
 | `europe-west4` | `cloud-run-europe-west4` | `ENGINE_PROXY_EUROPE_WEST4_URL` (has a default) | 100 |
-| `europe-west4` | `aws-eu-west-1` | `ENGINE_PROXY_AWS_EU_WEST_1_URL` | 0 |
+| `europe-west4` | `aws-eu-central-1` | `ENGINE_PROXY_AWS_EU_CENTRAL_1_URL` | 0 |
 
 When a game starts, each snake in a proxied region gets a backend:
 

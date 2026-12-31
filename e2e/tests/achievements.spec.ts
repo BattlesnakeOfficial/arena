@@ -172,3 +172,127 @@ test('catalog swatch grids keep swatch-width columns', async ({ page }) => {
     expect(tracks).toBeGreaterThanOrEqual(4);
   }
 });
+
+// 1,240 finished ladder games, 310 of them outright wins, each against a
+// rival. finished_at is old so the recent-game reconciler ignores them, and
+// the snakes are private so they stay out of other specs' game builder.
+async function seedLadderProgress(userId: string, rivalName: string) {
+  const [rival] = await query<{ user_id: string }>(
+    'INSERT INTO users (username) VALUES ($1) RETURNING user_id', [rivalName],
+  );
+  const snake = async (owner: string, name: string) => {
+    const [row] = await query<{ battlesnake_id: string }>(
+      `INSERT INTO battlesnakes (user_id, name, url, visibility)
+       VALUES ($1, $2, 'https://example.com/progress', 'private') RETURNING battlesnake_id`,
+      [owner, name],
+    );
+    return row.battlesnake_id;
+  };
+  const owned = await snake(userId, 'Progress snake');
+  const opponent = await snake(rival.user_id, 'Progress rival');
+  const [entry] = await query<{ leaderboard_entry_id: string }>(
+    `INSERT INTO leaderboard_entries (leaderboard_id, season_id, battlesnake_id)
+     SELECT s.leaderboard_id, s.season_id, $1
+     FROM leaderboard_seasons s JOIN leaderboards l USING (leaderboard_id)
+     WHERE l.name = 'Standard 11x11' AND s.starts_at <= NOW() AND (s.ends_at IS NULL OR s.ends_at > NOW())
+     RETURNING leaderboard_entry_id`,
+    [owned],
+  );
+  await query(
+    `WITH seeded AS (
+       INSERT INTO games (board_size, game_type, status, created_at, finished_at)
+       SELECT '11x11', 'Standard', 'finished', NOW() - INTERVAL '30 days', NOW() - INTERVAL '30 days'
+       FROM generate_series(1, 1240) RETURNING game_id
+     ), numbered AS (
+       SELECT game_id, row_number() OVER () <= 310 AS won FROM seeded
+     )
+     INSERT INTO game_battlesnakes (game_id, battlesnake_id, leaderboard_entry_id, placement)
+     SELECT game_id, $1::uuid, $2::uuid, CASE WHEN won THEN 1 ELSE 2 END FROM numbered
+     UNION ALL
+     SELECT game_id, $3::uuid, NULL::uuid, CASE WHEN won THEN 2 ELSE 1 END FROM numbered`,
+    [owned, entry.leaderboard_entry_id, opponent],
+  );
+}
+
+// Finds everything by owner, so it also cleans up after a seed that stopped
+// halfway. Children go before parents.
+async function deleteLadderProgress(usernames: string[], rivalName: string) {
+  const snakes = `SELECT battlesnake_id FROM battlesnakes JOIN users USING (user_id) WHERE username = ANY($1::text[])`;
+  const games = await query<{ game_id: string }>(
+    `SELECT DISTINCT game_id FROM game_battlesnakes WHERE battlesnake_id IN (${snakes})`, [usernames],
+  );
+  const gameIds = games.map(({ game_id }) => game_id);
+  await query('DELETE FROM game_battlesnakes WHERE game_id = ANY($1::uuid[])', [gameIds]);
+  await query('DELETE FROM games WHERE game_id = ANY($1::uuid[])', [gameIds]);
+  await query(`DELETE FROM leaderboard_entries WHERE battlesnake_id IN (${snakes})`, [usernames]);
+  await query(`DELETE FROM battlesnakes WHERE battlesnake_id IN (${snakes})`, [usernames]);
+  await query('DELETE FROM users WHERE username = $1', [rivalName]);
+}
+
+test('locked count achievements show progress that fits a phone', async ({ authenticatedPage: page, mockUser }, testInfo) => {
+  const rivalName = `rival_${mockUser.login}`;
+  const [user] = await query<{ user_id: string }>('SELECT user_id FROM users WHERE username = $1', [mockUser.login]);
+  const cards = [
+    { index: 3, text: '1,240 / 3,000 ladder games', unit: 'ladder games', value: 1240, max: 3000 },
+    { index: 4, text: '310 / 1,000 ladder wins', unit: 'ladder wins', value: 310, max: 1000 },
+  ];
+  const steps = page.locator('ol.cz-ladder li.cz-step');
+  const expectProgress = async () => {
+    for (const { index, text, unit, value, max } of cards) {
+      const step = steps.nth(index);
+      await expect(step.getByText(text, { exact: true })).toBeVisible();
+      const bar = step.getByRole('progressbar', { name: unit });
+      await expect(bar).toBeVisible();
+      expect(await bar.evaluate((el: HTMLProgressElement) => ({ value: el.value, max: el.max }))).toEqual({ value, max });
+    }
+  };
+  // Both cards in one image: clip from the top of the first to the bottom
+  // of the second.
+  const attachCards = async (name: string) => {
+    const first = (await steps.nth(3).boundingBox())!;
+    const last = (await steps.nth(4).boundingBox())!;
+    const scrollY = await page.evaluate(() => window.scrollY);
+    const path = testInfo.outputPath(`${name}.png`);
+    await page.screenshot({
+      path,
+      fullPage: true,
+      clip: { x: 0, y: first.y + scrollY, width: 375, height: last.y + last.height - first.y },
+    });
+    await testInfo.attach(name, { path, contentType: 'image/png' });
+  };
+
+  try {
+    await seedLadderProgress(user.user_id, rivalName);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.goto(ACHIEVEMENTS);
+    await page.evaluate(() => document.fonts.ready);
+    await expectProgress();
+    await expect(page.locator('.count-progress')).toHaveCount(2);
+
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    for (const { index } of cards) {
+      const card = steps.nth(index).locator('.cz-step-card');
+      const cardBox = (await card.boundingBox())!;
+      expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(375);
+      for (const element of [card, card.locator('.count-progress'), card.locator('.count-progress-bar')]) {
+        const box = (await element.boundingBox())!;
+        expect(box.width).toBeGreaterThan(0);
+        expect(box.x).toBeGreaterThanOrEqual(cardBox.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+        expect(await element.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
+    }
+    await attachCards('achievement-progress-375-light');
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto(ACHIEVEMENTS);
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'dark');
+    await expectProgress();
+    await attachCards('achievement-progress-375-dark');
+  } finally {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await deleteLadderProgress([mockUser.login, rivalName], rivalName);
+  }
+});

@@ -264,6 +264,8 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route("/stats", get(stats::stats_json))
         // Head/tail vector art for native board renderers (public)
         .route("/customizations/art", get(api::customization_art::show))
+        // The latest weekly highlights digest, as player-facing game stories (public)
+        .route("/highlights", get(api::highlights::latest))
         // Leaderboard API endpoints
         .route("/leaderboards", get(api::leaderboards::list_leaderboards))
         .route(
@@ -671,6 +673,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/battlesnakes/{id}/unretire",
             axum::routing::post(battlesnake::unretire_battlesnake),
+        )
+        .route(
+            "/battlesnakes/{id}/feature",
+            axum::routing::post(battlesnake::feature_battlesnake),
+        )
+        .route(
+            "/battlesnakes/{id}/unfeature",
+            axum::routing::post(battlesnake::unfeature_battlesnake),
         )
         .route(
             "/battlesnakes/{id}/profile",
@@ -2081,7 +2091,7 @@ mod home_tombstone_tests {
             .expect("live snake joins")
             .leaderboard_entry_id;
         sqlx::query(
-            "UPDATE leaderboard_entries SET games_played = $2, display_score = 50, public_sigma = 0, public_mu = 50
+            "UPDATE leaderboard_entries SET games_played = $2, public_sigma = 0, public_mu = 50
              WHERE leaderboard_entry_id = $1",
         )
         .bind(entry_id)

@@ -17,17 +17,22 @@ pub async fn upsert_resume_state(
     state: &ResumeStateData,
 ) -> cja::Result<()> {
     sqlx::query!(
-        r#"INSERT INTO game_resume_states (game_id, turn_number, food, hazards, updated_at)
-           VALUES ($1, $2, $3, $4, NOW())
+        r#"INSERT INTO game_resume_states (
+               game_id, turn_number, food, hazards, royale_hazard_seed, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, NOW())
            ON CONFLICT (game_id) DO UPDATE SET
                turn_number = EXCLUDED.turn_number,
                food = EXCLUDED.food,
                hazards = EXCLUDED.hazards,
+               royale_hazard_seed = EXCLUDED.royale_hazard_seed,
                updated_at = NOW()"#,
         game_id,
         state.turn_number,
         state.food,
         state.hazards,
+        // Same-width cast: keeps every bit, so large seeds are stored negative.
+        state.royale_hazard_seed.map(|seed| seed as i64),
     )
     .execute(&mut *tx)
     .await
@@ -117,7 +122,8 @@ pub async fn load_resume_state(
     game_id: Uuid,
 ) -> cja::Result<Option<ResumeStateData>> {
     let Some(state) = sqlx::query!(
-        r#"SELECT turn_number, food, hazards FROM game_resume_states WHERE game_id = $1"#,
+        r#"SELECT turn_number, food, hazards, royale_hazard_seed
+           FROM game_resume_states WHERE game_id = $1"#,
         game_id
     )
     .fetch_optional(pool)
@@ -160,6 +166,8 @@ pub async fn load_resume_state(
         turn_number: state.turn_number,
         food: state.food,
         hazards: state.hazards,
+        // Reverses the bit-for-bit cast in `upsert_resume_state`.
+        royale_hazard_seed: state.royale_hazard_seed.map(|seed| seed as u64),
         snakes,
     }))
 }
@@ -228,6 +236,7 @@ mod tests {
             turn_number: 3,
             food: serde_json::json!([{"x": 1, "y": 2}]),
             hazards: serde_json::json!([{"x": 0, "y": 14}]),
+            royale_hazard_seed: None,
             snakes: vec![ResumeSnakeRecord {
                 game_battlesnake_id,
                 health: 88,
@@ -301,6 +310,7 @@ mod tests {
             turn_number: 4,
             food: serde_json::json!([]),
             hazards: serde_json::json!([]),
+            royale_hazard_seed: None,
             snakes: game_battlesnake_ids
                 .iter()
                 .map(|&id| ResumeSnakeRecord {
@@ -322,6 +332,49 @@ mod tests {
         upsert_resume_state(&mut tx, game_id, &state).await?;
         tx.commit().await?;
         Ok((game_id, game_battlesnake_ids))
+    }
+
+    /// The u64 seed lives in a signed column; both the insert and the conflict
+    /// update must keep every bit, and `None` must overwrite a seed.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn royale_hazard_seed_keeps_every_bit(pool: sqlx::PgPool) -> cja::Result<()> {
+        async fn save(
+            pool: &sqlx::PgPool,
+            game_id: Uuid,
+            state: &ResumeStateData,
+        ) -> cja::Result<()> {
+            let mut tx = pool.begin().await?;
+            upsert_resume_state(&mut tx, game_id, state).await?;
+            tx.commit().await?;
+            Ok(())
+        }
+
+        let (game_id, _ids) = game_with_two_resume_snakes(&pool).await?;
+        let mut state = load_resume_state(&pool, game_id)
+            .await?
+            .expect("state row present");
+
+        for seed in [0, 1, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+            delete_resume_state(&pool, game_id).await?;
+            // Insert, conflict update to NULL, conflict update back to the seed.
+            for written in [Some(seed), None, Some(seed)] {
+                state.royale_hazard_seed = written;
+                save(&pool, game_id, &state).await?;
+                assert_eq!(
+                    load_resume_state(&pool, game_id).await?.as_ref(),
+                    Some(&state)
+                );
+            }
+        }
+
+        let raw: Option<i64> = sqlx::query_scalar(
+            "SELECT royale_hazard_seed FROM game_resume_states WHERE game_id = $1",
+        )
+        .bind(game_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(raw, Some(-1), "u64::MAX is stored as all one bits");
+        Ok(())
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]

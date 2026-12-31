@@ -1,0 +1,15 @@
+@schema {id crate:tracey-config@1, cli tracey}
+specs (
+  {
+    name arena
+    include (docs/spec/**/*.md)
+    impls (
+      {
+        name server
+        include (server/src/**/*.rs)
+        exclude (target/** server/src/**/tests.rs server/src/**/*_tests.rs)
+        test_include (server/src/**/tests.rs server/src/**/*_tests.rs server/tests/**/*.rs e2e/tests/**/*.ts)
+      }
+    )
+  }
+)

@@ -1,9 +1,16 @@
 //! Code-defined achievements and permanent cosmetic awards.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::time::Duration;
 
 use arena::design_kit::AssetKind;
 use color_eyre::eyre::{Context as _, eyre};
-use sqlx::{Connection as _, PgConnection, PgPool};
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection as _, PgConnection, PgPool, Postgres};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{Head, Tail};
@@ -12,13 +19,39 @@ use crate::email::messages::{self, AchievementUnlock, UnlockedItem};
 use crate::models::game::GameType;
 use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Achievement {
     FirstWin,
     SlowAndSteady,
     ConstrictorChamp,
     CrowdPleaser,
     LadderRegular,
+}
+
+/// What a count-based achievement counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountSource {
+    FinishedLadderGames,
+    FinishedLadderWins,
+}
+
+impl CountSource {
+    /// The `ladder_wins` argument of [`distinct_finished_count`].
+    const fn ladder_wins(self) -> bool {
+        match self {
+            Self::FinishedLadderGames => false,
+            Self::FinishedLadderWins => true,
+        }
+    }
+}
+
+/// "This achievement is earned by reaching `target` of something."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountRule {
+    pub target: i64,
+    /// Plural label shown after the numbers, e.g. "ladder games".
+    pub unit: &'static str,
+    pub source: CountSource,
 }
 
 #[derive(Debug, Clone)]
@@ -31,6 +64,9 @@ pub struct AchievementDef {
     /// for the original five (all live now); `PRODUCTION` stays live-only
     /// until DEV-2742 ships Season 1 definitions.
     pub release: Release,
+    /// The count this achievement is earned by, if any. Drives both the
+    /// award check and the progress shown on a locked card.
+    pub count: Option<CountRule>,
 }
 
 impl Achievement {
@@ -89,6 +125,7 @@ impl Achievement {
                 head: Head::Frog,
                 tail: None,
                 release: Release::LIVE,
+                count: None,
             },
             Self::SlowAndSteady => AchievementDef {
                 name: "Slow and Steady",
@@ -96,6 +133,11 @@ impl Achievement {
                 head: Head::Turtle,
                 tail: Some(Tail::Turtle),
                 release: Release::LIVE,
+                count: Some(CountRule {
+                    target: 3_000,
+                    unit: "ladder games",
+                    source: CountSource::FinishedLadderGames,
+                }),
             },
             Self::ConstrictorChamp => AchievementDef {
                 name: "Constrictor Champ",
@@ -103,6 +145,7 @@ impl Achievement {
                 head: Head::Subway,
                 tail: Some(Tail::Subway),
                 release: Release::LIVE,
+                count: None,
             },
             Self::CrowdPleaser => AchievementDef {
                 name: "Crowd Pleaser",
@@ -110,6 +153,7 @@ impl Achievement {
                 head: Head::Monkey,
                 tail: Some(Tail::Monkey),
                 release: Release::LIVE,
+                count: None,
             },
             Self::LadderRegular => AchievementDef {
                 name: "Ladder Regular",
@@ -117,6 +161,11 @@ impl Achievement {
                 head: Head::Judge,
                 tail: Some(Tail::Judge),
                 release: Release::LIVE,
+                count: Some(CountRule {
+                    target: 1_000,
+                    unit: "ladder wins",
+                    source: CountSource::FinishedLadderWins,
+                }),
             },
         }
     }
@@ -442,9 +491,12 @@ async fn distinct_finished_count(
         r#"
         WITH distinct_games AS MATERIALIZED (
             SELECT DISTINCT owned.game_id FROM (
-                SELECT gb.game_id FROM battlesnakes bs
-                JOIN game_battlesnakes gb ON gb.battlesnake_id = bs.battlesnake_id
-                WHERE bs.user_id = $1 AND gb.leaderboard_entry_id IS NOT NULL
+                -- ANY(ARRAY(...)) probes the per-snake index; a plain join
+                -- can make the planner walk that whole index instead.
+                SELECT gb.game_id FROM game_battlesnakes gb
+                WHERE gb.battlesnake_id = ANY(ARRAY(
+                        SELECT battlesnake_id FROM battlesnakes WHERE user_id = $1))
+                  AND gb.leaderboard_entry_id IS NOT NULL
                   AND (NOT $3::bool OR gb.placement = 1)
                 UNION ALL
                 SELECT gb.game_id FROM battlesnakes bs
@@ -459,17 +511,30 @@ async fn distinct_finished_count(
             SELECT game_id FROM games
             WHERE status < 'finished' OR status > 'finished'
         ), finished_games AS MATERIALIZED (
-            SELECT d.game_id FROM distinct_games d
+            SELECT d.game_id, row_number() OVER () AS n FROM distinct_games d
             LEFT JOIN nonfinished nf ON nf.game_id = d.game_id
             WHERE nf.game_id IS NULL
         )
         SELECT COUNT(*)::bigint AS "count!" FROM (
-            SELECT 1 FROM finished_games fg
-            -- The materialized finished set keeps Judge's peer probe after
-            -- the status check; see the DEV-1663 production EXPLAIN.
-            -- A shared first place is a draw, not a win.
-            WHERE NOT $3::bool OR (SELECT COUNT(*) >= 2 AND COUNT(*) FILTER (WHERE peer.placement = 1) = 1
-                FROM game_battlesnakes peer WHERE peer.game_id = fg.game_id)
+            SELECT fg.game_id FROM finished_games fg WHERE NOT $3::bool
+            UNION ALL
+            -- Batched peer lookups, after the status check, let Postgres
+            -- prefetch pages. A shared first place is a draw, not a win.
+            -- The second batch runs only if the first falls short of the
+            -- cap, so a huge winner's peers are not all read.
+            (SELECT peer.game_id FROM game_battlesnakes peer
+             WHERE $3::bool
+               AND peer.game_id = ANY(ARRAY(
+                       SELECT game_id FROM finished_games WHERE n <= 2 * $2::bigint))
+             GROUP BY peer.game_id
+             HAVING COUNT(*) >= 2 AND COUNT(*) FILTER (WHERE peer.placement = 1) = 1)
+            UNION ALL
+            (SELECT peer.game_id FROM game_battlesnakes peer
+             WHERE $3::bool
+               AND peer.game_id = ANY(ARRAY(
+                       SELECT game_id FROM finished_games WHERE n > 2 * $2::bigint))
+             GROUP BY peer.game_id
+             HAVING COUNT(*) >= 2 AND COUNT(*) FILTER (WHERE peer.placement = 1) = 1)
             LIMIT $2
         ) qualifying
         "#,
@@ -572,15 +637,179 @@ async fn count_rule_satisfied(
     if achievement.def().release.is_scheduled() {
         return Ok(false);
     }
-    let (cap, wins) = match achievement {
-        Achievement::SlowAndSteady => (3_000, false),
-        Achievement::LadderRegular => (1_000, true),
-        _ => return Ok(false),
+    let Some(rule) = achievement.def().count else {
+        return Ok(false);
     };
+    let (cap, wins) = (rule.target, rule.source.ladder_wins());
     Ok(
         distinct_candidate_count(&mut *conn, user_id, cap, wins).await? >= cap
             && distinct_finished_count(&mut *conn, user_id, cap, wins).await? >= cap,
     )
+}
+
+/// Total database time the achievements page may spend on progress counts.
+pub const PROGRESS_DB_BUDGET: Duration = Duration::from_millis(250);
+
+/// `statement_timeout` has millisecond precision and reads 0 as "no limit",
+/// so a count with less time than this left is not started.
+const MIN_COUNT_TIME: Duration = Duration::from_millis(1);
+
+/// The player's current count for each locked, count-based achievement.
+/// Production passes [`ProgressCounter::count`] as `count`.
+///
+/// Returns a map rather than a `Result`: a count that fails or runs out of
+/// time is logged and left out, and can never fail the page.
+///
+/// Guests, unlocked achievements, achievements without a count rule and
+/// scheduled achievements never reach `count`. Scheduled ones stay out even
+/// after release, because the shared count includes games from before it
+/// (see [`count_rule_satisfied`]).
+///
+/// Each count gets an equal share of the time left, passed to `count` as a
+/// deadline, and the next count starts when it finishes or its share ends.
+/// So unused time rolls forward, and a slow count can't use up the time of
+/// the next one. A late result is still shown if it arrives within `budget`.
+pub(crate) async fn collect_progress_counts<Fut>(
+    user_id: Option<Uuid>,
+    unlocked: impl Fn(Achievement) -> bool,
+    // Production passes `def_release`: `achievement.def().release`, which `achievement_progress` also checks.
+    releases: impl Fn(Achievement) -> Release,
+    budget: Duration,
+    count: impl Fn(Uuid, CountRule, Instant) -> Fut,
+) -> HashMap<Achievement, i64>
+where
+    Fut: Future<Output = cja::Result<i64>>,
+{
+    let mut counts = HashMap::new();
+    let Some(user_id) = user_id else {
+        return counts;
+    };
+    let due: Vec<(Achievement, CountRule)> = Achievement::ALL
+        .into_iter()
+        .filter(|achievement| !unlocked(*achievement) && !releases(*achievement).is_scheduled())
+        .filter_map(|achievement| Some((achievement, achievement.def().count?)))
+        .collect();
+    let page_deadline = Instant::now() + budget;
+    let mut still_to_run = u32::try_from(due.len()).unwrap_or(u32::MAX);
+    let mut running = FuturesUnordered::new();
+    let mut unanswered: Vec<Achievement> = Vec::new();
+    for (achievement, rule) in due {
+        let now = Instant::now();
+        let time_left = page_deadline.saturating_duration_since(now);
+        let share = time_left / still_to_run;
+        still_to_run -= 1;
+        if time_left < MIN_COUNT_TIME {
+            tracing::warn!(
+                achievement = achievement.slug(),
+                "Skipped achievement progress count: page budget spent"
+            );
+            continue;
+        }
+        let deadline = now + share;
+        let result = count(user_id, rule, deadline);
+        running.push(async move { (achievement, result.await) });
+        unanswered.push(achievement);
+        // The last count's share ends at `page_deadline`, so its turn also
+        // waits for any earlier count that is still running.
+        while let Ok(Some((finished, result))) =
+            tokio::time::timeout_at(deadline, running.next()).await
+        {
+            unanswered.retain(|achievement| *achievement != finished);
+            match result {
+                Ok(current) => {
+                    counts.insert(finished, current);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        ?error,
+                        achievement = finished.slug(),
+                        "Failed to count achievement progress"
+                    );
+                }
+            }
+        }
+    }
+    for achievement in unanswered {
+        tracing::error!(
+            achievement = achievement.slug(),
+            "Failed to count achievement progress: page budget spent before it answered"
+        );
+    }
+    counts
+}
+
+/// Runs a page's progress counts against the database.
+///
+/// Every round trip from the app to the database costs far more than a
+/// typical count, so the counts share one connection and send as few
+/// messages as they can.
+pub(crate) struct ProgressCounter<'p> {
+    pool: &'p PgPool,
+    /// The connection of a count that succeeded, kept for the next one.
+    idle: Mutex<Option<PoolConnection<Postgres>>>,
+}
+
+impl<'p> ProgressCounter<'p> {
+    pub(crate) fn new(pool: &'p PgPool) -> Self {
+        Self {
+            pool,
+            idle: Mutex::new(None),
+        }
+    }
+
+    /// One count in its own transaction, so a failure can't poison the next
+    /// count.
+    ///
+    /// `deadline` limits the count's time on the server. It can't limit how
+    /// long the caller waits: `statement_timeout` starts when a statement
+    /// reaches the server, and again for each statement, so its error can
+    /// arrive several round trips late. [`collect_progress_counts`] limits
+    /// the wait. If it drops this future, the pool finishes with the
+    /// connection in the background, and the server still stops the query.
+    pub(crate) async fn count(
+        &self,
+        user_id: Uuid,
+        rule: CountRule,
+        deadline: Instant,
+    ) -> cja::Result<i64> {
+        // Taken in its own statement: holding the lock through the count
+        // would make the next count wait for this one.
+        let kept = self.idle.lock().await.take();
+        // `try_acquire` skips the round trip `acquire` spends checking the
+        // connection. A dead one fails this count, like any other error.
+        let mut conn = match kept.or_else(|| self.pool.try_acquire()) {
+            Some(conn) => conn,
+            None => self
+                .pool
+                .acquire()
+                .await
+                .wrap_err("Failed to acquire a progress count connection")?,
+        };
+        // Measured after `acquire`, which may have used most of the time.
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        if time_left < MIN_COUNT_TIME {
+            return Err(eyre!("No time left to run the progress count"));
+        }
+        // One message, so the timeout costs no round trip of its own.
+        let begin = format!(
+            "BEGIN; SET LOCAL statement_timeout = '{}ms'",
+            time_left.as_millis()
+        );
+        let mut tx = conn
+            .begin_with(sqlx::AssertSqlSafe(begin))
+            .await
+            .wrap_err("Failed to begin the progress count transaction")?;
+        let current =
+            distinct_finished_count(&mut tx, user_id, rule.target, rule.source.ladder_wins())
+                .await
+                .wrap_err("Failed to run the progress count")?;
+        // Dropping queues the rollback. It goes out with the next count or
+        // when the connection returns to the pool, so the page never waits.
+        drop(tx);
+        // Kept only on success: a failed count's connection may be broken.
+        *self.idle.lock().await = Some(conn);
+        Ok(current)
+    }
 }
 
 /// What a live call can verify for a user who already owns both items and
@@ -1283,6 +1512,8 @@ pub async fn reconcile_recent_achievements<F: Fn(Achievement) -> Release>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     async fn user(pool: &PgPool, number: i64) -> Uuid {
         sqlx::query_scalar::<_, Uuid>("INSERT INTO users (username) VALUES ($1) RETURNING user_id")
@@ -4152,5 +4383,507 @@ mod tests {
             1,
             "live achievements are unaffected by the straddle"
         );
+    }
+
+    /// Long enough that a slow CI runner can't time a count out.
+    const GENEROUS_BUDGET: Duration = Duration::from_secs(60);
+
+    async fn progress_within(
+        pool: &PgPool,
+        owner: Uuid,
+        budget: Duration,
+    ) -> HashMap<Achievement, i64> {
+        let counter = ProgressCounter::new(pool);
+        collect_progress_counts(
+            Some(owner),
+            |_| false,
+            def_release,
+            budget,
+            |user_id, rule, deadline| counter.count(user_id, rule, deadline),
+        )
+        .await
+    }
+
+    async fn progress(pool: &PgPool, owner: Uuid) -> HashMap<Achievement, i64> {
+        progress_within(pool, owner, GENEROUS_BUDGET).await
+    }
+
+    /// The counts share one connection. Neither their timeout nor their
+    /// transaction may follow it back into the pool.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_counts_leave_the_connection_clean(pool: PgPool) {
+        let owner = user(&pool, 3635061).await;
+        let single = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let timeout = || {
+            sqlx::query_scalar::<_, String>("SELECT current_setting('statement_timeout')")
+                .fetch_one(&single)
+        };
+        let before = timeout().await.unwrap();
+        assert_eq!(progress(&single, owner).await, both(0, 0));
+        assert_eq!(timeout().await.unwrap(), before);
+        // `now()` is fixed inside a transaction, so it only moves outside one.
+        let now = || {
+            sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT now()")
+                .fetch_one(&single)
+        };
+        let first = now().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(now().await.unwrap() > first);
+    }
+
+    fn both(games: i64, wins: i64) -> HashMap<Achievement, i64> {
+        HashMap::from([
+            (Achievement::SlowAndSteady, games),
+            (Achievement::LadderRegular, wins),
+        ])
+    }
+
+    #[test]
+    fn count_rules_match_descriptions() {
+        let mut counted = Vec::new();
+        for achievement in Achievement::ALL {
+            let def = achievement.def();
+            let Some(rule) = def.count else { continue };
+            counted.push(achievement);
+            let first_number: String = def
+                .description
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit() || *c == ',')
+                .filter(|c| *c != ',')
+                .collect();
+            assert_eq!(first_number, rule.target.to_string(), "{}", def.name);
+        }
+        assert_eq!(
+            counted,
+            [Achievement::SlowAndSteady, Achievement::LadderRegular]
+        );
+    }
+
+    /// The ladder prints all five names and descriptions without a release
+    /// check, so a scheduled entry there would leak.
+    #[test]
+    fn getting_started_ladder_is_never_scheduled() {
+        for achievement in Achievement::GETTING_STARTED {
+            assert!(
+                !achievement.def().release.is_scheduled(),
+                "{}",
+                achievement.slug()
+            );
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_is_zero_without_games(pool: PgPool) {
+        let owner = user(&pool, 3635001).await;
+        assert_eq!(progress(&pool, owner).await, both(0, 0));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_counts_each_finished_ladder_game_once(pool: PgPool) {
+        let owner = user(&pool, 3635011).await;
+        let rival_owner = user(&pool, 3635012).await;
+        let first = snake(&pool, owner, "first").await;
+        let second = snake(&pool, owner, "second").await;
+        let rival = snake(&pool, rival_owner, "rival").await;
+        let first_entry = entry(&pool, first).await;
+        let second_entry = entry(&pool, second).await;
+        let (e, r) = (Some(first_entry), Some(rival));
+        seed_games(&pool, first, e, r, 2_978, 2, "finished").await;
+        seed_games(&pool, first, e, r, 20, 1, "finished").await;
+        // Two owned snakes in one game are still one game.
+        let shared = game(&pool, "Standard", "finished", None).await;
+        participant(&pool, shared, first, 2, e).await;
+        participant(&pool, shared, second, 3, Some(second_entry)).await;
+        participant(&pool, shared, rival, 1, None).await;
+        assert_eq!(progress(&pool, owner).await, both(2_999, 20));
+
+        // Unfinished ladder games and non-ladder games move neither count.
+        seed_games(&pool, first, e, r, 3, 1, "waiting").await;
+        seed_games(&pool, first, None, r, 4, 1, "finished").await;
+        assert_eq!(progress(&pool, owner).await, both(2_999, 20));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_stops_at_the_target(pool: PgPool) {
+        let owner = user(&pool, 3635021).await;
+        let rival_owner = user(&pool, 3635022).await;
+        let owned = snake(&pool, owner, "owned").await;
+        let rival = snake(&pool, rival_owner, "rival").await;
+        let owned_entry = Some(entry(&pool, owned).await);
+        let r = Some(rival);
+        seed_games(&pool, owned, owned_entry, r, 1_002, 1, "finished").await;
+        seed_games(&pool, owned, owned_entry, r, 2_003, 2, "finished").await;
+        assert_eq!(progress(&pool, owner).await, both(3_000, 1_000));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_does_not_count_a_shared_first_place_as_a_win(pool: PgPool) {
+        let owner = user(&pool, 3635031).await;
+        let rival_owner = user(&pool, 3635032).await;
+        let owned = snake(&pool, owner, "owned").await;
+        let rival = snake(&pool, rival_owner, "rival").await;
+        let owned_entry = Some(entry(&pool, owned).await);
+        seed_games(&pool, owned, owned_entry, Some(rival), 3, 1, "finished").await;
+        let draw = game(&pool, "Standard", "finished", None).await;
+        participant(&pool, draw, owned, 1, owned_entry).await;
+        participant(&pool, draw, rival, 1, None).await;
+        assert_eq!(progress(&pool, owner).await, both(4, 3));
+    }
+
+    /// Historical rows can have no snake id; the ladder entry names the owner.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn progress_counts_rows_owned_only_through_the_ladder_entry(pool: PgPool) {
+        let owner = user(&pool, 3635041).await;
+        let rival_owner = user(&pool, 3635042).await;
+        let owned = snake(&pool, owner, "owned").await;
+        let rival = snake(&pool, rival_owner, "rival").await;
+        let owned_entry = entry(&pool, owned).await;
+        for (placement, rival_placement) in [(1, 2), (2, 1), (2, 1)] {
+            let historical = game(&pool, "Standard", "finished", None).await;
+            sqlx::query("INSERT INTO game_battlesnakes (game_id, battlesnake_id, leaderboard_entry_id, placement) VALUES ($1, NULL, $2, $3)")
+                .bind(historical).bind(owned_entry).bind(placement).execute(&pool).await.unwrap();
+            participant(&pool, historical, rival, rival_placement, None).await;
+        }
+        assert_eq!(progress(&pool, owner).await, both(3, 1));
+    }
+
+    /// Wins are checked in two batches split at twice the cap. With 25 games
+    /// and a cap of 5, the wins almost never all land in the first batch.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn ladder_wins_are_counted_across_both_peer_batches(pool: PgPool) {
+        let owner = user(&pool, 3635061).await;
+        let rival_owner = user(&pool, 3635062).await;
+        let owned = snake(&pool, owner, "owned").await;
+        let rival = snake(&pool, rival_owner, "rival").await;
+        let owned_entry = Some(entry(&pool, owned).await);
+        seed_games(&pool, owned, owned_entry, Some(rival), 5, 1, "finished").await;
+        for _ in 0..20 {
+            let draw = game(&pool, "Standard", "finished", None).await;
+            participant(&pool, draw, owned, 1, owned_entry).await;
+            participant(&pool, draw, rival, 1, None).await;
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        for (cap, expected) in [(1, 1), (4, 4), (5, 5), (6, 5), (100, 5)] {
+            assert_eq!(
+                distinct_finished_count(&mut conn, owner, cap, true)
+                    .await
+                    .unwrap(),
+                expected,
+                "cap {cap}"
+            );
+        }
+    }
+
+    /// Both counts read the locked table, so neither can finish. The page
+    /// gives up on them, and the server must stop them too.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn blocked_progress_counts_time_out_and_are_left_out(pool: PgPool) {
+        let owner = user(&pool, 3635051).await;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE leaderboard_entries IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let blocked = tokio::time::timeout(
+            Duration::from_secs(10),
+            progress_within(&pool, owner, Duration::from_millis(200)),
+        )
+        .await
+        .expect("the deadline ends a blocked count");
+        assert_eq!(blocked, HashMap::new());
+        // The lock is still held, so only `statement_timeout` can end these.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+                > 0
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the server stops an abandoned count");
+        blocker.rollback().await.unwrap();
+        assert_eq!(progress(&pool, owner).await, both(0, 0));
+    }
+
+    /// A pool that reaches the test database through a proxy adding
+    /// `round_trip` to every request. Holds two idle connections, neither
+    /// with a prepared statement.
+    async fn distant_pool(pool: &PgPool, round_trip: Duration) -> PgPool {
+        let options = pool.connect_options();
+        let database = (options.get_host().to_string(), options.get_port());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((app, _)) = listener.accept().await {
+                let database = database.clone();
+                tokio::spawn(async move {
+                    let server = tokio::net::TcpStream::connect(database).await.unwrap();
+                    let (mut from_app, mut to_app) = app.into_split();
+                    let (mut from_server, mut to_server) = server.into_split();
+                    tokio::spawn(
+                        async move { tokio::io::copy(&mut from_server, &mut to_app).await },
+                    );
+                    let mut request = vec![0; 64 * 1024];
+                    while let Ok(length @ 1..) = from_app.read(&mut request).await {
+                        tokio::time::sleep(round_trip).await;
+                        if to_server.write_all(&request[..length]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let distant = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.as_ref().clone().host("127.0.0.1").port(port))
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(distant.acquire(), distant.acquire());
+        drop((first.unwrap(), second.unwrap()));
+        while distant.num_idle() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        distant
+    }
+
+    /// Games is blocked for its whole share, and its timeout error would take
+    /// two more round trips to arrive. Each share is four, and a count on a
+    /// fresh connection needs three, so wins only finishes if it doesn't wait
+    /// for that error. Unblocked when wins starts, games still finishes late.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_count_blocked_on_a_distant_database_leaves_time_for_the_next(pool: PgPool) {
+        let owner = user(&pool, 3_635_071).await;
+        let round_trip = Duration::from_millis(400);
+        let distant = distant_pool(&pool, round_trip).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE leaderboard_entries IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let lock = Mutex::new(Some(lock));
+        let counter = ProgressCounter::new(&distant);
+        let counts = collect_progress_counts(
+            Some(owner),
+            |_| false,
+            def_release,
+            round_trip * 8,
+            |user_id, rule, deadline| {
+                let (counter, lock) = (&counter, &lock);
+                async move {
+                    if rule.source == CountSource::FinishedLadderWins {
+                        let lock = lock.lock().await.take().unwrap();
+                        lock.rollback().await.unwrap();
+                    }
+                    counter.count(user_id, rule, deadline).await
+                }
+            },
+        )
+        .await;
+        assert_eq!(counts, both(0, 0));
+    }
+
+    /// A count that outlives its share: the next one starts on time anyway,
+    /// and the late answer counts only if it is a good one within the budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_count_does_not_delay_the_next() {
+        let wins_only = HashMap::from([(Achievement::LadderRegular, 310)]);
+        for (games_takes, games_result, expected) in [
+            (200, Some(1_240), both(1_240, 310)),
+            (200, None, wins_only.clone()),
+            (10_000, Some(1_240), wins_only),
+        ] {
+            let start = Instant::now();
+            let wins_started = RefCell::new(None);
+            let counts = collect_progress_counts(
+                Some(Uuid::new_v4()),
+                |_| false,
+                def_release,
+                Duration::from_millis(250),
+                |_, rule, _| {
+                    let games = rule.source == CountSource::FinishedLadderGames;
+                    if !games {
+                        *wins_started.borrow_mut() = Some(start.elapsed());
+                    }
+                    async move {
+                        let takes = if games { games_takes } else { 110 };
+                        tokio::time::sleep(Duration::from_millis(takes)).await;
+                        if games {
+                            games_result.ok_or_else(|| eyre!("statement timeout"))
+                        } else {
+                            Ok(310)
+                        }
+                    }
+                },
+            )
+            .await;
+            assert_eq!(counts, expected, "games takes {games_takes} ms");
+            let wins_started = wins_started.into_inner().unwrap();
+            assert!(
+                wins_started <= Duration::from_millis(126),
+                "{wins_started:?}"
+            );
+            assert!(start.elapsed() <= Duration::from_millis(251));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_count_does_not_cost_the_other() {
+        for (failing, expected) in [
+            (
+                CountSource::FinishedLadderGames,
+                HashMap::from([(Achievement::LadderRegular, 310)]),
+            ),
+            (
+                CountSource::FinishedLadderWins,
+                HashMap::from([(Achievement::SlowAndSteady, 1_240)]),
+            ),
+        ] {
+            let calls = RefCell::new(Vec::new());
+            let counts = collect_progress_counts(
+                Some(Uuid::new_v4()),
+                |_| false,
+                def_release,
+                PROGRESS_DB_BUDGET,
+                |_, rule, _| {
+                    calls.borrow_mut().push(rule.source);
+                    async move {
+                        if rule.source == failing {
+                            return Err(eyre!("count failed"));
+                        }
+                        Ok(match rule.source {
+                            CountSource::FinishedLadderGames => 1_240,
+                            CountSource::FinishedLadderWins => 310,
+                        })
+                    }
+                },
+            )
+            .await;
+            assert_eq!(counts, expected);
+            // Achievements without a count rule never reach the counter.
+            assert_eq!(
+                calls.into_inner(),
+                [
+                    CountSource::FinishedLadderGames,
+                    CountSource::FinishedLadderWins
+                ]
+            );
+        }
+    }
+
+    /// The shared count includes pre-release games, so a scheduled
+    /// achievement is not counted before its release or after it.
+    #[tokio::test]
+    async fn scheduled_achievements_are_never_counted() {
+        let now = chrono::Utc::now();
+        for release_at in [
+            now - chrono::Duration::days(1),
+            now + chrono::Duration::days(1),
+        ] {
+            let calls = RefCell::new(Vec::new());
+            let counts = collect_progress_counts(
+                Some(Uuid::new_v4()),
+                |_| false,
+                |achievement| match achievement {
+                    Achievement::SlowAndSteady => Release::scheduled(None, release_at),
+                    _ => def_release(achievement),
+                },
+                PROGRESS_DB_BUDGET,
+                |_, rule, _| {
+                    calls.borrow_mut().push(rule.source);
+                    async { Ok(310) }
+                },
+            )
+            .await;
+            assert_eq!(calls.into_inner(), [CountSource::FinishedLadderWins]);
+            assert_eq!(counts, HashMap::from([(Achievement::LadderRegular, 310)]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spent_budget_skips_every_count() {
+        let calls = RefCell::new(0);
+        let counts = collect_progress_counts(
+            Some(Uuid::new_v4()),
+            |_| false,
+            def_release,
+            Duration::ZERO,
+            |_, _, _| {
+                *calls.borrow_mut() += 1;
+                async { Ok(1) }
+            },
+        )
+        .await;
+        assert_eq!(calls.into_inner(), 0);
+        assert_eq!(counts, HashMap::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_count_leaves_the_next_its_full_share() {
+        let start = Instant::now();
+        let calls = RefCell::new(Vec::new());
+        let counts = collect_progress_counts(
+            Some(Uuid::new_v4()),
+            |_| false,
+            def_release,
+            Duration::from_millis(250),
+            |_, rule, deadline| {
+                calls
+                    .borrow_mut()
+                    .push((rule.source, deadline - start, deadline - Instant::now()));
+                async move {
+                    match rule.source {
+                        CountSource::FinishedLadderGames => {
+                            tokio::time::sleep_until(deadline).await;
+                            Err(eyre!("canceling statement due to statement timeout"))
+                        }
+                        CountSource::FinishedLadderWins => Ok(310),
+                    }
+                }
+            },
+        )
+        .await;
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, CountSource::FinishedLadderGames);
+        assert_eq!(calls[0].1, Duration::from_millis(125));
+        assert_eq!(calls[1].0, CountSource::FinishedLadderWins);
+        assert!(calls[1].2 >= Duration::from_millis(124), "{:?}", calls[1].2);
+        assert_eq!(counts, HashMap::from([(Achievement::LadderRegular, 310)]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unused_count_time_rolls_forward() {
+        for games_unlocked in [false, true] {
+            let calls = RefCell::new(Vec::new());
+            collect_progress_counts(
+                Some(Uuid::new_v4()),
+                |achievement| games_unlocked && achievement == Achievement::SlowAndSteady,
+                def_release,
+                Duration::from_millis(250),
+                |_, rule, deadline| {
+                    calls
+                        .borrow_mut()
+                        .push((rule.source, deadline - Instant::now()));
+                    async { Ok(1) }
+                },
+            )
+            .await;
+            let calls = calls.into_inner();
+            assert_eq!(calls.len(), if games_unlocked { 1 } else { 2 });
+            let (source, time_left) = calls[calls.len() - 1];
+            assert_eq!(source, CountSource::FinishedLadderWins);
+            assert!(time_left >= Duration::from_millis(249), "{time_left:?}");
+        }
     }
 }

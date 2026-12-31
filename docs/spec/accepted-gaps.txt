@@ -1,0 +1,7 @@
+# Rules with no code or no test, on purpose. One per line: <rule id>  <why>
+# The spec check fails for any other gap, and for a line here that is no longer a gap.
+rate-limit.conduct.contact     Published rule. Nothing detects or blocks clients that break it.
+rate-limit.conduct.no-evasion  Published rule. Nothing detects or blocks clients that break it.
+oauth.conduct.secret           Published rule. Arena can't see where an app keeps its secret.
+oauth.conduct.state            Published rule. The check happens in the app, where Arena can't see it.
+oauth.conduct.player-id        Published rule. Arena can't see how an app stores its players.

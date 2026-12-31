@@ -326,6 +326,9 @@ pub async fn get_user_token(
 /// tokens — and for OAuth tokens whose grant is revoked or whose client is
 /// disabled. A rejected token never matches the UPDATE, so it also gets no
 /// `last_used_at` bump.
+// r[impl oauth.token.no-expiry]
+// r[impl oauth.revoke.player]
+// r[impl oauth.revoke.disabled]
 pub async fn authenticate_token(
     pool: &PgPool,
     token_secret: &str,
@@ -376,6 +379,8 @@ pub async fn authenticate_token(
 /// Revoke a token by ID (must belong to the user). When the token carries an
 /// OAuth grant, the grant is revoked in the same transaction — revoking any
 /// of a grant's tokens removes the whole consent.
+// r[impl oauth.revoke.player]
+// r[impl oauth.code.superseded]
 pub async fn revoke_token(pool: &PgPool, token_id: Uuid, user_id: Uuid) -> cja::Result<bool> {
     let mut tx = pool
         .begin()

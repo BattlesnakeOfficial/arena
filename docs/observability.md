@@ -276,13 +276,22 @@ jobs are a separate phase. An interrupted future never emits `completed`.
 
 A re-run of a `Running` game (deploy, SIGKILL, OOM, or a same-revision
 instance replacement) emits one INFO event with `event_type=game_resumed`
-(fields `game_id`, `resumed_from_turn`, `job_attempt`) when it resumes from
-the last committed turn, or one WARN with `event_type=game_resume_fallback`
+(fields `game_id`, `resumed_from_turn`, `job_attempt`, `royale_seed_source`)
+when it resumes from the last committed turn, or one WARN with `event_type=game_resume_fallback`
 (fields `game_id`, `reason`, `detail`) when it cannot. `reason` is a stable
 slug: `no_turns_persisted` (the previous attempt died before turn 0
 committed — expected in small numbers during deploy waves),
 `no_resume_state` (turns exist but no resume state — a pre-DEV-1569 binary),
 `unparseable_resume_state`, or `snapshot_validation_failed`.
+
+`royale_seed_source` says where a resumed game's Royale hazard seed came from:
+
+- `stored`: saved with the resume state.
+- `game_id`: a Royale game started before the seed column existed, expected only
+  right after that deploy. This value on a game started after the deploy is a bug.
+- `not_applicable`: not a Royale game.
+
+The seed itself is secret while the game runs and is never logged.
 
 Turn persistence has nested phases with the same lifecycle contract:
 

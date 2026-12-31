@@ -3,7 +3,12 @@ CREATE SCHEMA audit;
 CREATE TABLE audit.events (seq bigserial, phase text, tag text, object_name text, statement text);
 CREATE FUNCTION audit.record_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF tg_event = 'ddl_command_start' THEN
+    -- The INSERT below would assign a transaction ID, and DROP INDEX
+    -- CONCURRENTLY must be the first action in its transaction. The drop is
+    -- still recorded by sql_drop.
+    IF tg_event = 'ddl_command_start' AND tg_tag = 'DROP INDEX' THEN
+        RETURN;
+    ELSIF tg_event = 'ddl_command_start' THEN
         INSERT INTO audit.events(phase, tag, statement) VALUES (tg_event, tg_tag, current_query());
     ELSIF tg_event = 'ddl_command_end' THEN
         INSERT INTO audit.events(phase, tag, object_name, statement)

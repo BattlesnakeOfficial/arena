@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH distinct_games AS MATERIALIZED (\n            SELECT DISTINCT owned.game_id FROM (\n                -- ANY(ARRAY(...)) probes the per-snake index; a plain join\n                -- can make the planner walk that whole index instead.\n                SELECT gb.game_id FROM game_battlesnakes gb\n                WHERE gb.battlesnake_id = ANY(ARRAY(\n                        SELECT battlesnake_id FROM battlesnakes WHERE user_id = $1))\n                  AND gb.leaderboard_entry_id IS NOT NULL\n                  AND (NOT $3::bool OR gb.placement = 1)\n                UNION ALL\n                SELECT gb.game_id FROM battlesnakes bs\n                JOIN leaderboard_entries le ON le.battlesnake_id = bs.battlesnake_id\n                JOIN game_battlesnakes gb ON gb.leaderboard_entry_id = le.leaderboard_entry_id\n                WHERE bs.user_id = $1 AND gb.battlesnake_id IS NULL\n                  AND (NOT $3::bool OR gb.placement = 1)\n            ) owned\n        ), nonfinished AS MATERIALIZED (\n            -- status is NOT NULL; two ranges use games_status_idx instead of\n            -- scanning the 5M-row games table for status <> 'finished'.\n            SELECT game_id FROM games\n            WHERE status < 'finished' OR status > 'finished'\n        ), finished_games AS MATERIALIZED (\n            SELECT d.game_id, row_number() OVER () AS n FROM distinct_games d\n            LEFT JOIN nonfinished nf ON nf.game_id = d.game_id\n            WHERE nf.game_id IS NULL\n        )\n        SELECT COUNT(*)::bigint AS \"count!\" FROM (\n            SELECT fg.game_id FROM finished_games fg WHERE NOT $3::bool\n            UNION ALL\n            -- Batched peer lookups, after the status check, let Postgres\n            -- prefetch pages. A shared first place is a draw, not a win.\n            -- The second batch runs only if the first falls short of the\n            -- cap, so a huge winner's peers are not all read.\n            (SELECT peer.game_id FROM game_battlesnakes peer\n             WHERE $3::bool\n               AND peer.game_id = ANY(ARRAY(\n                       SELECT game_id FROM finished_games WHERE n <= 2 * $2::bigint))\n             GROUP BY peer.game_id\n             HAVING COUNT(*) >= 2 AND COUNT(*) FILTER (WHERE peer.placement = 1) = 1)\n            UNION ALL\n            (SELECT peer.game_id FROM game_battlesnakes peer\n             WHERE $3::bool\n               AND peer.game_id = ANY(ARRAY(\n                       SELECT game_id FROM finished_games WHERE n > 2 * $2::bigint))\n             GROUP BY peer.game_id\n             HAVING COUNT(*) >= 2 AND COUNT(*) FILTER (WHERE peer.placement = 1) = 1)\n            LIMIT $2\n        ) qualifying\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3ce4f168a7f24549da9c019966462851be5e3328d4b0c61ad33b8257b76b4976"
+}

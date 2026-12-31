@@ -173,7 +173,11 @@ fn rate_limits_section() -> Markup {
                  per-account budget, shared with the web flow. The full table
                  is on the "
                 a href="/rate-limits" { "API & Rate Limits" }
-                " page."
+                " page, and the "
+                a href="https://battlesnakeofficial.github.io/arena/" {
+                    "spec report"
+                }
+                " links each rule to the code and tests behind it."
             }
         }
     }
@@ -999,6 +1003,8 @@ fn leaderboards_section() -> Markup {
                 },
             ))
 
+            (highlights_endpoint())
+
             (endpoint(
                 "GET",
                 "/api/customizations/art",
@@ -1127,6 +1133,71 @@ fn leaderboards_section() -> Markup {
             ))
         }
     }
+}
+
+/// Its own function to keep `leaderboards_section`'s `html!` body from
+/// growing: large bodies push up rustc's memory.
+fn highlights_endpoint() -> Markup {
+    endpoint(
+        "GET",
+        "/api/highlights",
+        None,
+        html! {
+            p {
+                "Games worth watching from the latest weekly highlights, across
+                 the public leaderboards. The window is one week, ending
+                 Saturday 12:00 UTC. Before the first highlights exist, "
+                code { "items" } " is empty and both window dates are "
+                code { "null" } "."
+            }
+            p {
+                code { "text" } " is plain text, not Markdown. It is written on
+                 each request, so it can change between two reads of the same
+                 week: names follow renames, and the \"on turn\" part of "
+                code { "fumes" } " goes away once turn data is pruned after 30
+                 days. Deleted snakes appear as \"Deleted snake\". New kinds may
+                 be added, so show " code { "heading" } " and " code { "text" }
+                " for a " code { "kind" } " you don't know."
+            }
+            p {
+                code { "start_turn" } " is a good turn to start the replay from:
+                 pass it as " code { "startFrame" } " to "
+                code { "/api/games/{id}/events" } ". When it is " code { "null" }
+                ", start a little before the end. Responses are cacheable for
+                 five minutes."
+            }
+            p { "What " code { "value" } " means for each " code { "kind" } ":" }
+            (params_table(&[
+                ("throne", "null", "A leaderboard had a new #1"),
+                ("newcomers", "null", "A new snake's first win"),
+                ("upsets", "The winner's chance before the game, 0 to 1", "An unlikely winner"),
+                ("photo_finishes", "Final turn", "A last-turn head-to-head won by one length"),
+                ("mutual_destruction", "Final turn", "The last snakes went out together"),
+                ("fumes", "The winner's health at the end", "A win with almost no health left"),
+                ("hat_tricks", "Final turn", "The winner eliminated all three opponents"),
+                ("marathons", "Final turn", "The longest game on this leaderboard that week"),
+            ]))
+            (example(
+                "curl -s https://arena.battlesnake.com/api/highlights",
+                r#"{
+  "window_start": "2026-12-12T12:00:00Z",
+  "window_end": "2026-12-19T12:00:00Z",
+  "items": [
+    {
+      "kind": "photo_finishes",
+      "heading": "Photo finishes",
+      "leaderboard_id": "3c8d1e2f-0000-4a2b-8b9c-1e2f3a4b5c6d",
+      "leaderboard_name": "Duels 11x11",
+      "game_id": "5a1c3e7b-0000-4a2b-8b9c-1e2f3a4b5c6d",
+      "text": "my-snake won a last-turn head-to-head on turn 853, longer by one.",
+      "value": 853.0,
+      "start_turn": 824
+    }
+  ]
+}"#,
+            ))
+        },
+    )
 }
 
 fn tokens_section() -> Markup {
