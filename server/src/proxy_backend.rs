@@ -304,7 +304,9 @@ pub async fn current_backends(
 }
 
 /// Backend for an owner's test run. A snake with an ending pin is tested
-/// without it, so the owner can check a fix before the pin ends.
+/// without it, so the owner can check a fix before the pin ends. A retired
+/// snake's pin isn't ending, so its test run uses the pin, also if the owner
+/// switched the snake to AWS before retiring it.
 pub async fn test_run_backend(
     pool: &PgPool,
     config: &EngineProxyConfig,
@@ -314,12 +316,10 @@ pub async fn test_run_backend(
     if config.token.is_none() || ProxyBackend::cloud_run(region).is_none() {
         return Ok(None);
     }
-    let routing = load_routing(pool, &[id]).await?;
-    if snake.retired_at.is_none()
-        && let Some(pin) = routing.pins.get(&id)
-        && let Some(target) = routing.ending_target(config, id, region, pin)
-    {
-        return Ok(Some(target));
+    let mut routing = load_routing(pool, &[id]).await?;
+    // Only in this copy: `assign` follows the switch only if the pin is ending.
+    if let Some(pin) = routing.pins.get_mut(&id) {
+        pin.on_aws = snake.retired_at.is_none();
     }
     Ok(routing.assign(config, id, region))
 }
@@ -1347,6 +1347,30 @@ mod tests {
 
         retire(&pool, id).await;
         assert_eq!(test_run(&configured()).await, Some(CloudRunUsEast4));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn retired_test_run_uses_the_pin_after_an_owner_switch(pool: PgPool) {
+        let owner = add_owner(&pool, "retired-test-owner").await;
+        let id = add_snake(&pool, owner, "tested", EAST).await;
+        execute(&pool, EAST_ON_AWS).await;
+        pin(&pool, id, CloudRunUsEast4, WEEK).await;
+        let config = configured();
+        assert!(matches!(
+            switch_snake(&pool, &config, id, owner, true).await.unwrap(),
+            SwitchOutcome::Switched { changed: true, .. }
+        ));
+        retire(&pool, id).await;
+        let snake = crate::models::battlesnake::get_battlesnake_by_id(&pool, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(snake.retired_at.is_some());
+        assert_eq!(next_call(&pool, id).await, AwsUsEast1);
+        assert_eq!(
+            test_run_backend(&pool, &config, &snake).await.unwrap(),
+            Some(CloudRunUsEast4)
+        );
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
