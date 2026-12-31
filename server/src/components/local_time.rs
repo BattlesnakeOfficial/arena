@@ -19,14 +19,17 @@ pub enum LocalTimeStyle {
     Short,
     /// `Dec 12` with the time in a trailing `span.sub` (stacked table cell).
     Split,
+    /// `Dec 12`
+    Date,
 }
 
 impl LocalTimeStyle {
-    fn as_attr(self) -> &'static str {
+    pub fn as_attr(self) -> &'static str {
         match self {
             Self::DateTime => "datetime",
             Self::Short => "short",
             Self::Split => "split",
+            Self::Date => "date",
         }
     }
 }
@@ -41,6 +44,7 @@ pub fn utc_text(t: DateTime<Utc>, style: LocalTimeStyle) -> String {
     match style {
         LocalTimeStyle::DateTime => t.format("%Y-%m-%d %H:%M UTC").to_string(),
         LocalTimeStyle::Short | LocalTimeStyle::Split => t.format("%b %-d %H:%M UTC").to_string(),
+        LocalTimeStyle::Date => t.format("%b %-d UTC").to_string(),
     }
 }
 
@@ -97,5 +101,10 @@ mod tests {
     #[test]
     fn short_text_is_labelled_utc() {
         assert_eq!(utc_text(at(), LocalTimeStyle::Short), "Dec 9 14:05 UTC");
+    }
+
+    #[test]
+    fn date_text_is_labelled_utc() {
+        assert_eq!(utc_text(at(), LocalTimeStyle::Date), "Dec 9 UTC");
     }
 }

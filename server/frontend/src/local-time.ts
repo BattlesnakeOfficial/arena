@@ -1,7 +1,7 @@
 // Rewrites server-rendered UTC timestamps into the viewer's timezone.
 // Contract (components/local_time.rs): an element carrying
 // data-local-time="<RFC 3339 instant>" and data-local-style one of
-// datetime | short | split. Its fallback text is labelled UTC; we replace
+// datetime | short | split | date. Its fallback text is labelled UTC; we replace
 // it with the same shape in local time and keep the UTC value as the
 // hover title. Formatting is done by hand so a broken or POSIX locale
 // (where Intl throws) can't blank the page's dates.
@@ -20,9 +20,14 @@ const localize = (el: Element): void => {
   if (Number.isNaN(d.getTime())) return;
   const style = el.getAttribute('data-local-style');
   if (style === 'datetime') {
-    el.textContent = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock(d)}`;
+    // Only the leading timestamp is replaced: latency chart tooltips are SVG
+    // <title>s, which can't nest a <time>, so their stats follow it as text.
+    const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock(d)}`;
+    el.textContent = (el.textContent ?? '').replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/, local);
   } else if (style === 'short') {
     el.textContent = `${monthDay(d)} ${clock(d)}`;
+  } else if (style === 'date') {
+    el.textContent = monthDay(d);
   } else if (style === 'split') {
     const sub = document.createElement('span');
     sub.className = 'sub';
