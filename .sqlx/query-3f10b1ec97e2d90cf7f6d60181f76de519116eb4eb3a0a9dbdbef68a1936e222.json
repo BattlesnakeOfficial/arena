@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.kind, i.game_id AS \"game_id!\", i.value,\n               l.leaderboard_id, l.name AS leaderboard_name, l.match_size,\n               last.turn_number AS \"last_turn?\"\n        FROM highlight_sections s\n        JOIN highlight_items i USING (section_id)\n        JOIN games g ON g.game_id = i.game_id AND g.status = 'finished'\n        JOIN leaderboard_games lg ON lg.game_id = g.game_id\n        JOIN leaderboards l\n          ON l.leaderboard_id = lg.leaderboard_id AND l.visibility = 'public'\n        LEFT JOIN LATERAL (\n            SELECT t.turn_number FROM turns t\n            WHERE t.game_id = g.game_id AND t.frame_data IS NOT NULL\n            ORDER BY t.turn_number DESC LIMIT 1\n        ) last ON TRUE\n        WHERE s.digest_id = $1\n        ORDER BY s.position, i.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "highlight_sections",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "game_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "highlight_items",
+            "name": "game_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "value",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "highlight_items",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "leaderboard_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "leaderboard_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "leaderboard_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "match_size",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "leaderboards",
+            "name": "match_size"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_turn?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "turns",
+            "name": "turn_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3f10b1ec97e2d90cf7f6d60181f76de519116eb4eb3a0a9dbdbef68a1936e222"
+}
