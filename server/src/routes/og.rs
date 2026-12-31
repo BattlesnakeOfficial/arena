@@ -2216,6 +2216,18 @@ mod tests {
         );
         assert_eq!(stats(&featured)[0], ("Snakes", "5"));
 
+        // The public route serves that card, not the plain lineup.
+        let reply = get(&state, &player_card_path(w.user_id)).await;
+        assert_card(&reply, HOUR);
+        assert!(
+            reply.body == cards::profile_card(&featured).unwrap(),
+            "the served PNG is not the featured card"
+        );
+        assert!(
+            reply.body != cards::profile_card(&plain).unwrap(),
+            "the featured card renders like the plain one"
+        );
+
         // Deleting every pick brings back the plain card.
         for snake in [delta, alpha] {
             battlesnake::delete_battlesnake(&pool, snake, w.user_id)
