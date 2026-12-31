@@ -31,6 +31,7 @@ const POST: [i64; 13] = [
     20_270_107_120_002,
     20_270_108_120_000,
 ];
+const LANGUAGE_TAGS: i64 = 20_261_227_000_000;
 const PRIMARY: &str = "update_sessions_updated_at";
 const LEGACY: &str = "update_sessions_updated_at_legacy";
 
@@ -121,6 +122,7 @@ fn expected(prefix: usize) -> Vec<Identity> {
 fn expected_final() -> Vec<Identity> {
     let mut rows = expected(3);
     rows.extend(POST.into_iter().map(identity));
+    rows.push(identity(LANGUAGE_TAGS));
     rows.sort_by_key(|r| r.0);
     rows
 }
