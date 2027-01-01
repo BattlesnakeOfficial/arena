@@ -48,6 +48,17 @@ test.describe('Docs on a phone', () => {
     }
   });
 
+  test('table columns never split a word', async ({ page }) => {
+    await openDocs(page, '/docs/api/objects/board');
+    const type = page.getByTestId('docs-body').getByRole('cell', { name: 'integer', exact: true }).first();
+    const lines = await type.evaluate((cell) => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      return new Set([...range.getClientRects()].map((rect) => rect.top)).size;
+    });
+    expect(lines).toBe(1);
+  });
+
   test('the menu opens and navigates', async ({ page }) => {
     await openDocs(page, '/docs');
     await expect(page.locator('.docs-sidebar')).toBeHidden();

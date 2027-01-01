@@ -2138,14 +2138,14 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .docs-note-tip { border-left-color: var(--up); }
 .docs-note-caution { border-left-color: var(--down); }
 /* Cells hold whole sentences, so they wrap; the minimum width keeps the
-   columns readable and the box scrolls on phones. */
+   columns readable and the box scrolls on phones. break-word, not anywhere:
+   anywhere lets a column shrink until its words split. */
 .docs-body .table-scroll { overflow-x: auto; }
 .docs-body .table-scroll table { width: 100%; min-width: 560px; border-collapse: collapse; }
 .docs-body .table-scroll th, .docs-body .table-scroll td {
-  white-space: normal; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--hairline);
+  white-space: normal; overflow-wrap: break-word; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--hairline);
   font-size: 15px; text-align: left; vertical-align: top;
 }
-.docs-body .table-scroll th:first-child, .docs-body .table-scroll td:first-child { overflow-wrap: normal; }
 .docs-body .table-scroll td ul { margin: 6px 0; }
 .docs-listing p { color: var(--muted); margin: 2px 0 0; }
 
