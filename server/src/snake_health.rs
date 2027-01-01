@@ -32,8 +32,8 @@ use crate::snake_client::{
     BODY_READ_CAP_BYTES, MoveResponse, build_endpoint_url, parse_direction, read_body_capped,
 };
 use crate::snake_client::{
-    ProxyCall, ProxyClients, ProxyResponseClass, SnakeRequestRoute, build_routed_request,
-    execute_proxy, log_proxy_auth_failure, log_proxy_fault,
+    OnProxyReject, ProxyCall, ProxyClients, ProxyResponseClass, SnakeRequestRoute,
+    build_routed_request, execute_proxy, log_proxy_auth_failure, log_proxy_fault,
 };
 use crate::wire;
 use reqwest::{Method, StatusCode};
@@ -386,7 +386,16 @@ pub async fn check_identity(
     snake: &Battlesnake,
     backend: Option<ProxyBackend>,
 ) -> HealthCheckCall {
-    let outcome = execute_call_routed(clients, snake, backend, Method::GET, &snake.url, None).await;
+    let outcome = execute_call_routed(
+        clients,
+        snake,
+        backend,
+        Method::GET,
+        &snake.url,
+        None,
+        OnProxyReject::CallDirectly,
+    )
+    .await;
     evaluate_call("GET /", &Expectation::Info, outcome)
 }
 
@@ -433,6 +442,7 @@ pub async fn play_test_game(
         Method::POST,
         &start,
         Some(&payload(&engine_game, &contexts)),
+        OnProxyReject::CallDirectly,
     )
     .await;
     calls.push(evaluate_call("POST /start", &Expectation::Ack, outcome));
@@ -453,6 +463,7 @@ pub async fn play_test_game(
             Method::POST,
             &move_url,
             Some(&payload(&engine_game, &contexts)),
+            OnProxyReject::CallDirectly,
         )
         .await;
         // Real games use any parseable move, whatever the status, and fall
@@ -493,11 +504,97 @@ pub async fn play_test_game(
         Method::POST,
         &end,
         Some(&payload(&engine_game, &contexts)),
+        OnProxyReject::CallDirectly,
     )
     .await;
     calls.push(evaluate_call("POST /end", &Expectation::Ack, outcome));
 
     Ok(calls)
+}
+
+/// One region's game in a comparison. All regions get the same board.
+pub struct RegionGame {
+    pub region: EngineRegion,
+    backend: Option<ProxyBackend>,
+    payload: wire::Game,
+}
+
+#[derive(Clone, Copy)]
+pub enum RegionCall {
+    Start,
+    Move,
+    End,
+}
+
+/// One copy of the same opening board per region. Only the game ids differ.
+pub fn build_region_games(
+    snake: &Battlesnake,
+    backends: &[(EngineRegion, Option<ProxyBackend>)],
+) -> Vec<RegionGame> {
+    let TestGame {
+        engine_game,
+        snake_id,
+        customizations,
+        ..
+    } = build_test_game(snake, &TestGameSpec::fallback());
+    backends
+        .iter()
+        .map(|&(region, backend)| {
+            let mut game = engine_game.clone();
+            game.meta.game_id = Uuid::new_v4().to_string();
+            RegionGame {
+                region,
+                backend,
+                payload: wire::Game::from_engine_game(
+                    &game,
+                    &snake_id,
+                    &HashMap::new(),
+                    &customizations,
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Call the snake the way a game in `game.region` would, but never directly
+/// for a region that has a proxy: that time would be the wrong one.
+///
+/// Moves are judged without a time limit, so a healthy move is a valid one,
+/// however late.
+pub async fn call_from_region(
+    clients: &ProxyClients<'_>,
+    snake: &Battlesnake,
+    game: &RegionGame,
+    call: RegionCall,
+) -> HealthCheckCall {
+    let (path, name, expectation) = match call {
+        RegionCall::Start => ("start", "POST /start", Expectation::Ack),
+        RegionCall::Move => (
+            "move",
+            "POST /move",
+            Expectation::Move {
+                budget_ms: i64::MAX,
+            },
+        ),
+        RegionCall::End => ("end", "POST /end", Expectation::Ack),
+    };
+    let outcome = if game.backend.is_none() && ProxyBackend::cloud_run(game.region).is_some() {
+        CallOutcome::ProxyFault {
+            summary: "Engine proxy is not configured".to_string(),
+        }
+    } else {
+        execute_call_routed(
+            clients,
+            snake,
+            game.backend,
+            Method::POST,
+            &build_endpoint_url(&snake.url, path),
+            Some(&game.payload),
+            OnProxyReject::Fault,
+        )
+        .await
+    };
+    evaluate_call(name, &expectation, outcome)
 }
 
 /// Apply one turn of a test game the way the game runner does: the snake's
@@ -539,6 +636,7 @@ async fn execute_call_routed(
     method: Method,
     target: &str,
     payload: Option<&wire::Game>,
+    on_reject: OnProxyReject,
 ) -> CallOutcome {
     let route = build_routed_request(
         clients,
@@ -553,6 +651,11 @@ async fn execute_call_routed(
     };
     let direct = || with_payload(clients.direct.request(method.clone(), target));
     let SnakeRequestRoute::Proxied { builder, backend } = route else {
+        if backend.is_some() && on_reject == OnProxyReject::Fault {
+            return CallOutcome::ProxyFault {
+                summary: "Engine proxy is not configured".to_string(),
+            };
+        }
         return execute_call(direct(), HEALTH_CHECK_TIMEOUT).await;
     };
     match execute_proxy(with_payload(builder), HEALTH_CHECK_TIMEOUT).await {
@@ -586,8 +689,13 @@ async fn execute_call_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(backend);
-            execute_call(direct(), HEALTH_CHECK_TIMEOUT).await
+            log_proxy_auth_failure(backend, on_reject);
+            match on_reject {
+                OnProxyReject::CallDirectly => execute_call(direct(), HEALTH_CHECK_TIMEOUT).await,
+                OnProxyReject::Fault => CallOutcome::ProxyFault {
+                    summary: "Engine proxy rejected authorization".to_string(),
+                },
+            }
         }
         ProxyCall::Response {
             class: ProxyResponseClass::ProxyFault,

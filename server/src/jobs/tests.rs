@@ -3531,6 +3531,16 @@ fn run_snake_test_job_is_registered() {
     );
 }
 
+/// DEV-3693: an unregistered job would leave its comparison running forever.
+#[test]
+fn run_region_comparison_job_is_registered() {
+    let names = <Jobs as cja::jobs::registry::JobRegistry<AppState>>::job_names();
+    assert!(
+        names.contains(&"RunRegionComparisonJob"),
+        "RunRegionComparisonJob must be in the production job registry"
+    );
+}
+
 /// DEV-3255 (cja #116): the worker's outcome log events carry the claimed
 /// job's identity (`job.name`, `job.context`), so Blink can classify job
 /// outcomes from log records without a per-run job_id lookup. One

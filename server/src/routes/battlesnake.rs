@@ -33,7 +33,9 @@ use crate::{
     routes::pagination::resolve_page,
     routes::users::featured_star,
     routes::{UuidPath, UuidPath2},
-    snake_health, snake_test_run,
+    snake_health,
+    snake_region_run::{self, RegionOutcome, RegionRunView, RegionSwitch, Verdict},
+    snake_test_run::{self, StartOutcome, TestRunStatus},
     state::AppState,
 };
 
@@ -159,7 +161,9 @@ fn tag_form_fields(catalog: &tag::TagCatalog, selected: &[Uuid]) -> Markup {
     }
 }
 
+/// `snake_id` is `None` on the form for a new snake.
 fn battlesnake_form(
+    snake_id: Option<Uuid>,
     action: &str,
     submit_label: &str,
     form: &BattlesnakeFormData,
@@ -192,7 +196,14 @@ fn battlesnake_form(
                         option value=(region.as_str()) selected[form.engine_region == region] { (region.label()) }
                     }
                 }
-                p class="help" { "Pick the region closest to where your snake is hosted." }
+                p class="help" {
+                    "Pick the region closest to where your snake is hosted. Not sure? "
+                    @if let Some(snake_id) = snake_id {
+                        a href={"/battlesnakes/"(snake_id)"/regions"} { "Compare regions" }
+                    } @else {
+                        "Create your snake, then use Compare regions on its page."
+                    }
+                }
             }
             (tag_form_fields(catalog, &form.tag_ids))
             script src=(crate::arena_assets::asset_url("url-normalization.js")) {}
@@ -657,7 +668,7 @@ pub async fn new_battlesnake(
             @if !providers.is_empty() {
                 (hosting_fork_section(&providers))
             }
-            (battlesnake_form("/battlesnakes", "Create Battlesnake", &form, &catalog))
+            (battlesnake_form(None, "/battlesnakes", "Create Battlesnake", &form, &catalog))
         }),
         flash,
     ))
@@ -926,6 +937,7 @@ pub async fn edit_battlesnake(
                 }
 
                 (battlesnake_form(
+                    Some(battlesnake_id),
                     &format!("/battlesnakes/{battlesnake_id}/update"),
                     "Update Battlesnake",
                     &form,
@@ -1654,6 +1666,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                             form action={"/battlesnakes/"(battlesnake_id)"/test"} method="post" {
                                 button type="submit" class="btn" { "Test Snake" }
                             }
+                            (compare_regions_form(battlesnake_id, "Compare regions"))
                             a href={"/battlesnakes/"(battlesnake_id)"/edit"} class="btn" { "Edit" }
                             @if snake.retired_at.is_some() {
                                 form action={"/battlesnakes/"(battlesnake_id)"/unretire"} method="post" {
@@ -2189,6 +2202,41 @@ pub async fn view_battlesnake_profile(
         .into_response())
 }
 
+/// The snake, if this user owns it: 404 if it doesn't exist, 403 if it is
+/// someone else's. Guards everything that calls a snake on demand.
+async fn load_owned_snake(
+    state: &AppState,
+    battlesnake_id: Uuid,
+    user_id: Uuid,
+) -> ServerResult<battlesnake::Battlesnake, StatusCode> {
+    let snake = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
+        .await
+        .wrap_err("Failed to get battlesnake")?
+        .ok_or_else(|| "Battlesnake not found".to_string())
+        .with_status(StatusCode::NOT_FOUND)?;
+    if snake.user_id != user_id {
+        return Err("You don't have permission to test this battlesnake".to_string())
+            .with_status(StatusCode::FORBIDDEN);
+    }
+    Ok(snake)
+}
+
+/// Send the owner to the snake's profile with a message.
+async fn flash_on_profile(
+    state: &AppState,
+    session_id: Uuid,
+    battlesnake_id: Uuid,
+    message: String,
+    kind: &str,
+) -> ServerResult<Redirect, StatusCode> {
+    session::set_flash_message(&state.db, session_id, message, kind)
+        .await
+        .wrap_err("Failed to set flash message")?;
+    Ok(Redirect::to(&format!(
+        "/battlesnakes/{battlesnake_id}/profile"
+    )))
+}
+
 // Start an on-demand health check against a battlesnake's URL (BS-015).
 //
 // Owner-only: the snake URL may be publicly visible, but the test makes the
@@ -2199,29 +2247,36 @@ pub async fn view_battlesnake_profile(
 // background run (or attaches to the one already in flight — one active run
 // per snake) and redirects to its results page, which fills in as each unit
 // finishes; calls run one at a time so a shared host never sees overlap
-// (DEV-3304).
+// (DEV-3304). Starts nothing while a region comparison is going.
 pub async fn test_battlesnake(
     State(state): State<AppState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
     Path(battlesnake_id): Path<Uuid>,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
-    // Fetch the battlesnake
-    let snake = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
-        .await
-        .wrap_err("Failed to get battlesnake")?
-        .ok_or_else(|| "Battlesnake not found".to_string())
-        .with_status(StatusCode::NOT_FOUND)?;
+    let snake = load_owned_snake(&state, battlesnake_id, user.user_id).await?;
 
-    // Only the owner may trigger test calls against the snake's server
-    if snake.user_id != user.user_id {
-        return Err("You don't have permission to test this battlesnake".to_string())
-            .with_status(StatusCode::FORBIDDEN);
+    match snake_test_run::start_or_attach(&state, battlesnake_id, user.user_id)
+        .await
+        .wrap_err("Failed to start snake test run")?
+    {
+        StartOutcome::Run(run_id) => Ok(Redirect::to(&format!(
+            "/battlesnakes/{battlesnake_id}/test/{run_id}"
+        ))),
+        StartOutcome::OtherRunInProgress => {
+            let message = format!(
+                "A region comparison is in progress for {}. Wait for it to finish, then run Test Snake.",
+                snake.name
+            );
+            flash_on_profile(
+                &state,
+                session.session_id,
+                battlesnake_id,
+                message,
+                session::FLASH_TYPE_WARNING,
+            )
+            .await
+        }
     }
-
-    let run_id = crate::snake_test_run::start_or_attach(&state, battlesnake_id, user.user_id)
-        .await
-        .wrap_err("Failed to start snake test run")?;
-    Ok(Redirect::to(&format!("/battlesnakes/{battlesnake_id}/test/{run_id}")).into_response())
 }
 
 /// Live-refresh cadence for an in-progress test run page.
@@ -2236,16 +2291,7 @@ pub async fn view_test_run(
     UuidPath2(battlesnake_id, run_id): UuidPath2,
     page_factory: PageFactory,
 ) -> ServerResult<impl IntoResponse, StatusCode> {
-    let snake = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id)
-        .await
-        .wrap_err("Failed to get battlesnake")?
-        .ok_or_else(|| "Battlesnake not found".to_string())
-        .with_status(StatusCode::NOT_FOUND)?;
-
-    if snake.user_id != user.user_id {
-        return Err("You don't have permission to test this battlesnake".to_string())
-            .with_status(StatusCode::FORBIDDEN);
-    }
+    let snake = load_owned_snake(&state, battlesnake_id, user.user_id).await?;
 
     let view = crate::snake_test_run::load_run(&state.db, battlesnake_id, run_id)
         .await
@@ -2260,8 +2306,6 @@ pub async fn view_test_run(
 }
 
 fn render_test_run(snake: &battlesnake::Battlesnake, view: snake_test_run::TestRunView) -> Markup {
-    use snake_test_run::TestRunStatus;
-
     let battlesnake_id = snake.battlesnake_id;
     let game_timeout_ms = crate::engine::MOVE_TIMEOUT_MS;
     let status = view.status;
@@ -2370,6 +2414,316 @@ fn render_test_run(snake: &battlesnake::Battlesnake, view: snake_test_run::TestR
                 a href={"/battlesnakes/"(battlesnake_id)"/profile"} class="btn btn-secondary ms-2" { "Back to Profile" }
             }
         }
+    }
+}
+
+/// GET /battlesnakes/{id}/regions: the snake's latest region comparison
+/// (DEV-3693). Starts nothing.
+pub async fn view_region_run(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    UuidPath(battlesnake_id): UuidPath,
+    page_factory: PageFactory,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let snake = load_owned_snake(&state, battlesnake_id, user.user_id).await?;
+    let view = snake_region_run::load_latest(&state.db, battlesnake_id)
+        .await
+        .wrap_err("Failed to load region comparison")?;
+    Ok(page_factory.create_page(
+        format!("Compare Regions: {}", snake.name),
+        Box::new(render_region_run(&snake, view.as_ref())),
+    ))
+}
+
+/// POST /battlesnakes/{id}/regions: start a comparison, or open the one
+/// already going.
+pub async fn compare_regions(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    let snake = load_owned_snake(&state, battlesnake_id, user.user_id).await?;
+    match snake_region_run::start(&state, battlesnake_id, user.user_id)
+        .await
+        .wrap_err("Failed to start region comparison")?
+    {
+        StartOutcome::Run(_) => Ok(Redirect::to(&format!(
+            "/battlesnakes/{battlesnake_id}/regions"
+        ))),
+        StartOutcome::OtherRunInProgress => {
+            let message = format!(
+                "A Test Snake run is in progress for {}. Wait for it to finish, then compare regions.",
+                snake.name
+            );
+            flash_on_profile(
+                &state,
+                session.session_id,
+                battlesnake_id,
+                message,
+                session::FLASH_TYPE_WARNING,
+            )
+            .await
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SwitchRegionForm {
+    #[serde(default)]
+    region: String,
+}
+
+/// POST /battlesnakes/{id}/regions/switch: move the snake to the region its
+/// latest comparison recommends.
+pub async fn switch_battlesnake_region(
+    State(state): State<AppState>,
+    CurrentUserWithSession { user, session }: CurrentUserWithSession,
+    Path(battlesnake_id): Path<Uuid>,
+    axum::Form(form): axum::Form<SwitchRegionForm>,
+) -> ServerResult<impl IntoResponse, StatusCode> {
+    load_owned_snake(&state, battlesnake_id, user.user_id).await?;
+    let (message, kind) = match snake_region_run::switch_region(
+        &state.db,
+        battlesnake_id,
+        user.user_id,
+        form.region.parse().ok(),
+    )
+    .await
+    .wrap_err("Failed to switch engine region")?
+    {
+        RegionSwitch::Switched { name, region } => (
+            format!(
+                "New games now call {name} from {}. Games already running stay where they started.",
+                region.label()
+            ),
+            session::FLASH_TYPE_SUCCESS,
+        ),
+        RegionSwitch::NotRecommended { name } => (
+            format!(
+                "Nothing was changed: that recommendation for {name} is no longer current. Compare regions again."
+            ),
+            session::FLASH_TYPE_ERROR,
+        ),
+        RegionSwitch::NotFound => {
+            return Err(
+                "Battlesnake not found or you don't have permission to switch it".to_string(),
+            )
+            .with_status(StatusCode::FORBIDDEN);
+        }
+    };
+    flash_on_profile(&state, session.session_id, battlesnake_id, message, kind).await
+}
+
+/// A box that stays on the page, in the flash message's colours.
+fn region_notice(content: &Markup) -> Markup {
+    html! {
+        div role="status" style="margin: 16px 0; background: var(--pink-wash); border: 1px solid var(--pink); color: var(--ink); padding: 12px 16px; border-radius: 12px;" {
+            (content)
+        }
+    }
+}
+
+fn compare_regions_form(battlesnake_id: Uuid, label: &str) -> Markup {
+    html! {
+        form action={"/battlesnakes/"(battlesnake_id)"/regions"} method="post" style="display: inline;" {
+            button type="submit" class="btn" { (label) }
+        }
+    }
+}
+
+fn render_region_run(snake: &battlesnake::Battlesnake, view: Option<&RegionRunView>) -> Markup {
+    let battlesnake_id = snake.battlesnake_id;
+    // `None` while there is a run to wait for.
+    let start_label = match view {
+        Some(view) if is_stale(snake, view) => Some("Compare regions"),
+        Some(view) => match view.status {
+            TestRunStatus::Running => None,
+            TestRunStatus::Finished => Some("Compare again"),
+            TestRunStatus::Error => Some("Compare regions"),
+        },
+        None => Some("Compare regions"),
+    };
+    html! {
+        div class="container" {
+            h1 { "Compare Regions: " (snake.name) }
+            @if let Some(view) = view {
+                (region_run_body(snake, view))
+            } @else {
+                p {
+                    "We send the same board to " (snake.name)
+                    " from each engine region, one call at a time, to find the region where it answers fastest."
+                }
+            }
+            div class="region-actions" {
+                @if let Some(label) = start_label {
+                    (compare_regions_form(battlesnake_id, label))
+                }
+                a href={"/battlesnakes/"(battlesnake_id)"/profile"} class="btn" { "Back to Profile" }
+            }
+        }
+    }
+}
+
+/// The snake isn't the one that was compared anymore.
+fn is_stale(snake: &battlesnake::Battlesnake, view: &RegionRunView) -> bool {
+    snake.url != view.tested_url || snake.engine_region != view.tested_region
+}
+
+fn region_run_body(snake: &battlesnake::Battlesnake, view: &RegionRunView) -> Markup {
+    let current = view.tested_region;
+    let running = view.status == TestRunStatus::Running;
+    let stale = is_stale(snake, view);
+    let finished = view.status == TestRunStatus::Finished && !stale;
+    let best = finished
+        .then(|| snake_region_run::best(&view.results, current))
+        .flatten();
+    // The call count restarts the script's tick budget on every new call.
+    let refresh_key = format!(
+        "snake-regions:{}:{}:{}",
+        view.run_id,
+        view.status.as_str(),
+        view.call_count
+    );
+
+    html! {
+        @if stale {
+            (region_notice(&html! {
+                p { (snake.name) "'s URL or region has changed since this comparison. Run a new one." }
+            }))
+        } @else if running {
+            (region_notice(&html! {
+                p { "Comparison in progress. Results appear below as they come in, and this page refreshes automatically." }
+            }))
+        } @else if finished {
+            (region_notice(&region_verdict(
+                snake,
+                current,
+                snake_region_run::verdict(&view.results, current),
+            )))
+        } @else {
+            (region_notice(&html! {
+                p { "The comparison didn't finish because of an error on our side. Run it again." }
+            }))
+        }
+        @if running {
+            (live_page_refresh(&LiveRefreshConfig {
+                interval_ms: TEST_RUN_REFRESH_INTERVAL_MS,
+                max_ticks: TEST_RUN_REFRESH_MAX_TICKS,
+                state_key: &refresh_key,
+            }))
+        }
+        table class="data region-results" {
+            thead {
+                tr {
+                    th { "Region" }
+                    th class="r" { "Typical" }
+                    th class="r" { "Slowest" }
+                    th class="r" { "Good moves" }
+                }
+            }
+            tbody {
+                @for (region, outcome) in &view.results {
+                    tr {
+                        td {
+                            (region.label())
+                            div class="region-badges" {
+                                @if !stale && *region == current {
+                                    span class="badge" { "Current" }
+                                }
+                                @if best == Some(*region) {
+                                    span class="badge ok" { "Best" }
+                                }
+                                @if !running && matches!(outcome, RegionOutcome::Partial { .. }) {
+                                    span class="badge warn" { "Not fully measured" }
+                                }
+                            }
+                        }
+                        (region_result_cells(outcome))
+                    }
+                }
+            }
+        }
+        p class="text-muted" {
+            "We sent the same board from each region, one call at a time. The time includes your snake's own thinking, so look at the difference between regions. Games allow "
+            (crate::engine::MOVE_TIMEOUT_MS) " ms per move."
+        }
+    }
+}
+
+/// What a finished comparison means for the owner, with the button to act on
+/// it.
+fn region_verdict(
+    snake: &battlesnake::Battlesnake,
+    current: EngineRegion,
+    verdict: Verdict,
+) -> Markup {
+    let battlesnake_id = snake.battlesnake_id;
+    let name = &snake.name;
+    html! {
+        @match verdict {
+            Verdict::Switch { to, to_ms, current_ms } => {
+                p {
+                    (to.label()) " is the best region for " (name) ": about " (to_ms) " ms per move"
+                    @if let Some(current_ms) = current_ms {
+                        ", against " (current_ms) " ms in " (current.label()) ", where it plays now."
+                    } @else {
+                        ". It gave no valid answer in " (current.label()) ", where it plays now."
+                    }
+                }
+                form action={"/battlesnakes/"(battlesnake_id)"/regions/switch"} method="post" style="margin-top: 12px;" {
+                    input type="hidden" name="region" value=(to.as_str());
+                    button type="submit" class="btn solid" { "Switch to " (to.label()) }
+                }
+            }
+            Verdict::CurrentIsFine => p { (name) " is already in a good region." },
+            Verdict::NoValidMove => {
+                p { "None of our regions got a valid move from " (name) ". Run Test Snake to see what's wrong." }
+                form action={"/battlesnakes/"(battlesnake_id)"/test"} method="post" style="margin-top: 12px;" {
+                    button type="submit" class="btn solid" { "Test Snake" }
+                }
+            }
+            Verdict::CurrentNotMeasured => p {
+                "We couldn't fully measure " (current.label()) ", so we can't compare. Try again in a few minutes."
+            },
+            Verdict::OthersNotMeasured => p {
+                "We couldn't fully measure every region, so we can't compare. Try again in a few minutes."
+            },
+        }
+    }
+}
+
+/// The last three cells of a region's row.
+fn region_result_cells(outcome: &RegionOutcome) -> Markup {
+    let time = |ms: Option<u64>| ms.map_or_else(|| "—".to_string(), |ms| format!("{ms} ms"));
+    let measured = |typical_ms, slowest_ms, good: usize, counted: usize| {
+        html! {
+            td class="r num" { (time(typical_ms)) }
+            td class="r num" { (time(slowest_ms)) }
+            td class="r num" { (good) " of " (counted) }
+        }
+    };
+    match outcome {
+        RegionOutcome::Measured {
+            good,
+            typical_ms,
+            slowest_ms,
+        } => measured(
+            *typical_ms,
+            *slowest_ms,
+            *good,
+            snake_region_run::COUNTED_MOVES,
+        ),
+        RegionOutcome::Partial {
+            counted,
+            good,
+            typical_ms,
+            slowest_ms,
+        } => measured(*typical_ms, *slowest_ms, *good, *counted),
+        RegionOutcome::Failed { reason } => html! { td colspan="3" { "Failed: " (reason) } },
+        RegionOutcome::Unavailable => html! {
+            td colspan="3" { "Couldn't measure this region right now" }
+        },
+        RegionOutcome::Waiting => html! { td colspan="3" { "Waiting…" } },
     }
 }
 
@@ -5936,5 +6290,586 @@ mod test_run_route_tests {
         assert!(body.contains(f.fake.origin()));
         assert!(body.contains("http://127.0.0.1:1/changed"));
         assert!(!body.contains(REFRESH_MARKER));
+    }
+}
+
+/// Compare regions (DEV-3693).
+#[cfg(test)]
+mod region_run_route_tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Method, Request, header},
+    };
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::routes::test_support::{
+        create_user_session, session_user_id, signed_session_cookie,
+    };
+    use crate::snake_region_run::test_util::{
+        Seed, engine_region, region_job_count, run_statuses, seed_run,
+    };
+
+    const NAME: &str = "Slither & Sons";
+    const ESCAPED_NAME: &str = "Slither &amp; Sons";
+    const WEST: &str = "US-West (Oregon)";
+    const EAST: &str = "US-East (Virginia)";
+    const EUROPE: &str = "Europe (Frankfurt)";
+    const REFRESH_MARKER: &str = "data-live-page-refresh";
+    const TOKEN: &str = "route-test-token";
+    const FAST: Seed = Seed::Moves(&[12, 11, 13, 12, 40]);
+    const SLOW: Seed = Seed::Moves(&[96, 95, 97, 96, 140]);
+
+    struct Fixture {
+        app: axum::Router,
+        state: AppState,
+        db: PgPool,
+        owner: Uuid,
+        visitor: Uuid,
+        snake_id: Uuid,
+    }
+
+    struct Reply {
+        status: StatusCode,
+        location: Option<String>,
+        body: String,
+    }
+
+    impl Fixture {
+        /// A private us-west1 snake, its owner and someone else.
+        async fn new(db: PgPool) -> Self {
+            let mut state = AppState::test_from_pool(db.clone());
+            let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+            config.engine_proxy.token = Some(TOKEN.to_string());
+            let app = crate::routes::routes(state.clone())
+                .expect("asset router")
+                .into_router();
+            let owner = create_user_session(&db, 74001, false).await;
+            let visitor = create_user_session(&db, 74002, false).await;
+            let snake_id = sqlx::query_scalar(
+                "INSERT INTO battlesnakes (user_id, name, url, visibility)
+                 VALUES ($1, $2, 'https://snake.example', 'private') RETURNING battlesnake_id",
+            )
+            .bind(session_user_id(&db, owner).await)
+            .bind(NAME)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            Self {
+                app,
+                state,
+                db,
+                owner,
+                visitor,
+                snake_id,
+            }
+        }
+
+        fn uri(&self, page: &str) -> String {
+            format!("/battlesnakes/{}/{page}", self.snake_id)
+        }
+
+        async fn send(
+            &self,
+            method: Method,
+            uri: &str,
+            session: Option<Uuid>,
+            form: &'static str,
+        ) -> Reply {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(session_id) = session {
+                request = request.header(
+                    header::COOKIE,
+                    format!(
+                        "{}={}",
+                        session::SESSION_COOKIE_NAME,
+                        signed_session_cookie(&self.state, session_id)
+                    ),
+                );
+            }
+            let response = self
+                .app
+                .clone()
+                .oneshot(request.body(Body::from(form)).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .map(|value| value.to_str().unwrap().to_string());
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            Reply {
+                status,
+                location,
+                body: String::from_utf8(body.to_vec()).unwrap(),
+            }
+        }
+
+        /// POST as the owner; returns where the owner lands.
+        async fn post(&self, page: &str, form: &'static str) -> String {
+            let reply = self
+                .send(Method::POST, &self.uri(page), Some(self.owner), form)
+                .await;
+            assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+            reply.location.unwrap()
+        }
+
+        async fn get(&self, uri: &str) -> String {
+            let reply = self.send(Method::GET, uri, Some(self.owner), "").await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            reply.body
+        }
+
+        /// The results page, after checking what must never be on it.
+        async fn page(&self) -> String {
+            let body = self.get(&self.uri("regions")).await;
+            let proxies = &self.state.config.engine_proxy;
+            for secret in [
+                "cloud-run",
+                "aws-",
+                "AWS",
+                "Google Cloud",
+                TOKEN,
+                &proxies.us_east4_url,
+                &proxies.europe_west4_url,
+            ] {
+                assert!(!body.contains(secret), "{secret} in {body}");
+            }
+            let main = main_text(&body);
+            assert!(
+                !main
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == "Arena"),
+                "{main}"
+            );
+            body
+        }
+
+        async fn seed(&self, status: &str, seeds: [Seed; 3]) {
+            seed_run(&self.db, self.snake_id, status, seeds).await;
+        }
+    }
+
+    /// The page's own text, without tags, from its heading on.
+    fn main_text(body: &str) -> String {
+        let start = body
+            .find("Compare Regions: Slither &amp; Sons</h1>")
+            .unwrap();
+        let end = start + body[start..].find("Back to Profile").unwrap();
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in body[start..end].chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        text
+    }
+
+    /// One region's row, markup included.
+    fn row<'a>(body: &'a str, region: &str) -> &'a str {
+        let table = &body[body.find("region-results").expect("results table")..];
+        table[..table.find("</table>").unwrap()]
+            .split("<tr>")
+            .find(|row| row.contains(region))
+            .unwrap_or_else(|| panic!("no row for {region}"))
+    }
+
+    fn assert_row(body: &str, region: &str, must: &[&str], must_not: &[&str]) {
+        let row = row(body, region);
+        for text in must {
+            assert!(row.contains(text), "{text} missing in {row}");
+        }
+        for text in must_not {
+            assert!(!row.contains(text), "{text} in {row}");
+        }
+    }
+
+    /// Exactly one of the page's messages is shown.
+    fn assert_only_message(body: &str, expected: &str) {
+        let text = main_text(body);
+        assert!(text.contains(expected), "{expected} missing in {text}");
+        let all = [
+            "to find the region where it answers fastest.",
+            "Comparison in progress.",
+            "because of an error on our side",
+            "URL or region has changed",
+            "is the best region for",
+            "is already in a good region",
+            "None of our regions got a valid move",
+            "so we can't compare",
+        ];
+        let shown: Vec<_> = all
+            .into_iter()
+            .filter(|message| text.contains(message))
+            .collect();
+        assert_eq!(shown.len(), 1, "{shown:?} in {text}");
+    }
+
+    fn assert_note(body: &str) {
+        assert!(main_text(body).contains(
+            "We sent the same board from each region, one call at a time. The time includes your snake's own thinking, so look at the difference between regions. Games allow 500 ms per move."
+        ));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn only_the_owner_gets_in(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        f.seed("finished", [SLOW, FAST, SLOW]).await;
+        for (method, page, form) in [
+            (Method::GET, "regions", ""),
+            (Method::POST, "regions", ""),
+            (Method::POST, "regions/switch", "region=us-east4"),
+        ] {
+            for (session, status) in [
+                (None, StatusCode::UNAUTHORIZED),
+                (Some(f.visitor), StatusCode::FORBIDDEN),
+            ] {
+                let reply = f.send(method.clone(), &f.uri(page), session, form).await;
+                assert_eq!(reply.status, status, "{method} {page}");
+                assert!(!reply.body.contains("region-results"));
+            }
+            let unknown = format!("/battlesnakes/{}/{page}", Uuid::new_v4());
+            let reply = f.send(method.clone(), &unknown, Some(f.owner), form).await;
+            assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {page}");
+        }
+        assert_eq!(run_statuses(&db).await, ["finished"]);
+        assert_eq!(region_job_count(&db).await, 0);
+        assert_eq!(engine_region(&db, f.snake_id).await, "us-west1");
+        // The owner does get in.
+        assert!(f.page().await.contains("region-results"));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn opening_the_page_starts_nothing(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let body = f.page().await;
+        assert_only_message(
+            &body,
+            &format!(
+                "We send the same board to {ESCAPED_NAME} from each engine region, one call at a time, to find the region where it answers fastest."
+            ),
+        );
+        assert!(body.contains(">Compare regions</button>"));
+        assert!(!body.contains("region-results"));
+        assert!(!body.contains(REFRESH_MARKER));
+        assert!(run_statuses(&db).await.is_empty());
+        assert_eq!(region_job_count(&db).await, 0);
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_press_starts_one_run_and_opens_it(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        for _ in 0..2 {
+            assert_eq!(f.post("regions", "").await, f.uri("regions"));
+            assert_eq!(run_statuses(&db).await, ["running"]);
+            assert_eq!(region_job_count(&db).await, 1);
+        }
+
+        let body = f.page().await;
+        assert_only_message(
+            &body,
+            "Comparison in progress. Results appear below as they come in, and this page refreshes automatically.",
+        );
+        assert!(body.contains(REFRESH_MARKER));
+        assert!(body.contains(":running:0\""), "calls are in the key");
+        assert!(!body.contains(">Compare regions</button>"));
+        assert!(!body.contains(">Compare again</button>"));
+        assert_row(&body, WEST, &["Current", "Waiting…"], &["Best"]);
+        for region in [EAST, EUROPE] {
+            assert_row(&body, region, &["Waiting…"], &["Current", "Best"]);
+        }
+        assert_note(&body);
+
+        // Some calls are in: a region is measured, and the key has moved on.
+        sqlx::query(
+            "INSERT INTO snake_region_run_calls (run_id, seq, region, step, status, latency_ms, summary)
+             SELECT run_id, n, 'us-west1', CASE n WHEN 0 THEN 'warmup' ELSE 'move' END,
+                    'healthy', 20 + n, 'ok'
+             FROM snake_region_runs, generate_series(0, 2) n",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let body = f.page().await;
+        assert!(body.contains(":running:3\""));
+        assert_row(
+            &body,
+            WEST,
+            &["22 ms", "2 of 2"],
+            &["Waiting", "Not fully measured", "Best"],
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn either_run_keeps_the_other_kind_waiting(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let test_runs = async || -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM snake_test_runs")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        f.post("regions", "").await;
+        assert_eq!(f.post("test", "").await, f.uri("profile"));
+        assert_eq!(test_runs().await, 0);
+        let profile = f.get(&f.uri("profile")).await;
+        let wait = format!(
+            "A region comparison is in progress for {ESCAPED_NAME}. Wait for it to finish, then run Test Snake."
+        );
+        assert_eq!(profile.matches(&wait).count(), 1, "{profile}");
+
+        sqlx::raw_sql("DELETE FROM jobs; DELETE FROM snake_region_runs")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(f.post("test", "").await.starts_with(&f.uri("test/")));
+        assert_eq!(f.post("regions", "").await, f.uri("profile"));
+        assert!(run_statuses(&db).await.is_empty());
+        assert_eq!(test_runs().await, 1);
+        let profile = f.get(&f.uri("profile")).await;
+        let wait = format!(
+            "A Test Snake run is in progress for {ESCAPED_NAME}. Wait for it to finish, then compare regions."
+        );
+        assert_eq!(profile.matches(&wait).count(), 1, "{profile}");
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_better_region_gets_a_switch_button(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        f.seed(
+            "finished",
+            [SLOW, FAST, Seed::Moves(&[15, 15, 15, 15, 501])],
+        )
+        .await;
+        let body = f.page().await;
+        assert_only_message(
+            &body,
+            &format!(
+                "{EAST} is the best region for {ESCAPED_NAME}: about 12 ms per move, against 96 ms in {WEST}, where it plays now."
+            ),
+        );
+        assert!(body.contains(&format!(">Switch to {EAST}</button>")));
+        assert!(body.contains("name=\"region\" value=\"us-east4\""));
+        assert!(body.contains(&format!("action=\"{}\"", f.uri("regions/switch"))));
+        assert!(body.contains(">Compare again</button>"));
+        assert!(!body.contains(REFRESH_MARKER));
+        assert_row(
+            &body,
+            WEST,
+            &["Current", "96 ms", "140 ms", "5 of 5"],
+            &["Best"],
+        );
+        assert_row(
+            &body,
+            EAST,
+            &["Best", "12 ms", "40 ms", "5 of 5"],
+            &["Current"],
+        );
+        assert_row(
+            &body,
+            EUROPE,
+            &["15 ms", "501 ms", "4 of 5"],
+            &["Best", "Current"],
+        );
+        assert_note(&body);
+
+        // The current region doesn't work at all.
+        f.seed(
+            "finished",
+            [Seed::Failed("<b>Timed out</b>"), SLOW, Seed::NotCalled],
+        )
+        .await;
+        let body = f.page().await;
+        assert_only_message(
+            &body,
+            &format!(
+                "{EAST} is the best region for {ESCAPED_NAME}: about 96 ms per move. It gave no valid answer in {WEST}, where it plays now."
+            ),
+        );
+        assert!(body.contains(&format!(">Switch to {EAST}</button>")));
+        assert_row(
+            &body,
+            WEST,
+            &["Current", "Failed: &lt;b&gt;Timed out&lt;/b&gt;"],
+            &["Not fully measured", "3 ms"],
+        );
+        assert_row(
+            &body,
+            EUROPE,
+            &["Not fully measured", "0 of 0", "—"],
+            &["Best"],
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn other_verdicts_offer_no_switch(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        let broken = Seed::Failed("Returned non-success HTTP status 403");
+        let cases = [
+            (
+                [FAST, SLOW, SLOW],
+                format!("{ESCAPED_NAME} is already in a good region."),
+            ),
+            (
+                [broken; 3],
+                format!(
+                    "None of our regions got a valid move from {ESCAPED_NAME}. Run Test Snake to see what's wrong."
+                ),
+            ),
+            (
+                [Seed::Moves(&[12, 12]), FAST, SLOW],
+                format!("We couldn't fully measure {WEST}, so we can't compare. Try again in a few minutes."),
+            ),
+            (
+                [broken, Seed::Fault, broken],
+                "We couldn't fully measure every region, so we can't compare. Try again in a few minutes."
+                    .to_string(),
+            ),
+        ];
+        for (i, (seeds, text)) in cases.into_iter().enumerate() {
+            f.seed("finished", seeds).await;
+            let body = f.page().await;
+            assert_only_message(&body, &text);
+            assert_note(&body);
+            assert!(!body.contains("Switch to"), "{text}");
+            assert!(body.contains(">Compare again</button>"), "{text}");
+            // Only the "nothing works" page sends the owner to Test Snake.
+            let test_form = format!("action=\"{}\"", f.uri("test"));
+            assert_eq!(body.contains(&test_form), i == 1, "{text}");
+            assert_eq!(body.contains(">Test Snake</button>"), i == 1, "{text}");
+        }
+        // The last one's proxy fault keeps its details to itself.
+        assert_row(
+            &f.page().await,
+            EAST,
+            &["Couldn't measure this region right now"],
+            &[" ms", "502", "Failed", "Not fully measured"],
+        );
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_failed_run_can_be_repeated(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        // A run without a job is as dead as one that was marked.
+        for status in ["error", "running"] {
+            f.seed(status, [FAST, SLOW, Seed::NotCalled]).await;
+            let body = f.page().await;
+            assert_only_message(
+                &body,
+                "The comparison didn't finish because of an error on our side. Run it again.",
+            );
+            assert!(body.contains(">Compare regions</button>"));
+            assert!(!body.contains(REFRESH_MARKER));
+            assert_row(&body, WEST, &["Current", "12 ms"], &["Best"]);
+            assert_row(&body, EUROPE, &["Not fully measured"], &["Waiting"]);
+        }
+        f.post("regions", "").await;
+        assert!(f.page().await.contains(REFRESH_MARKER));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_changed_snake_needs_a_new_run(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        for change in [
+            "UPDATE battlesnakes SET url = 'https://elsewhere.example'",
+            "UPDATE battlesnakes SET engine_region = 'europe-west4'",
+        ] {
+            for status in ["finished", "error"] {
+                f.seed(status, [SLOW, FAST, SLOW]).await;
+                sqlx::raw_sql(change).execute(&db).await.unwrap();
+                let body = f.page().await;
+                assert_only_message(
+                    &body,
+                    &format!(
+                        "{ESCAPED_NAME}'s URL or region has changed since this comparison. Run a new one."
+                    ),
+                );
+                assert!(!body.contains("Switch to"));
+                assert!(body.contains(">Compare regions</button>"));
+                for region in [WEST, EAST, EUROPE] {
+                    assert_row(&body, region, &["5 of 5"], &["Current", "Best"]);
+                }
+                sqlx::raw_sql(
+                    "UPDATE battlesnakes SET url = 'https://snake.example', engine_region = 'us-west1'",
+                )
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+        }
+
+        // A run that is going keeps refreshing until it notices.
+        f.post("regions", "").await;
+        sqlx::raw_sql("UPDATE battlesnakes SET url = 'https://elsewhere.example'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let body = f.page().await;
+        assert!(body.contains("URL or region has changed"));
+        assert!(body.contains(REFRESH_MARKER));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn switching_lands_on_the_profile(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        f.seed("finished", [SLOW, FAST, SLOW]).await;
+        let refused = format!(
+            "Nothing was changed: that recommendation for {ESCAPED_NAME} is no longer current. Compare regions again."
+        );
+        let switched = format!(
+            "New games now call {ESCAPED_NAME} from {EAST}. Games already running stay where they started."
+        );
+        for (form, region, message) in [
+            ("region=europe-west4", "us-west1", &refused),
+            ("region=mars", "us-west1", &refused),
+            ("", "us-west1", &refused),
+            ("region=us-east4", "us-east4", &switched),
+            ("region=us-east4", "us-east4", &refused),
+        ] {
+            assert_eq!(f.post("regions/switch", form).await, f.uri("profile"));
+            assert_eq!(engine_region(&db, f.snake_id).await, region, "{form}");
+            let profile = f.get(&f.uri("profile")).await;
+            assert_eq!(profile.matches(message.as_str()).count(), 1, "{profile}");
+        }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn profile_and_forms_point_to_the_page(db: PgPool) {
+        let f = Fixture::new(db.clone()).await;
+        sqlx::raw_sql(
+            "UPDATE battlesnakes SET visibility = 'public', engine_region = 'europe-west4'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let button = format!("action=\"{}\"", f.uri("regions"));
+        let own = f.get(&f.uri("profile")).await;
+        assert!(own.contains(&button));
+        assert!(own.contains(EUROPE));
+        assert!(!own.contains("Netherlands"));
+        for session in [None, Some(f.visitor)] {
+            let reply = f.send(Method::GET, &f.uri("profile"), session, "").await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert!(reply.body.contains(ESCAPED_NAME));
+            assert!(!reply.body.contains(&button));
+        }
+
+        let hint = "Pick the region closest to where your snake is hosted. Not sure? ";
+        let link = format!("<a href=\"{}\">Compare regions</a>", f.uri("regions"));
+        let create = "Create your snake, then use Compare regions on its page.";
+        let edit_form = f.get(&f.uri("edit")).await;
+        assert!(edit_form.contains(&format!("{hint}{link}")));
+        assert!(!edit_form.contains(create));
+        let new_form = f.get("/battlesnakes/new").await;
+        assert!(new_form.contains(&format!("{hint}{create}")));
+        assert!(!new_form.contains("/regions\""));
     }
 }

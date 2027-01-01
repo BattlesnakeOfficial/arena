@@ -171,24 +171,44 @@ pub(crate) fn log_proxy_fault(
         "Engine proxy fault, using fallback");
 }
 
-pub(crate) fn log_proxy_auth_failure(backend: ProxyBackend) {
+/// What to do with a call whose proxy rejects our token.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum OnProxyReject {
+    /// Call the snake directly, so the game or test goes on.
+    CallDirectly,
+    /// Report a proxy fault: a direct call says nothing about that region.
+    Fault,
+}
+
+/// Logged once a minute per backend and reaction, so a region comparison can't
+/// suppress the message about real games.
+pub(crate) fn log_proxy_auth_failure(backend: ProxyBackend, on_reject: OnProxyReject) {
     use std::sync::{Mutex, OnceLock};
-    static LAST: OnceLock<Mutex<HashMap<&'static str, (Instant, u64)>>> = OnceLock::new();
+    type LastLogged = HashMap<(&'static str, OnProxyReject), (Instant, u64)>;
+    static LAST: OnceLock<Mutex<LastLogged>> = OnceLock::new();
     let now = Instant::now();
     let mut entries = LAST
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap();
     let entry = entries
-        .entry(backend.as_str())
+        .entry((backend.as_str(), on_reject))
         .or_insert((now - Duration::from_secs(61), 0));
     if now.duration_since(entry.0) >= Duration::from_secs(60) {
-        tracing::error!(
-            region = backend.region().as_str(),
-            backend = backend.as_str(),
-            suppressed = entry.1,
-            "Engine proxy rejected authorization; retrying snake directly"
-        );
+        match on_reject {
+            OnProxyReject::CallDirectly => tracing::error!(
+                region = backend.region().as_str(),
+                backend = backend.as_str(),
+                suppressed = entry.1,
+                "Engine proxy rejected authorization; retrying snake directly"
+            ),
+            OnProxyReject::Fault => tracing::error!(
+                region = backend.region().as_str(),
+                backend = backend.as_str(),
+                suppressed = entry.1,
+                "Engine proxy rejected authorization; region not measured"
+            ),
+        }
         *entry = (now, 0);
     } else {
         entry.1 += 1;
@@ -647,7 +667,7 @@ pub async fn request_move_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(backend);
+            log_proxy_auth_failure(backend, OnProxyReject::CallDirectly);
             retry_move_direct(
                 clients,
                 endpoint,
@@ -761,7 +781,7 @@ async fn request_lifecycle_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(backend);
+            log_proxy_auth_failure(backend, OnProxyReject::CallDirectly);
             if path == "start" {
                 request_start(
                     clients.direct,
@@ -838,7 +858,7 @@ pub async fn request_info_routed(
             status,
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-            log_proxy_auth_failure(backend);
+            log_proxy_auth_failure(backend, OnProxyReject::CallDirectly);
             request_info(clients.direct, endpoint, timeout).await
         }
         ProxyCall::Response {

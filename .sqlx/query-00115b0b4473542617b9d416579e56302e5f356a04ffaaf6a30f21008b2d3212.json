@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE game_battlesnakes\n        SET engine_proxy_backend = 'direct'\n        WHERE game_battlesnake_id IN (\n            SELECT gb.game_battlesnake_id\n            FROM game_battlesnakes gb\n            JOIN games g ON g.game_id = gb.game_id\n            LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id\n            WHERE g.status = 'running'\n              AND gb.engine_proxy_backend IS NULL\n              AND COALESCE(gb.battlesnake_id, le.battlesnake_id) = $1\n            FOR UPDATE OF gb SKIP LOCKED\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "00115b0b4473542617b9d416579e56302e5f356a04ffaaf6a30f21008b2d3212"
+}
