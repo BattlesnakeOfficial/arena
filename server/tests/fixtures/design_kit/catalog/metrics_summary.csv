@@ -193,7 +193,7 @@ head,clean-sweep,Collection2021,False,svg/heads/clean-sweep.svg,0.775,0.0,1.0,0.
 head,occupy-corners,Collection2021,False,svg/heads/occupy-corners.svg,0.59,0.0,1.0,0.1,0.2,0.2,1,1,1,0.0005,
 head,double-kill,Collection2023,False,svg/heads/double-kill.svg,0.422,0.0,1.0,0.0,0.015,0.015,0,0,5,0.0042,
 head,season-one,Collection2021,False,svg/heads/season-one.svg,0.588,0.0,1.0,0.1,0.2,0.2,1,1,2,0.0016,
-tail,survive-box,Standard,True,svg/tails/survive-box.svg,0.409,0.0,1.0,0.005,0.01,0.01,0,0,1,0.0021,
+tail,survive-box,Standard,True,svg/tails/survive-box.svg,0.518,0.0,1.0,0.0,0.095,0.15,6,4,1,0.0315,
 tail,giant-slayer,Standard,True,svg/tails/giant-slayer.svg,0.478,0.0,1.0,0.07,0.15,0.14,0,0,1,0.0005,
 tail,max-snake,Standard,True,svg/tails/max-snake.svg,0.741,0.0,1.0,0.12,0.425,0.425,0,0,1,0.0003,
 tail,clean-sweep,Standard,True,svg/tails/clean-sweep.svg,0.538,0.0,1.0,0.025,0.155,0.13,0,0,1,0.0005,

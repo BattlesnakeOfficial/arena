@@ -2324,9 +2324,9 @@ impl Tail {
                 image_override: None,
             },
             // Season 1 (2027) reward items (DEV-2742) — the Season 1
-            // hard-tier tails, on the same gated path as the heads. All
-            // of them are still placeholders. Descriptions are the
-            // how-to-earn lines.
+            // hard-tier tails, on the same gated path as the heads.
+            // Survive the Box has real art; the other Season 1 tails are
+            // still placeholders. Descriptions are the how-to-earn lines.
             Tail::SurviveBox => CustomizationDef {
                 display_name: "Survive the Box",
                 description: "Clear Survive the Box's hard tier (2,000 turns).",

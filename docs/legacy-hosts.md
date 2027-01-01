@@ -1156,7 +1156,7 @@ Arena base 11233a1b415e356013a0cb50c62cf3649a903ffb. The default check selected 
 | tails/snail.svg | 795 188c11afd48cff4db171b7eee204c2dabcc93956f9656e286f2fa490c5879173 | 795 188c11afd48cff4db171b7eee204c2dabcc93956f9656e286f2fa490c5879173 | identical |
 | tails/submarine.svg | 930 a9f5f8c55effaa37220c7de488f05bc54c041c68b4a8e3042d6e920bb35ba469 | 930 a9f5f8c55effaa37220c7de488f05bc54c041c68b4a8e3042d6e920bb35ba469 | identical |
 | tails/subway.svg | 1589 9b75d32e331e3f6cad3f7ac696dc46b12f8cdcc95265d2233890ceab8b736a17 | 1589 9b75d32e331e3f6cad3f7ac696dc46b12f8cdcc95265d2233890ceab8b736a17 | identical |
-| tails/survive-box.svg | — | 135 094417d3fe5ef941c9f7f5715a633f7d1dfebe41b001c2a47613de1c6e71d763 | vendor-only |
+| tails/survive-box.svg | — | 950 e4c19c08f92b6c578b2a3c465f2f52fdcc65a3bba9e4314c28d35b37f5a62e7d | vendor-only |
 | tails/swirl.svg | 265 6133805a8a644b49ccdcac6030bb070c634608b21e46548a26c6b7ffb0908600 | 265 6133805a8a644b49ccdcac6030bb070c634608b21e46548a26c6b7ffb0908600 | identical |
 | tails/swoop.svg | 169 26cbe439f0b6712fe1c9de3ba1afdec210d02e46f0decaf3c8b969f30e272cb1 | 169 26cbe439f0b6712fe1c9de3ba1afdec210d02e46f0decaf3c8b969f30e272cb1 | identical |
 | tails/test-mlh-giraffe-tail.svg | 1226 ee3f1fbbdb77f299bde6903d7ccfd8511a85c838f815e17e60b20c68da38a904 | — | bucket-only |
