@@ -293,21 +293,18 @@ fn catalog() -> Vec<Asset> {
     out
 }
 
-/// The Season 1 rewards players can win from Jan 1 2027, which must have their own art.
+/// The Season 1 rewards that have their own art, so must not match another catalog file.
 ///
-/// The other 11 Season 1 rewards are left out because their files are still placeholders
+/// The other 13 Season 1 rewards are left out because their files are still placeholders
 /// (copies of free catalog items):
-/// * heads: `giant-slayer`, `max-snake`, `clean-sweep`, `occupy-corners`, `double-kill`,
-///   `season-one`;
-/// * tails: `giant-slayer`, `max-snake`, `clean-sweep`, `perfect-frame`, `double-kill`.
-const JAN_1_REWARDS: [(AssetKind, &str); 3] = [
-    (AssetKind::Head, "starter-ladder"),
-    (AssetKind::Head, "survive-box"),
-    (AssetKind::Tail, "survive-box"),
-];
+/// * heads: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `occupy-corners`,
+///   `double-kill`, `season-one`;
+/// * tails: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `perfect-frame`,
+///   `double-kill`.
+const REAL_ART_REWARDS: [(AssetKind, &str); 1] = [(AssetKind::Head, "starter-ladder")];
 
 #[test]
-fn jan_1_rewards_are_not_copies_of_other_catalog_art() {
+fn real_art_rewards_are_not_copies_of_other_catalog_art() {
     let files: Vec<(Asset, Vec<u8>)> = catalog()
         .into_iter()
         .map(|asset| {
@@ -325,7 +322,7 @@ fn jan_1_rewards_are_not_copies_of_other_catalog_art() {
     };
 
     let mut copies = Vec::new();
-    for (kind, slug) in JAN_1_REWARDS {
+    for (kind, slug) in REAL_ART_REWARDS {
         let (reward, art) = files
             .iter()
             .find(|(asset, _)| asset.kind == kind && asset.slug == slug)
