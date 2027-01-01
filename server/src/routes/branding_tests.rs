@@ -115,6 +115,13 @@ async fn anonymous_public_pages_carry_no_arena(db: PgPool) {
         let html = get_ok(&state, None, path).await;
         assert_no_arena(&html, path);
     }
+    let docs = super::docs::all_slugs();
+    assert!(docs.len() > 27, "every docs page, plus the listings");
+    for slug in docs {
+        let path = arena::player_docs::href(slug);
+        let html = get_ok(&state, None, &path).await;
+        assert_no_arena(&html, &path);
+    }
 
     let home = get_ok(&state, None, "/").await;
     assert_brand(&home);

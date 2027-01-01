@@ -60,6 +60,9 @@ pub mod customizations;
 pub mod discord_auth;
 #[cfg(test)]
 mod discord_auth_tests;
+pub mod docs;
+#[cfg(test)]
+mod docs_tests;
 pub mod engine_host;
 #[cfg(test)]
 mod engine_host_tests;
@@ -922,10 +925,11 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         // Unknown routes get a branded 404 instead of an empty response
         .fallback(not_found_page);
 
-    // Community short links (/docs, /discord, ...) carried over from play
+    // Player docs pages under /docs, and community short links (/discord,
+    // /feedback, ...) carried over from play
     let assets = cja::assets::router::<AppState>(&[&crate::arena_assets::MANIFEST])
         .wrap_err("asset router collision")?;
-    let site = redirects::register(router.merge(assets))
+    let site = redirects::register(docs::register(router.merge(assets)))
         // tower-http 0.5's `CompressionBody` hides the inner size hint, which
         // stops axum deriving `Content-Length` for identity responses. Restore
         // it just inside the compression layer; compressed responses still

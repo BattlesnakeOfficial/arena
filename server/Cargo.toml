@@ -66,6 +66,8 @@ thiserror = "1"
 hex = "0.4"
 serde_urlencoded = "0.7"
 clap = { version = "4", features = ["derive", "env"] }
+# Player docs (src/player_docs): CommonMark with tables and notes, HTML output.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 # Relative-time labels in notifications and leaderboard feeds.
 chrono-humanize = "0.2"
 
