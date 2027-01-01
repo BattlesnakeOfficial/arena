@@ -1062,7 +1062,7 @@ Arena base 11233a1b415e356013a0cb50c62cf3649a903ffb. The default check selected 
 | heads/submarine.svg | 1248 fc6c27bcb6028182f96c92a63960d8473558d8220aa562e47c230fe60e1ab2b4 | 1248 fc6c27bcb6028182f96c92a63960d8473558d8220aa562e47c230fe60e1ab2b4 | identical |
 | heads/subway.svg | 1666 5202817ce842741e6e04b6280d454270ea70ff5fc64b0c38240e701a557373b3 | 1666 5202817ce842741e6e04b6280d454270ea70ff5fc64b0c38240e701a557373b3 | identical |
 | heads/superhero.svg | 539 e93ce6c5c1cfbc2c94e4e94c9017c480e38e25b9f8b66c196348a4a910ca8ea3 | 539 e93ce6c5c1cfbc2c94e4e94c9017c480e38e25b9f8b66c196348a4a910ca8ea3 | identical |
-| heads/survive-box.svg | — | 295 997bbc275964b213eca0aae504046cd94b13ddee060793a1fefb6616e85a10d5 | vendor-only |
+| heads/survive-box.svg | — | 1368 98c790d2f7ca5f77700b118c201f512fc487c1d2a5928429e5464e284f150215 | vendor-only |
 | heads/test-mlh-giraffe-head.svg | 2823 1e3a52a24b8a955c1bd13f0f3b9aa36169aa977d7e4b2597125d3e2867b82dc7 | — | bucket-only |
 | heads/test-mlh-giraffe.svg | 2966 3f9fa2e755065b31812b439d18caa625ff4ddb0d6d2872fab8ab506fab2bfd0e | — | bucket-only |
 | heads/tiger-king.svg | 4522 c68bc0add5b9eb0cceedbc6e6b1f835fb03fb046ac625181942e3025dac9e03a | 4522 c68bc0add5b9eb0cceedbc6e6b1f835fb03fb046ac625181942e3025dac9e03a | identical |

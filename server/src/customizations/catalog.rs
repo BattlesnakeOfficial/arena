@@ -1280,12 +1280,12 @@ impl Head {
             },
             // Season 1 (2027) reward items (DEV-2742). The art is
             // vendored in the repo and served by the release-gated
-            // `/media/customizations/...` route. Starter Ladder has real
-            // art; the other Season 1 heads are still placeholders, and
-            // real art swaps in at these same URLs. The description is the
-            // catalog card's how-to-earn line (no achievement rewards
-            // these items) — definition data, hidden pre-release by the
-            // `item_live` catalog filter.
+            // `/media/customizations/...` route. Starter Ladder and Survive
+            // the Box have real art; the other Season 1 heads are still
+            // placeholders, and real art swaps in at these same URLs. The
+            // description is the catalog card's how-to-earn line (no
+            // achievement rewards these items) — definition data, hidden
+            // pre-release by the `item_live` catalog filter.
             Head::StarterLadder => CustomizationDef {
                 display_name: "Starter Ladder",
                 description: "Finish the three starter challenges.",

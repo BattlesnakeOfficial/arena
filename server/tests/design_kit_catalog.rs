@@ -295,13 +295,16 @@ fn catalog() -> Vec<Asset> {
 
 /// The Season 1 rewards that have their own art, so must not match another catalog file.
 ///
-/// The other 13 Season 1 rewards are left out because their files are still placeholders
+/// The other 12 Season 1 rewards are left out because their files are still placeholders
 /// (copies of free catalog items):
-/// * heads: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `occupy-corners`,
-///   `double-kill`, `season-one`;
+/// * heads: `giant-slayer`, `max-snake`, `clean-sweep`, `occupy-corners`, `double-kill`,
+///   `season-one`;
 /// * tails: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `perfect-frame`,
 ///   `double-kill`.
-const REAL_ART_REWARDS: [(AssetKind, &str); 1] = [(AssetKind::Head, "starter-ladder")];
+const REAL_ART_REWARDS: [(AssetKind, &str); 2] = [
+    (AssetKind::Head, "starter-ladder"),
+    (AssetKind::Head, "survive-box"),
+];
 
 #[test]
 fn real_art_rewards_are_not_copies_of_other_catalog_art() {
