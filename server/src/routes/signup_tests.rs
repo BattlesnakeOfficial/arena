@@ -296,6 +296,23 @@ async fn signup_page_renders_form_and_links_login(pool: PgPool) {
     );
     assert!(body.contains(r#" defer></script>"#), "{body}");
 
+    // The age note sits after the button, inside the form. Its Terms link is
+    // checked within the note because the footer links /terms on every page.
+    let (_, form) = body.split_once(r#"id="passkey-signup-form""#).unwrap();
+    let (form, _) = form.split_once("</form>").unwrap();
+    let (_, after_button) = form.split_once(r#"id="passkey-signup-btn""#).unwrap();
+    let (_, note) = after_button
+        .split_once(r#"id="signup-age-note""#)
+        .expect("age note after the Create account button");
+    let (note, _) = note.split_once("</p>").unwrap();
+    assert!(
+        note.contains("By creating an account, you confirm you're 13 or older and agree to the "),
+        "{note}"
+    );
+    assert!(note.contains(r#"href="/terms""#), "{note}");
+    assert!(note.contains(">Terms</a>."), "{note}");
+    assert!(!form.contains(r#"type="checkbox""#), "{form}");
+
     // Signed-in: bounced home.
     let signed_in = create_user_session(fx.db(), 2_852_101, false).await;
     let response = fx.get("/signup", signed_in).await;
