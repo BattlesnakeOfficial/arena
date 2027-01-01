@@ -542,6 +542,10 @@ const STATS_LABEL_BASELINE: f32 = 432.0;
 const STAT_SIZE: f32 = 46.;
 const STAT_MIN_SIZE: f32 = 28.;
 const STAT_GUTTER: f32 = 18.;
+// Keep two lines and their descenders above BODY_BOTTOM.
+const FITTED_MAX_SIZE: f32 = 34.;
+const FITTED_GAP: f32 = 24.;
+const FITTED_LEADING: f32 = 1.08;
 const FITTED_MIN_SIZE: f32 = 22.;
 /// How far an accent frame shows around the board panel.
 const ACCENT_FRAME: f32 = 5.0;
@@ -638,6 +642,17 @@ fn stat_columns(c: &Canvas, stats: &[Stat]) -> Vec<StatColumn> {
     if shown.is_empty() {
         return vec![];
     }
+
+    let room = COLUMN_WIDTH / shown.len() as f32 - STAT_GUTTER;
+    let min_style = stat_value_style().size(STAT_MIN_SIZE);
+    // Match fit_line's tolerance for rounding after scaling.
+    if shown
+        .iter()
+        .any(|s| c.shape(&s.value, min_style).width > room + 0.5)
+        && let Some(columns) = fitted_stat_columns(c, shown)
+    {
+        return columns;
+    }
     equal_stat_columns(c, shown)
 }
 
@@ -666,6 +681,91 @@ fn equal_stat_columns(c: &Canvas, shown: &[Stat]) -> Vec<StatColumn> {
             }
         })
         .collect()
+}
+
+// Measure once at STAT_SIZE. Tracking is in em, so the widths scale linearly.
+fn fitted_width(label: &Line, values: &[Line], size: f32) -> f32 {
+    let widest = values.iter().map(|v| v.width).fold(0., f32::max);
+    label.width.max(widest * size / STAT_SIZE)
+}
+
+fn fitted_size(columns: &[(Line, Vec<Line>)]) -> Option<f32> {
+    let gaps = FITTED_GAP * (columns.len() - 1) as f32;
+    let mut size = FITTED_MAX_SIZE;
+    while size >= FITTED_MIN_SIZE {
+        let width = columns
+            .iter()
+            .map(|(label, values)| fitted_width(label, values, size))
+            .sum::<f32>();
+        if width + gaps <= COLUMN_WIDTH {
+            return Some(size);
+        }
+        size -= 0.5;
+    }
+    None
+}
+
+fn fitted_stat_columns(c: &Canvas, shown: &[Stat]) -> Option<Vec<StatColumn>> {
+    let style = stat_value_style();
+    let mut columns: Vec<_> = shown
+        .iter()
+        .map(|s| {
+            (
+                c.shape(&s.label.to_uppercase(), stat_label_style()),
+                vec![c.shape(&s.value, style)],
+            )
+        })
+        .collect();
+    let size = loop {
+        let size = fitted_size(&columns);
+        if let Some(size) = size
+            && size >= STAT_MIN_SIZE
+        {
+            break size;
+        }
+        // Prefer the fewest wraps that restore the normal minimum size.
+        let next = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, lines))| {
+                let [line] = lines.as_slice() else {
+                    return None;
+                };
+                Some((i, line.width, c.split_in_two(&line.text, style)?))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, _, pair)) = next else {
+            break size?;
+        };
+        columns[i].1 = pair.into();
+    };
+    let baseline = STATS_LABEL_BASELINE + 12. + c.cap_height(Font::Display, size);
+    let mut x = PAD;
+    let mut placed = Vec::with_capacity(columns.len());
+    for (label, lines) in columns {
+        let width = fitted_width(&label, &lines, size);
+        let value = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| PlacedLine {
+                line: c.shape(&line.text, style.size(size)),
+                x: x - 2.,
+                baseline: baseline + i as f32 * FITTED_LEADING * size,
+            })
+            .collect();
+        placed.push(StatColumn {
+            x,
+            width,
+            label: PlacedLine {
+                line: label,
+                x,
+                baseline: STATS_LABEL_BASELINE,
+            },
+            value,
+        });
+        x += width + FITTED_GAP;
+    }
+    Some(placed)
 }
 
 fn draw_stat_column(c: &mut Canvas, column: &StatColumn) {
