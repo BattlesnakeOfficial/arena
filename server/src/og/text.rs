@@ -105,6 +105,8 @@ struct Glyph {
 /// One shaped line of text, ready to draw.
 #[derive(Debug, Clone)]
 pub struct Line {
+    /// Characters drawn by this line after cleaning.
+    pub text: String,
     glyphs: Vec<Glyph>,
     pub width: f32,
     pub style: TextStyle,
@@ -201,10 +203,25 @@ impl Canvas {
             pen - tracking
         };
         Line {
+            text,
             glyphs,
             width,
             style,
         }
+    }
+
+    /// Balance two lines at a space, keeping a letter on each side so
+    /// dates and numeric thresholds stay together.
+    pub fn split_in_two(&self, text: &str, style: TextStyle) -> Option<[Line; 2]> {
+        let text = clean(self.fonts.face(style.font), text);
+        let widest = |pair: &[Line; 2]| pair[0].width.max(pair[1].width);
+        text.match_indices(' ')
+            .filter_map(|(i, _)| {
+                let (a, b) = (&text[..i], &text[i + 1..]);
+                (a.chars().any(char::is_alphabetic) && b.chars().any(char::is_alphabetic))
+                    .then(|| [self.shape(a, style), self.shape(b, style)])
+            })
+            .min_by(|a, b| widest(a).total_cmp(&widest(b)))
     }
 
     /// Draw `line` with its left end at `x` and its baseline at `baseline`.
@@ -364,6 +381,17 @@ impl Canvas {
 mod tests {
     use super::*;
     use crate::og::canvas::palette;
+
+    #[test]
+    fn split_in_two_balances_and_keeps_numbers_attached() {
+        let c = canvas();
+        let style = style(46.).tracking(-0.02);
+        let [a, b] = c.split_in_two("Survive the Box", style).unwrap();
+        assert_eq!((a.text.as_str(), b.text.as_str()), ("Survive", "the Box"));
+        for value in ["Jan 29, 2027", "Survive 2,000", "Snek", ""] {
+            assert!(c.split_in_two(value, style).is_none(), "{value}");
+        }
+    }
 
     fn canvas() -> Canvas {
         Canvas::new().unwrap()
