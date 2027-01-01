@@ -1278,10 +1278,11 @@ impl Head {
                 requires_grant: false,
                 image_override: None,
             },
-            // Season 1 (2027) reward items (DEV-2742). Placeholder art
-            // today, vendored in the repo and served by the
-            // release-gated `/media/customizations/...` route; real art
-            // swaps in at these same URLs. The description is the
+            // Season 1 (2027) reward items (DEV-2742). The art is
+            // vendored in the repo and served by the release-gated
+            // `/media/customizations/...` route. Starter Ladder has real
+            // art; the other Season 1 heads are still placeholders, and
+            // real art swaps in at these same URLs. The description is the
             // catalog card's how-to-earn line (no achievement rewards
             // these items) — definition data, hidden pre-release by the
             // `item_live` catalog filter.
@@ -2323,8 +2324,9 @@ impl Tail {
                 image_override: None,
             },
             // Season 1 (2027) reward items (DEV-2742) — the Season 1
-            // hard-tier tails. Placeholder art on the same gated path
-            // as the heads; descriptions are the how-to-earn lines.
+            // hard-tier tails, on the same gated path as the heads. All
+            // of them are still placeholders. Descriptions are the
+            // how-to-earn lines.
             Tail::SurviveBox => CustomizationDef {
                 display_name: "Survive the Box",
                 description: "Clear Survive the Box's hard tier (2,000 turns).",

@@ -1,5 +1,5 @@
 //! The official catalog as a corpus: every one of the 198 head and tail SVGs (184
-//! official + 14 Season 1 placeholders, DEV-2742), uploaded as is, must come out
+//! official + 14 Season 1 rewards, DEV-2742), uploaded as is, must come out
 //! clean.
 //!
 //! Per file:
@@ -291,6 +291,49 @@ fn catalog() -> Vec<Asset> {
         }
     }
     out
+}
+
+/// The Season 1 rewards that have their own art, so must not match another catalog file.
+///
+/// The other 13 Season 1 rewards are left out because their files are still placeholders
+/// (copies of free catalog items):
+/// * heads: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `occupy-corners`,
+///   `double-kill`, `season-one`;
+/// * tails: `survive-box`, `giant-slayer`, `max-snake`, `clean-sweep`, `perfect-frame`,
+///   `double-kill`.
+const REAL_ART_REWARDS: [(AssetKind, &str); 1] = [(AssetKind::Head, "starter-ladder")];
+
+#[test]
+fn real_art_rewards_are_not_copies_of_other_catalog_art() {
+    let files: Vec<(Asset, Vec<u8>)> = catalog()
+        .into_iter()
+        .map(|asset| {
+            let bytes = std::fs::read(&asset.path)
+                .unwrap_or_else(|e| panic!("{}: {e}", asset.path.display()));
+            (asset, bytes)
+        })
+        .collect();
+    let name = |asset: &Asset| {
+        let dir = match asset.kind {
+            AssetKind::Head => "heads",
+            AssetKind::Tail => "tails",
+        };
+        format!("{dir}/{}.svg", asset.slug)
+    };
+
+    let mut copies = Vec::new();
+    for (kind, slug) in REAL_ART_REWARDS {
+        let (reward, art) = files
+            .iter()
+            .find(|(asset, _)| asset.kind == kind && asset.slug == slug)
+            .unwrap_or_else(|| panic!("no {kind:?} file for the reward {slug}"));
+        for (other, bytes) in &files {
+            if (other.kind, other.slug.as_str()) != (kind, slug) && bytes == art {
+                copies.push(format!("{} is a copy of {}", name(reward), name(other)));
+            }
+        }
+    }
+    assert!(copies.is_empty(), "{}", copies.join("\n"));
 }
 
 /// The oracle mask: resvg's render of the asset in the board's wrapper (black), with
@@ -919,7 +962,7 @@ fn every_catalog_asset_is_processed_cleanly() {
     assert_eq!(
         assets.len(),
         198,
-        "all 109 heads and 89 tails are vendored (184 official + 14 Season 1 placeholders)"
+        "all 109 heads and 89 tails are vendored (184 official + 14 Season 1 rewards)"
     );
     // Each file is checked against its table entry below; this catches extras.
     assert_eq!(

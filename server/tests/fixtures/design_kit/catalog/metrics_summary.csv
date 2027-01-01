@@ -185,7 +185,7 @@ tail,bonhomme,Collection2019,True,svg/tails/bonhomme.svg,0.788,0.0,1.0,0.19,0.28
 tail,flake,Collection2019,True,svg/tails/flake.svg,0.375,0.0,0.995,0.0,0.005,0.14,8,2,2,0.0524,L7b_cutout_lt3
 tail,ice-skate,Collection2019,True,svg/tails/ice-skate.svg,0.419,0.0,0.975,0.6,0.0,0.005,2,2,1,0.0041,
 tail,present,Collection2019,True,svg/tails/present.svg,0.374,0.0,0.995,0.0,0.005,0.04,0,2,9,0.0147,
-head,starter-ladder,Standard,True,svg/heads/starter-ladder.svg,0.797,0.0,1.0,0.26,1.0,0.895,1,1,1,0.001,
+head,starter-ladder,Standard,True,svg/heads/starter-ladder.svg,0.675,0.0,1.0,0.37,0.065,1.0,3,3,2,0.0081,
 head,survive-box,Standard,True,svg/heads/survive-box.svg,0.879,0.0,1.0,0.385,0.72,0.735,1,1,1,0.0003,
 head,giant-slayer,Collection2022,False,svg/heads/giant-slayer.svg,0.535,0.0,1.0,0.0,0.045,0.045,3,4,2,0.0064,
 head,max-snake,Collection2021,False,svg/heads/max-snake.svg,0.632,0.0,0.995,0.07,0.005,0.325,2,2,1,0.0006,
