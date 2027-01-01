@@ -9,7 +9,7 @@ use crate::{
 };
 
 const EFFECTIVE_DATE: &str = "July 2026";
-const TERMS_EFFECTIVE_DATE: &str = "December 2026";
+const TERMS_EFFECTIVE_DATE: &str = "January 2027";
 const RATE_LIMITS_EFFECTIVE_DATE: &str = "December 2026";
 /// Policy rules shared word-for-word by the Terms and the rate-limits page.
 /// Policy only: nothing detects or enforces them in code.
@@ -19,7 +19,7 @@ const NO_EVASION_RULE: &str = "Spreading requests across multiple IP addresses, 
 const CONTACT_UA_RULE: &str = "Automated or scripted clients that are not signed in \
      (scrapers, bots, dataset collectors) must include a contact email or URL in their \
      User-Agent, for example mytool/1.0 (+you@example.com). Clients that don't may be blocked.";
-const PRIVACY_EFFECTIVE_DATE: &str = "November 2026";
+const PRIVACY_EFFECTIVE_DATE: &str = "January 2027";
 /// Links the Battlesnake brand to its legal operator for business-verification
 /// reviewers. Stated once, in the Terms; the site footer carries only the
 /// "© <year> COREYJA LLC" line.
@@ -111,6 +111,15 @@ fn privacy_content() -> Markup {
 
             h2 { "Information We Collect" }
             p {
+                "When you create an account with a passkey, we store the "
+                "username and email address you give us. For each passkey on "
+                "your account, we store its public key, its name, and details "
+                "about its use, such as when it was added and last used. The "
+                "private key is never sent to us. We use your email address to "
+                "verify your account, to help you recover it, and to email you "
+                "about your account and snakes."
+            }
+            p {
                 "When you sign in with GitHub, we receive and store your GitHub "
                 "user ID, username (login), and avatar URL. If GitHub provides "
                 "them, we also store your name and email, along with the OAuth "
@@ -186,8 +195,8 @@ fn privacy_content() -> Markup {
                 "PostHog (US cloud) for analytics. "
                 "We also post new sign-ups, Play account claims, and newly "
                 "registered snakes to the Battlesnake community Discord, and "
-                "those posts include GitHub usernames, Play usernames, and snake "
-                "names."
+                "those posts include Battlesnake usernames (which may match your "
+                "GitHub username), Play usernames, and snake names."
             }
 
             h2 { "Data Storage" }
@@ -210,6 +219,15 @@ fn privacy_content() -> Markup {
                 "Battlesnake uses a single functional session cookie (HttpOnly, "
                 "Secure, SameSite=Lax) to keep you logged in. We do not use "
                 "tracking cookies, analytics cookies, or advertising cookies."
+            }
+
+            h2 { "Children Under 13" }
+            p {
+                "We don't knowingly collect personal information from children "
+                "under 13. If you think a child has made an account, tell us on "
+                "the "
+                a href="https://discord.gg/BYubeHQ" { "Battlesnake Discord" }
+                " and we'll delete the account."
             }
 
             h2 { "Contact" }
@@ -236,10 +254,13 @@ fn terms_content() -> Markup {
             }
 
             h2 { "Your Account" }
+            p { "You must be at least 13 to have a Battlesnake account." }
             p {
-                "Accounts are created and accessed through GitHub "
-                "authentication. You are responsible for keeping your GitHub "
-                "account secure."
+                "You can create an account with an email address and a passkey, "
+                "or by signing in with GitHub. You are responsible for keeping "
+                "whatever you use to sign in or recover your account secure, "
+                "including your passkeys, your email account, and your GitHub "
+                "account."
             }
 
             h2 { "Your Content" }
@@ -414,7 +435,25 @@ mod tests {
         assert!(html.contains("Cookies"));
         assert!(html.contains("Contact"));
         assert!(html.contains(PRIVACY_EFFECTIVE_DATE));
-        assert_eq!(PRIVACY_EFFECTIVE_DATE, "November 2026");
+        assert_eq!(PRIVACY_EFFECTIVE_DATE, "January 2027");
+        for needle in [
+            "When you create an account with a passkey, we store the username and \
+             email address you give us.",
+            "For each passkey on your account, we store its public key, its name, and \
+             details about its use, such as when it was added and last used.",
+            "The private key is never sent to us.",
+            "We use your email address to verify your account, to help you recover it, \
+             and to email you about your account and snakes.",
+            "those posts include Battlesnake usernames (which may match your GitHub \
+             username), Play usernames, and snake names.",
+            "Children Under 13",
+            "We don't knowingly collect personal information from children under 13.",
+            r#"If you think a child has made an account, tell us on the <a href="https://discord.gg/BYubeHQ">Battlesnake Discord</a> and we'll delete the account."#,
+            "deleting your account does not remove what was already recorded.",
+        ] {
+            assert!(html.contains(needle), "missing {needle:?}");
+        }
+        assert!(!html.contains("those posts include GitHub usernames"));
         assert!(
             !html.contains("COREYJA"),
             "operator is named only in the Terms"
@@ -438,6 +477,18 @@ mod tests {
         assert!(html.contains("Acceptable Use"));
         assert!(html.contains("Disclaimers"));
         assert!(html.contains(TERMS_EFFECTIVE_DATE));
+        assert_eq!(TERMS_EFFECTIVE_DATE, "January 2027");
+        for needle in [
+            "You must be at least 13 to have a Battlesnake account.",
+            "You can create an account with an email address and a passkey, or by \
+             signing in with GitHub.",
+            "You are responsible for keeping whatever you use to sign in or recover \
+             your account secure, including your passkeys, your email account, and \
+             your GitHub account.",
+        ] {
+            assert!(html.contains(needle), "missing {needle:?}");
+        }
+        assert!(!html.contains("created and accessed through GitHub"));
         assert!(html.contains(OPERATOR_NOTICE));
         assert!(html.contains(r#"href="/rate-limits""#));
         assert!(html.contains(NO_EVASION_RULE));
