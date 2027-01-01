@@ -544,10 +544,10 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, window: Duration) -> cj
 
 async fn claim_and_run(state: &AppState, run_id: Uuid, deadline: Instant) -> cja::Result<()> {
     let started = Instant::now();
-    let Some(battlesnake_id) = sqlx::query_scalar!(
+    let Some(claimed) = sqlx::query!(
         "UPDATE snake_region_runs SET started_at = now()
          WHERE run_id = $1 AND status = 'running' AND started_at IS NULL
-         RETURNING battlesnake_id",
+         RETURNING battlesnake_id, tested_url, tested_region",
         run_id
     )
     .fetch_optional(&state.db)
@@ -558,9 +558,24 @@ async fn claim_and_run(state: &AppState, run_id: Uuid, deadline: Instant) -> cja
         // is over or gone.
         return mark_error(&state.db, run_id).await;
     };
+    let battlesnake_id = claimed.battlesnake_id;
     let Some(snake) = battlesnake::get_battlesnake_by_id(&state.db, battlesnake_id).await? else {
         return Ok(());
     };
+    // Every call goes to this copy of the snake, and the check before each
+    // call only looks at the database. An edit that is undone in the meantime
+    // would otherwise have another server measured under the tested URL.
+    if snake.url != claimed.tested_url || snake.engine_region.as_str() != claimed.tested_region {
+        tracing::info!(
+            event_type = "snake_region_run",
+            %run_id,
+            %battlesnake_id,
+            outcome = "cancelled",
+            calls = 0,
+            "Snake changed before its region comparison started"
+        );
+        return mark_error(&state.db, run_id).await;
+    }
 
     // Dedicated clients that follow no redirect, or one call could become
     // many requests, some of them after the deadline. That goes for a proxied
@@ -1945,6 +1960,62 @@ mod tests {
             assert_eq!(run_statuses(&db).await, ["error"], "{change}");
             assert_eq!(s.fake.entries().len(), i + 1, "{change}");
         }
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_temporary_url_cannot_supply_the_original_urls_measurements(db: PgPool) {
+        let s = Setup::new(&db).await;
+        let run_id = s.start().await;
+        let other = FakeSnake::start(Duration::ZERO).await;
+        sqlx::query("UPDATE battlesnakes SET url = $1 WHERE battlesnake_id = $2")
+            .bind(other.origin())
+            .bind(s.snake_id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // Holds a worker that loaded the other URL at the proxy routing. One
+        // that rejects it right away ends early.
+        let mut gate = db.begin().await.unwrap();
+        sqlx::query("LOCK TABLE engine_proxy_backends IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let run = execute_run(&s.state, run_id, CALL_WINDOW);
+        tokio::pin!(run);
+        let early = tokio::select! {
+            result = &mut run => Some(result),
+            () = async {
+                loop {
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM pg_locks
+                         WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                           AND relation = 'engine_proxy_backends'::regclass AND NOT granted)",
+                    )
+                    .fetch_one(&mut *gate)
+                    .await
+                    .unwrap();
+                    if waiting {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => None,
+            () = tokio::time::sleep(Duration::from_secs(10)) => panic!("worker stalled"),
+        };
+        sqlx::query("UPDATE battlesnakes SET url = $1 WHERE battlesnake_id = $2")
+            .bind(s.fake.origin())
+            .bind(s.snake_id)
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        gate.commit().await.unwrap();
+        match early {
+            Some(result) => result.unwrap(),
+            None => run.await.unwrap(),
+        }
+        assert!(other.entries().is_empty());
+        assert_eq!(s.view().await.status, TestRunStatus::Error);
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
