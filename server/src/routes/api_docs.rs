@@ -330,7 +330,7 @@ fn snakes_section() -> Markup {
                 Some("snakes.read"),
                 html! {
                     p { "All your snakes, including retired snakes, regardless of token selection. An empty account returns []. Unregistered snakes have an empty standings array." }
-                    p { "Each registration uses the rankings default season, either the current season or the latest ended season. Without either, season_id is null. Missing entries have null score and zero games. An active board has a current season and no admin pause. is_public means publicly listed." }
+                    p { "Each registration uses the rankings default season, either the current season or the latest ended season. Without either, season_id is null. Missing entries have a null leaderboard_entry_id, null score and zero games. An active board has a current season and no admin pause. is_public means publicly listed." }
                     p { "Ranked entries have a one-based rank across the full ladder. Placement entries show min_games. A disabled registration during a current season is paused even during placement. Ended seasons retain their results." }
                     (example(
                         "curl -s -H \"Authorization: Bearer $TOKEN\" https://arena.battlesnake.com/api/snakes/standings",
@@ -350,6 +350,7 @@ fn snakes_section() -> Markup {
           "created_at": "2026-01-01T00:00:00Z"
         },
         "season_id": "5786cc61-c9bb-4a25-af74-008fb3b979cc",
+        "leaderboard_entry_id": "0d3f3f5e-6f1b-4c39-9a53-7a0f2f3b8f11",
         "status": "ranked",
         "score": 32.5,
         "games_played": 22,
@@ -367,6 +368,7 @@ fn snakes_section() -> Markup {
           "created_at": "2026-01-01T00:00:00Z"
         },
         "season_id": null,
+        "leaderboard_entry_id": null,
         "status": "placement",
         "score": null,
         "games_played": 0,
@@ -384,6 +386,7 @@ fn snakes_section() -> Markup {
           "created_at": "2026-01-01T00:00:00Z"
         },
         "season_id": "bf07292f-67d6-42f9-ba16-83c6d614f2e3",
+        "leaderboard_entry_id": "b81c7d52-2f0e-4c1c-8d5a-61e0a9f4c2d7",
         "status": "paused",
         "score": 12.5,
         "games_played": 6

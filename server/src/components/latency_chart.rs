@@ -1,6 +1,9 @@
 use maud::{Markup, html};
 
-use crate::models::snake_latency::{LatencyStats, RecentLatency};
+use crate::{
+    components::local_time::{LocalTimeStyle, iso, utc_text},
+    models::snake_latency::{LatencyStats, RecentLatency},
+};
 
 /// Wide enough for "500ms" at the enlarged mobile label size.
 const PLOT_LEFT: f64 = 76.0;
@@ -99,14 +102,8 @@ pub fn latency_chart(recent: &RecentLatency, timeout_ms: i64) -> Markup {
 
     let overall = recent.overall;
     let total_moves = overall.answered + overall.timeouts;
-    let first_date = recent
-        .games
-        .first()
-        .map(|g| g.game_created_at.format("%b %-d").to_string());
-    let last_date = recent
-        .games
-        .last()
-        .map(|g| g.game_created_at.format("%b %-d").to_string());
+    let first_date = recent.games.first().map(|g| g.game_created_at);
+    let last_date = recent.games.last().map(|g| g.game_created_at);
 
     html! {
         p class="latency-summary" {
@@ -144,8 +141,9 @@ pub fn latency_chart(recent: &RecentLatency, timeout_ms: i64) -> Markup {
             // Hit bands go first so the plot marks draw on top of them.
             @for (i, game) in recent.games.iter().enumerate() {
                 a href=(format!("/games/{}", game.game_id)) {
-                    title {
-                        (game.game_created_at.format("%Y-%m-%d %H:%M UTC"))
+                    title data-local-time=(iso(game.game_created_at))
+                        data-local-style=(LocalTimeStyle::DateTime.as_attr()) {
+                        (utc_text(game.game_created_at, LocalTimeStyle::DateTime))
                         " · p50 " (fmt_ms(game.stats.p50_ms))
                         " · p95 " (fmt_ms(game.stats.p95_ms))
                         " · " (plural(game.stats.timeouts, "timeout"))
@@ -171,10 +169,16 @@ pub fn latency_chart(recent: &RecentLatency, timeout_ms: i64) -> Markup {
                 }
             }
             @if let Some(first) = first_date {
-                text class="lbl" x=(PLOT_LEFT) y="222" { (first) }
+                text class="lbl" x=(PLOT_LEFT) y="222"
+                    data-local-time=(iso(first)) data-local-style=(LocalTimeStyle::Date.as_attr()) {
+                    (utc_text(first, LocalTimeStyle::Date))
+                }
             }
             @if let Some(last) = last_date {
-                text class="lbl" x=(PLOT_RIGHT) y="222" text-anchor="end" { (last) }
+                text class="lbl" x=(PLOT_RIGHT) y="222" text-anchor="end"
+                    data-local-time=(iso(last)) data-local-style=(LocalTimeStyle::Date.as_attr()) {
+                    (utc_text(last, LocalTimeStyle::Date))
+                }
             }
         }
         div class="latency-legend" {
@@ -300,6 +304,23 @@ mod tests {
             html.contains("p50 —"),
             "all-timeout game tooltip shows no percentile"
         );
+    }
+
+    #[test]
+    fn dates_carry_their_instant_for_the_viewer_timezone() {
+        let recent = RecentLatency {
+            overall: LatencyStats::default(),
+            games: vec![game(5, Some(7.0), Some(9.0), 3, 0)],
+        };
+
+        let html = render(&recent);
+
+        let tagged = |style: &str, text: &str| {
+            format!(r#"data-local-time="2026-09-29T12:05:00Z" data-local-style="{style}">{text}"#)
+        };
+        let tooltip = tagged("datetime", "2026-09-29 12:05 UTC · p50 7ms");
+        assert!(html.contains(&tooltip), "{html}");
+        assert_eq!(html.matches(&tagged("date", "Sep 29 UTC<")).count(), 2);
     }
 
     #[test]

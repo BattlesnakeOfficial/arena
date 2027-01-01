@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notification_pushes SET outcome = $2, finished_at = clock_timestamp()\n         WHERE notification_id = $1 AND outcome IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "77e6d97d30cf62bb268aecef400afd4ae09f69af54ecb00bf662ab90c4e4de02"
+}

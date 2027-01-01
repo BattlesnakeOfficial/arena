@@ -16,6 +16,7 @@ use tower_http::cors::{Any, CorsLayer};
 use crate::{
     components::{
         avatar::user_avatar,
+        aws_move_banner,
         page_factory::PageFactory,
         snake_board::{Direction, snake_geometry},
     },
@@ -24,6 +25,7 @@ use crate::{
         battlesnake as battlesnake_model,
         leaderboard::{self as leaderboard_model, ActivityFeedEntry, Leaderboard, RankedEntry},
     },
+    proxy_backend::moving_snakes,
     state::AppState,
 };
 
@@ -294,6 +296,18 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/leaderboards/{id}/entries/{battlesnake_id}/ratings",
             get(api::leaderboards::get_entry_ratings),
+        )
+        // The Battlesnake app's own endpoints (DEV-3536): only its tokens get
+        // in, and /docs/api leaves them out
+        .route("/phones", post(api::phones::register))
+        .route("/phones/{id}", delete(api::phones::remove))
+        .route(
+            "/notifications/settings",
+            get(api::notifications::settings).put(api::notifications::change_setting),
+        )
+        .route(
+            "/notifications/{id}/read",
+            post(api::notifications::mark_read),
         )
         .layer(cors.clone());
     // API-ROUTES-END
@@ -698,6 +712,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             "/battlesnakes/{id}/reactivate",
             axum::routing::post(battlesnake::reactivate_battlesnake),
         )
+        .route(
+            "/battlesnakes/{id}/move-to-aws",
+            axum::routing::post(battlesnake::move_battlesnake_to_aws),
+        )
+        .route(
+            "/battlesnakes/{id}/move-to-google-cloud",
+            axum::routing::post(battlesnake::move_battlesnake_to_google_cloud),
+        )
         // Game routes
         .route("/games/new", get(game::new_game))
         .route("/games/{id}", get(game::view_game))
@@ -850,6 +872,10 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
         .route(
             "/admin/emails/{kind}/send-test",
             post(admin::send_test_email),
+        )
+        .route(
+            "/admin/phone-notifications/send-test",
+            post(admin::send_test_phone_message),
         )
         .route("/admin/challenges", get(admin::list_challenge_attempts))
         .route(
@@ -1153,12 +1179,21 @@ async fn root_page(
     let featured = feed.featured.as_ref();
     let (activity, top_entries) = (&feed.activity, &feed.top_entries);
 
-    let user_snakes = if let Some(user) = &user {
-        battlesnake_model::get_battlesnakes_by_user_id(&state.db, user.user_id)
-            .await
-            .wrap_err("Failed to fetch user's battlesnakes")?
+    let (user_snakes, moving_snakes) = if let Some(user) = &user {
+        tokio::try_join!(
+            async {
+                battlesnake_model::get_battlesnakes_in_profile_order(&state.db, user)
+                    .await
+                    .wrap_err("Failed to fetch user's battlesnakes")
+            },
+            async {
+                moving_snakes(&state.db, &state.config.engine_proxy, user.user_id)
+                    .await
+                    .wrap_err("Failed to fetch user's moving snakes")
+            },
+        )?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let now = chrono::Utc::now();
@@ -1188,6 +1223,8 @@ async fn root_page(
                             a class="btn" href="/auth/logout" { "Logout" }
                         }
                     }
+
+                    (aws_move_banner::short(&moving_snakes))
 
                     @if user_snakes.is_empty() {
                         section class="section" {
@@ -1530,8 +1567,19 @@ async fn profile_page(
         crate::models::imported_account::should_show_claim_prompt(&state.db, user.user_id)
             .await
             .wrap_err("Failed to check claim prompt state")?;
-    let notification_preferences =
-        crate::models::notification::preferences(&state.db, user.user_id).await?;
+    let (notification_preferences, has_phone) = tokio::try_join!(
+        crate::models::notification::preferences(&state.db, user.user_id),
+        async {
+            let mut connection = state.db.acquire().await?;
+            let phones = crate::models::phone::live_phones(
+                &mut connection,
+                user.user_id,
+                state.config.app_oauth_client_id.as_deref(),
+            )
+            .await?;
+            Ok(!phones.is_empty())
+        }
+    )?;
     let email_settings =
         crate::models::notification_email::settings(&state.db, user.user_id).await?;
     let mut email_connection = state.db.acquire().await?;
@@ -1683,30 +1731,7 @@ async fn profile_page(
                     }
                 }
                 @if resolved_email.is_none() { p { "Add an email to get notifications" } }
-                @for kind in crate::notifications::NotificationKind::ALL {
-                    div style="padding: 0.75rem 0; border-bottom: 1px solid #555" {
-                        h3 { (kind.name()) }
-                        p { (kind.description()) }
-                        @if kind.toggleable() {
-                            @for channel in crate::notifications::NotificationChannel::ALL {
-                                @if kind.supports(channel) {
-                                    @let enabled = notification_preferences.iter()
-                                        .find(|(k, c, _)| k == kind.key() && c == channel.key())
-                                        .map_or(kind.default_enabled(channel), |(_, _, value)| *value);
-                                    form action="/settings/notifications" method="post" style="display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; min-height: 44px" {
-                                        input type="hidden" name="kind" value=(kind.key());
-                                        input type="hidden" name="channel" value=(channel.key());
-                                        input type="hidden" name="enabled" value=(if enabled { "false" } else { "true" });
-                                        span { (channel.name()) ": " (if enabled { "On" } else { "Off" }) }
-                                        button type="submit" role="switch" aria-checked=(enabled) class="btn" style="min-height: 44px; font-size: 16px" { (if enabled { "Turn off" } else { "Turn on" }) }
-                                    }
-                                }
-                            }
-                        } @else {
-                            p { "Email: Always on" }
-                        }
-                    }
-                }
+                (settings::notification_grid(&notification_preferences, has_phone))
             }
 
             (discord_auth::render_discord_section(

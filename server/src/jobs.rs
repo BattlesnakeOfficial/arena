@@ -1,13 +1,18 @@
+use crate::apple_push::{Answer, PushMessage};
+use crate::models::phone::{self, DeliveryOutcome, Eligibility, Phone, Target};
 use crate::state::AppState;
 
+use chrono::{TimeDelta, Utc};
 use cja::jobs::{Concurrency, ConcurrencySlot, Job};
-use color_eyre::eyre::Context as _;
+use color_eyre::eyre::{Context as _, eyre};
+use futures::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::aws_move_notice::{self, AwsMoveNoticeJob};
 use crate::notifications::{NotificationChannel, NotificationKind};
 use crate::play_shutdown_notices::PlayShutdownNoticeJob;
 
@@ -234,6 +239,16 @@ impl Job<AppState> for SendNotificationEmailJob {
                         None
                     }
                 }
+            } else if kind == Some(NotificationKind::SnakeAwsMove) {
+                // The pins may have changed since the sweep recorded this.
+                let content =
+                    aws_move_notice::current_content(&mut tx, &state.config, self.notification_id)
+                        .await?;
+                if content.is_none() {
+                    tracing::info!(notification_id = %self.notification_id, "Dropped AWS move notice: none of its pins is ending anymore");
+                    terminal = Some("no_recipient");
+                }
+                content
             } else {
                 Some(match email.html_body {
                     Some(html_body) => EmailContent {
@@ -299,6 +314,327 @@ impl Job<AppState> for SendNotificationEmailJob {
         }
         sqlx::query!("UPDATE notification_emails SET outcome = $2, finished_at = NOW() WHERE notification_id = $1", self.notification_id, terminal).execute(&mut *tx).await?;
         tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// Send one notification's phone message to every phone recorded with it
+/// (DEV-3536). The phone twin of [`SendNotificationEmailJob`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SendNotificationPhoneJob {
+    pub notification_id: Uuid,
+}
+
+/// What came of trying one phone.
+enum PhoneAttempt {
+    /// Nothing was sent.
+    Skipped(DeliveryOutcome),
+    Answered(Phone, Answer),
+}
+
+/// A phone Apple didn't take the message for yet.
+struct PhoneRetry {
+    phone_id: Uuid,
+    status: Option<u16>,
+    reason: String,
+}
+
+impl SendNotificationPhoneJob {
+    /// Commit what came of one phone, on its own and on a different
+    /// connection than the lock transaction, so that a phone that accepted
+    /// the message never gets it again whatever happens to the others.
+    async fn record_attempt(
+        &self,
+        db: &sqlx::PgPool,
+        target: Target,
+        attempt: PhoneAttempt,
+    ) -> cja::Result<Option<PhoneRetry>> {
+        let (phone, answer) = match attempt {
+            PhoneAttempt::Skipped(outcome) => {
+                let mut connection = db.acquire().await?;
+                phone::finish_delivery(
+                    &mut connection,
+                    self.notification_id,
+                    target.phone_id,
+                    outcome,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(None);
+            }
+            PhoneAttempt::Answered(phone, answer) => (phone, answer),
+        };
+        answer.log(self.notification_id, target.phone_id);
+        let (outcome, status, reason) = match answer {
+            Answer::Retry { status, reason } => {
+                return Ok(Some(PhoneRetry {
+                    phone_id: target.phone_id,
+                    status,
+                    reason,
+                }));
+            }
+            Answer::Expired => (DeliveryOutcome::Expired, None, None),
+            Answer::TransportDisabled => (DeliveryOutcome::TransportDisabled, None, None),
+            Answer::Accepted { status } => (DeliveryOutcome::Accepted, Some(status), None),
+            Answer::DeadToken { status, reason } => {
+                (DeliveryOutcome::DeadToken, Some(status), Some(reason))
+            }
+            Answer::Rejected { status, reason } => {
+                (DeliveryOutcome::Rejected, Some(status), Some(reason))
+            }
+        };
+        let mut receipt = db.begin().await?;
+        phone::finish_delivery(
+            &mut receipt,
+            self.notification_id,
+            target.phone_id,
+            outcome,
+            status,
+            reason.as_deref(),
+        )
+        .await?;
+        if outcome == DeliveryOutcome::DeadToken {
+            phone::remove_dead(&mut receipt, &phone).await?;
+        }
+        receipt.commit().await?;
+        Ok(None)
+    }
+
+    /// Send to every pending phone at the same time and record each answer
+    /// as it arrives. Returns the phones that need another try.
+    async fn send_to_phones(
+        &self,
+        state: &AppState,
+        lock_connection: &mut sqlx::PgConnection,
+        user_id: Uuid,
+        kind: NotificationKind,
+        message: &PushMessage<'_>,
+    ) -> cja::Result<Vec<PhoneRetry>> {
+        let mut targets = phone::pending_targets(lock_connection, self.notification_id).await?;
+        if message.collapse_id.is_some() && !targets.is_empty() {
+            let phone_ids: Vec<Uuid> = targets.iter().map(|target| target.phone_id).collect();
+            let superseded =
+                phone::phones_with_newer_message(lock_connection, self.notification_id, &phone_ids)
+                    .await?;
+            for target in targets.extract_if(.., |target| superseded.contains(&target.phone_id)) {
+                self.record_attempt(
+                    &state.db,
+                    target,
+                    PhoneAttempt::Skipped(DeliveryOutcome::Superseded),
+                )
+                .await?;
+            }
+        }
+
+        // The last look at each phone happens right before its request. The
+        // reads take turns on the lock transaction's connection, and none of
+        // them is held while Apple answers.
+        let reads = tokio::sync::Mutex::new(lock_connection);
+        let mut sends = FuturesUnordered::new();
+        for target in targets {
+            let reads = &reads;
+            sends.push(async move {
+                let eligibility = {
+                    let mut connection = reads.lock().await;
+                    phone::eligibility(
+                        &mut connection,
+                        user_id,
+                        target,
+                        state.config.app_oauth_client_id.as_deref(),
+                        Some(kind),
+                    )
+                    .await
+                };
+                let attempt = match eligibility {
+                    Err(error) => Err(error),
+                    Ok(Eligibility::NoPhone) => Ok(PhoneAttempt::Skipped(DeliveryOutcome::NoPhone)),
+                    Ok(Eligibility::OptedOut) => {
+                        Ok(PhoneAttempt::Skipped(DeliveryOutcome::OptedOut))
+                    }
+                    Ok(Eligibility::Send(phone)) => {
+                        let answer = state
+                            .phone_push
+                            .send(phone.environment, &phone.push_token, message)
+                            .await;
+                        Ok(PhoneAttempt::Answered(phone, answer))
+                    }
+                };
+                (target, attempt)
+            });
+        }
+
+        let mut retries = Vec::new();
+        let mut first_error = None;
+        while let Some((target, attempt)) = sends.next().await {
+            let recorded = match attempt {
+                Ok(attempt) => self.record_attempt(&state.db, target, attempt).await,
+                Err(error) => Err(error),
+            };
+            match recorded {
+                Ok(retry) => retries.extend(retry),
+                // One failed write must not cost the others their receipts.
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(retries),
+        }
+    }
+
+    /// Would an error now end this job in the dead-letter table? cja does
+    /// that when a job fails with `error_count >= max_retries`. The minimum,
+    /// because a duplicated job may still have attempts left.
+    async fn is_last_attempt(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        max_retries: i32,
+    ) -> cja::Result<bool> {
+        let error_count = sqlx::query_scalar!(
+            "SELECT MIN(error_count) FROM jobs WHERE name = $1 AND payload->>'notification_id' = $2",
+            Self::NAME,
+            self.notification_id.to_string()
+        )
+        .fetch_one(connection)
+        .await
+        .wrap_err("Failed to read the phone job's error count")?;
+        Ok(error_count.is_some_and(|count| count >= max_retries))
+    }
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for SendNotificationPhoneJob {
+    const NAME: &'static str = "SendNotificationPhoneJob";
+    /// Above the pool's 60 second acquire timeout: a receipt may have to wait
+    /// for a connection.
+    const MAX_RUNTIME: Duration = Duration::from_secs(120);
+    /// One at a time: a run uses two of the pool's five connections while
+    /// Apple answers, one for the lock and one for receipts.
+    const CONCURRENCY: Concurrency = Concurrency::PerProcess(NonZeroUsize::MIN);
+
+    async fn run(&self, state: AppState) -> cja::Result<()> {
+        let Some(push) = sqlx::query!(
+            "SELECT n.user_id, n.kind, n.link, n.created_at,
+                    p.title, p.body, p.collapse_id, p.outcome
+             FROM notification_pushes p
+             JOIN notifications n ON n.notification_id = p.notification_id
+             WHERE p.notification_id = $1",
+            self.notification_id
+        )
+        .fetch_optional(&state.db)
+        .await
+        .wrap_err("Failed to load the phone message")?
+        else {
+            return Ok(());
+        };
+        if push.outcome.is_some() {
+            return Ok(());
+        }
+
+        // One send at a time per player and lock-screen slot: a duplicated
+        // job waits here and then finds the outcome, and an older message
+        // can't overtake a newer one. An advisory lock and not a row lock,
+        // because every receipt has a foreign key to the notification_pushes
+        // row and would wait for our own lock. The dead-letter trigger
+        // finish_dead_lettered_phone_push takes the same slot lock.
+        let slot = match &push.collapse_id {
+            Some(collapse_id) => format!("phone_push:{}:{collapse_id}", push.user_id),
+            None => format!("phone_push:{}", self.notification_id),
+        };
+        let mut lock = state.db.begin().await?;
+        sqlx::query!(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            slot
+        )
+        .execute(&mut *lock)
+        .await
+        .wrap_err("Failed to lock the phone message")?;
+        let outcome = sqlx::query_scalar!(
+            "SELECT outcome FROM notification_pushes WHERE notification_id = $1",
+            self.notification_id
+        )
+        .fetch_optional(&mut *lock)
+        .await
+        .wrap_err("Failed to reload the phone message")?;
+        let Some(None) = outcome else {
+            return Ok(());
+        };
+
+        let deadline = push.created_at + TimeDelta::seconds(state.config.phone_push_max_age_secs);
+        let kind = NotificationKind::parse(&push.kind);
+        let wanted = match kind {
+            Some(kind) => {
+                crate::models::notification::effective_enabled(
+                    &mut lock,
+                    push.user_id,
+                    kind,
+                    NotificationChannel::Phone,
+                )
+                .await?
+            }
+            None => {
+                tracing::warn!(notification_id = %self.notification_id, "Unknown notification kind");
+                false
+            }
+        };
+        match kind {
+            None => {
+                phone::finish_pending(&mut lock, self.notification_id, DeliveryOutcome::Failed)
+                    .await?;
+            }
+            Some(_) if !wanted => {
+                phone::finish_pending(&mut lock, self.notification_id, DeliveryOutcome::OptedOut)
+                    .await?;
+            }
+            Some(_) if deadline <= Utc::now() => {
+                phone::finish_pending(&mut lock, self.notification_id, DeliveryOutcome::Expired)
+                    .await?;
+            }
+            Some(kind) => {
+                let message = PushMessage {
+                    title: &push.title,
+                    body: &push.body,
+                    collapse_id: push.collapse_id.as_deref(),
+                    notification_id: self.notification_id,
+                    kind: kind.key(),
+                    link: push.link.as_deref(),
+                    expires_at: deadline,
+                };
+                let retries = self
+                    .send_to_phones(&state, &mut lock, push.user_id, kind, &message)
+                    .await?;
+                if !retries.is_empty()
+                    && !self
+                        .is_last_attempt(&mut lock, state.config.job.max_retries)
+                        .await?
+                {
+                    let reasons: Vec<&str> =
+                        retries.iter().map(|retry| retry.reason.as_str()).collect();
+                    return Err(eyre!(
+                        "Apple didn't take the message for {} phone(s) yet: {}",
+                        retries.len(),
+                        reasons.join(", ")
+                    ));
+                }
+                for retry in retries {
+                    phone::finish_delivery(
+                        &mut lock,
+                        self.notification_id,
+                        retry.phone_id,
+                        DeliveryOutcome::Failed,
+                        retry.status,
+                        Some(&retry.reason),
+                    )
+                    .await?;
+                }
+            }
+        }
+        let outcome = phone::finish_push(&mut lock, self.notification_id).await?;
+        lock.commit().await?;
+        tracing::info!(notification_id = %self.notification_id, outcome, "Phone message finished");
         Ok(())
     }
 }
@@ -1021,6 +1357,21 @@ impl Job<AppState> for StuckGameSweeperJob {
     }
 }
 
+/// Cron job that records every public rank and tells players about a new best
+/// (DEV-3537). A repeated or overlapping run never sends the same news twice;
+/// see [`crate::best_rank`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BestRankJob;
+
+#[async_trait::async_trait]
+impl Job<AppState> for BestRankJob {
+    const NAME: &'static str = "BestRankJob";
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::best_rank::run_check(&app_state).await
+    }
+}
+
 /// Post-completion job: screen a finished game's distinct shouts with one
 /// Jev call and record suppressions (DEV-1297). Fail-open: never retries on
 /// Jev errors (the `shout_screenings` marker row makes re-runs no-ops).
@@ -1044,6 +1395,7 @@ cja::impl_job_registry!(
     NoopJob,
     PlayGrantReconcileJob,
     SendNotificationEmailJob,
+    SendNotificationPhoneJob,
     GameRunnerJob,
     CustomizationActiveWeekBackfillJob,
     AwardAchievementsForGameJob,
@@ -1070,10 +1422,14 @@ cja::impl_job_registry!(
     SnakeHealthSweeperJob,
     RunSnakeTestJob,
     StuckGameSweeperJob,
+    BestRankJob,
+    AwsMoveNoticeJob,
     ScreenShoutsJob,
     PlayShutdownNoticeJob,
     crate::highlights::WeeklyHighlightsJob
 );
 
+#[cfg(test)]
+mod phone_tests;
 #[cfg(test)]
 mod tests;

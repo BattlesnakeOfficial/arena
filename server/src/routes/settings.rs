@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Redirect},
 };
 use color_eyre::eyre::{Context as _, eyre};
-use maud::html;
+use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     flasher::Flasher,
     models::api_token::{Permission, SnakeAccess},
     models::imported_account,
+    models::notification::enabled_in,
     models::notification_email::{self, ConfirmationRequestResult, valid_mailbox},
     models::oauth,
     models::session,
@@ -22,6 +23,77 @@ use crate::{
     routes::auth::{CurrentSession, CurrentUser},
     state::AppState,
 };
+
+/// The player's switches on `/me`: a row per notification, a column per
+/// channel. The Phone column shows only with a phone that is signed in to
+/// the app: there is nothing to switch without one.
+pub(super) fn notification_grid(preferences: &[(String, String, bool)], has_phone: bool) -> Markup {
+    let channels: Vec<NotificationChannel> = NotificationChannel::ALL
+        .into_iter()
+        .filter(|channel| has_phone || *channel != NotificationChannel::Phone)
+        .collect();
+    html! {
+        table class="notification-grid" {
+            thead {
+                tr {
+                    th scope="col" { "Notification" }
+                    @for channel in &channels {
+                        th scope="col" { (channel.name()) }
+                    }
+                }
+            }
+            tbody {
+                @for kind in NotificationKind::ALL.into_iter().filter(|kind| kind.toggleable()) {
+                    tr {
+                        th scope="row" {
+                            span class="notification-name" { (kind.name()) }
+                            span class="notification-description" { (kind.description()) }
+                        }
+                        @for channel in &channels {
+                            td {
+                                @if kind.supports(*channel) {
+                                    (notification_switch(kind, *channel, enabled_in(preferences, kind, *channel)))
+                                } @else {
+                                    span aria-hidden="true" { "—" }
+                                    span class="visually-hidden" { "Not available" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        details class="notification-required" {
+            summary { "Security and account emails are always sent" }
+            dl {
+                // SnakeAwsMove is a one-time notice that most players never get.
+                @for kind in NotificationKind::ALL.into_iter().filter(|kind| {
+                    !kind.toggleable() && *kind != NotificationKind::SnakeAwsMove
+                }) {
+                    dt { (kind.name()) }
+                    dd { (kind.description()) }
+                }
+            }
+        }
+    }
+}
+
+/// One switch: a form of its own, so it works without JavaScript.
+fn notification_switch(kind: NotificationKind, channel: NotificationChannel, on: bool) -> Markup {
+    html! {
+        form action="/settings/notifications" method="post" {
+            input type="hidden" name="kind" value=(kind.key());
+            input type="hidden" name="channel" value=(channel.key());
+            input type="hidden" name="enabled" value=(if on { "false" } else { "true" });
+            button class="switch" type="submit" role="switch"
+                aria-checked=(if on { "true" } else { "false" })
+                aria-label={ (channel.name()) ": " (kind.name()) } {
+                span class="switch-track" aria-hidden="true" {}
+                span { (if on { "On" } else { "Off" }) }
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct NotificationEmailForm {
@@ -627,10 +699,24 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
         for kind in NotificationKind::ALL {
-            assert!(html.contains(kind.name()));
+            assert_eq!(
+                html.contains(kind.name()),
+                kind != NotificationKind::SnakeAwsMove,
+                "{}",
+                kind.key()
+            );
         }
-        assert!(html.contains("Always on"));
-        assert_eq!(html.matches("Turn off").count(), 6);
+        assert!(html.contains("Security and account emails are always sent"));
+        assert_eq!(html.matches(r#"aria-checked="true""#).count(), 7);
+        // A kind without email has no email switch, and its cell says so.
+        assert!(!html.contains(r#"aria-label="Email: New best rank""#));
+        assert!(html.contains(r#"aria-label="Website: New best rank""#));
+        let row = html
+            .split("<tr>")
+            .find(|row| row.contains(r#"<span class="notification-name">New best rank</span>"#))
+            .expect("a row for the new best rank");
+        assert_eq!(row.matches("Not available").count(), 1);
+        assert_eq!(html.matches("Not available").count(), 1);
         let form = "kind=snake_matchmaking_paused&channel=email&enabled=false";
         let response = app
             .clone()
@@ -738,26 +824,33 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let other_session = create_user_session(&pool, 1673011, false).await;
         let other_cookie = signed_session_cookie(&state, other_session);
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/settings/notifications")
-                    .header(
-                        header::COOKIE,
-                        format!(
-                            "{}={other_cookie}",
-                            crate::models::session::SESSION_COOKIE_NAME
-                        ),
-                    )
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(
-                        "kind=claim_verification&channel=email&enabled=false",
-                    ))?,
-            )
-            .await?;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        for refused in [
+            "kind=claim_verification&channel=email&enabled=false",
+            "kind=new_best_rank&channel=email&enabled=true",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/settings/notifications")
+                        .header(
+                            header::COOKIE,
+                            format!(
+                                "{}={other_cookie}",
+                                crate::models::session::SESSION_COOKIE_NAME
+                            ),
+                        )
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(Body::from(refused))?,
+                )
+                .await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{refused}"
+            );
+        }
         let response = app
             .oneshot(
                 Request::builder()
@@ -1298,6 +1391,54 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(pending, None);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn phone_switches_show_with_a_phone(pool: PgPool) -> cja::Result<()> {
+        use crate::models::phone::{
+            AppleEnvironment,
+            test_support::{add_phone, configure_app, push_token, sign_in},
+        };
+        use crate::routes::test_support::{
+            api_app, create_user_session, send_api_with_cookie, session_user_id,
+            signed_session_cookie,
+        };
+
+        let mut state = AppState::test_from_pool(pool.clone());
+        let client = configure_app(&mut state).await;
+        let session = create_user_session(&pool, 3_536_301, false).await;
+        let user_id = session_user_id(&pool, session).await;
+        let cookie = signed_session_cookie(&state, session);
+        let app = api_app(&state);
+
+        let (_, html) = send_api_with_cookie(&app, "GET", "/me", &cookie, None).await;
+        assert!(html.contains(r#"<th scope="col">Email</th>"#));
+        assert!(!html.contains(r#"<th scope="col">Phone</th>"#));
+        assert!(!html.contains(r#"aria-label="Phone: "#));
+
+        let signed_in = sign_in(&pool, &client, user_id).await;
+        add_phone(
+            &pool,
+            signed_in.grant_id,
+            &push_token(1),
+            AppleEnvironment::Production,
+        )
+        .await;
+        let (_, html) = send_api_with_cookie(&app, "GET", "/me", &cookie, None).await;
+        assert!(html.contains(r#"<th scope="col">Phone</th>"#));
+        for (kind, checked) in [
+            (NotificationKind::SnakeMatchmakingPaused, "true"),
+            (NotificationKind::SnakeMatchmakingResumed, "false"),
+            (NotificationKind::AchievementEarned, "false"),
+            (NotificationKind::NewBestRank, "true"),
+        ] {
+            let switch = format!(
+                r#"role="switch" aria-checked="{checked}" aria-label="Phone: {}""#,
+                kind.name()
+            );
+            assert!(html.contains(&switch), "{switch}");
+        }
         Ok(())
     }
 }

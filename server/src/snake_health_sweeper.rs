@@ -25,7 +25,9 @@
 //! [`leaderboard_registration::reactivate`], which only one call can win, so
 //! a retried sweep cannot create a second event for the same transition.
 
-use crate::notifications::{self, EmailRecipient, NewEmail, NewNotification, NotificationKind};
+use crate::notifications::{
+    self, EmailRecipient, NewEmail, NewNotification, NotificationKind, PhoneText,
+};
 use chrono::{DateTime, Utc};
 use color_eyre::eyre::Context as _;
 use futures::future::join_all;
@@ -503,6 +505,41 @@ async fn apply_recovery_probe(
     Ok(Some(Transition::Resumed))
 }
 
+/// Up to two ladders by name, then how many more.
+fn ladder_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, rest @ ..] => {
+            let ladders = if rest.len() == 1 { "ladder" } else { "ladders" };
+            format!("{first}, {second} and {} more {ladders}", rest.len())
+        }
+    }
+}
+
+/// Every message about one snake shares a lock-screen slot, so the latest
+/// replaces the one before.
+fn phone_collapse_id(snake: &Battlesnake) -> String {
+    format!("snake:{}", snake.battlesnake_id)
+}
+
+/// What a phone shows when a snake is pulled from matchmaking.
+fn paused_phone_text(snake: &Battlesnake, pulled: &[(String, String)]) -> PhoneText {
+    let ladders: Vec<&str> = pulled
+        .iter()
+        .map(|(ladder, _)| crate::models::leaderboard::ladder_short_name(ladder))
+        .collect();
+    PhoneText {
+        title: format!("{} is out", snake.name),
+        body: format!(
+            "It gets no games on {} until its server passes our health checks.",
+            ladder_list(&ladders)
+        ),
+        collapse_id: Some(phone_collapse_id(snake)),
+    }
+}
+
 /// One event of each changed kind per snake and sweep.
 async fn notify_owner(
     app_state: &AppState,
@@ -521,7 +558,7 @@ async fn notify_owner(
             &profile_url,
         );
         receipts.push(
-            notifications::record_in_tx(
+            notifications::record_with_phone_text_in_tx(
                 tx,
                 NewNotification {
                     user_id: snake.user_id,
@@ -543,6 +580,7 @@ async fn notify_owner(
                         recovery_user_id: None,
                     }),
                 },
+                Some(paused_phone_text(snake, pulled)),
             )
             .await?,
         );
@@ -553,18 +591,26 @@ async fn notify_owner(
             resumed,
             &profile_url,
         );
+        let body = format!(
+            "{} resumed on {} leaderboard(s).",
+            snake.name,
+            resumed.len()
+        );
+        let phone_text = PhoneText {
+            title: content.subject.clone(),
+            body: body.clone(),
+            // Out on one ladder and back on another in the same sweep: both
+            // are true, so neither may replace the other.
+            collapse_id: pulled.is_empty().then(|| phone_collapse_id(snake)),
+        };
         receipts.push(
-            notifications::record_in_tx(
+            notifications::record_with_phone_text_in_tx(
                 tx,
                 NewNotification {
                     user_id: snake.user_id,
                     kind: NotificationKind::SnakeMatchmakingResumed,
                     title: content.subject.clone(),
-                    body: format!(
-                        "{} resumed on {} leaderboard(s).",
-                        snake.name,
-                        resumed.len()
-                    ),
+                    body,
                     link: Some(link),
                     email: Some(NewEmail {
                         subject: Some(content.subject),
@@ -576,6 +622,7 @@ async fn notify_owner(
                         recovery_user_id: None,
                     }),
                 },
+                Some(phone_text),
             )
             .await?,
         );
@@ -1441,6 +1488,78 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn probes_follow_the_owners_switch(pool: PgPool) -> cja::Result<()> {
+        let snake = healthy_snake_server().await;
+        let (cloud_run, aws) = (MockServer::start().await, MockServer::start().await);
+        for proxy in [&cloud_run, &aws] {
+            Mock::given(any())
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("X-Battlesnake-Latency-Ms", "5")
+                        .set_body_string(r#"{"apiversion":"1","move":"up"}"#),
+                )
+                .mount(proxy)
+                .await;
+        }
+        let seed = Seed::new(&pool, &snake.uri()).await?;
+        let owner: Uuid = sqlx::query_scalar(
+            "UPDATE battlesnakes SET engine_region = 'us-east4' WHERE battlesnake_id = $1
+             RETURNING user_id",
+        )
+        .bind(seed.snake_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE engine_proxy_backends SET weight = 100 - weight WHERE region = 'us-east4'",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO engine_proxy_pins (battlesnake_id, backend, ends_at)
+             VALUES ($1, 'cloud-run-us-east4', now() + interval '7 days')",
+        )
+        .bind(seed.snake_id)
+        .execute(&pool)
+        .await?;
+        let entry = seed.join("Standard", "Standard", 4).await?;
+        seed.broken_games(entry).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+        config.engine_proxy.token = Some("test-token".to_string());
+        config.engine_proxy.us_east4_url = cloud_run.uri();
+        config.engine_proxy.aws_us_east_1_url = Some(aws.uri());
+
+        for (switch, probed, spared) in [
+            (None, &cloud_run, &aws),
+            (Some(true), &aws, &cloud_run),
+            (Some(false), &cloud_run, &aws),
+        ] {
+            if let Some(to_aws) = switch {
+                crate::proxy_backend::switch_snake(
+                    &pool,
+                    &state.config.engine_proxy,
+                    seed.snake_id,
+                    owner,
+                    to_aws,
+                )
+                .await?;
+            }
+            // Never checked, so the broken games count as evidence again.
+            sqlx::query("UPDATE leaderboard_registrations SET health_last_checked_at = NULL")
+                .execute(&pool)
+                .await?;
+            let (probed_before, spared_before) = (requests(probed).await, requests(spared).await);
+
+            run_sweep(&state).await?;
+
+            assert!(requests(probed).await > probed_before, "{switch:?}");
+            assert_eq!(requests(spared).await, spared_before, "{switch:?}");
+        }
+        assert_eq!(requests(&snake).await, 0, "nothing is called directly");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn proxy_fault_preserves_entry_state(pool: PgPool) -> cja::Result<()> {
         let proxy = MockServer::start().await;
         Mock::given(any())
@@ -1475,6 +1594,152 @@ mod tests {
         let paused = health(&pool, paused).await?;
         assert!(paused.disabled);
         assert_eq!(paused.successes, 0);
+        Ok(())
+    }
+
+    /// (panel entries, email jobs, phone jobs)
+    async fn notices(pool: &PgPool) -> cja::Result<(i64, i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM notifications),
+                    (SELECT COUNT(*) FROM jobs WHERE name = 'SendNotificationEmailJob'),
+                    (SELECT COUNT(*) FROM jobs WHERE name = 'SendNotificationPhoneJob')",
+        )
+        .fetch_one(pool)
+        .await?)
+    }
+
+    async fn owner_phone(seed: &Seed) -> cja::Result<Uuid> {
+        use crate::models::phone::{
+            AppleEnvironment,
+            test_support::{add_phone, public_client, push_token, sign_in},
+        };
+
+        let owner = sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM battlesnakes WHERE battlesnake_id = $1",
+        )
+        .bind(seed.snake_id)
+        .fetch_one(&seed.pool)
+        .await?;
+        let client = public_client(&seed.pool, "Battlesnake").await;
+        let app = sign_in(&seed.pool, &client, owner).await;
+        add_phone(
+            &seed.pool,
+            app.grant_id,
+            &push_token(1),
+            AppleEnvironment::Production,
+        )
+        .await;
+        Ok(owner)
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_paused_snake_reaches_its_owners_phone(pool: PgPool) -> cja::Result<()> {
+        let server = broken_snake_server().await;
+        let seed = Seed::new(&pool, &server.uri()).await?;
+        let entry = seed.join("Test Ladder 11x11", "Standard", 4).await?;
+        seed.broken_games(entry).await?;
+        owner_phone(&seed).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        std::sync::Arc::make_mut(&mut state.config).snake_health_failure_threshold = 1;
+        run_sweep(&state).await?;
+        assert!(health(&pool, entry).await?.disabled);
+        assert_eq!(notices(&pool).await?, (1, 1, 1));
+        let text: (String, String, Option<String>) =
+            sqlx::query_as("SELECT title, body, collapse_id FROM notification_pushes")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            text,
+            (
+                "sweepy is out".into(),
+                "It gets no games on Test Ladder until its server passes our health checks.".into(),
+                Some(format!("snake:{}", seed.snake_id)),
+            )
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_paused_snake_without_a_phone_adds_no_job(pool: PgPool) -> cja::Result<()> {
+        let server = broken_snake_server().await;
+        let seed = Seed::new(&pool, &server.uri()).await?;
+        let entry = seed.join("Test Ladder 11x11", "Standard", 4).await?;
+        seed.broken_games(entry).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        std::sync::Arc::make_mut(&mut state.config).snake_health_failure_threshold = 1;
+        run_sweep(&state).await?;
+        assert!(health(&pool, entry).await?.disabled);
+        assert_eq!(notices(&pool).await?, (1, 1, 0));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn phone_text_names_two_ladders_and_replaces_only_older_news(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let seed = Seed::new(&pool, "https://example.com").await?;
+        let owner = owner_phone(&seed).await?;
+        let snake = crate::models::battlesnake::get_battlesnakes_by_user_id(&pool, owner)
+            .await?
+            .remove(0);
+        // Only the usual board size is left out.
+        let pulled: Vec<(String, String)> = [
+            "Duels 11x11",
+            "Standard 11x11",
+            "Royale 11x11",
+            "Maze 19x19",
+        ]
+        .into_iter()
+        .map(|ladder| (ladder.to_owned(), "timed out".to_owned()))
+        .collect();
+        for (ladders, expected) in [
+            (&pulled[..1], "Duels"),
+            (&pulled[..2], "Duels and Standard"),
+            (&pulled[..3], "Duels, Standard and 1 more ladder"),
+            (&pulled[..4], "Duels, Standard and 2 more ladders"),
+            (&pulled[3..], "Maze 19x19"),
+        ] {
+            assert_eq!(
+                paused_phone_text(&snake, ladders).body,
+                format!(
+                    "It gets no games on {expected} until its server passes our health checks."
+                )
+            );
+        }
+
+        let state = AppState::test_from_pool(pool.clone());
+        let resumed = ["Royale 11x11".to_owned()];
+        let slot = Some(format!("snake:{}", seed.snake_id));
+        // Back everywhere: replaces "is out". Out on one ladder and back on
+        // another: both stay visible.
+        for (pulled, expected) in [
+            (
+                &pulled[..0],
+                vec![("snake_matchmaking_resumed", slot.clone())],
+            ),
+            (
+                &pulled[..1],
+                vec![
+                    ("snake_matchmaking_paused", slot.clone()),
+                    ("snake_matchmaking_resumed", None),
+                ],
+            ),
+        ] {
+            let mut tx = pool.begin().await?;
+            notify_owner(&state, &mut tx, &snake, pulled, &resumed).await?;
+            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT n.kind, p.collapse_id FROM notification_pushes p
+                 JOIN notifications n USING (notification_id) ORDER BY n.kind",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            let rows: Vec<(&str, Option<String>)> = rows
+                .iter()
+                .map(|(kind, slot)| (kind.as_str(), slot.clone()))
+                .collect();
+            assert_eq!(rows, expected);
+            tx.rollback().await?;
+        }
         Ok(())
     }
 }

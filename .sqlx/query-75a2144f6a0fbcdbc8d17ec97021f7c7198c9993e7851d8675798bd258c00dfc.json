@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM leaderboard_entry_ranks r\n         WHERE NOT EXISTS (\n             SELECT 1 FROM leaderboard_entries le\n             JOIN leaderboard_seasons s ON s.season_id = le.season_id\n             WHERE le.leaderboard_entry_id = r.leaderboard_entry_id\n               AND s.starts_at <= statement_timestamp()\n               AND (s.ends_at IS NULL OR statement_timestamp() < s.ends_at))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "75a2144f6a0fbcdbc8d17ec97021f7c7198c9993e7851d8675798bd258c00dfc"
+}

@@ -12,8 +12,11 @@ use state::AppState;
 use tracing::info;
 
 mod activity;
+mod apple_push;
 mod archive;
+mod aws_move_notice;
 mod backup;
+mod best_rank;
 mod brand;
 mod cache;
 mod clear_videos;
@@ -105,6 +108,7 @@ where
 /// New components are registered in this inline block, alphabetically
 mod components {
     pub mod avatar;
+    pub mod aws_move_banner;
     pub mod count_progress;
     pub mod flag;
     pub mod flash;

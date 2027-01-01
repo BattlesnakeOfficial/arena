@@ -231,6 +231,8 @@ fn item_markup(item: &NotificationRecord) -> Markup {
         Some(NotificationKind::ClaimVerification) => "✓",
         Some(NotificationKind::NotificationEmailConfirmation) => "✉",
         Some(NotificationKind::AchievementEarned) => "★",
+        Some(NotificationKind::NewBestRank) => "▲",
+        Some(NotificationKind::SnakeAwsMove) => "☁",
         Some(
             NotificationKind::PasskeyRecovery
             | NotificationKind::SecurityPasskeyAdded

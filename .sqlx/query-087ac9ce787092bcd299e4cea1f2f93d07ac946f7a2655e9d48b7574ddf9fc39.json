@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE engine_proxy_pins SET owner_on_aws = $2\n         WHERE battlesnake_id = $1 AND ends_at > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "087ac9ce787092bcd299e4cea1f2f93d07ac946f7a2655e9d48b7574ddf9fc39"
+}

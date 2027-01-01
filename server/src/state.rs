@@ -41,6 +41,9 @@ pub struct AppState {
     /// are in setec; DEV-3011). Routes 404 and the /me section hides while
     /// None.
     pub discord_oauth: Option<DiscordOAuthConfig>,
+    /// Apple's push service for the Battlesnake app's phones (off per
+    /// environment until its `arena/apple/push-*` key is in setec; DEV-3536)
+    pub phone_push: crate::apple_push::ApplePush,
     /// Jev content-moderation judge (inert until TYPESAFE_API_KEY is
     /// configured; the offline hard-block list always runs)
     pub moderation: crate::moderation::ModerationJudge,
@@ -231,6 +234,21 @@ impl AppState {
             tracing::info!("Discord OAuth secrets absent, account linking stays dark");
         }
 
+        // Optional: phone messages through Apple (DEV-3536).
+        let phone_push = crate::apple_push::ApplePush::from_app_secrets(secrets)?;
+        if config.app_oauth_client_id.is_none()
+            && [
+                crate::models::phone::AppleEnvironment::Production,
+                crate::models::phone::AppleEnvironment::Sandbox,
+            ]
+            .into_iter()
+            .any(|environment| phone_push.is_enabled(environment))
+        {
+            tracing::warn!(
+                "BATTLESNAKE_APP_CLIENT_ID is unset; the app can't register phones and none get messages"
+            );
+        }
+
         // Optional: Jev content moderation (disabled until configured).
         let moderation = crate::moderation::ModerationJudge::from_config(&config.moderation);
         if moderation.is_enabled() {
@@ -285,6 +303,7 @@ impl AppState {
             discord,
             discord_highlights,
             discord_oauth,
+            phone_push,
             moderation,
             scoring: std::sync::Arc::new(scoring_registry),
             home_feed_cache,
@@ -333,6 +352,7 @@ impl AppState {
             discord: crate::discord::DiscordNotifier::disabled(),
             discord_highlights: crate::discord::DiscordNotifier::disabled(),
             discord_oauth: None,
+            phone_push: crate::apple_push::ApplePush::disabled(),
             moderation: crate::moderation::ModerationJudge::disabled(),
             scoring: std::sync::Arc::new(crate::scoring::ScoringRegistry::new()),
             home_feed_cache: Arc::new(crate::cache::TtlCell::new(std::time::Duration::ZERO)),
