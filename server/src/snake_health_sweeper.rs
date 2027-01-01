@@ -363,13 +363,24 @@ async fn record(
 ) -> cja::Result<Option<Transition>> {
     let outcome = summarize(calls);
     if outcome.status == HealthCallStatus::ProxyFault {
-        tracing::error!(
-            battlesnake_id = %snake.battlesnake_id,
-            leaderboard_registration_id = %candidate.leaderboard_registration_id,
-            region = snake.engine_region.as_str(),
-            backend = backend.map(ProxyBackend::as_str),
-            "Engine proxy fault during health sweep; preserving entry state"
-        );
+        if let Some(status) = calls.iter().find_map(HealthCheckCall::redirect_status) {
+            tracing::warn!(
+                battlesnake_id = %snake.battlesnake_id,
+                leaderboard_registration_id = %candidate.leaderboard_registration_id,
+                region = snake.engine_region.as_str(),
+                backend = backend.map(ProxyBackend::as_str),
+                status,
+                "Snake redirected its health check; preserving entry state"
+            );
+        } else {
+            tracing::error!(
+                battlesnake_id = %snake.battlesnake_id,
+                leaderboard_registration_id = %candidate.leaderboard_registration_id,
+                region = snake.engine_region.as_str(),
+                backend = backend.map(ProxyBackend::as_str),
+                "Engine proxy fault during health sweep; preserving entry state"
+            );
+        }
         return Ok(None);
     }
     if candidate.paused {
@@ -1594,6 +1605,74 @@ mod tests {
         let paused = health(&pool, paused).await?;
         assert!(paused.disabled);
         assert_eq!(paused.successes, 0);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn redirect_preserves_entry_state(pool: PgPool) -> cja::Result<()> {
+        let capture = crate::test_capture::Capture::shared();
+        let (proxy, second_host) = (MockServer::start().await, healthy_snake_server().await);
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/elsewhere", second_host.uri()))
+                    .insert_header("X-Battlesnake-Latency-Ms", "12"),
+            )
+            .mount(&proxy)
+            .await;
+        let seed = Seed::new(&pool, "https://example.com/eu").await?;
+        sqlx::query(
+            "UPDATE battlesnakes SET engine_region = 'europe-west4' WHERE battlesnake_id = $1",
+        )
+        .bind(seed.snake_id)
+        .execute(&pool)
+        .await?;
+        let suspect = seed.join("Standard", "Standard", 4).await?;
+        let paused = seed.join("Duels", "Standard", 2).await?;
+        seed.broken_games(suspect).await?;
+        pause(&pool, paused).await?;
+        let mut state = AppState::test_from_pool(pool.clone());
+        let config = std::sync::Arc::get_mut(&mut state.config).unwrap();
+        config.engine_proxy.token = Some("test-token".to_string());
+        config.engine_proxy.europe_west4_url = proxy.uri();
+
+        for _ in 0..=state.config.snake_health_failure_threshold {
+            run_sweep(&state).await?;
+            age_checks(&pool).await?;
+        }
+
+        assert!(requests(&proxy).await > 0, "the sweep did try");
+        assert_eq!(requests(&second_host).await, 0, "not followed");
+        let suspect = health(&pool, suspect).await?;
+        assert!(!suspect.disabled);
+        assert_eq!(suspect.failures, 0);
+        let paused = health(&pool, paused).await?;
+        assert!(paused.disabled);
+        assert_eq!(paused.successes, 0);
+
+        let lines: Vec<_> = capture
+            .log_lines()
+            .into_iter()
+            .filter(|line| line.get("battlesnake_id") == Some(&seed.snake_id.to_string()))
+            .collect();
+        let redirected = lines
+            .iter()
+            .find(|line| {
+                line.get("message").map(String::as_str)
+                    == Some("Snake redirected its health check; preserving entry state")
+            })
+            .expect("redirect log");
+        assert_eq!(redirected["status"], "307");
+        assert_eq!(redirected["region"], "europe-west4");
+        assert_eq!(redirected["backend"], "cloud-run-europe-west4");
+        assert!(
+            !lines.iter().any(|line| {
+                line.get("message").is_some_and(|message| {
+                    message.starts_with("Engine proxy fault during health sweep")
+                })
+            }),
+            "{lines:?}"
+        );
         Ok(())
     }
 

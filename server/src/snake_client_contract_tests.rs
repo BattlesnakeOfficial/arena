@@ -14,7 +14,9 @@
 //! - Negative assertions prove their trigger first and give the negative
 //!   event time to propagate.
 //! - All test clients are built `.no_proxy()` so ambient HTTP(S)_PROXY vars
-//!   cannot reroute "proxied" calls.
+//!   cannot reroute "proxied" calls. The exception is
+//!   `snake_redirects_pass_through_and_are_not_followed`, which needs the
+//!   clients production uses.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -26,7 +28,7 @@ use engine_proxy::config::ProxyConfig;
 use reqwest::{Client, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
-use wiremock::matchers::{header, header_exists, method, path, query_param};
+use wiremock::matchers::{any, header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::config::EngineProxyConfig;
@@ -929,6 +931,101 @@ async fn control_headers_not_forwarded() {
         .unwrap();
     assert_eq!(res.status(), 200, "control headers leaked to the snake");
     snake.verify().await;
+}
+
+/// Case 14b: a snake's redirect passes through, and arena's proxied client
+/// stops there. The move, start and end are each made once more directly, and
+/// the direct client follows the redirect.
+#[tokio::test]
+async fn snake_redirects_pass_through_and_are_not_followed() {
+    let (snake, second_host) = (MockServer::start().await, MockServer::start().await);
+    for call in ["move", "start", "end"] {
+        Mock::given(path(format!("/{call}")))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/moved-{call}", second_host.uri())),
+            )
+            .mount(&snake)
+            .await;
+    }
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"move":"left"}"#))
+        .mount(&second_host)
+        .await;
+
+    let (_, config) = arena_clients(None).await;
+    let direct = crate::snake_client::client_builder().build().unwrap();
+    let proxied = crate::snake_client::proxy_client(Duration::from_secs(2)).unwrap();
+    let clients = ProxyClients {
+        direct: &direct,
+        east: &proxied,
+        europe: &proxied,
+        config: &config,
+    };
+    let endpoints = [endpoint_for(snake.uri())];
+    let game = create_test_engine_game_with_snakes(vec!["snake-1"]);
+    let (contexts, customizations) = (HashMap::new(), HashMap::new());
+    let timeout = Duration::from_millis(1000);
+
+    let result = move_via_proxy(&clients, &endpoints[0], timeout, Some(Direction::Down)).await;
+    crate::snake_client::request_start_routed_parallel(
+        &clients,
+        &game,
+        &endpoints,
+        timeout,
+        &contexts,
+        &customizations,
+    )
+    .await;
+    crate::snake_client::request_end_routed_parallel(
+        &clients,
+        &game,
+        &endpoints,
+        timeout,
+        &contexts,
+        &customizations,
+    )
+    .await;
+
+    let at_snake = snake.received_requests().await.unwrap();
+    let at_second_host = second_host.received_requests().await.unwrap();
+    for request in at_snake.iter().chain(&at_second_host) {
+        for control in [
+            "x-proxy-authorization",
+            "x-request-uri",
+            "x-battlesnake-timeout-ms",
+        ] {
+            assert!(
+                !request.headers.contains_key(control),
+                "{} got the control header {control}",
+                request.url.path()
+            );
+        }
+    }
+    let posts = |requests: &[wiremock::Request], path: String| {
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST" && r.url.path() == path)
+            .count()
+    };
+    for call in ["move", "start", "end"] {
+        // Two POSTs are intended: the proxied call, then the direct one. A
+        // host that only redirects does nothing with either.
+        assert_eq!(posts(&at_snake, format!("/{call}")), 2, "/{call}");
+        assert_eq!(
+            posts(&at_second_host, format!("/moved-{call}")),
+            1,
+            "/moved-{call}"
+        );
+    }
+    assert_eq!(at_snake.len(), 6, "no other request at the snake");
+    assert_eq!(
+        at_second_host.len(),
+        3,
+        "no other request at the second host"
+    );
+    assert_eq!(result.direction, Direction::Left);
+    assert_eq!(result.outcome.status_code(), Some(200));
 }
 
 fn is_early_upload_close(error: &(dyn std::error::Error + 'static)) -> bool {
