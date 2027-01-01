@@ -35,7 +35,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    components::page_factory::PageFactory,
+    components::{page_factory::PageFactory, secret_url::secret_url_inline},
     customizations::challenges::{
         ChallengeCheck, ChallengeDef, ChallengeTier, ChallengeTierDef, production_registry,
     },
@@ -940,7 +940,7 @@ fn start_form(def: &ChallengeDef, snakes: &[Battlesnake]) -> Markup {
                         // the style attribute.
                         span class="chip" style={"background:" (chip_color(&snake.color))} {}
                         span class="ch-snake-name" { (snake.name) }
-                        span class="ch-snake-url" { (snake.url) }
+                        span class="ch-snake-url" { (secret_url_inline(&snake.url)) }
                     }
                 }
             }
@@ -1268,6 +1268,9 @@ mod tests {
         assert!(body.contains(&format!(r#"value="{}""#, snake_id)));
         assert!(body.contains("snek-one"));
         assert!(body.contains("checked"));
+        // The whole row stays a label; the mask lives inside it as an inline span.
+        assert!(body.contains(r#"<label class="ch-snake-row""#));
+        assert!(body.contains(crate::components::secret_url::URL_MASK));
     }
 
     #[test]

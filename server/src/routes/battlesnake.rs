@@ -15,6 +15,7 @@ use crate::{
         latency_chart::latency_chart,
         live_refresh::{LiveRefreshConfig, live_page_refresh},
         page_factory::PageFactory,
+        secret_url::{secret_url, secret_url_link},
         snake_tags::snake_tag_chips,
     },
     customizations::chip_color,
@@ -522,7 +523,7 @@ pub async fn list_battlesnakes(
                                                         }
                                                     }
                                                 }
-                                                a class="snake-url" href=(snake.url) target="_blank" rel="noopener" { (snake.url) }
+                                                span class="snake-url" { (secret_url_link(&snake.url)) }
                                             }
                                         }
                                     }
@@ -1644,7 +1645,7 @@ fn render_battlesnake_profile(view: &ProfileView<'_>) -> Markup {
                     (snake_tag_chips(view.tags))
                     @if is_owner {
                         div class="url-cell snake-url" {
-                            a href=(snake.url) target="_blank" rel="noopener" { (snake.url) }
+                            (secret_url_link(&snake.url))
                         }
                     }
                 }
@@ -2348,15 +2349,15 @@ fn render_test_run(snake: &battlesnake::Battlesnake, view: snake_test_run::TestR
             h1 { "Test Results: " (snake.name) }
             p {
                 "Played a short game against "
-                a href=(tested_url) target="_blank" { (tested_url) }
+                (secret_url_link(&tested_url))
                 " for each leaderboard, one call at a time, shaped like its matches (same mode, board size and number of snakes). "
                 "The other snakes turn into their own necks on turn 1, so your snake wins and gets a real "
                 code { "/end" } "."
             }
             @if stale {
                 div class="alert alert-warning" {
-                    p { "Recorded target: " (tested_url) " (" (tested_region.label()) ")" }
-                    p { "Current target: " (snake.url) " (" (snake.engine_region.label()) ")" }
+                    p { "Recorded target: " (secret_url(&tested_url)) " (" (tested_region.label()) ")" }
+                    p { "Current target: " (secret_url(&snake.url)) " (" (snake.engine_region.label()) ")" }
                     p { "The target has changed. Run the test again." }
                 }
             }
@@ -4498,6 +4499,8 @@ mod profile_page_tests {
         }
         assert!(html.contains(&format!(r#"href="/battlesnakes/{}/edit""#, fx.snake_id)));
         assert!(html.contains("https://snake.example.com/api"));
+        assert!(html.contains(crate::components::secret_url::URL_MASK));
+        assert!(html.contains("Show server URL"));
         assert!(html.contains("Paused from leaderboard matchmaking."));
         assert!(html.contains("POST /move timed out"));
         assert!(!html.contains(&challenge_form(fx.snake_id)));
@@ -5935,6 +5938,12 @@ mod test_run_route_tests {
         assert!(body.contains("The target has changed. Run the test again."));
         assert!(body.contains(f.fake.origin()));
         assert!(body.contains("http://127.0.0.1:1/changed"));
+        let alert = body
+            .split("alert alert-warning")
+            .nth(1)
+            .expect("stale target alert");
+        assert!(alert.contains(r#"<span class="secret-url-value" data-secret-url-value hidden>"#));
+        assert!(!alert.contains(r#"<a class="secret-url-value""#));
         assert!(!body.contains(REFRESH_MARKER));
     }
 }

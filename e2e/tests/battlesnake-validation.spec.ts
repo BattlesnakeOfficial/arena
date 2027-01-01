@@ -168,7 +168,9 @@ test.describe('Battlesnake Validation', () => {
     await authenticatedPage.getByLabel('Visibility').selectOption('private');
     await authenticatedPage.getByRole('button', { name: 'Create Battlesnake' }).click();
     await expect(authenticatedPage).toHaveURL('/battlesnakes');
-    await expect(authenticatedPage.getByText('https://mysnake.fly.dev')).toBeVisible();
+    const row = authenticatedPage.locator('tr', { hasText: name });
+    await row.getByRole('button', { name: 'Show server URL' }).click();
+    await expect(row.getByRole('link', { name: 'https://mysnake.fly.dev' })).toBeVisible();
   });
 
   test('server normalizes a bare hostname to https', async ({ authenticatedPage }) => {
@@ -181,7 +183,9 @@ test.describe('Battlesnake Validation', () => {
     expect(res.headers()['location']).toBe('/battlesnakes');
     await authenticatedPage.goto('/battlesnakes');
     await expect(authenticatedPage.getByText(name)).toBeVisible();
-    await expect(authenticatedPage.getByText('https://server-snake.fly.dev')).toBeVisible();
+    const row = authenticatedPage.locator('tr', { hasText: name });
+    await row.getByRole('button', { name: 'Show server URL' }).click();
+    await expect(row.getByRole('link', { name: 'https://server-snake.fly.dev' })).toBeVisible();
   });
 
   test('preserves all submitted values when create exceeds the tag cap', async ({ authenticatedPage }) => {

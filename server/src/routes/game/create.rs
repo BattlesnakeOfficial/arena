@@ -13,7 +13,7 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{
-    components::page_factory::PageFactory,
+    components::{page_factory::PageFactory, secret_url::secret_url},
     customizations::chip_color,
     errors::{ServerResult, WithStatus},
     models::battlesnake::{self, Visibility},
@@ -457,7 +457,7 @@ fn owned_snake_row(
                         span class="badge live" { "In lineup" @if count > 1 { " ×" (count) } }
                     }
                 }
-                span class="gc-url" { (snake.url) }
+                span class="gc-url" { (secret_url(&snake.url)) }
             }
             div class="gc-actions" {
                 @if can_add {
