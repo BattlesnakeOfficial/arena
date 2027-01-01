@@ -28,6 +28,9 @@ use crate::state::AppState;
 
 /// No call starts later than this after the run began.
 pub const CALL_WINDOW: Duration = Duration::from_secs(90);
+/// As for the shared health clients: above the 5 s a snake gets and the
+/// margin for the proxy, so those decide.
+const PROXIED_TIMEOUT: Duration = Duration::from_secs(6);
 /// Moves per region that count, after one warm-up.
 pub const COUNTED_MOVES: usize = 5;
 /// With equally many good moves, another region has to be this much faster.
@@ -559,15 +562,23 @@ async fn claim_and_run(state: &AppState, run_id: Uuid, deadline: Instant) -> cja
         return Ok(());
     };
 
-    // Dedicated client: see `snake_test_run::execute_run`.
-    let client = crate::snake_client::client_builder()
-        .timeout(snake_health::HEALTH_CHECK_TIMEOUT)
-        .build()
-        .wrap_err("Failed to build HTTP client for region comparison")?;
+    // Dedicated clients that follow no redirect, or one call could become
+    // many requests, some of them after the deadline. That goes for a proxied
+    // call too: the proxy passes the snake's redirect on, and following it
+    // would ask the proxy again or leave it for another host.
+    let build_client = |timeout| {
+        crate::snake_client::client_builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .wrap_err("Failed to build HTTP client for region comparison")
+    };
+    let direct = build_client(snake_health::HEALTH_CHECK_TIMEOUT)?;
+    let proxied = build_client(PROXIED_TIMEOUT)?;
     let clients = ProxyClients {
-        direct: &client,
-        east: &state.proxy_east_health_client,
-        europe: &state.proxy_europe_health_client,
+        direct: &direct,
+        east: &proxied,
+        europe: &proxied,
         config: &state.config.engine_proxy,
     };
     let mut backends = Vec::with_capacity(EngineRegion::ALL.len());
@@ -1727,6 +1738,83 @@ mod tests {
         assert_eq!(s.europe.targets().len(), 4 * 8);
     }
 
+    /// The tests below use shorter windows.
+    #[test]
+    fn a_run_calls_for_at_most_90_seconds() {
+        assert_eq!(CALL_WINDOW, Duration::from_secs(90));
+    }
+
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn redirects_respect_the_comparison_request_cap(db: PgPool) {
+        use axum::{
+            Router,
+            http::Uri,
+            response::{IntoResponse, Redirect},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let mut s = Setup::new(&db).await;
+        Arc::get_mut(&mut s.state.config)
+            .unwrap()
+            .engine_proxy
+            .token = None;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let app = Router::new().fallback(move |uri: Uri| {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                match uri.path() {
+                    "/one" => Redirect::temporary("/two").into_response(),
+                    "/two" => Redirect::temporary("/three").into_response(),
+                    "/three" => r#"{"move":"up"}"#.into_response(),
+                    _ => Redirect::temporary("/one").into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        sqlx::query("UPDATE battlesnakes SET url = $1 WHERE battlesnake_id = $2")
+            .bind(url)
+            .bind(s.snake_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let view = s.run().await;
+        server.abort();
+        let _ = server.await;
+        assert_eq!(view.status, TestRunStatus::Finished);
+        let requests = hits.load(Ordering::SeqCst);
+        assert!((1..=30).contains(&requests), "{requests} requests");
+    }
+
+    /// A proxy passes the redirect on, and following it would ask that proxy
+    /// for the same call again.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn no_region_follows_a_redirect(db: PgPool) {
+        let s = Setup::new(&db).await;
+        s.fake.redirect_to("/elsewhere");
+
+        let view = s.run().await;
+
+        // Per region: `/start`, two warm-ups and `/end`.
+        assert_eq!(s.fake.entries().len(), 3 * 4);
+        for proxy in [&s.east, &s.europe] {
+            assert_eq!(proxy.targets(), ["/start", "/move", "/move", "/end"]);
+        }
+        for (region, outcome) in &view.results {
+            let RegionOutcome::Failed { reason } = outcome else {
+                panic!("{region:?}: {outcome:?}");
+            };
+            assert!(reason.contains("redirects (HTTP 307)"), "{reason}");
+        }
+        assert_eq!(judged(&view), Verdict::NoValidMove);
+    }
+
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn no_call_starts_after_the_window(db: PgPool) {
         let s = Setup::new(&db).await;
@@ -2126,5 +2214,48 @@ mod tests {
             RegionSwitch::Switched { region: EUROPE, .. }
         ));
         assert_eq!(backend(unknown).await, None);
+    }
+
+    /// Saving a turn locks the roster row through its foreign key, but doesn't
+    /// write the backend, so a switch must not skip that game.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn a_switch_marks_a_running_game_that_is_saving_a_turn(db: PgPool) {
+        let s = Setup::new(&db).await;
+        let row = add_game(&db, "running", (Some(s.snake_id), None), None).await;
+        seed_run(&db, s.snake_id, "finished", [SLOW, FAST, SLOW]).await;
+
+        // What `persist_turn` holds between its first move and its commit.
+        let mut turn = db.begin().await.unwrap();
+        sqlx::query(
+            "WITH t AS (
+                 INSERT INTO turns (game_id, turn_number)
+                 SELECT game_id, 1 FROM game_battlesnakes WHERE game_battlesnake_id = $1
+                 RETURNING turn_id
+             )
+             INSERT INTO snake_turns (turn_id, game_battlesnake_id, direction)
+             SELECT turn_id, $1, 'up' FROM t",
+        )
+        .bind(row)
+        .execute(&mut *turn)
+        .await
+        .unwrap();
+
+        let switched = tokio::time::timeout(Duration::from_secs(5), s.switch(Some(EAST)))
+            .await
+            .expect("the switch must not wait for the game");
+        assert!(matches!(
+            switched,
+            RegionSwitch::Switched { region: EAST, .. }
+        ));
+        turn.commit().await.unwrap();
+
+        let saved: Option<String> = sqlx::query_scalar(
+            "SELECT engine_proxy_backend FROM game_battlesnakes WHERE game_battlesnake_id = $1",
+        )
+        .bind(row)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(saved.as_deref(), Some("direct"));
     }
 }

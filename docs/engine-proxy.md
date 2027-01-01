@@ -317,8 +317,9 @@ game's info, start, move and end calls. A resumed game reads the saved value.
 before `direct` was saved (DEV-3693), which can be either. Health probes use the
 snake's current assignment. So do owner test runs, except that a snake with an
 ending pin is tested without it. Compare regions uses the backend the snake
-would get in each region, treats pins as owner test runs do, and never falls
-back to a direct call. `us-west1` snakes are always called directly.
+would get in each region, treats pins as owner test runs do, never falls back
+to a direct call, and never follows a redirect, so that one call is one request
+to the snake. `us-west1` snakes are always called directly.
 
 URLs are env config on purpose: every request carries the shared proxy token,
 so a database write must not be able to send it to a new host.

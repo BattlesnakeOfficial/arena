@@ -144,7 +144,9 @@ pub async fn save_proxy_backends(
 /// Only right while the snake is still in us-west1.
 ///
 /// Ladder rows only name the snake through their entry. A locked row is being
-/// written by its own game, so it is skipped rather than waited for.
+/// written by its own game, so it is skipped rather than waited for. `NO KEY`
+/// because saving a turn also locks the row, through its foreign key: with a
+/// plain `FOR UPDATE`, a game that is saving a turn would be skipped.
 pub async fn mark_running_games_direct(
     conn: &mut PgConnection,
     battlesnake_id: Uuid,
@@ -161,7 +163,7 @@ pub async fn mark_running_games_direct(
             WHERE g.status = 'running'
               AND gb.engine_proxy_backend IS NULL
               AND COALESCE(gb.battlesnake_id, le.battlesnake_id) = $1
-            FOR UPDATE OF gb SKIP LOCKED
+            FOR NO KEY UPDATE OF gb SKIP LOCKED
         )
         "#,
         battlesnake_id

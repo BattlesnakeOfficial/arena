@@ -560,7 +560,8 @@ pub fn build_region_games(
 /// for a region that has a proxy: that time would be the wrong one.
 ///
 /// Moves are judged without a time limit, so a healthy move is a valid one,
-/// however late.
+/// however late. `clients` must not follow redirects, and a snake that sends
+/// one is told so: its games in us-west1 do follow them.
 pub async fn call_from_region(
     clients: &ProxyClients<'_>,
     snake: &Battlesnake,
@@ -594,7 +595,14 @@ pub async fn call_from_region(
         )
         .await
     };
-    evaluate_call(name, &expectation, outcome)
+    let mut judged = evaluate_call(name, &expectation, outcome);
+    if let Some(status @ 300..400) = judged.http_status {
+        judged.summary = format!(
+            "The snake's URL redirects (HTTP {status}). \
+             Change it to the address it redirects to."
+        );
+    }
+    judged
 }
 
 /// Apply one turn of a test game the way the game runner does: the snake's

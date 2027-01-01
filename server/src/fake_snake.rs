@@ -6,8 +6,8 @@ use axum::{
     Router,
     body::Bytes,
     extract::State,
-    http::{Method, StatusCode, Uri},
-    response::{IntoResponse, Response},
+    http::{Method, StatusCode, Uri, header::LOCATION},
+    response::{IntoResponse, Redirect, Response},
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -64,6 +64,8 @@ struct Config {
     move_response: Option<(u16, String)>,
     scripts: HashMap<(String, usize), Script>,
     stalls: HashMap<(String, usize), Duration>,
+    /// Every reply is a redirect to this path.
+    redirect: Option<&'static str>,
 }
 
 struct Gate {
@@ -196,6 +198,11 @@ impl FakeSnake {
         );
     }
 
+    /// Answer everything with a 307 to `path`, which redirects as well.
+    pub fn redirect_to(&self, path: &'static str) {
+        self.inner.config.lock().unwrap().redirect = Some(path);
+    }
+
     /// Occurrence `n` of `path` sleeps `stall` before its normal reply, so it
     /// can outlive the client's deadline while the game continues.
     pub fn script_stall(&self, path: &str, n: usize, stall: Duration) {
@@ -263,7 +270,7 @@ async fn handle(
     }
 
     // Config is read under the lock and released before any await.
-    let (stall, script, info_body, move_response) = {
+    let (stall, script, info_body, move_response, redirect) = {
         let config = inner.config.lock().unwrap();
         let key = (path.clone(), occurrence);
         (
@@ -271,11 +278,16 @@ async fn handle(
             config.scripts.get(&key).map(|s| (s.status, s.body.clone())),
             config.info_body.clone(),
             config.move_response.clone(),
+            config.redirect,
         )
     };
     tokio::time::sleep(inner.delay).await;
     if let Some(stall) = stall {
         tokio::time::sleep(stall).await;
+    }
+
+    if let Some(path) = redirect {
+        return Redirect::temporary(path).into_response();
     }
 
     let computed = if method == Method::GET {
@@ -366,7 +378,11 @@ impl FakeProxy {
     /// Forward everything, reporting `latency_ms`.
     pub async fn start(latency_ms: u64) -> Self {
         let inner = Arc::new(ProxyInner {
-            client: reqwest::Client::new(),
+            // Like the real proxy, pass a redirect on instead of following it.
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
             modes: Mutex::new([(1, ProxyMode::Forward { latency_ms })].into()),
             targets: Mutex::new(Vec::new()),
         });
@@ -427,8 +443,13 @@ async fn handle_proxied(
                 .await
                 .unwrap();
             let status = reply.status();
+            let location = reply.headers().get(LOCATION).cloned();
             let body = reply.text().await.unwrap();
-            (status, [(LATENCY, latency_ms.to_string())], body).into_response()
+            let mut response = (status, [(LATENCY, latency_ms.to_string())], body).into_response();
+            if let Some(location) = location {
+                response.headers_mut().insert(LOCATION, location);
+            }
+            response
         }
         ProxyMode::Reject => StatusCode::PROXY_AUTHENTICATION_REQUIRED.into_response(),
         ProxyMode::Fault => StatusCode::BAD_GATEWAY.into_response(),
