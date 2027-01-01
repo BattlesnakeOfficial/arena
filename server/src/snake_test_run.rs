@@ -85,11 +85,71 @@ impl TestRunView {
 }
 
 /// PostgreSQL `text` cannot hold NUL; a hostile snake's body can.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.replace('\u{0}', "\\u{0000}")
 }
 
-/// Start a run for this snake, or attach to the one already in flight.
+/// What starting a Test Snake run or a region comparison came to. A snake has
+/// at most one run going, both kinds together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The run that was started, or the one of this kind already going.
+    Run(Uuid),
+    /// A run of the other kind is going, so nothing was started.
+    OtherRunInProgress,
+}
+
+/// The owner's snake, under the row lock that serializes starters.
+pub(crate) struct LockedSnake {
+    pub name: String,
+    pub url: String,
+    pub engine_region: EngineRegion,
+}
+
+/// Lock the snake's row until the transaction ends. `None` if it is deleted
+/// or belongs to someone else.
+pub(crate) async fn lock_owned_snake(
+    conn: &mut sqlx::PgConnection,
+    battlesnake_id: Uuid,
+    user_id: Uuid,
+) -> cja::Result<Option<LockedSnake>> {
+    sqlx::query_as!(
+        LockedSnake,
+        r#"SELECT name, url, engine_region AS "engine_region: EngineRegion"
+           FROM battlesnakes
+           WHERE battlesnake_id = $1 AND user_id = $2 AND deleted_at IS NULL
+           FOR UPDATE"#,
+        battlesnake_id,
+        user_id
+    )
+    .fetch_optional(conn)
+    .await
+    .wrap_err("Failed to lock battlesnake")
+}
+
+/// The snake's Test Snake run, if it is going. A `running` row whose job is
+/// gone is a leftover, not a run.
+pub(crate) async fn running_run(
+    conn: &mut sqlx::PgConnection,
+    battlesnake_id: Uuid,
+) -> cja::Result<Option<Uuid>> {
+    let run_id = sqlx::query_scalar!(
+        "SELECT run_id FROM snake_test_runs WHERE battlesnake_id = $1 AND status = 'running'",
+        battlesnake_id
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .wrap_err("Failed to read running test run")?;
+    match run_id {
+        Some(run_id) if crate::jobs::run_snake_test_job_exists(conn, run_id).await? => {
+            Ok(Some(run_id))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Start a run for this snake, or attach to the one already in flight. Starts
+/// nothing while a region comparison is going.
 ///
 /// The caller has already checked ownership; the transaction re-checks owner
 /// and liveness under the battlesnake row lock, which serializes concurrent
@@ -99,25 +159,16 @@ pub async fn start_or_attach(
     state: &AppState,
     battlesnake_id: Uuid,
     user_id: Uuid,
-) -> cja::Result<Uuid> {
+) -> cja::Result<StartOutcome> {
     let mut tx = state
         .db
         .begin()
         .await
         .wrap_err("Failed to begin test run transaction")?;
 
-    let locked = sqlx::query!(
-        r#"SELECT url, engine_region AS "engine_region: EngineRegion"
-           FROM battlesnakes
-           WHERE battlesnake_id = $1 AND user_id = $2 AND deleted_at IS NULL
-           FOR UPDATE"#,
-        battlesnake_id,
-        user_id
-    )
-    .fetch_optional(&mut *tx)
-    .await
-    .wrap_err("Failed to lock battlesnake for test run")?
-    .ok_or_else(|| color_eyre::eyre::eyre!("Battlesnake not found for test run"))?;
+    let locked = lock_owned_snake(&mut tx, battlesnake_id, user_id)
+        .await?
+        .ok_or_else(|| color_eyre::eyre::eyre!("Battlesnake not found for test run"))?;
 
     // Read AFTER the lock, in its own statement, so a racing starter's
     // committed row is visible.
@@ -144,7 +195,14 @@ pub async fn start_or_attach(
             outcome = "attached",
             "Attached to the test run already in flight"
         );
-        return Ok(existing.run_id);
+        return Ok(StartOutcome::Run(existing.run_id));
+    }
+
+    if crate::snake_region_run::running_run(&mut tx, battlesnake_id)
+        .await?
+        .is_some()
+    {
+        return Ok(StartOutcome::OtherRunInProgress);
     }
 
     let mut specs = crate::models::leaderboard::get_active_leaderboards_for_battlesnake(
@@ -221,7 +279,7 @@ pub async fn start_or_attach(
         outcome = "started",
         "Started a test run"
     );
-    Ok(run_id)
+    Ok(StartOutcome::Run(run_id))
 }
 
 /// The planned games of a run, in order, with typed specs and no calls yet.
@@ -689,6 +747,18 @@ mod tests {
     use sqlx::PgPool;
 
     const BIG_BUDGET: Duration = Duration::from_secs(3600);
+
+    /// No test in this module has a region comparison going.
+    async fn start_or_attach(
+        state: &AppState,
+        battlesnake_id: Uuid,
+        user_id: Uuid,
+    ) -> cja::Result<Uuid> {
+        match super::start_or_attach(state, battlesnake_id, user_id).await? {
+            StartOutcome::Run(run_id) => Ok(run_id),
+            StartOutcome::OtherRunInProgress => panic!("no comparison is running"),
+        }
+    }
 
     struct Setup {
         state: AppState,

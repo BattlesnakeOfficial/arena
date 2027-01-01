@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT region, step AS \"step: Step\", status AS \"status: HealthCallStatus\",\n                  http_status, latency_ms, summary\n           FROM snake_region_run_calls WHERE run_id = $1 ORDER BY seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "region",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "step: Step",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "status: HealthCallStatus",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "http_status",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "latency_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "summary",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "6b3cda4c04cf885cef665266abba19fcc90f6c5c431581dac06e0244c8c909fb"
+}
