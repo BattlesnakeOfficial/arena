@@ -1372,6 +1372,131 @@ async fn load_tournament_card(
 }
 
 #[cfg(test)]
+mod clear_card_stats {
+    use super::*;
+    use crate::{
+        customizations::{challenges, moments, sets},
+        routes::clear_share::{ChallengeClearView, MomentClearView, RenderedVideos, SetClearView},
+    };
+    use chrono::{TimeZone, Utc};
+
+    const DATES: [(i32, u32, u32); 3] = [(2027, 1, 1), (2027, 1, 8), (2028, 5, 26)];
+
+    fn clear_cards() -> Vec<(String, ProfileCard)> {
+        let mut cards = vec![];
+        for (year, month, day) in DATES {
+            let date = Utc.with_ymd_and_hms(year, month, day, 12, 0, 0).unwrap();
+            let dir = date.date_naive();
+            let owner = || crate::models::user::User {
+                user_id: Uuid::nil(),
+                username: "nobody".to_string(),
+                avatar_url: None,
+                display_name: None,
+                pronouns: String::new(),
+                country: String::new(),
+                backstory: String::new(),
+                is_admin: false,
+                site_theme: "system".to_string(),
+                theater_theme: "match".to_string(),
+                created_at: date,
+                updated_at: date,
+            };
+
+            for def in challenges::production_registry() {
+                for tier in ChallengeTier::ALL {
+                    if tier == ChallengeTier::Hard && def.hard.is_none() {
+                        continue;
+                    }
+                    let card = challenge_clear_profile_card(&ChallengeClearView {
+                        def,
+                        tier,
+                        owner: owner(),
+                        cleared_at: date,
+                        snake: None,
+                        game: None,
+                        clip_ready: false,
+                        videos: RenderedVideos::default(),
+                        base_clear: false,
+                    });
+                    cards.push((
+                        format!("{dir}/challenge-{}-{}.png", def.slug, tier.key()),
+                        card,
+                    ));
+                }
+            }
+
+            for def in moments::production_registry() {
+                for tier in MomentTier::ALL {
+                    if tier == MomentTier::Hard && def.hard.is_none() {
+                        continue;
+                    }
+                    let card = moment_clear_profile_card(&MomentClearView {
+                        def,
+                        tier,
+                        owner: owner(),
+                        cleared_at: date,
+                        snake: None,
+                        game: None,
+                        clip_ready: false,
+                        videos: RenderedVideos::default(),
+                        base_clear: false,
+                    });
+                    cards.push((
+                        format!("{dir}/moment-{}-{}.png", def.slug, tier.key()),
+                        card,
+                    ));
+                }
+            }
+
+            for def in sets::production_registry() {
+                let card = set_completion_profile_card(&SetClearView {
+                    def,
+                    owner: owner(),
+                    completed_at: date,
+                    members: vec![],
+                });
+                cards.push((format!("{dir}/set-{}-complete.png", def.slug), card));
+            }
+        }
+        cards
+    }
+
+    #[test]
+    fn every_production_clear_card_shows_its_stats_whole() {
+        let expected = challenges::production_registry()
+            .iter()
+            .map(|d| 1 + usize::from(d.hard.is_some()))
+            .sum::<usize>()
+            + moments::production_registry()
+                .iter()
+                .map(|d| 1 + usize::from(d.hard.is_some()))
+                .sum::<usize>()
+            + sets::production_registry().len();
+        let cards = clear_cards();
+        assert!(!cards.is_empty());
+        assert_eq!(cards.len(), expected * DATES.len());
+        for (path, card) in &cards {
+            println!("Checking {path}");
+            cards::assert_stats_fit(&card.stats);
+        }
+        println!("Checked {} production clear cards", cards.len());
+    }
+
+    #[test]
+    #[ignore = "writes clear card preview PNGs"]
+    fn write_clear_previews() {
+        let Ok(dir) = std::env::var("OG_PREVIEW_DIR") else {
+            return;
+        };
+        for (name, card) in clear_cards() {
+            let path = std::path::Path::new(&dir).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, cards::profile_card(&card).unwrap()).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;

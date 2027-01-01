@@ -539,6 +539,10 @@ pub struct ProfileCard {
 }
 
 const STATS_LABEL_BASELINE: f32 = 432.0;
+const STAT_SIZE: f32 = 46.;
+const STAT_MIN_SIZE: f32 = 28.;
+const STAT_GUTTER: f32 = 18.;
+const FITTED_MIN_SIZE: f32 = 22.;
 /// How far an accent frame shows around the board panel.
 const ACCENT_FRAME: f32 = 5.0;
 /// Room the star takes before a highlight.
@@ -608,22 +612,72 @@ pub fn lineup_board(snakes: &[(Color, &str, &str)]) -> BoardArt {
     }
 }
 
-fn stats_row(c: &mut Canvas, stats: &[Stat]) {
+#[derive(Clone)]
+struct PlacedLine {
+    line: Line,
+    x: f32,
+    baseline: f32,
+}
+#[derive(Clone)]
+struct StatColumn {
+    x: f32,
+    width: f32,
+    label: PlacedLine,
+    value: Vec<PlacedLine>,
+}
+
+fn stat_label_style() -> TextStyle {
+    TextStyle::new(Font::Mono, 15., palette::muted()).tracking(0.08)
+}
+fn stat_value_style() -> TextStyle {
+    TextStyle::new(Font::Display, STAT_SIZE, palette::ink()).tracking(-0.02)
+}
+
+fn stat_columns(c: &Canvas, stats: &[Stat]) -> Vec<StatColumn> {
     let shown = &stats[..stats.len().min(3)];
     if shown.is_empty() {
-        return;
+        return vec![];
     }
+    equal_stat_columns(c, shown)
+}
+
+fn equal_stat_columns(c: &Canvas, shown: &[Stat]) -> Vec<StatColumn> {
     let column = COLUMN_WIDTH / shown.len() as f32;
-    let label = TextStyle::new(Font::Mono, 15.0, palette::muted()).tracking(0.08);
-    let value = TextStyle::new(Font::Display, 46.0, palette::ink()).tracking(-0.02);
-    let value_baseline = STATS_LABEL_BASELINE + 12.0 + c.cap_height(Font::Display, 46.0);
-    for (i, stat) in shown.iter().enumerate() {
-        let x = PAD + i as f32 * column;
-        let room = column - 18.0;
-        let line = c.ellipsize(&stat.label.to_uppercase(), label, room);
-        c.draw(&line, x, STATS_LABEL_BASELINE);
-        let line = c.fit_line(&stat.value, value, room, 28.0);
-        c.draw(&line, x - 2.0, value_baseline);
+    let width = column - STAT_GUTTER;
+    let baseline = STATS_LABEL_BASELINE + 12. + c.cap_height(Font::Display, STAT_SIZE);
+    shown
+        .iter()
+        .enumerate()
+        .map(|(i, stat)| {
+            let x = PAD + i as f32 * column;
+            StatColumn {
+                x,
+                width,
+                label: PlacedLine {
+                    line: c.ellipsize(&stat.label.to_uppercase(), stat_label_style(), width),
+                    x,
+                    baseline: STATS_LABEL_BASELINE,
+                },
+                value: vec![PlacedLine {
+                    line: c.fit_line(&stat.value, stat_value_style(), width, STAT_MIN_SIZE),
+                    x: x - 2.,
+                    baseline,
+                }],
+            }
+        })
+        .collect()
+}
+
+fn draw_stat_column(c: &mut Canvas, column: &StatColumn) {
+    debug_assert!(column.x + column.width <= COLUMN_RIGHT + 0.5);
+    for placed in std::iter::once(&column.label).chain(&column.value) {
+        c.draw(&placed.line, placed.x, placed.baseline);
+    }
+}
+
+fn stats_row(c: &mut Canvas, stats: &[Stat]) {
+    for column in stat_columns(c, stats) {
+        draw_stat_column(c, &column);
     }
 }
 
@@ -956,7 +1010,227 @@ pub fn tournament_card(card: &TournamentCard) -> cja::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+fn canvas_ink(c: &Canvas) -> Vec<(u32, u32, [u8; 3])> {
+    let mut ink = vec![];
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let rgb = c.pixel(x, y);
+            if rgb != [0x17, 0x11, 0x17] {
+                ink.push((x, y, rgb));
+            }
+        }
+    }
+    ink
+}
+
+#[cfg(test)]
+fn column_ink_problem(
+    c: &Canvas,
+    column: &StatColumn,
+    ink: &[(u32, u32, [u8; 3])],
+) -> Option<String> {
+    for &(x, y, _) in ink {
+        if !(column.x - 4. ..=column.x + column.width + 1.).contains(&(x as f32))
+            || !(STATS_LABEL_BASELINE - 20. ..BODY_BOTTOM).contains(&(y as f32))
+        {
+            return Some(format!("outside column at {x},{y}"));
+        }
+    }
+    for (i, line) in std::iter::once(&column.label)
+        .chain(&column.value)
+        .enumerate()
+    {
+        let style = line.line.style;
+        let top = line.baseline - c.cap_height(style.font, style.size);
+        let threshold = if i == 0 { 80 } else { 180 };
+        if line.line.width > 0.
+            && !ink.iter().any(|&(_, y, rgb)| {
+                (top..=line.baseline).contains(&(y as f32)) && rgb.iter().all(|&v| v > threshold)
+            })
+        {
+            return Some(format!(
+                "missing {} at {top}..{} size {}",
+                line.line.text, line.baseline, style.size
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+pub(crate) fn assert_stats_fit(stats: &[Stat]) {
+    let mut row = Canvas::new().unwrap();
+    let columns = stat_columns(&row, stats);
+    let values = stats.iter().map(|s| s.value.as_str()).collect::<Vec<_>>();
+    assert_eq!(columns.len(), stats.len().min(3), "{values:?}");
+    let mut right = COLUMN_RIGHT;
+    for (col, stat) in columns.iter().zip(stats).rev() {
+        let context = format!("{values:?} x={} width={}", col.x, col.width);
+        assert_eq!(
+            col.value
+                .iter()
+                .map(|v| v.line.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            stat.value,
+            "{context}"
+        );
+        assert_eq!(col.label.line.text, stat.label.to_uppercase(), "{context}");
+        assert!(col.x + col.width <= right + 0.5, "{context} right={right}");
+        right = col.x;
+        for v in &col.value {
+            assert!(
+                v.line.style.size >= FITTED_MIN_SIZE,
+                "{context} size={}",
+                v.line.style.size
+            );
+        }
+        for v in std::iter::once(&col.label).chain(&col.value) {
+            assert!(
+                v.line.width <= col.width + 0.5,
+                "{context} line={} width={}",
+                v.line.text,
+                v.line.width
+            );
+        }
+    }
+    let mut expected = vec![];
+    for col in &columns {
+        let mut c = Canvas::new().unwrap();
+        draw_stat_column(&mut c, col);
+        let ink = canvas_ink(&c);
+        if let Some(problem) = column_ink_problem(&c, col, &ink) {
+            panic!("{values:?} x={} width={} {problem}", col.x, col.width);
+        }
+        expected.extend(ink);
+    }
+    stats_row(&mut row, stats);
+    let mut actual = canvas_ink(&row);
+    assert!(!actual.is_empty(), "{values:?}");
+    for &(x, y, _) in &actual {
+        assert!(
+            (PAD - 4. ..=COLUMN_RIGHT + 1.).contains(&(x as f32))
+                && (STATS_LABEL_BASELINE - 20. ..BODY_BOTTOM).contains(&(y as f32)),
+            "{values:?} at {x},{y}"
+        );
+    }
+    expected.sort_unstable();
+    actual.sort_unstable();
+    for i in 0..actual.len().max(expected.len()) {
+        assert_eq!(actual.get(i), expected.get(i), "{values:?} pixel {i}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    fn giant_stats() -> [Stat; 3] {
+        [
+            Stat::new("Cleared", "Jan 8, 2027"),
+            Stat::new("Tier", "Slay a snake 20+ longer"),
+            Stat::new("Reward", "Giant Slayer"),
+        ]
+    }
+    #[test]
+    fn stats_that_fit_keep_equal_columns() {
+        let c = Canvas::new().unwrap();
+        for stats in [
+            vec![
+                Stat::new("Games", "1,204"),
+                Stat::new("Wins", "377"),
+                Stat::new("Win rate", "31.3%"),
+            ],
+            vec![
+                Stat::new("Unlocked", "Oct 31, 2026"),
+                Stat::new("Reward", "Frog"),
+            ],
+            vec![
+                Stat::new("Cleared", "Jan 1, 2027"),
+                Stat::new("Tier", "Base"),
+                Stat::new("Reward", "Frog"),
+            ],
+        ] {
+            let step = COLUMN_WIDTH / stats.len() as f32;
+            let columns = stat_columns(&c, &stats);
+            assert_eq!(columns.len(), stats.len());
+            for (i, col) in columns.iter().enumerate() {
+                let x = PAD + i as f32 * step;
+                let text = &stats[i].value;
+                assert_eq!(col.value.len(), 1, "{text}");
+                let v = &col.value[0];
+                assert_eq!(&v.line.text, text);
+                let w = c.shape(text, stat_value_style()).width;
+                let size = (46. * (step - 18.) / w).min(46.);
+                for (a, b) in [
+                    (col.x, x),
+                    (col.width, step - 18.),
+                    (col.label.x, x),
+                    (col.label.baseline, 432.),
+                    (v.x, x - 2.),
+                    (v.baseline, 444. + c.cap_height(Font::Display, 46.)),
+                    (v.line.style.size, size),
+                ] {
+                    assert!((a - b).abs() < 0.01, "{text} {a} vs {b}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn long_stats_wrap_and_stay_whole() {
+        let stats = giant_stats();
+        let columns = stat_columns(&Canvas::new().unwrap(), &stats);
+        assert_eq!(columns[0].value.len(), 1);
+        assert_eq!(
+            columns[1]
+                .value
+                .iter()
+                .map(|v| v.line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Slay a snake", "20+ longer"]
+        );
+        assert_stats_fit(&stats);
+    }
+    #[test]
+    fn impossible_stats_still_ellipsize() {
+        let stats: [Stat; 3] =
+            std::array::from_fn(|i| Stat::new("Stat", format!("{i}{}", "W".repeat(100))));
+        let cols = stat_columns(&Canvas::new().unwrap(), &stats);
+        assert_eq!(cols.len(), 3);
+        for col in cols {
+            assert_eq!(col.value.len(), 1);
+            let line = &col.value[0].line;
+            assert!(
+                line.text.ends_with('…') && line.width <= col.width + 0.5,
+                "{} width={} room={}",
+                line.text,
+                line.width,
+                col.width
+            );
+        }
+    }
+    #[test]
+    fn stat_ink_checks_catch_bad_drawing() {
+        let c = Canvas::new().unwrap();
+        let cols = stat_columns(&c, &giant_stats());
+        let check = |i: usize, changed: StatColumn| {
+            let mut canvas = Canvas::new().unwrap();
+            draw_stat_column(&mut canvas, &changed);
+            column_ink_problem(&canvas, &cols[i], &canvas_ink(&canvas))
+        };
+        assert_eq!(check(1, cols[1].clone()), None);
+        let mut moved = cols[0].clone();
+        moved.value[0].x += cols[1].x - cols[0].x;
+        assert!(check(0, moved).is_some());
+        let mut missing = cols[1].clone();
+        missing.value.pop();
+        assert!(check(1, missing).is_some());
+        let mut label = cols[1].clone();
+        label.label.line = c.shape("", stat_label_style());
+        assert!(check(1, label).is_some());
+        let mut low = cols[1].clone();
+        low.value[1].baseline = BODY_BOTTOM + 2.;
+        assert!(check(1, low).is_some());
+    }
+
     use super::*;
     use crate::og::canvas::rgb;
 

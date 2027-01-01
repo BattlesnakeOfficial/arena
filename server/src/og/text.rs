@@ -105,6 +105,8 @@ struct Glyph {
 /// One shaped line of text, ready to draw.
 #[derive(Debug, Clone)]
 pub struct Line {
+    /// Characters drawn by this line after cleaning.
+    pub text: String,
     glyphs: Vec<Glyph>,
     pub width: f32,
     pub style: TextStyle,
@@ -201,6 +203,7 @@ impl Canvas {
             pen - tracking
         };
         Line {
+            text,
             glyphs,
             width,
             style,
