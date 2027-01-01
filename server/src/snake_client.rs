@@ -108,6 +108,58 @@ impl ProxyClients<'_> {
     }
 }
 
+/// The clients for calls through the engine proxies, one per region and role.
+/// Live and test state both build them here, and every game and health call
+/// takes its [`ProxyClients`] from here.
+#[derive(Clone)]
+pub struct RegionalClients {
+    east_game: Client,
+    europe_game: Client,
+    east_health: Client,
+    europe_health: Client,
+}
+
+impl RegionalClients {
+    pub fn new() -> reqwest::Result<Self> {
+        let game_timeout = Duration::from_secs(2);
+        let health_timeout = Duration::from_secs(6);
+        Ok(Self {
+            east_game: proxy_client(game_timeout)?,
+            europe_game: proxy_client(game_timeout)?,
+            east_health: proxy_client(health_timeout)?,
+            europe_health: proxy_client(health_timeout)?,
+        })
+    }
+
+    /// For the calls of a game.
+    pub fn for_games<'a>(
+        &'a self,
+        direct: &'a Client,
+        config: &'a EngineProxyConfig,
+    ) -> ProxyClients<'a> {
+        ProxyClients {
+            direct,
+            east: &self.east_game,
+            europe: &self.europe_game,
+            config,
+        }
+    }
+
+    /// For Test Snake and health sweeps, which wait longer for an answer.
+    pub fn for_health_checks<'a>(
+        &'a self,
+        direct: &'a Client,
+        config: &'a EngineProxyConfig,
+    ) -> ProxyClients<'a> {
+        ProxyClients {
+            direct,
+            east: &self.east_health,
+            europe: &self.europe_health,
+            config,
+        }
+    }
+}
+
 pub(crate) enum SnakeRequestRoute {
     Direct(reqwest::RequestBuilder),
     Proxied {
@@ -1203,27 +1255,30 @@ mod tests {
         }
     }
 
-    /// Every redirect status, each with an absolute and a relative `Location`.
-    fn redirect_cases() -> impl Iterator<Item = (u16, bool)> {
-        [301, 302, 307, 308]
+    /// Both proxied regions with every redirect status, each with an absolute
+    /// and a relative `Location`.
+    fn redirect_cases() -> impl Iterator<Item = (EngineRegion, u16, bool)> {
+        [EngineRegion::UsEast4, EngineRegion::EuropeWest4]
             .into_iter()
-            .flat_map(|status| [(status, true), (status, false)])
+            .flat_map(|region| [301, 302, 307, 308].map(|status| (region, status)))
+            .flat_map(|(region, status)| [(region, status, true), (region, status, false)])
     }
 
     /// A snake that redirects, behind a mock proxy that passes the redirect
-    /// on. The clients are built the way production builds them.
+    /// on. The regional clients are the ones live games use.
     struct RedirectSetup {
+        region: EngineRegion,
         absolute: bool,
         proxy: MockServer,
         snake: MockServer,
         second_host: MockServer,
         direct: Client,
-        proxied: Client,
+        regional: RegionalClients,
         config: EngineProxyConfig,
     }
 
     impl RedirectSetup {
-        async fn start(status: u16, absolute: bool) -> Self {
+        async fn start(region: EngineRegion, status: u16, absolute: bool) -> Self {
             let (proxy, snake, second_host) = (
                 MockServer::start().await,
                 MockServer::start().await,
@@ -1264,27 +1319,23 @@ mod tests {
                 ..Default::default()
             };
             Self {
+                region,
                 absolute,
                 proxy,
                 snake,
                 second_host,
                 direct: client_builder().build().unwrap(),
-                proxied: proxy_client(Duration::from_secs(2)).unwrap(),
+                regional: RegionalClients::new().unwrap(),
                 config,
             }
         }
 
         fn clients(&self) -> ProxyClients<'_> {
-            ProxyClients {
-                direct: &self.direct,
-                east: &self.proxied,
-                europe: &self.proxied,
-                config: &self.config,
-            }
+            self.regional.for_games(&self.direct, &self.config)
         }
 
         fn endpoint(&self) -> SnakeEndpoint {
-            test_endpoint("snake-1", self.snake.uri(), EngineRegion::UsEast4)
+            test_endpoint("snake-1", self.snake.uri(), self.region)
         }
 
         /// The proxy got one request, and neither host behind it saw a proxy
@@ -1347,9 +1398,9 @@ mod tests {
     #[tokio::test]
     async fn redirected_proxied_move_is_retried_directly() {
         let game = create_test_engine_game_with_snakes(vec!["snake-1"]);
-        for (status, absolute) in redirect_cases() {
-            let case = format!("move, {status}, absolute: {absolute}");
-            let setup = RedirectSetup::start(status, absolute).await;
+        for (region, status, absolute) in redirect_cases() {
+            let case = format!("move, {region:?}, {status}, absolute: {absolute}");
+            let setup = RedirectSetup::start(region, status, absolute).await;
             let result = request_move_routed(
                 &setup.clients(),
                 &setup.endpoint(),
@@ -1372,9 +1423,9 @@ mod tests {
 
     #[tokio::test]
     async fn redirected_proxied_info_gives_no_customizations() {
-        for (status, absolute) in redirect_cases() {
-            let case = format!("info, {status}, absolute: {absolute}");
-            let setup = RedirectSetup::start(status, absolute).await;
+        for (region, status, absolute) in redirect_cases() {
+            let case = format!("info, {region:?}, {status}, absolute: {absolute}");
+            let setup = RedirectSetup::start(region, status, absolute).await;
             let info =
                 request_info_routed(&setup.clients(), &setup.endpoint(), Duration::from_secs(1))
                     .await;
@@ -1391,9 +1442,9 @@ mod tests {
         let (contexts, customizations) = (HashMap::new(), HashMap::new());
         let timeout = Duration::from_secs(1);
         for endpoint in ["/start", "/end"] {
-            for (status, absolute) in redirect_cases() {
-                let case = format!("{endpoint}, {status}, absolute: {absolute}");
-                let setup = RedirectSetup::start(status, absolute).await;
+            for (region, status, absolute) in redirect_cases() {
+                let case = format!("{endpoint}, {region:?}, {status}, absolute: {absolute}");
+                let setup = RedirectSetup::start(region, status, absolute).await;
                 let (clients, endpoints) = (setup.clients(), [setup.endpoint()]);
                 if endpoint == "/start" {
                     request_start_routed_parallel(

@@ -1400,10 +1400,16 @@ mod tests {
 
     #[tokio::test]
     async fn redirected_health_calls_are_not_snake_failures() {
-        let backend = Some(ProxyBackend::CloudRunEuropeWest4);
-        for status in [301, 302, 307, 308] {
+        // The regional clients are the ones Test Snake and the sweeps use.
+        let regional = crate::snake_client::RegionalClients::new().unwrap();
+        for (region, status) in [EngineRegion::UsEast4, EngineRegion::EuropeWest4]
+            .into_iter()
+            .flat_map(|region| [301, 302, 307, 308].map(|status| (region, status)))
+        {
+            let backend = ProxyBackend::cloud_run(region);
+            assert!(backend.is_some(), "{region:?} is proxied");
             for absolute in [true, false] {
-                let case = format!("{status}, absolute: {absolute}");
+                let case = format!("{region:?}, {status}, absolute: {absolute}");
                 let (proxy, snake_server, second_host) = (
                     MockServer::start().await,
                     MockServer::start().await,
@@ -1433,15 +1439,9 @@ mod tests {
                 }
                 let config = proxy_config(proxy.uri());
                 let direct = crate::snake_client::client_builder().build().unwrap();
-                let proxied = crate::snake_client::proxy_client(Duration::from_secs(6)).unwrap();
-                let clients = ProxyClients {
-                    direct: &direct,
-                    east: &proxied,
-                    europe: &proxied,
-                    config: &config,
-                };
+                let clients = regional.for_health_checks(&direct, &config);
                 let mut snake = test_snake();
-                snake.engine_region = EngineRegion::EuropeWest4;
+                snake.engine_region = region;
                 snake.url = snake_server.uri();
 
                 let mut calls = vec![check_identity(&clients, &snake, backend).await];

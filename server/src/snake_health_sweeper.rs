@@ -38,7 +38,6 @@ use uuid::Uuid;
 use crate::models::battlesnake::{Battlesnake, EngineRegion, Visibility};
 use crate::models::leaderboard_registration::{self, DISABLED_REASON_HEALTH};
 use crate::proxy_backend::{ProxyBackend, current_backends};
-use crate::snake_client::ProxyClients;
 use crate::snake_health::{
     self, FailureMode, HEALTH_CHECK_TIMEOUT, HealthCallStatus, HealthCheckCall, TestGameSpec,
 };
@@ -248,12 +247,9 @@ pub async fn run_sweep(app_state: &AppState) -> cja::Result<()> {
         .timeout(HEALTH_CHECK_TIMEOUT)
         .build()
         .wrap_err("Failed to build health check client")?;
-    let clients = ProxyClients {
-        direct: &client,
-        east: &app_state.proxy_east_health_client,
-        europe: &app_state.proxy_europe_health_client,
-        config: &app_state.config.engine_proxy,
-    };
+    let clients = app_state
+        .regional_clients
+        .for_health_checks(&client, &app_state.config.engine_proxy);
 
     let snakes: Vec<_> = by_snake
         .values()
@@ -1636,42 +1632,87 @@ mod tests {
         config.engine_proxy.token = Some("test-token".to_string());
         config.engine_proxy.europe_west4_url = proxy.uri();
 
-        for _ in 0..=state.config.snake_health_failure_threshold {
-            run_sweep(&state).await?;
-            age_checks(&pool).await?;
+        // One short of each threshold, so a step either way would show.
+        let (failing, recovering) = (
+            state.config.snake_health_failure_threshold - 1,
+            state.config.snake_health_recovery_threshold - 1,
+        );
+        assert!(failing > 0 && recovering > 0, "both streaks are under way");
+        let sweeps = state.config.snake_health_failure_threshold + 1;
+        let registrations = [
+            registration_of(&pool, suspect).await?,
+            registration_of(&pool, paused).await?,
+        ];
+        let message = "Snake redirected its health check; preserving entry state";
+        let redirect_logs = |registration: Uuid| {
+            capture
+                .log_lines()
+                .into_iter()
+                .filter(|line| {
+                    line.get("leaderboard_registration_id") == Some(&registration.to_string())
+                        && line.get("message").map(String::as_str) == Some(message)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for (failures, successes) in [(0, 0), (failing, recovering)] {
+            for (registration, failures, successes) in [
+                (registrations[0], failures, 0),
+                (registrations[1], failing, successes),
+            ] {
+                sqlx::query(
+                    "UPDATE leaderboard_registrations
+                     SET health_consecutive_failures = $2, health_consecutive_successes = $3
+                     WHERE leaderboard_registration_id = $1",
+                )
+                .bind(registration)
+                .bind(failures)
+                .bind(successes)
+                .execute(&pool)
+                .await?;
+            }
+            let logged = registrations.map(|registration| redirect_logs(registration).len());
+            let proxied = requests(&proxy).await;
+
+            for _ in 0..sweeps {
+                age_checks(&pool).await?;
+                run_sweep(&state).await?;
+            }
+
+            assert!(requests(&proxy).await > proxied, "the sweep did try");
+            assert_eq!(requests(&second_host).await, 0, "not followed");
+            for (registration, before) in registrations.into_iter().zip(logged) {
+                let lines = redirect_logs(registration);
+                assert_eq!(
+                    lines.len() - before,
+                    sweeps as usize,
+                    "every sweep met the redirect"
+                );
+                for line in lines {
+                    assert_eq!(line["battlesnake_id"], seed.snake_id.to_string());
+                    assert_eq!(line["status"], "307");
+                    assert_eq!(line["region"], "europe-west4");
+                    assert_eq!(line["backend"], "cloud-run-europe-west4");
+                }
+            }
+            let suspect = health(&pool, suspect).await?;
+            assert!(!suspect.disabled);
+            assert_eq!((suspect.failures, suspect.successes), (failures, 0));
+            let paused = health(&pool, paused).await?;
+            assert!(paused.disabled);
+            assert_eq!(paused.reason.as_deref(), Some("health"));
+            assert_eq!((paused.failures, paused.successes), (failing, successes));
         }
 
-        assert!(requests(&proxy).await > 0, "the sweep did try");
-        assert_eq!(requests(&second_host).await, 0, "not followed");
-        let suspect = health(&pool, suspect).await?;
-        assert!(!suspect.disabled);
-        assert_eq!(suspect.failures, 0);
-        let paused = health(&pool, paused).await?;
-        assert!(paused.disabled);
-        assert_eq!(paused.successes, 0);
-
-        let lines: Vec<_> = capture
-            .log_lines()
-            .into_iter()
-            .filter(|line| line.get("battlesnake_id") == Some(&seed.snake_id.to_string()))
-            .collect();
-        let redirected = lines
-            .iter()
-            .find(|line| {
-                line.get("message").map(String::as_str)
-                    == Some("Snake redirected its health check; preserving entry state")
-            })
-            .expect("redirect log");
-        assert_eq!(redirected["status"], "307");
-        assert_eq!(redirected["region"], "europe-west4");
-        assert_eq!(redirected["backend"], "cloud-run-europe-west4");
+        let snake_id = seed.snake_id.to_string();
         assert!(
-            !lines.iter().any(|line| {
-                line.get("message").is_some_and(|message| {
-                    message.starts_with("Engine proxy fault during health sweep")
-                })
+            !capture.log_lines().iter().any(|line| {
+                line.get("battlesnake_id") == Some(&snake_id)
+                    && line.get("message").is_some_and(|message| {
+                        message.starts_with("Engine proxy fault during health sweep")
+                    })
             }),
-            "{lines:?}"
+            "a redirect is not logged as a proxy fault"
         );
         Ok(())
     }
