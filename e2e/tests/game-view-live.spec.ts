@@ -55,6 +55,50 @@ test.describe('live game viewer', () => {
     });
   }
 
+  test('ignores collapsed RESIZE reports and preserves the current viewer ratio', async ({ authenticatedPage, mockUser }) => {
+    const game = await gameWithStatus(mockUser.login);
+    await authenticatedPage.unroute('https://board.battlesnake.com/**');
+    await authenticatedPage.route('https://board.battlesnake.com/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><html><body>Board fixture</body></html>',
+    }));
+    await authenticatedPage.goto(`/games/${game}`);
+    const container = authenticatedPage.locator('#board-viewer-container');
+    const frameBody = authenticatedPage.frameLocator('#board-viewer').locator('body');
+    await authenticatedPage.evaluate(() => {
+      (window as any).__resizeEventsSeen = 0;
+      window.addEventListener('message', (event) => {
+        if (event.origin === 'https://board.battlesnake.com' && (event.data as any)?.event === 'RESIZE') {
+          (window as any).__resizeEventsSeen += 1;
+        }
+      });
+    });
+    let posted = 0;
+    const postResize = async (width: number, height: number) => {
+      posted += 1;
+      await frameBody.evaluate(
+        (_body, { width, height }) => parent.postMessage({ event: 'RESIZE', data: { width, height } }, '*'),
+        { width, height },
+      );
+      await expect.poll(
+        () => authenticatedPage.evaluate(() => (window as any).__resizeEventsSeen),
+      ).toBe(posted);
+    };
+
+    // Starts at the server-rendered 16/9 default and ignores bad first reports.
+    await expect(container).toHaveAttribute('style', /aspect-ratio:\s*16 \/ 9/);
+    await postResize(700, 60);
+    await postResize(0, 0);
+    await expect(container).toHaveAttribute('style', /aspect-ratio:\s*16 \/ 9/);
+
+    // A valid report applies, and later collapsed reports don't clobber it.
+    await postResize(700, 400);
+    await expect(container).toHaveAttribute('style', /aspect-ratio:\s*700 \/ 400/);
+    await postResize(700, 60);
+    await postResize(0, 0);
+    await expect(container).toHaveAttribute('style', /aspect-ratio:\s*700 \/ 400/);
+  });
+
   test('delayed status cannot overlap across hide/show and pagehide aborts it', async ({ authenticatedPage, mockUser }) => {
     const game = await gameWithStatus(mockUser.login);
     let active = 0;
