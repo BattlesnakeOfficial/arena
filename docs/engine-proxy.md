@@ -24,7 +24,7 @@ DEV-1946 (proxy-fault retry).
 ## Wire protocol
 
 Unchanged from the Go proxy; pinned on both sides by
-`server/src/snake_client_contract_tests.rs` (21 cases through arena's real
+`server/src/snake_client_contract_tests.rs` (22 cases through arena's real
 `request_move_routed` / `request_info_routed` paths) and
 `engine-proxy/tests/proxy_contract.rs`. The same arena suite runs against the
 Go image with `ENGINE_PROXY_GO_TARGET=docker://<image>` — locally, via
@@ -107,6 +107,26 @@ Phase-split consequences (arena-visible):
   headers are forwarded — arena gets a classifiable transport failure instead
   of a truncated 200 (deliberate improvement over Go). Streamed/chunked
   bodies past the cap abort the connection (`engine_proxy_body_aborts_total`).
+
+### Redirects
+
+The proxy passes a snake's 3xx and its `Location` through unchanged, and
+Arena's proxied clients don't follow it. The request is addressed to the proxy,
+so following the snake's redirect would bypass it: the answer wouldn't come
+from the snake's region and would have no measured latency. A 301, 302, 303, 307
+or 308 with a `Location` counts as a redirect. What happens next depends on the
+call:
+
+- **Move, start and end** are made once more directly, and the direct client
+  follows redirects. The original host therefore receives the POST twice, which
+  is accepted because a host that only redirects does nothing with it.
+- **Info** gives no customizations.
+- **Test Snake and health sweeps** report the snake's health as unknown, which
+  doesn't count as the snake's failure.
+- **Compare regions** shows the region as failed, with the redirect's HTTP
+  status.
+
+Owners should register the final URL, so that every call goes through the proxy.
 
 ### Other endpoints
 
@@ -468,6 +488,8 @@ GROUP BY 1;
 - `timed_out` is also true for network errors such as a 502, so it doesn't
   count proxy faults. Count those from the `proxy_fault_retry` logs, which
   carry `region` and `backend`.
+- Redirected moves are logged as `snake_redirect_retry`, also with `region` and
+  `backend`. They are not proxy faults.
 - A move retried directly after a proxy fault stores the direct call's latency
   under the assigned backend.
 - Judge a 48h comparison per snake and per hour. Exclude deploy, restart and

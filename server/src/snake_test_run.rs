@@ -24,7 +24,6 @@ use crate::engine::GameSource;
 use crate::models::battlesnake::{self, Battlesnake, EngineRegion};
 use crate::models::game::{GameBoardSize, GameType};
 use crate::proxy_backend::test_run_backend;
-use crate::snake_client::ProxyClients;
 use crate::snake_health::{self, FailureMode, HealthCallStatus, HealthCheckCall, TestGameSpec};
 use crate::state::AppState;
 
@@ -511,12 +510,9 @@ pub async fn execute_run(state: &AppState, run_id: Uuid, max_elapsed: Duration) 
         .timeout(snake_health::HEALTH_CHECK_TIMEOUT)
         .build()
         .wrap_err("Failed to build HTTP client for snake test")?;
-    let clients = ProxyClients {
-        direct: &client,
-        east: &state.proxy_east_health_client,
-        europe: &state.proxy_europe_health_client,
-        config: &state.config.engine_proxy,
-    };
+    let clients = state
+        .regional_clients
+        .for_health_checks(&client, &state.config.engine_proxy);
 
     // Resolved once: `check_live` stops the run if the snake's region changes.
     let backend = test_run_backend(&state.db, clients.config, &snake).await?;

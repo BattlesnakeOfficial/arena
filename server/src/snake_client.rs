@@ -45,6 +45,17 @@ pub fn client_builder() -> reqwest::ClientBuilder {
     Client::builder().user_agent(USER_AGENT)
 }
 
+/// Client for calls through an engine proxy. It never follows a redirect:
+/// the request is addressed to the proxy, so following the snake's redirect
+/// would bypass it. See docs/engine-proxy.md.
+pub fn proxy_client(timeout: Duration) -> reqwest::Result<Client> {
+    client_builder()
+        .timeout(timeout)
+        .pool_max_idle_per_host(80)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 /// Logged in place of a snake URL that has no `scheme://host` form.
 const UNLOGGABLE_URL: &str = "[unparsable url]";
 
@@ -97,6 +108,58 @@ impl ProxyClients<'_> {
     }
 }
 
+/// The clients for calls through the engine proxies, one per region and role.
+/// Live and test state both build them here, and every game and health call
+/// takes its [`ProxyClients`] from here.
+#[derive(Clone)]
+pub struct RegionalClients {
+    east_game: Client,
+    europe_game: Client,
+    east_health: Client,
+    europe_health: Client,
+}
+
+impl RegionalClients {
+    pub fn new() -> reqwest::Result<Self> {
+        let game_timeout = Duration::from_secs(2);
+        let health_timeout = Duration::from_secs(6);
+        Ok(Self {
+            east_game: proxy_client(game_timeout)?,
+            europe_game: proxy_client(game_timeout)?,
+            east_health: proxy_client(health_timeout)?,
+            europe_health: proxy_client(health_timeout)?,
+        })
+    }
+
+    /// For the calls of a game.
+    pub fn for_games<'a>(
+        &'a self,
+        direct: &'a Client,
+        config: &'a EngineProxyConfig,
+    ) -> ProxyClients<'a> {
+        ProxyClients {
+            direct,
+            east: &self.east_game,
+            europe: &self.europe_game,
+            config,
+        }
+    }
+
+    /// For Test Snake and health sweeps, which wait longer for an answer.
+    pub fn for_health_checks<'a>(
+        &'a self,
+        direct: &'a Client,
+        config: &'a EngineProxyConfig,
+    ) -> ProxyClients<'a> {
+        ProxyClients {
+            direct,
+            east: &self.east_health,
+            europe: &self.europe_health,
+            config,
+        }
+    }
+}
+
 pub(crate) enum SnakeRequestRoute {
     Direct(reqwest::RequestBuilder),
     Proxied {
@@ -130,8 +193,30 @@ pub(crate) fn build_routed_request(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ProxyResponseClass {
     ProxyFault,
-    SnakeTransportFailure { timed_out: bool, latency_ms: i64 },
-    SnakeResponse { latency_ms: i64 },
+    SnakeTransportFailure {
+        timed_out: bool,
+        latency_ms: i64,
+    },
+    /// The snake answered with a redirect, which proxied calls don't follow.
+    SnakeRedirect {
+        latency_ms: i64,
+    },
+    SnakeResponse {
+        latency_ms: i64,
+    },
+}
+
+/// The redirects a following client would act on. Any other 3xx, or one
+/// without a `Location`, is an ordinary answer.
+fn is_redirect(status: StatusCode, headers: &HeaderMap) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    ) && headers.contains_key(reqwest::header::LOCATION)
 }
 
 pub(crate) fn classify_proxy_response(
@@ -151,6 +236,8 @@ pub(crate) fn classify_proxy_response(
             timed_out: status == StatusCode::GATEWAY_TIMEOUT,
             latency_ms,
         }
+    } else if is_redirect(status, headers) {
+        ProxyResponseClass::SnakeRedirect { latency_ms }
     } else {
         ProxyResponseClass::SnakeResponse { latency_ms }
     }
@@ -169,6 +256,24 @@ pub(crate) fn log_proxy_fault(
 ) {
     tracing::warn!(snake_id, region = backend.region().as_str(), backend = backend.as_str(), call, kind, status = ?status,
         "Engine proxy fault, using fallback");
+}
+
+/// WARN for a proxied call the snake answered with a redirect. `snake_id` and
+/// `call` are as in [`log_proxy_fault`]. It doesn't log the redirect's URL.
+pub(crate) fn log_snake_redirect(
+    snake_id: &str,
+    backend: ProxyBackend,
+    call: &str,
+    status: StatusCode,
+) {
+    tracing::warn!(
+        snake_id,
+        region = backend.region().as_str(),
+        backend = backend.as_str(),
+        call,
+        status = status.as_u16(),
+        "Snake redirected a proxied call, not followed"
+    );
 }
 
 /// What to do with a call whose proxy rejects our token.
@@ -234,11 +339,11 @@ pub(crate) async fn execute_proxy(
         let response = builder.send().await?;
         let status = response.status();
         let class = classify_proxy_response(status, response.headers());
-        // A proxy-auth rejection is a proxy response, not snake content.
-        // Retry direct without waiting for a broken proxy's response body.
-        if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED
-            && class == ProxyResponseClass::ProxyFault
-        {
+        // A proxy-auth rejection is a proxy response, not snake content, and
+        // nothing uses a redirect's body. Return without waiting for either.
+        let proxy_auth_rejected = status == StatusCode::PROXY_AUTHENTICATION_REQUIRED
+            && class == ProxyResponseClass::ProxyFault;
+        if proxy_auth_rejected || matches!(class, ProxyResponseClass::SnakeRedirect { .. }) {
             return Ok::<_, reqwest::Error>((class, status, String::new()));
         }
         let body = read_body_capped(response, BODY_READ_CAP_BYTES).await?;
@@ -507,9 +612,9 @@ pub async fn request_info(
     }
 }
 
-/// One direct /move retry after an engine-proxy fault, with the snake's
-/// full timeout. Byte-for-byte the same call the bare-407 arm makes: the
-/// unchanged `request_move` on `clients.direct`. If this also fails,
+/// One direct /move retry after an engine-proxy fault or a redirect, with the
+/// snake's full timeout. Byte-for-byte the same call the bare-407 arm makes:
+/// the unchanged `request_move` on `clients.direct`. If this also fails,
 /// `request_move`'s own fallback semantics apply.
 async fn retry_move_direct(
     clients: &ProxyClients<'_>,
@@ -533,7 +638,8 @@ async fn retry_move_direct(
     .await
 }
 
-/// How a proxy-fault direct retry ended, for the `proxy_fault_retry` WARN.
+/// How a direct /move retry ended, for the `proxy_fault_retry` and
+/// `snake_redirect_retry` WARNs.
 /// `snake_timeout` covers both a direct timeout and a direct network error
 /// (no answer arrived in budget); `snake_error` is a non-2xx answer;
 /// `invalid_response` is a 2xx answer whose body/direction was unusable.
@@ -568,6 +674,27 @@ fn log_proxy_fault_retry(
         outcome = retry_outcome(result),
         latency_ms = result.latency_ms,
         "Engine proxy fault, retried directly"
+    );
+}
+
+/// WARN for a /move the snake redirected and Arena retried directly. Like
+/// [`log_proxy_fault_retry`], but the proxy worked: `status` is the redirect's.
+fn log_snake_redirect_retry(
+    snake_id: &str,
+    backend: ProxyBackend,
+    status: StatusCode,
+    result: &MoveResult,
+) {
+    tracing::warn!(
+        snake_id,
+        region = backend.region().as_str(),
+        backend = backend.as_str(),
+        call = "move",
+        status = status.as_u16(),
+        metric_type = "snake_redirect_retry",
+        outcome = retry_outcome(result),
+        latency_ms = result.latency_ms,
+        "Snake redirected a proxied move, retried directly"
     );
 }
 
@@ -703,6 +830,24 @@ pub async fn request_move_routed(
             );
             result
         }
+        ProxyCall::Response {
+            class: ProxyResponseClass::SnakeRedirect { .. },
+            status,
+            ..
+        } => {
+            let result = retry_move_direct(
+                clients,
+                endpoint,
+                game,
+                timeout,
+                last_direction,
+                snake_contexts,
+                customizations,
+            )
+            .await;
+            log_snake_redirect_retry(&endpoint.snake_id, backend, status, &result);
+            result
+        }
         ProxyCall::Fault { kind } => {
             let result = retry_move_direct(
                 clients,
@@ -717,6 +862,41 @@ pub async fn request_move_routed(
             log_proxy_fault_retry(&endpoint.snake_id, backend, kind, None, &result);
             result
         }
+    }
+}
+
+/// The /start or /end call made directly, without the proxy.
+async fn request_lifecycle_direct(
+    clients: &ProxyClients<'_>,
+    endpoint: &SnakeEndpoint,
+    game: &EngineGame,
+    path: &str,
+    timeout: Duration,
+    snake_contexts: &HashMap<String, wire::SnakeContext>,
+    customizations: &HashMap<String, SnakeCustomizations>,
+) {
+    if path == "start" {
+        request_start(
+            clients.direct,
+            &endpoint.url,
+            game,
+            &endpoint.snake_id,
+            timeout,
+            snake_contexts,
+            customizations,
+        )
+        .await;
+    } else {
+        request_end(
+            clients.direct,
+            &endpoint.url,
+            game,
+            &endpoint.snake_id,
+            timeout,
+            snake_contexts,
+            customizations,
+        )
+        .await;
     }
 }
 
@@ -749,29 +929,16 @@ async fn request_lifecycle_routed(
         timeout,
     );
     let SnakeRequestRoute::Proxied { builder, backend } = route else {
-        if path == "start" {
-            request_start(
-                clients.direct,
-                &endpoint.url,
-                game,
-                &endpoint.snake_id,
-                timeout,
-                snake_contexts,
-                customizations,
-            )
-            .await;
-        } else {
-            request_end(
-                clients.direct,
-                &endpoint.url,
-                game,
-                &endpoint.snake_id,
-                timeout,
-                snake_contexts,
-                customizations,
-            )
-            .await;
-        }
+        request_lifecycle_direct(
+            clients,
+            endpoint,
+            game,
+            path,
+            timeout,
+            snake_contexts,
+            customizations,
+        )
+        .await;
         return;
     };
     let body = build_request_for_snake(game, &endpoint.snake_id, snake_contexts, customizations);
@@ -782,29 +949,16 @@ async fn request_lifecycle_routed(
             ..
         } if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
             log_proxy_auth_failure(backend, OnProxyReject::CallDirectly);
-            if path == "start" {
-                request_start(
-                    clients.direct,
-                    &endpoint.url,
-                    game,
-                    &endpoint.snake_id,
-                    timeout,
-                    snake_contexts,
-                    customizations,
-                )
-                .await;
-            } else {
-                request_end(
-                    clients.direct,
-                    &endpoint.url,
-                    game,
-                    &endpoint.snake_id,
-                    timeout,
-                    snake_contexts,
-                    customizations,
-                )
-                .await;
-            }
+            request_lifecycle_direct(
+                clients,
+                endpoint,
+                game,
+                path,
+                timeout,
+                snake_contexts,
+                customizations,
+            )
+            .await;
         }
         ProxyCall::Response {
             class: ProxyResponseClass::ProxyFault,
@@ -812,6 +966,25 @@ async fn request_lifecycle_routed(
             ..
         } => {
             log_proxy_fault(&endpoint.snake_id, backend, path, "response", Some(status));
+        }
+        ProxyCall::Response {
+            class: ProxyResponseClass::SnakeRedirect { .. },
+            status,
+            ..
+        } => {
+            log_snake_redirect(&endpoint.snake_id, backend, path, status);
+            // The direct client follows the redirect, so the call still
+            // reaches a snake that moved.
+            request_lifecycle_direct(
+                clients,
+                endpoint,
+                game,
+                path,
+                timeout,
+                snake_contexts,
+                customizations,
+            )
+            .await;
         }
         ProxyCall::Fault { kind } => log_proxy_fault(&endpoint.snake_id, backend, path, kind, None),
         ProxyCall::Response { .. } => {}
@@ -873,6 +1046,14 @@ pub async fn request_info_routed(
                 "response",
                 Some(status),
             );
+            None
+        }
+        ProxyCall::Response {
+            class: ProxyResponseClass::SnakeRedirect { .. },
+            status,
+            ..
+        } => {
+            log_snake_redirect(&endpoint.snake_id, backend, "info", status);
             None
         }
         ProxyCall::Fault { kind } => {
@@ -1011,7 +1192,7 @@ mod tests {
     use crate::wire;
     use proptest::prelude::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{any, header, method, path};
 
     #[test]
     fn proxy_response_classification_requires_measured_latency() {
@@ -1040,6 +1221,484 @@ mod tests {
                 latency_ms: 28
             }
         );
+    }
+
+    #[test]
+    fn proxy_response_classification_recognizes_redirects() {
+        let headers = |latency: bool, location: bool, server_error: bool| {
+            let mut headers = HeaderMap::new();
+            if latency {
+                headers.insert(LATENCY_HEADER, "28".parse().unwrap());
+            }
+            if location {
+                headers.insert(reqwest::header::LOCATION, "/elsewhere".parse().unwrap());
+            }
+            if server_error {
+                headers.insert(SERVER_ERROR_HEADER, "true".parse().unwrap());
+            }
+            headers
+        };
+        let classify = |status: u16, headers: &HeaderMap| {
+            classify_proxy_response(StatusCode::from_u16(status).unwrap(), headers)
+        };
+        for status in [301, 302, 303, 307, 308] {
+            assert_eq!(
+                classify(status, &headers(true, true, false)),
+                ProxyResponseClass::SnakeRedirect { latency_ms: 28 },
+                "{status}"
+            );
+            assert_eq!(
+                classify(status, &headers(true, false, false)),
+                ProxyResponseClass::SnakeResponse { latency_ms: 28 },
+                "{status} without Location"
+            );
+            assert_eq!(
+                classify(status, &headers(false, true, false)),
+                ProxyResponseClass::ProxyFault,
+                "{status} without latency"
+            );
+            assert_eq!(
+                classify(status, &headers(true, true, true)),
+                ProxyResponseClass::SnakeTransportFailure {
+                    timed_out: false,
+                    latency_ms: 28
+                },
+                "{status} with a server error"
+            );
+        }
+        for status in [200, 300, 304] {
+            assert_eq!(
+                classify(status, &headers(true, true, false)),
+                ProxyResponseClass::SnakeResponse { latency_ms: 28 },
+                "{status} is not followed"
+            );
+        }
+    }
+
+    /// Both proxied regions with every redirect status, each with an absolute
+    /// and a relative `Location`.
+    fn redirect_cases() -> impl Iterator<Item = (EngineRegion, u16, bool)> {
+        [EngineRegion::UsEast4, EngineRegion::EuropeWest4]
+            .into_iter()
+            .flat_map(|region| [301, 302, 307, 308].map(|status| (region, status)))
+            .flat_map(|(region, status)| [(region, status, true), (region, status, false)])
+    }
+
+    /// A snake that redirects, behind a mock proxy that passes the redirect
+    /// on. The regional clients are the ones live games use.
+    struct RedirectSetup {
+        region: EngineRegion,
+        absolute: bool,
+        proxy: MockServer,
+        snake: MockServer,
+        second_host: MockServer,
+        direct: Client,
+        regional: RegionalClients,
+        config: EngineProxyConfig,
+    }
+
+    impl RedirectSetup {
+        async fn start(region: EngineRegion, status: u16, absolute: bool) -> Self {
+            let (proxy, snake, second_host) = (
+                MockServer::start().await,
+                MockServer::start().await,
+                MockServer::start().await,
+            );
+            let location = if absolute {
+                format!("{}/elsewhere", second_host.uri())
+            } else {
+                "/elsewhere".to_string()
+            };
+            let moved = || ResponseTemplate::new(200).set_body_string(r#"{"move":"right"}"#);
+            let redirect =
+                || ResponseTemplate::new(status).insert_header("Location", location.as_str());
+            Mock::given(any())
+                .respond_with(redirect().insert_header(LATENCY_HEADER, "12"))
+                .mount(&proxy)
+                .await;
+            // Mounted before the catch-all: wiremock uses the first match.
+            // Any method: the direct client turns a 301 or 302 into a GET.
+            if !absolute {
+                Mock::given(path("/elsewhere"))
+                    .respond_with(moved())
+                    .mount(&snake)
+                    .await;
+            }
+            Mock::given(any())
+                .respond_with(redirect())
+                .mount(&snake)
+                .await;
+            Mock::given(any())
+                .respond_with(moved())
+                .mount(&second_host)
+                .await;
+            let config = EngineProxyConfig {
+                token: Some("sample-secret".to_string()),
+                us_east4_url: proxy.uri(),
+                europe_west4_url: proxy.uri(),
+                ..Default::default()
+            };
+            Self {
+                region,
+                absolute,
+                proxy,
+                snake,
+                second_host,
+                direct: client_builder().build().unwrap(),
+                regional: RegionalClients::new().unwrap(),
+                config,
+            }
+        }
+
+        fn clients(&self) -> ProxyClients<'_> {
+            self.regional.for_games(&self.direct, &self.config)
+        }
+
+        fn endpoint(&self) -> SnakeEndpoint {
+            test_endpoint("snake-1", self.snake.uri(), self.region)
+        }
+
+        /// The proxy got one request, and neither host behind it saw a proxy
+        /// control header. Returns the requests at the snake and at the
+        /// second host.
+        async fn checked_requests(&self, case: &str) -> [Vec<wiremock::Request>; 2] {
+            let proxied = self.proxy.received_requests().await.unwrap();
+            assert_eq!(proxied.len(), 1, "{case}: one proxied request");
+            assert!(
+                proxied[0].headers.contains_key("x-request-uri"),
+                "{case}: the proxy does get control headers"
+            );
+            let snake = self.snake.received_requests().await.unwrap();
+            let second_host = self.second_host.received_requests().await.unwrap();
+            for request in snake.iter().chain(&second_host) {
+                for control in [
+                    "x-proxy-authorization",
+                    "x-request-uri",
+                    "x-battlesnake-timeout-ms",
+                ] {
+                    assert!(
+                        !request.headers.contains_key(control),
+                        "{case}: {} got the control header {control}",
+                        request.url.path()
+                    );
+                }
+            }
+            [snake, second_host]
+        }
+
+        /// The proxied call was followed by one direct call to `endpoint`,
+        /// which followed the redirect. Returns the request at its target.
+        async fn assert_one_direct_call(&self, endpoint: &str, case: &str) -> wiremock::Request {
+            let [snake, second_host] = self.checked_requests(case).await;
+            let count = |requests: &[wiremock::Request], path: &str| {
+                requests.iter().filter(|r| r.url.path() == path).count()
+            };
+            let (at_snake, at_second_host) = if self.absolute { (0, 1) } else { (1, 0) };
+            assert_eq!(count(&snake, endpoint), 1, "{case}: direct call");
+            assert_eq!(count(&snake, "/elsewhere"), at_snake, "{case}: snake");
+            assert_eq!(snake.len(), 1 + at_snake, "{case}: no other snake path");
+            assert_eq!(
+                count(&second_host, "/elsewhere"),
+                at_second_host,
+                "{case}: second host"
+            );
+            assert_eq!(
+                second_host.len(),
+                at_second_host,
+                "{case}: no other path at the second host"
+            );
+            snake
+                .into_iter()
+                .chain(second_host)
+                .find(|r| r.url.path() == "/elsewhere")
+                .expect("counted above")
+        }
+    }
+
+    #[tokio::test]
+    async fn redirected_proxied_move_is_retried_directly() {
+        let game = create_test_engine_game_with_snakes(vec!["snake-1"]);
+        for (region, status, absolute) in redirect_cases() {
+            let case = format!("move, {region:?}, {status}, absolute: {absolute}");
+            let setup = RedirectSetup::start(region, status, absolute).await;
+            let result = request_move_routed(
+                &setup.clients(),
+                &setup.endpoint(),
+                &game,
+                Duration::from_secs(1),
+                Some(Direction::Left),
+                &HashMap::new(),
+                &HashMap::new(),
+            )
+            .await;
+            setup.assert_one_direct_call("/move", &case).await;
+            assert_eq!(result.direction, Direction::Right, "{case}");
+            assert_eq!(
+                result.outcome,
+                MoveOutcome::Ok { status_code: 200 },
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn redirected_proxied_info_gives_no_customizations() {
+        for (region, status, absolute) in redirect_cases() {
+            let case = format!("info, {region:?}, {status}, absolute: {absolute}");
+            let setup = RedirectSetup::start(region, status, absolute).await;
+            let info =
+                request_info_routed(&setup.clients(), &setup.endpoint(), Duration::from_secs(1))
+                    .await;
+            let [snake, second_host] = setup.checked_requests(&case).await;
+            assert!(info.is_none(), "{case}");
+            assert_eq!(snake.len(), 0, "{case}: no direct call");
+            assert_eq!(second_host.len(), 0, "{case}: not followed");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirected_proxied_start_and_end_are_called_directly() {
+        let game = create_test_engine_game_with_snakes(vec!["snake-1"]);
+        let (contexts, customizations) = (HashMap::new(), HashMap::new());
+        let timeout = Duration::from_secs(1);
+        for endpoint in ["/start", "/end"] {
+            for (region, status, absolute) in redirect_cases() {
+                let case = format!("{endpoint}, {region:?}, {status}, absolute: {absolute}");
+                let setup = RedirectSetup::start(region, status, absolute).await;
+                let (clients, endpoints) = (setup.clients(), [setup.endpoint()]);
+                if endpoint == "/start" {
+                    request_start_routed_parallel(
+                        &clients,
+                        &game,
+                        &endpoints,
+                        timeout,
+                        &contexts,
+                        &customizations,
+                    )
+                    .await;
+                } else {
+                    request_end_routed_parallel(
+                        &clients,
+                        &game,
+                        &endpoints,
+                        timeout,
+                        &contexts,
+                        &customizations,
+                    )
+                    .await;
+                }
+                let delivered = setup.assert_one_direct_call(endpoint, &case).await;
+                // As for any direct call: 307 and 308 keep the POST, 301 and
+                // 302 turn it into a GET.
+                let keeps_post = matches!(status, 307 | 308);
+                assert_eq!(
+                    delivered.method.as_str(),
+                    if keeps_post { "POST" } else { "GET" },
+                    "{case}"
+                );
+                assert_eq!(!delivered.body.is_empty(), keeps_post, "{case}: body");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn redirect_logs_name_the_snake_and_omit_urls() {
+        let capture = crate::test_capture::Capture::shared();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let snake_id = format!("snake-{id}");
+        let (proxy, snake) = (MockServer::start().await, MockServer::start().await);
+        // The redirect ends at a freed port, so the direct calls log an error.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = listener.local_addr().unwrap();
+        drop(listener);
+        let location =
+            format!("http://to-user-{id}:to-pass-{id}@{refused}/elsewhere?q=to-query-{id}");
+        let redirect = || ResponseTemplate::new(307).insert_header("Location", location.as_str());
+        Mock::given(any())
+            .respond_with(redirect().insert_header(LATENCY_HEADER, "12"))
+            .mount(&proxy)
+            .await;
+        Mock::given(any())
+            .respond_with(redirect())
+            .mount(&snake)
+            .await;
+        let config = EngineProxyConfig {
+            token: Some("sample-secret".to_string()),
+            us_east4_url: proxy.uri(),
+            europe_west4_url: proxy.uri(),
+            ..Default::default()
+        };
+        let direct = client_builder().build().unwrap();
+        let proxied = proxy_client(Duration::from_secs(2)).unwrap();
+        let clients = ProxyClients {
+            direct: &direct,
+            east: &proxied,
+            europe: &proxied,
+            config: &config,
+        };
+        let endpoint = test_endpoint(
+            &snake_id,
+            format!(
+                "http://from-user-{id}:from-pass-{id}@{}?q=from-query-{id}",
+                snake.address()
+            ),
+            EngineRegion::UsEast4,
+        );
+        let game = create_test_engine_game_with_snakes(vec![&snake_id]);
+        let (contexts, customizations) = (HashMap::new(), HashMap::new());
+        let timeout = Duration::from_secs(1);
+
+        let result = request_move_routed(
+            &clients,
+            &endpoint,
+            &game,
+            timeout,
+            Some(Direction::Left),
+            &contexts,
+            &customizations,
+        )
+        .await;
+        assert_eq!(result.outcome, MoveOutcome::Transport);
+        assert!(
+            request_info_routed(&clients, &endpoint, timeout)
+                .await
+                .is_none()
+        );
+        request_start_routed_parallel(
+            &clients,
+            &game,
+            std::slice::from_ref(&endpoint),
+            timeout,
+            &contexts,
+            &customizations,
+        )
+        .await;
+
+        // The markers were in play: the proxy got the snake's full URL.
+        let proxied = proxy.received_requests().await.unwrap();
+        assert_eq!(proxied.len(), 3);
+        for request in &proxied {
+            let target = request.headers["x-request-uri"].to_str().unwrap();
+            assert!(target.contains(&format!("from-query-{id}")));
+        }
+
+        let lines: Vec<_> = capture
+            .log_lines()
+            .into_iter()
+            .filter(|fields| fields.get("snake_id") == Some(&snake_id))
+            .collect();
+        let with_message = |message: &str| -> Vec<_> {
+            lines
+                .iter()
+                .filter(|fields| fields.get("message").map(String::as_str) == Some(message))
+                .collect()
+        };
+        let retried = with_message("Snake redirected a proxied move, retried directly");
+        assert_eq!(retried.len(), 1, "{lines:?}");
+        assert_eq!(retried[0]["metric_type"], "snake_redirect_retry");
+        assert_eq!(retried[0]["outcome"], "snake_timeout");
+        let stopped = with_message("Snake redirected a proxied call, not followed");
+        assert_eq!(
+            stopped
+                .iter()
+                .map(|fields| fields["call"].as_str())
+                .collect::<Vec<_>>(),
+            ["info", "start"]
+        );
+        for fields in retried.into_iter().chain(stopped) {
+            assert_eq!(fields["region"], "us-east4");
+            assert_eq!(fields["backend"], "cloud-run-us-east4");
+            assert_eq!(fields["status"], "307");
+            assert!(!fields.contains_key("url"), "{fields:?}");
+        }
+        // The direct calls failed and said so, without the redirect's URL.
+        for message in [
+            "Network error calling snake, using fallback",
+            "Failed to call /start",
+        ] {
+            assert_eq!(with_message(message).len(), 1, "{message}: {lines:?}");
+        }
+        assert!(
+            !lines.iter().any(|fields| {
+                fields
+                    .get("message")
+                    .is_some_and(|message| message.starts_with("Engine proxy fault"))
+            }),
+            "{lines:?}"
+        );
+        // The query markers are the real check. reqwest takes the userinfo
+        // out of a URL before it sends, so its errors never print that part.
+        for part in ["query", "user", "pass"] {
+            for side in ["from", "to"] {
+                let marker = format!("{side}-{part}-{id}");
+                let found = capture.log_lines_containing(&marker);
+                assert!(found.is_empty(), "{marker} is in a log line: {found:?}");
+            }
+        }
+    }
+
+    /// A redirect's body is never used, so a stalled one costs nothing.
+    #[tokio::test]
+    async fn proxied_redirect_body_is_not_awaited() {
+        let capture = crate::test_capture::Capture::shared();
+        let snake_id = format!("snake-{}", uuid::Uuid::new_v4().simple());
+        let snake = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/move"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"move":"right"}"#))
+            .expect(1)
+            .mount(&snake)
+            .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (move_done, wait_for_move) = tokio::sync::oneshot::channel::<()>();
+        let proxy = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_full_request(&mut stream).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /elsewhere\r\nContent-Length: 100\r\nX-Battlesnake-Latency-Ms: 12\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            // A closed socket would end the body instead of stalling it.
+            let _ = wait_for_move.await;
+        });
+        let config = EngineProxyConfig {
+            token: Some("sample-secret".to_string()),
+            us_east4_url: format!("http://{address}"),
+            europe_west4_url: format!("http://{address}"),
+            ..Default::default()
+        };
+        let direct = client_builder().build().unwrap();
+        let proxied = proxy_client(Duration::from_secs(2)).unwrap();
+        let clients = ProxyClients {
+            direct: &direct,
+            east: &proxied,
+            europe: &proxied,
+            config: &config,
+        };
+        let result = request_move_routed(
+            &clients,
+            &test_endpoint(&snake_id, snake.uri(), EngineRegion::UsEast4),
+            &create_test_engine_game_with_snakes(vec![&snake_id]),
+            Duration::from_millis(500),
+            Some(Direction::Left),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .await;
+        move_done.send(()).expect("the proxy held its socket open");
+        proxy.await.unwrap();
+
+        assert_eq!(result.direction, Direction::Right);
+        let retries: Vec<_> = capture
+            .log_lines()
+            .into_iter()
+            .filter(|fields| fields.get("snake_id") == Some(&snake_id))
+            .filter_map(|fields| fields.get("metric_type").cloned())
+            .collect();
+        assert_eq!(retries, ["snake_redirect_retry"], "not a proxy fault");
     }
 
     #[test]

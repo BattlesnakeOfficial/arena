@@ -12,8 +12,8 @@
 //!
 //! Results distinguish what breaks real games ([`HealthCallStatus::SnakeFailure`])
 //! from spec problems games tolerate ([`HealthCallStatus::Warning`]) and from
-//! engine-proxy trouble that isn't the snake's fault
-//! ([`HealthCallStatus::ProxyFault`]).
+//! calls that say nothing about the snake's health: engine-proxy trouble, or a
+//! redirect, which proxied calls don't follow ([`HealthCallStatus::ProxyFault`]).
 
 use rules::Direction;
 use serde::Deserialize;
@@ -34,6 +34,7 @@ use crate::snake_client::{
 use crate::snake_client::{
     OnProxyReject, ProxyCall, ProxyClients, ProxyResponseClass, SnakeRequestRoute,
     build_routed_request, execute_proxy, log_proxy_auth_failure, log_proxy_fault,
+    log_snake_redirect,
 };
 use crate::wire;
 use reqwest::{Method, StatusCode};
@@ -65,6 +66,17 @@ pub struct HealthCheckCall {
     pub body_excerpt: Option<String>,
 }
 
+impl HealthCheckCall {
+    /// The HTTP status of a proxied call the snake answered with a redirect.
+    /// A real proxy fault has no HTTP status.
+    pub fn redirect_status(&self) -> Option<u16> {
+        match self.status {
+            HealthCallStatus::ProxyFault => self.http_status,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum HealthCallStatus {
@@ -76,7 +88,9 @@ pub enum HealthCallStatus {
     /// Would break a real game: no answer at all, or a `/move` that errored,
     /// was unusable, or came back over the game's time budget.
     SnakeFailure,
-    /// The engine proxy failed; the snake's health is unknown.
+    /// The engine proxy failed, or the snake's URL redirects and the proxied
+    /// call stopped there ([`HealthCheckCall::redirect_status`]). Either way
+    /// the snake's health is unknown.
     ProxyFault,
 }
 
@@ -213,6 +227,10 @@ enum CallOutcome {
     },
     ProxyFault {
         summary: String,
+    },
+    /// The snake redirected a proxied call, which isn't followed.
+    Redirected {
+        status: u16,
     },
 }
 
@@ -721,6 +739,25 @@ async fn execute_call_routed(
                 summary: format!("Engine proxy failed (HTTP {status})"),
             }
         }
+        ProxyCall::Response {
+            class: ProxyResponseClass::SnakeRedirect { latency_ms },
+            status,
+            body,
+        } => match on_reject {
+            OnProxyReject::CallDirectly => {
+                log_snake_redirect(&snake.battlesnake_id.to_string(), backend, "health", status);
+                CallOutcome::Redirected {
+                    status: status.as_u16(),
+                }
+            }
+            // A region comparison judges the redirect as the snake's answer and
+            // tells the owner to change the URL.
+            OnProxyReject::Fault => CallOutcome::Response {
+                status: status.as_u16(),
+                latency_ms: latency_ms as u64,
+                body,
+            },
+        },
         ProxyCall::Fault { kind } => {
             log_proxy_fault(
                 &snake.battlesnake_id.to_string(),
@@ -801,6 +838,17 @@ fn evaluate_call(name: &str, expectation: &Expectation, outcome: CallOutcome) ->
             http_status: None,
             latency_ms: None,
             summary,
+            body_excerpt: None,
+        },
+        CallOutcome::Redirected { status } => HealthCheckCall {
+            name: name.clone(),
+            status: HealthCallStatus::ProxyFault,
+            http_status: Some(status),
+            latency_ms: None,
+            summary: format!(
+                "The snake's URL redirects (HTTP {status}), and calls through the engine proxy \
+                 don't follow redirects."
+            ),
             body_excerpt: None,
         },
         CallOutcome::Failed {
@@ -1474,6 +1522,123 @@ mod tests {
         .unwrap();
         assert_eq!(aborted.len(), 1);
         assert_eq!(aborted[0].status, HealthCallStatus::ProxyFault);
+    }
+
+    #[tokio::test]
+    async fn redirected_health_calls_are_not_snake_failures() {
+        // The regional clients are the ones Test Snake and the sweeps use.
+        let regional = crate::snake_client::RegionalClients::new().unwrap();
+        for (region, status) in [EngineRegion::UsEast4, EngineRegion::EuropeWest4]
+            .into_iter()
+            .flat_map(|region| [301, 302, 307, 308].map(|status| (region, status)))
+        {
+            let backend = ProxyBackend::cloud_run(region);
+            assert!(backend.is_some(), "{region:?} is proxied");
+            for absolute in [true, false] {
+                let case = format!("{region:?}, {status}, absolute: {absolute}");
+                let (proxy, snake_server, second_host) = (
+                    MockServer::start().await,
+                    MockServer::start().await,
+                    MockServer::start().await,
+                );
+                let location = if absolute {
+                    format!("{}/elsewhere", second_host.uri())
+                } else {
+                    "/elsewhere".to_string()
+                };
+                Mock::given(wiremock::matchers::any())
+                    .respond_with(
+                        ResponseTemplate::new(status)
+                            .insert_header("Location", location.as_str())
+                            .insert_header("X-Battlesnake-Latency-Ms", "12"),
+                    )
+                    .mount(&proxy)
+                    .await;
+                for server in [&snake_server, &second_host] {
+                    Mock::given(wiremock::matchers::any())
+                        .respond_with(
+                            ResponseTemplate::new(200)
+                                .set_body_string(r#"{"apiversion":"1","move":"up"}"#),
+                        )
+                        .mount(server)
+                        .await;
+                }
+                let config = proxy_config(proxy.uri());
+                let direct = crate::snake_client::client_builder().build().unwrap();
+                let clients = regional.for_health_checks(&direct, &config);
+                let mut snake = test_snake();
+                snake.engine_region = region;
+                snake.url = snake_server.uri();
+
+                let mut calls = vec![check_identity(&clients, &snake, backend).await];
+                calls.extend(
+                    play_test_game(
+                        &clients,
+                        &snake,
+                        backend,
+                        &TestGameSpec::fallback(),
+                        FailureMode::RunAll,
+                    )
+                    .await
+                    .unwrap(),
+                );
+                let requests = proxy.received_requests().await.unwrap();
+                assert_eq!(requests.len(), 5, "{case}: one proxied request per call");
+                for (server, name) in [(&snake_server, "snake"), (&second_host, "second host")] {
+                    assert_eq!(
+                        server.received_requests().await.unwrap().len(),
+                        0,
+                        "{case}: the {name} sees no request"
+                    );
+                }
+                assert_eq!(calls.len(), 5, "{case}");
+                for call in &calls {
+                    assert_eq!(call.status, HealthCallStatus::ProxyFault, "{case}");
+                    assert_eq!(call.redirect_status(), Some(status), "{case}");
+                    assert_eq!(call.latency_ms, None, "{case}");
+                    assert_eq!(
+                        call.summary,
+                        format!(
+                            "The snake's URL redirects (HTTP {status}), and calls through the \
+                             engine proxy don't follow redirects."
+                        )
+                    );
+                }
+
+                let aborted = play_test_game(
+                    &clients,
+                    &snake,
+                    backend,
+                    &TestGameSpec::fallback(),
+                    FailureMode::AbortOnFailure,
+                )
+                .await
+                .unwrap();
+                assert_eq!(aborted.len(), 1, "{case}");
+                assert_eq!(aborted[0].status, HealthCallStatus::ProxyFault, "{case}");
+                assert_eq!(proxy.received_requests().await.unwrap().len(), 6, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_redirect_has_a_redirect_status() {
+        let fault = CallOutcome::ProxyFault {
+            summary: "Engine proxy did not respond".to_string(),
+        };
+        let fault = evaluate_call("POST /start", &Expectation::Ack, fault);
+        assert_eq!(fault.status, HealthCallStatus::ProxyFault);
+        assert_eq!(fault.redirect_status(), None);
+
+        // A 3xx that isn't a redirect to follow is judged like any answer.
+        let answer = CallOutcome::Response {
+            status: 304,
+            latency_ms: 12,
+            body: String::new(),
+        };
+        let answer = evaluate_call("POST /start", &Expectation::Ack, answer);
+        assert_eq!(answer.http_status, Some(304));
+        assert_eq!(answer.redirect_status(), None);
     }
 
     #[tokio::test]

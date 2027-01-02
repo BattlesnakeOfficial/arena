@@ -13,7 +13,7 @@ use crate::models::game::{
 use crate::models::game_battlesnake::save_proxy_backends;
 use crate::proxy_backend::{ProxyBackend, current_backends, resumed_backend};
 use crate::snake_client::{
-    ProxyClients, SnakeEndpoint, request_end_routed_parallel, request_info_routed_parallel,
+    SnakeEndpoint, request_end_routed_parallel, request_info_routed_parallel,
     request_moves_routed_parallel, request_start_routed_parallel,
 };
 use crate::state::AppState;
@@ -26,12 +26,9 @@ use crate::wire;
 #[tracing::instrument(name = "arena.game", skip(app_state), fields(game_id = %game_id), err(Debug))]
 pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
     let pool = &app_state.db;
-    let proxy_clients = ProxyClients {
-        direct: &app_state.http_client,
-        east: &app_state.proxy_east_client,
-        europe: &app_state.proxy_europe_client,
-        config: &app_state.config.engine_proxy,
-    };
+    let proxy_clients = app_state
+        .regional_clients
+        .for_games(&app_state.http_client, &app_state.config.engine_proxy);
 
     tracing::info!(game_id = %game_id, "Starting run_game");
 
