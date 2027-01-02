@@ -758,6 +758,24 @@ where
     Ok(exists)
 }
 
+/// [`run_snake_test_job_exists`] for a region comparison's job.
+pub async fn region_comparison_job_exists<'e, E>(executor: E, run_id: Uuid) -> cja::Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+            SELECT 1 FROM jobs
+            WHERE name = 'RunRegionComparisonJob' AND payload->>'run_id' = $1
+        ) AS "exists!""#,
+        run_id.to_string(),
+    )
+    .fetch_one(executor)
+    .await
+    .wrap_err("Failed to check for outstanding RunRegionComparisonJob")?;
+    Ok(exists)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CustomizationActiveWeekBackfillJob;
 
@@ -1341,6 +1359,34 @@ impl Job<AppState> for RunSnakeTestJob {
     }
 }
 
+/// The same bound for region comparisons: one call in flight per run.
+const REGION_COMPARISON_JOB_CONCURRENCY: NonZeroUsize = match NonZeroUsize::new(4) {
+    Some(n) => n,
+    None => panic!("4 is nonzero by construction"),
+};
+
+/// One region comparison (DEV-3693). Never resumed: a second attempt only
+/// marks the run as failed. See [`crate::snake_region_run`].
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RunRegionComparisonJob {
+    pub run_id: Uuid,
+}
+
+#[async_trait::async_trait]
+impl Job<AppState> for RunRegionComparisonJob {
+    const NAME: &'static str = "RunRegionComparisonJob";
+    const CONCURRENCY: Concurrency = Concurrency::PerProcess(REGION_COMPARISON_JOB_CONCURRENCY);
+
+    async fn run(&self, app_state: AppState) -> cja::Result<()> {
+        crate::snake_region_run::execute_run(
+            &app_state,
+            self.run_id,
+            crate::snake_region_run::CALL_WINDOW,
+        )
+        .await
+    }
+}
+
 /// Cron job that fails non-tournament games stuck in `waiting`/`running` past
 /// [`crate::config::AppConfig::stuck_game_max_age_hours`]. Idempotent and safe
 /// to retry; see [`crate::stuck_game_sweeper`].
@@ -1421,6 +1467,7 @@ cja::impl_job_registry!(
     SessionPruneJob,
     SnakeHealthSweeperJob,
     RunSnakeTestJob,
+    RunRegionComparisonJob,
     StuckGameSweeperJob,
     BestRankJob,
     AwsMoveNoticeJob,

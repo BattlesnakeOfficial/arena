@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE battlesnakes SET engine_region = $2 WHERE battlesnake_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b2c1a2df25c43afe4370473f6c42a0991e26effaa05e245bbd28ed2e0ee9e0cb"
+}

@@ -70,7 +70,7 @@ impl EngineRegion {
         match self {
             Self::UsWest1 => "US-West (Oregon)",
             Self::UsEast4 => "US-East (Virginia)",
-            Self::EuropeWest4 => "Europe (Netherlands)",
+            Self::EuropeWest4 => "Europe (Frankfurt)",
         }
     }
 }
@@ -1043,9 +1043,9 @@ pub async fn delete_battlesnake(
     .await
     .wrap_err("Failed to mark battlesnake deleted")?;
 
-    // Soft-delete doesn't fire ON DELETE CASCADE; drop the Test Snake run
-    // (and, by cascade, its games and calls) explicitly. The job treats a
-    // missing run as cancellation.
+    // Soft-delete doesn't fire ON DELETE CASCADE; drop the Test Snake run and
+    // the region comparison (and, by cascade, their games and calls)
+    // explicitly. Their jobs treat a missing run as cancellation.
     sqlx::query!(
         "DELETE FROM snake_test_runs WHERE battlesnake_id = $1",
         battlesnake_id
@@ -1053,6 +1053,13 @@ pub async fn delete_battlesnake(
     .execute(&mut *tx)
     .await
     .wrap_err("Failed to delete snake test run")?;
+    sqlx::query!(
+        "DELETE FROM snake_region_runs WHERE battlesnake_id = $1",
+        battlesnake_id
+    )
+    .execute(&mut *tx)
+    .await
+    .wrap_err("Failed to delete region comparison")?;
 
     crate::models::leaderboard_registration::mark_registrations_deleted_for_snake(
         &mut tx,

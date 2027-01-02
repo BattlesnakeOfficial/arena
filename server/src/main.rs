@@ -70,6 +70,7 @@ mod snake_client;
 mod snake_client_contract_tests;
 mod snake_health;
 mod snake_health_sweeper;
+mod snake_region_run;
 mod snake_test_run;
 mod state;
 cja::include_assets!(arena_assets);

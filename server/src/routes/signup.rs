@@ -81,7 +81,15 @@ pub async fn signup_page(
                     }
                     p id="passkey-error" class="help" role="alert" {}
                     button type="button" id="passkey-signup-btn" class="btn solid"
+                        aria-describedby="signup-age-note"
                         style="min-height: 44px; font-size: 16px;" { "Create account" }
+                    div class="field" {
+                        p id="signup-age-note" class="help" {
+                            "By creating an account, you confirm you're 13 or older and agree to the "
+                            a href="/terms" style="text-decoration: underline;" { "Terms" }
+                            "."
+                        }
+                    }
                 }
                 p class="help" { "Already have an account? " a href="/login" { "Sign in" } }
             }

@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE snake_region_runs SET started_at = now()\n         WHERE run_id = $1 AND status = 'running' AND started_at IS NULL\n         RETURNING battlesnake_id, tested_url, tested_region",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "battlesnake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "tested_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "tested_region",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "16bddf1bc199fa25b9493dc12f37bfabe7de263049fac3e420560a121bbae237"
+}

@@ -666,6 +666,7 @@ p.empty { color: var(--muted); font-size: 14.5px; margin: 18px 0; }
 }
 .field textarea { min-height: 130px; resize: vertical; line-height: 1.55; }
 .field .help { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+.field .help a { color: var(--pink); text-decoration: underline; }
 .form-cta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
 .directory-search { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-top: 24px; max-width: 640px; }
 .directory-search .field { flex: 1 1 260px; min-width: 0; }
@@ -991,6 +992,21 @@ table.data.test-results tr:hover td { background: none; }
 table.data.test-results tr.call td { border-bottom: 0; padding-bottom: 4px; }
 table.data.test-results tr.call-details td { padding-top: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 table.data.test-results pre { margin-top: 8px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* region comparison: four columns that fit a phone, badges under the name */
+table.data.region-results { margin: 20px 0; }
+table.data.region-results tr:hover td { background: none; }
+table.data.region-results td { overflow-wrap: anywhere; }
+.region-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.region-badges:not(:empty) { margin-top: 4px; }
+.region-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+@media (max-width: 640px) {
+  table.data.region-results { table-layout: fixed; }
+  table.data.region-results th, table.data.region-results td { padding-left: 6px; padding-right: 6px; }
+  table.data.region-results th { letter-spacing: .04em; vertical-align: bottom; }
+  table.data.region-results th:first-child { width: 34%; }
+  .region-badges .badge { white-space: normal; border-radius: 10px; }
+}
 
 @media (max-width: 640px) {
   .profile-head { gap: 16px; }
