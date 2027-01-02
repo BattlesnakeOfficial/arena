@@ -48,7 +48,7 @@ test.describe('Battlesnake Edit', () => {
     await expect(authenticatedPage.getByLabel('Engine region')).toHaveValue('europe-west4');
     await authenticatedPage.goto('/battlesnakes');
     await authenticatedPage.locator('tr', { hasText: uniqueName }).getByRole('link', { name: uniqueName }).click();
-    await expect(authenticatedPage.getByText('Europe (Netherlands)')).toBeVisible();
+    await expect(authenticatedPage.getByText('Europe (Frankfurt)')).toBeVisible();
   });
 
   test('can update battlesnake name', async ({ authenticatedPage }) => {

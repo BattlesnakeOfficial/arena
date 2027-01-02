@@ -225,7 +225,7 @@ pub async fn run_game(app_state: &AppState, game_id: Uuid) -> cja::Result<()> {
 
             // Pick each snake's engine proxy once per game. A resumed game
             // keeps the saved choice, whatever weights, pins or the snake's
-            // region say now.
+            // region say now. A direct call is a saved choice too.
             let proxy_config = &app_state.config.engine_proxy;
             let proxy_backends: Vec<(Uuid, Option<ProxyBackend>)> = if is_fresh_start {
                 let snakes: Vec<_> = battlesnakes
@@ -3425,7 +3425,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "arena::MIGRATOR")]
-    async fn us_west1_snakes_are_direct_and_save_no_backend(pool: PgPool) -> cja::Result<()> {
+    async fn us_west1_snakes_are_direct_and_save_that(pool: PgPool) -> cja::Result<()> {
         let f = ProxyFixture::new(pool).await?;
         f.set_waiting().await?;
         f.set_region(0, "us-west1").await?;
@@ -3441,7 +3441,10 @@ mod tests {
         }
         assert_eq!(
             f.saved().await?,
-            [None, Some("cloud-run-us-east4".to_string())]
+            [
+                Some("direct".to_string()),
+                Some("cloud-run-us-east4".to_string())
+            ]
         );
         Ok(())
     }
@@ -3464,6 +3467,44 @@ mod tests {
         }
         let aws = Some("aws-us-east-1".to_string());
         assert_eq!(f.saved().await?, [aws.clone(), aws]);
+        Ok(())
+    }
+
+    /// The owner switched regions mid-game (DEV-3693).
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn resumed_direct_game_stays_direct_after_a_region_change(
+        pool: PgPool,
+    ) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        play_persisted_turns(&f.pool, f.game_id, 5, i64::MAX, false).await?;
+        f.save("direct").await?;
+        f.set_region(0, "europe-west4").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        for snake in 0..2 {
+            assert_eq!(f.direct(snake).await, ["GET /", "POST /end", "POST /move"]);
+            for proxy in [&f.aws, &f.cloud_run] {
+                assert_eq!(f.proxied(proxy, snake).await, NO_CALLS);
+            }
+        }
+        let direct = Some("direct".to_string());
+        assert_eq!(f.saved().await?, [direct.clone(), direct]);
+        Ok(())
+    }
+
+    /// A fresh start goes by the snake's region, whatever the row says.
+    #[sqlx::test(migrator = "arena::MIGRATOR")]
+    async fn next_game_uses_the_new_regions_proxy(pool: PgPool) -> cja::Result<()> {
+        let f = ProxyFixture::new(pool).await?;
+        f.set_waiting().await?;
+        f.save("direct").await?;
+
+        run_game(&f.app_state, f.game_id).await?;
+
+        assert_eq!(f.proxied(&f.cloud_run, 0).await, FRESH_CALLS);
+        assert_eq!(f.direct(0).await, NO_CALLS);
+        assert_eq!(f.saved().await?[0].as_deref(), Some("cloud-run-us-east4"));
         Ok(())
     }
 
@@ -3546,7 +3587,7 @@ mod tests {
     }
 
     /// A running game with no resume state replays from turn 0, so it picks
-    /// again and overwrites what the dead attempt saved, NULL included.
+    /// again and overwrites what the dead attempt saved, also with `direct`.
     #[sqlx::test(migrator = "arena::MIGRATOR")]
     async fn reset_game_picks_its_backends_again(pool: PgPool) -> cja::Result<()> {
         let f = ProxyFixture::new(pool).await?;
@@ -3561,7 +3602,10 @@ mod tests {
         }
         assert_eq!(
             f.saved().await?,
-            [None, Some("cloud-run-us-east4".to_string())]
+            [
+                Some("direct".to_string()),
+                Some("cloud-run-us-east4".to_string())
+            ]
         );
         Ok(())
     }

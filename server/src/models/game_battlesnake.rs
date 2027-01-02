@@ -1,11 +1,11 @@
 use color_eyre::eyre::Context as _;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::str::FromStr;
 use uuid::Uuid;
 
 use super::game::{Game, GameBoardSize, GameStatus, GameType};
-use crate::proxy_backend::ProxyBackend;
+use crate::proxy_backend::{DIRECT, ProxyBackend};
 
 // GameBattlesnake model for our application
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,8 +108,9 @@ pub async fn get_battlesnakes_by_game_id(
 }
 
 /// Save the backend resolved for each snake at the start of a game, keyed by
-/// `game_battlesnake_id`. Rows that already hold the right value aren't
-/// written, so an all-direct game costs no row updates.
+/// `game_battlesnake_id`; a snake without one is saved as [`DIRECT`]. Every
+/// fresh game makes this one batched update, also an all-direct one. Rows that
+/// already hold the right value aren't written.
 pub async fn save_proxy_backends(
     pool: &PgPool,
     game_id: Uuid,
@@ -118,7 +119,7 @@ pub async fn save_proxy_backends(
     let ids: Vec<Uuid> = backends.iter().map(|(id, _)| *id).collect();
     let names: Vec<Option<String>> = backends
         .iter()
-        .map(|(_, backend)| backend.map(|b| b.as_str().to_string()))
+        .map(|(_, backend)| Some(backend.map_or(DIRECT, ProxyBackend::as_str).to_string()))
         .collect();
     sqlx::query!(
         r#"
@@ -137,6 +138,40 @@ pub async fn save_proxy_backends(
     .await
     .wrap_err("Failed to save engine proxy backends for game")?;
     Ok(())
+}
+
+/// Record `direct` for this snake's running games that have no saved backend.
+/// Only right while the snake is still in us-west1.
+///
+/// Ladder rows only name the snake through their entry. A locked row is being
+/// written by its own game, so it is skipped rather than waited for. `NO KEY`
+/// because saving a turn also locks the row, through its foreign key: with a
+/// plain `FOR UPDATE`, a game that is saving a turn would be skipped.
+pub async fn mark_running_games_direct(
+    conn: &mut PgConnection,
+    battlesnake_id: Uuid,
+) -> cja::Result<u64> {
+    let marked = sqlx::query!(
+        r#"
+        UPDATE game_battlesnakes
+        SET engine_proxy_backend = 'direct'
+        WHERE game_battlesnake_id IN (
+            SELECT gb.game_battlesnake_id
+            FROM game_battlesnakes gb
+            JOIN games g ON g.game_id = gb.game_id
+            LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id
+            WHERE g.status = 'running'
+              AND gb.engine_proxy_backend IS NULL
+              AND COALESCE(gb.battlesnake_id, le.battlesnake_id) = $1
+            FOR NO KEY UPDATE OF gb SKIP LOCKED
+        )
+        "#,
+        battlesnake_id
+    )
+    .execute(conn)
+    .await
+    .wrap_err("Failed to mark running games as direct")?;
+    Ok(marked.rows_affected())
 }
 
 // Get all games for a battlesnake

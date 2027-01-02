@@ -87,6 +87,10 @@ impl FromStr for ProxyBackend {
     }
 }
 
+/// Saved in `game_battlesnakes.engine_proxy_backend` for a snake that this
+/// game calls without a proxy.
+pub const DIRECT: &str = "direct";
+
 const HASH_BITS: u32 = 52;
 
 /// The top 52 bits of SHA-256 over `"{name}:{battlesnake_id}"`. An `f64`
@@ -312,7 +316,18 @@ pub async fn test_run_backend(
     config: &EngineProxyConfig,
     snake: &Battlesnake,
 ) -> cja::Result<Option<ProxyBackend>> {
-    let (id, region) = (snake.battlesnake_id, snake.engine_region);
+    test_run_backend_in(pool, config, snake, snake.engine_region).await
+}
+
+/// [`test_run_backend`], as if the snake were in `region`. A pin for another
+/// region has no effect.
+pub async fn test_run_backend_in(
+    pool: &PgPool,
+    config: &EngineProxyConfig,
+    snake: &Battlesnake,
+    region: EngineRegion,
+) -> cja::Result<Option<ProxyBackend>> {
+    let id = snake.battlesnake_id;
     if config.token.is_none() || ProxyBackend::cloud_run(region).is_none() {
         return Ok(None);
     }
@@ -530,10 +545,15 @@ pub fn resumed_backend(
     saved: Option<&str>,
     current_region: EngineRegion,
 ) -> Option<ProxyBackend> {
-    // NULL is either a direct call or a row from before the column, and we
-    // can't tell which. Going by the current region is right for both unless
-    // the owner moved the snake out of us-west1 mid-game; then the rest of
-    // the game goes through Cloud Run, as it did before backends existed.
+    // A direct game stays direct, wherever the snake is now.
+    if saved == Some(DIRECT) {
+        return None;
+    }
+    // NULL is a row from before `direct` was saved (DEV-3693): either a direct
+    // call or a row from before the column, and we can't tell which. Going by
+    // the current region is right for both unless the owner moved the snake
+    // out of us-west1 mid-game; then the rest of the game goes through Cloud
+    // Run, as it did before backends existed.
     let Some(saved) = saved else {
         return ProxyBackend::cloud_run(current_region);
     };
@@ -942,6 +962,10 @@ mod tests {
             (&all, Some("gcp-moon-1"), WEST, None),
             (&all, None, EAST, Some(CloudRunUsEast4)),
             (&all, None, WEST, None),
+            // Saved as direct: direct wherever the snake is now.
+            (&all, Some("direct"), WEST, None),
+            (&all, Some("direct"), EAST, None),
+            (&all, Some("direct"), EUROPE, None),
         ] {
             assert_eq!(
                 resumed_backend(config, saved, region),

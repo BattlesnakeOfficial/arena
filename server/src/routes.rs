@@ -709,6 +709,14 @@ pub fn routes(app_state: AppState) -> cja::Result<cja::server::App> {
             get(battlesnake::view_test_run),
         )
         .route(
+            "/battlesnakes/{id}/regions",
+            get(battlesnake::view_region_run).post(battlesnake::compare_regions),
+        )
+        .route(
+            "/battlesnakes/{id}/regions/switch",
+            axum::routing::post(battlesnake::switch_battlesnake_region),
+        )
+        .route(
             "/battlesnakes/{id}/reactivate",
             axum::routing::post(battlesnake::reactivate_battlesnake),
         )

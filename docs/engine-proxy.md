@@ -123,6 +123,8 @@ call:
 - **Info** gives no customizations.
 - **Test Snake and health sweeps** report the snake's health as unknown, which
   doesn't count as the snake's failure.
+- **Compare regions** shows the region as failed, with the redirect's HTTP
+  status.
 
 Owners should register the final URL, so that every call goes through the proxy.
 
@@ -331,10 +333,13 @@ When a game starts, each snake in a proxied region gets a backend:
 
 The result is saved in `game_battlesnakes.engine_proxy_backend` and carries the
 game's info, start, move and end calls. A resumed game reads the saved value.
-NULL means a direct call, or a row from before the column existed. Health
-probes use the snake's current assignment. So do owner test runs, except that a
-snake with an ending pin is tested without it. `us-west1` snakes are always
-called directly.
+`direct` means the game calls the snake without a proxy. NULL is a row from
+before `direct` was saved (DEV-3693), which can be either. Health probes use the
+snake's current assignment. So do owner test runs, except that a snake with an
+ending pin is tested without it. Compare regions uses the backend the snake
+would get in each region, treats pins as owner test runs do, never falls back
+to a direct call, and never follows a redirect, so that one call is one request
+to the snake. `us-west1` snakes are always called directly.
 
 URLs are env config on purpose: every request carries the shared proxy token,
 so a database write must not be able to send it to a new host.
@@ -472,6 +477,7 @@ WHERE gb.created_at > now() - interval '24 hours'
 GROUP BY 1;
 ```
 
+- Direct games show up as `direct`, and older ones as NULL.
 - For a per-snake crossover comparison, also group by
   `COALESCE(gb.battlesnake_id, le.battlesnake_id)` with a
   `LEFT JOIN leaderboard_entries le ON le.leaderboard_entry_id = gb.leaderboard_entry_id`.
