@@ -20,7 +20,6 @@ pub const REDIRECTS: &[(&str, &str)] = &[
         "https://github.com/sponsors/BattlesnakeOfficial",
     ),
     // Docs
-    ("/docs", "https://docs.battlesnake.com"),
     ("/faq", "https://docs.battlesnake.com/faq"),
     (
         "/feedback",

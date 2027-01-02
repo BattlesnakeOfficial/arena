@@ -2096,6 +2096,75 @@ html[data-app-theme="dark"] .guide-board .studio-board .grid { fill: #393939; }
 .guide-marker text { fill: var(--paper); font: 700 8px var(--body); text-anchor: middle; }
 .guide-figure .guide-legend { color: var(--ink); font-size: 15px; padding-left: 1.4em; display: grid; gap: 4px; }
 
+/* --- page: docs (/docs) ------------------------------------------------------ */
+/* minmax(0, 1fr), not 1fr: a wide table must scroll inside its own box. */
+.docs-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.docs-sidebar { display: none; }
+.docs-menu { border: 1px solid var(--hairline); border-radius: 12px; background: var(--card); padding: 0 16px; }
+.docs-menu-summary {
+  display: flex; align-items: center; gap: 10px; min-height: 44px;
+  cursor: pointer; list-style: none; font-weight: 600;
+}
+.docs-menu-summary::-webkit-details-marker { display: none; }
+.docs-menu-summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+.docs-menu[open] > .docs-menu-summary::before { transform: rotate(90deg); }
+.docs-menu .docs-nav { padding-bottom: 14px; }
+.docs-nav { font-size: 15px; }
+.docs-nav ul { list-style: none; }
+.docs-nav a { display: flex; align-items: center; min-height: 44px; color: var(--muted); }
+.docs-nav a:hover { color: var(--ink); }
+.docs-nav a[aria-current="page"] { color: var(--pink); font-weight: 600; }
+.docs-nav-label { margin-top: 14px; font-weight: 700; color: var(--ink); }
+.docs-nav-label a:not([aria-current="page"]) { color: var(--ink); }
+@media (min-width: 900px) {
+  .docs-layout { grid-template-columns: 240px minmax(0, 1fr); gap: 48px; }
+  .docs-sidebar { display: block; }
+  .docs-menu { display: none; }
+  .docs-nav a { min-height: 30px; }
+}
+.docs-body { min-width: 0; max-width: 820px; overflow-wrap: anywhere; }
+.docs-body h1 { font-size: clamp(32px, 4vw, 48px); margin-bottom: 20px; }
+.docs-body h2 { margin: 40px 0 12px; }
+.docs-body h3 { font-size: 19px; margin: 28px 0 10px; }
+.docs-body h4 { font-size: 16px; margin: 24px 0 8px; }
+.docs-body h2, .docs-body h3, .docs-body h4 { scroll-margin-top: 16px; }
+.docs-body p, .docs-body ul, .docs-body ol, .docs-body pre, .docs-body .table-scroll { margin-bottom: 16px; }
+.docs-body ul, .docs-body ol { padding-left: 1.5em; }
+.docs-body li { margin-bottom: 6px; }
+.docs-body li > ul, .docs-body li > ol { margin: 6px 0 0; }
+.docs-body a { color: var(--pink); text-decoration: underline; text-underline-offset: 3px; }
+.docs-body code { font-family: var(--mono); font-size: .9em; background: var(--pill); padding: 1px 5px; border-radius: 4px; }
+.docs-body pre {
+  overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.55;
+  background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; padding: 12px 14px;
+}
+.docs-body pre code { background: none; padding: 0; border-radius: 0; font-size: inherit; overflow-wrap: normal; }
+.docs-code-title {
+  font-family: var(--mono); font-size: 12.5px; color: var(--muted); background: var(--pill);
+  border: 1px solid var(--hairline); border-bottom: 0; border-radius: 10px 10px 0 0; padding: 6px 14px;
+}
+.docs-code-title + pre { border-radius: 0 0 10px 10px; }
+/* The light tile keeps black and transparent art visible in both themes. */
+.docs-body img { max-width: 100%; height: auto; vertical-align: middle; background: #F4F1EB; }
+.docs-body img[src*="/docs/icons/"] { width: 20px; height: 20px; }
+.docs-body iframe.video { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; }
+.docs-note { margin: 20px 0; padding: 12px 16px; border: 1px solid var(--hairline); border-left: 4px solid var(--muted); border-radius: 10px; background: var(--card); }
+.docs-note > :last-child { margin-bottom: 0; }
+.docs-note .docs-note-label { margin-bottom: 4px; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.docs-note-tip { border-left-color: var(--up); }
+.docs-note-caution { border-left-color: var(--down); }
+/* Cells hold whole sentences, so they wrap; the minimum width keeps the
+   columns readable and the box scrolls on phones. break-word, not anywhere:
+   anywhere lets a column shrink until its words split. */
+.docs-body .table-scroll { overflow-x: auto; }
+.docs-body .table-scroll table { width: 100%; min-width: 560px; border-collapse: collapse; }
+.docs-body .table-scroll th, .docs-body .table-scroll td {
+  white-space: normal; overflow-wrap: break-word; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--hairline);
+  font-size: 15px; text-align: left; vertical-align: top;
+}
+.docs-body .table-scroll td ul { margin: 6px 0; }
+.docs-listing p { color: var(--muted); margin: 2px 0 0; }
+
 /* Notifications */
 .notification-grid { width: 100%; margin-top: 16px; border-collapse: collapse; table-layout: fixed; font-size: 16px; }
 .notification-grid th, .notification-grid td { padding: 12px 0; border-bottom: 1px solid var(--hairline); text-align: center; }

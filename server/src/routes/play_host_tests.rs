@@ -278,6 +278,10 @@ async fn fixed_and_rewritten_routes(pool: PgPool) {
         ),
         // R7
         ("/logout".into(), format!("{BASE}/")),
+        // The player docs are on this site, deep links included
+        ("/docs".into(), format!("{BASE}/docs")),
+        ("/docs/".into(), format!("{BASE}/docs")),
+        ("/docs/rules".into(), format!("{BASE}/docs/rules")),
         // R8
         (
             "/account/battlesnakes/".into(),
